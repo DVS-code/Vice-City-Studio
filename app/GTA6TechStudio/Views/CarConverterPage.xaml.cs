@@ -26,6 +26,9 @@ public sealed partial class CarConverterPage : Page
     /// <summary>A vehicle chosen elsewhere (the Vehicle Browser), taken the next time the page is shown.</summary>
     public static VehicleInfo? PendingDonor { get; set; }
 
+    /// <summary>A model chosen elsewhere (a plugin's result), taken the next time the page is shown.</summary>
+    public static string? PendingModel { get; set; }
+
     private VehicleInfo? _donor;
     private bool _busy;
     private int _asked;
@@ -43,6 +46,11 @@ public sealed partial class CarConverterPage : Page
         {
             PendingDonor = null;
             Choose(donor);
+        }
+        if (PendingModel is { } model)
+        {
+            PendingModel = null;
+            ModelBox.Text = model;
         }
         UpdateButtons();
     }

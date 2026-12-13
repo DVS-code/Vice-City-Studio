@@ -21,6 +21,8 @@ Moves, turns, resizes, hides and replaces the parts of a vehicle.
 
 Give the mod a name, press **Save mod**, then **Install in game**. **Open saved parts mod** brings it back later. All levels of detail are changed, so the part is also there from far away.
 
+To reshape a part, or the whole car, see [Cars in Blender](07-editing-cars.md).
+
 ## What to know
 
 - The textures of an imported model aren't carried over. It takes the material you choose.

@@ -132,6 +132,8 @@ pub(crate) struct Model {
 
 pub(crate) struct Layout {
     pub(crate) drawables: Vec<usize>,
+    /// per drawable, its number in vicerpf's glTF (`drawable0_shader3`)
+    numbers: Vec<Option<usize>>,
     /// models of every detail level, with the list (0 = high) they came from
     pub(crate) models: Vec<(usize, Model)>,
     pub(crate) buffers: Vec<Buffer>,
@@ -160,7 +162,7 @@ fn used_vertices(r: &R, g: usize) -> Option<usize> {
 pub(crate) fn layout(d: &[u8], virt: usize) -> Result<Layout> {
     ensure!(virt <= d.len() && virt % 16 == 0, "virtual block of {virt} bytes in a resource of {}", d.len());
     let r = R { d, virt };
-    let mut out = Layout { drawables: Vec::new(), models: Vec::new(), buffers: Vec::new(), meshlets: Vec::new(), skipped: 0 };
+    let mut out = Layout { drawables: Vec::new(), numbers: Vec::new(), models: Vec::new(), buffers: Vec::new(), meshlets: Vec::new(), skipped: 0 };
     let mut seen_models: Vec<usize> = Vec::new();
     let mut by_vd: HashMap<usize, usize> = HashMap::new();
     // drawables first (a model list at +0x50, as vicerpf finds them), then their lists high detail first: scanned
@@ -168,6 +170,9 @@ pub(crate) fn layout(d: &[u8], virt: usize) -> Result<Layout> {
     for o in (0..virt.saturating_sub(0x70)).step_by(16) {
         if r.v(o + 0x50).and_then(|l| r.models(l)).is_some() {
             out.drawables.push(o);
+            // vicerpf leaves out one whose shader group is neither here nor none
+            let told = r.v(o + 0x10).is_some() || d[o + 0x10..o + 0x18] == [0; 8];
+            out.numbers.push(told.then(|| out.numbers.iter().flatten().count()));
         }
     }
     for (lod, list) in [0x50, 0x58, 0x60, 0x68].into_iter().enumerate() {
@@ -448,13 +453,140 @@ pub fn scale(d: &mut [u8], virt: usize, k: [f32; 3], pivot: Pivot) -> Result<Sca
 
 /// A primitive of a glTF: positions and normals in the game's axes (z up), UVs, triangles.
 struct Prim {
+    /// The (drawable, shader) its material is named after: `drawable0_shader3`, as vicerpf names them.
+    piece: Option<(usize, usize)>,
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
     indices: Vec<u32>,
 }
 
-/// The primitives of a glTF binary (`.glb`). Float accessors only, as vicerpf and Blender write them.
+/// `drawable0_shader3` and, as Blender names a second one, `drawable0_shader3.001`.
+fn piece_named(name: &str) -> Option<(usize, usize)> {
+    let name = match name.rsplit_once('.') {
+        Some((n, copy)) if !copy.is_empty() && copy.bytes().all(|c| c.is_ascii_digit()) => n,
+        _ => name,
+    };
+    let (d, s) = name.strip_prefix("drawable")?.split_once("_shader")?;
+    Some((d.parse().ok()?, s.parse().ok()?))
+}
+
+type M4 = [[f64; 4]; 4];
+
+/// A node's own matrix, by rows.
+fn node_matrix(n: &serde_json::Value) -> M4 {
+    if let Some(m) = n["matrix"].as_array().filter(|m| m.len() == 16) {
+        return std::array::from_fn(|r| std::array::from_fn(|c| m[4 * c + r].as_f64().unwrap_or(0.0)));
+    }
+    let v = |key: &str, i: usize, or: f64| n[key][i].as_f64().unwrap_or(or);
+    let [x, y, z, w] = [v("rotation", 0, 0.0), v("rotation", 1, 0.0), v("rotation", 2, 0.0), v("rotation", 3, 1.0)];
+    let turn = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| match (r, c) {
+            (3, 3) => 1.0,
+            (3, _) => 0.0,
+            (_, 3) => v("translation", r, 0.0),
+            _ => turn[r][c] * v("scale", c, 1.0),
+        })
+    })
+}
+
+/// The meshes a glTF shows, each with the matrix of its node. A mesh on a skeleton is already in its place: the
+/// format says its node's own matrix doesn't count.
+fn placed_meshes(json: &serde_json::Value) -> Result<Vec<(usize, Option<M4>)>> {
+    let empty = Vec::new();
+    let nodes = json["nodes"].as_array().unwrap_or(&empty);
+    let mut child = vec![false; nodes.len()];
+    let children = |n: &serde_json::Value| -> Vec<usize> { n["children"].as_array().into_iter().flatten().filter_map(|c| c.as_u64()).map(|c| c as usize).collect() };
+    for c in nodes.iter().flat_map(children) {
+        *child.get_mut(c).context("glb: a child that isn't there")? = true;
+    }
+    let one: M4 = std::array::from_fn(|r| std::array::from_fn(|c| (r == c) as u8 as f64));
+    let mut todo: Vec<(usize, M4)> = (0..nodes.len()).rev().filter(|&i| !child[i]).map(|i| (i, one)).collect();
+    let mut out = Vec::new();
+    let mut seen = vec![false; nodes.len()];
+    while let Some((i, above)) = todo.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let own = node_matrix(&nodes[i]);
+        let m: M4 = std::array::from_fn(|r| std::array::from_fn(|c| (0..4).map(|k| above[r][k] * own[k][c]).sum()));
+        if let Some(mesh) = nodes[i]["mesh"].as_u64() {
+            out.push((mesh as usize, (nodes[i].get("skin").is_none() && m != one).then_some(m)));
+        }
+        todo.extend(children(&nodes[i]).into_iter().rev().map(|c| (c, m)));
+    }
+    if out.is_empty() {
+        out = (0..json["meshes"].as_array().map_or(0, Vec::len)).map(|i| (i, None)).collect();
+    }
+    Ok(out)
+}
+
+impl Prim {
+    /// Moves it as its node says (a matrix in the glTF's axes).
+    fn place(&mut self, m: &M4) {
+        let a: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| m[r][c]));
+        let minor = |r: usize, c: usize| {
+            let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+            a[r1][c1] * a[r2][c2] - a[r1][c2] * a[r2][c1]
+        };
+        let det: f64 = (0..3).map(|c| a[0][c] * minor(0, c)).sum();
+        // the game's axes are (x, -z, y) of the glTF's
+        let gltf = |v: &[f32; 3]| [v[0] as f64, v[2] as f64, -v[1] as f64];
+        let game = |v: [f64; 3]| [v[0] as f32, -v[2] as f32, v[1] as f32];
+        for p in &mut self.positions {
+            let v = gltf(p);
+            *p = game(std::array::from_fn(|r| (0..3).map(|c| a[r][c] * v[c]).sum::<f64>() + m[r][3]));
+        }
+        for n in self.normals.iter_mut().flatten() {
+            let v = gltf(n);
+            // the inverse transposed, but for its size: the minors, with the side of the determinant
+            *n = mesh_store::unit(game(std::array::from_fn(|r| (0..3).map(|c| minor(r, c) * v[c]).sum::<f64>() * det.signum())));
+        }
+        if det < 0.0 {
+            self.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+    }
+
+    /// Its triangles in pieces that hang together, each a list of triangle numbers. Corners at the same place are one.
+    fn islands(&self) -> Vec<Vec<usize>> {
+        let mut at: HashMap<[u32; 3], usize> = HashMap::new();
+        let place: Vec<usize> = self.positions.iter().map(|p| { let n = at.len(); *at.entry(p.map(|x| (x + 0.0).to_bits())).or_insert(n) }).collect();
+        let mut up: Vec<usize> = (0..at.len()).collect();
+        fn top(up: &mut [usize], mut i: usize) -> usize {
+            while up[i] != i {
+                up[i] = up[up[i]];
+                i = up[i];
+            }
+            i
+        }
+        for t in self.indices.chunks_exact(3) {
+            let a = top(&mut up, place[t[0] as usize]);
+            for &v in &t[1..] {
+                let b = top(&mut up, place[v as usize]);
+                up[b] = a;
+            }
+        }
+        let mut number: HashMap<usize, usize> = HashMap::new();
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        for (k, t) in self.indices.chunks_exact(3).enumerate() {
+            let root = top(&mut up, place[t[0] as usize]);
+            let i = *number.entry(root).or_insert_with(|| {
+                out.push(Vec::new());
+                out.len() - 1
+            });
+            out[i].push(k);
+        }
+        out
+    }
+}
+
+/// The primitives of a glTF binary (`.glb`), where its nodes put them. Float accessors only, as vicerpf and Blender
+/// write them.
 fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     ensure!(bytes.len() >= 20 && &bytes[0..4] == b"glTF", "not a glTF binary (.glb)");
     let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
@@ -506,8 +638,8 @@ fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     // glTF's y up to the game's z up: vicerpf writes (x, z, -y)
     let game = |v: &Vec<f32>| [v[0], -v[2], v[1]];
     let mut out = Vec::new();
-    for mesh in json["meshes"].as_array().into_iter().flatten() {
-        for p in mesh["primitives"].as_array().into_iter().flatten() {
+    for (mesh, place) in placed_meshes(&json)? {
+        for p in json["meshes"][mesh]["primitives"].as_array().into_iter().flatten() {
             let attrs = &p["attributes"];
             let Some(pi) = attrs["POSITION"].as_u64() else { continue };
             if p["mode"].as_u64().is_some_and(|m| m != 4) {
@@ -518,12 +650,18 @@ fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
                 Some(i) => indices(i)?,
                 None => (0..positions.len() as u32).collect(),
             };
-            out.push(Prim {
+            ensure!(indices.iter().all(|&i| (i as usize) < positions.len()), "glb: a triangle's corner is no vertex");
+            let mut prim = Prim {
+                piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
                 positions,
                 indices,
                 normals: attrs["NORMAL"].as_u64().map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
                 uvs: attrs["TEXCOORD_0"].as_u64().map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
-            });
+            };
+            if let Some(m) = &place {
+                prim.place(m);
+            }
+            out.push(prim);
         }
     }
     Ok(out)
@@ -539,6 +677,8 @@ pub struct ImportReport {
     pub by_uv: usize,
     pub vertices: usize,
     pub matched: usize,
+    /// high-detail vertices no vertex of the glTF stands for
+    pub lost: usize,
     /// vertices that moved as their nearest matched vertex moved (lower detail levels, unmatched ones)
     pub followed: usize,
     pub moved: usize,
@@ -565,6 +705,10 @@ impl Grid {
     }
     fn key(p: &[f32; 3]) -> [i32; 3] {
         std::array::from_fn(|a| (p[a] / CELL).floor() as i32)
+    }
+    /// What lies in the cell of `p`.
+    fn around(&self, p: &[f32; 3]) -> impl Iterator<Item = usize> + '_ {
+        self.cells.get(&Self::key(p)).into_iter().flatten().copied()
     }
     /// The nearest of `ps` to `q`, looking out to `rings` cells.
     pub(crate) fn nearest(&self, ps: &[[f32; 3]], q: &[f32; 3], rings: i32) -> Option<usize> {
@@ -604,8 +748,8 @@ fn uv_key(uv: [f32; 2]) -> (i32, i32) {
 
 /// Writes the vertex positions of `glb` (vicerpf's glTF of this entry, edited) into the entry `d`.
 pub fn import(d: &mut [u8], virt: usize, glb: &[u8]) -> Result<ImportReport> {
-    let prims = read_glb(glb)?;
     let l = layout(d, virt)?;
+    let prims: Vec<Prim> = read_glb(glb)?.into_iter().filter(|p| l.holds(p.piece)).collect();
     let mut report = ImportReport { primitives: prims.len(), skipped: l.skipped, buffers: l.buffers.len(), ..Default::default() };
     ensure!(!prims.is_empty(), "the glTF has no triangle primitives");
 
@@ -692,6 +836,8 @@ pub fn import(d: &mut [u8], virt: usize, glb: &[u8]) -> Result<ImportReport> {
             }
         }
     }
+
+    report.lost = pieces(&l, 0).iter().map(|&(bi, _)| new_pos[bi][..l.buffers[bi].used].iter().filter(|p| p.is_none()).count()).sum();
 
     // 3. every vertex left: moves as the nearest matched vertex (by its old place) moved
     let mut anchors_old: Vec<[f32; 3]> = Vec::new();
@@ -834,6 +980,10 @@ pub struct ReplaceReport {
     pub lower_lods: usize,
     /// geometries of this level no primitive went to, left drawing nothing (`--clear`)
     pub cleared: usize,
+    /// primitives whose material isn't one of the entry's: they went to the geometry nearest to them
+    pub unnamed: usize,
+    /// primitives of other entries: a vehicle's wheels
+    pub elsewhere: usize,
     /// why a geometry could not take its mesh
     pub refused: Vec<String>,
 }
@@ -848,6 +998,12 @@ pub(crate) struct GeomMesh {
 }
 
 impl Layout {
+    /// Whether a piece with this name lies in the entry. vicerpf's glTF of a vehicle also has its wheels, as
+    /// drawables after the entry's own: they are entries of their own (vehicles_wheels.rpf).
+    fn holds(&self, piece: Option<(usize, usize)>) -> bool {
+        piece.is_none_or(|p| p.0 < self.numbers.iter().flatten().count())
+    }
+
     /// Reads geometry `bi` again after `mesh_store::write` moved or resized its buffers.
     fn refresh(&mut self, d: &[u8], virt: usize, bi: usize) {
         let r = R { d, virt };
@@ -889,6 +1045,9 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
     let mut new = mesh_store::read(d, virt, g).map_err(|e| format!("{e:#}"))?;
     let old = new.pos.len();
     let og = Grid::new(&new.pos);
+    let old_uv = new.uvs();
+    // the vertices that aren't an old one as it was: their tangents have to be found anew
+    let mut fresh: Vec<usize> = Vec::new();
     for (i, q) in m.pos.iter().enumerate() {
         let near = og.nearest(&new.pos[..old], q, 8).or_else(|| {
             (0..old).min_by(|&x, &y| {
@@ -896,7 +1055,18 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
                 dist(x).total_cmp(&dist(y))
             })
         });
-        let v = new.push_copy(near.unwrap_or(0), *q) as usize;
+        // where several lie in one place (a seam, the edge of a door), the one that also has its UV
+        let uv_off = |v: usize| match (&old_uv, m.uv.get(i)) {
+            (Some(old), Some(Some(t))) => (old[v][0] - t[0]).abs() + (old[v][1] - t[1]).abs(),
+            _ => 0.0,
+        };
+        let near = near.unwrap_or(0);
+        let near = og.around(&new.pos[near]).filter(|&v| (0..3).all(|a| (new.pos[v][a] - new.pos[near][a]).abs() < 1e-4)).min_by(|&x, &y| uv_off(x).total_cmp(&uv_off(y))).unwrap_or(near);
+        let same = (0..3).all(|a| (new.pos[near][a] - q[a]).abs() < 1e-3) && uv_off(near) < 1e-3;
+        let v = new.push_copy(near, *q) as usize;
+        if !same {
+            fresh.push(v);
+        }
         if let Some(Some(n)) = m.nrm.get(i) {
             new.set_normal(v, *n);
         }
@@ -905,6 +1075,13 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
         }
     }
     new.idx = m.idx.iter().map(|i| i + old as u32).collect();
+    if !fresh.is_empty() && m.uv.iter().any(Option::is_some) {
+        let mut made = new.clone();
+        made.remake_tangents(old..new.pos.len());
+        for v in fresh {
+            new.copy_tangent(v, &made);
+        }
+    }
     new.compact();
     let w = mesh_store::write(d, virt, g, &new).map_err(|e| format!("{e:#}"))?;
     l.refresh(d, virt, bi);
@@ -961,50 +1138,87 @@ pub(crate) fn drawable_box(d: &[u8], l: &Layout, di: usize) -> ([f32; 3], [f32; 
 
 /// Puts the meshes of `glb` (any topology, in the entry's own place: vicerpf's glTF of the entry, remodelled) into
 /// the entry's geometries of detail level `lod` (0 = high, the list at +0x50; 1 to 3 the lists at +0x58 to +0x68).
-/// Each primitive goes to the geometry whose vertices are nearest to its own; a geometry takes the vertices and
-/// triangles of its primitives, however many (`write_mesh`). With `clear`, the
-/// geometries of that level no primitive went to draw nothing. The bounds grow to fit.
+/// A primitive whose material has the name of one of the entry's goes to the geometries of that material. Where there
+/// are several (Blender makes them one), each piece that hangs together goes to the one whose vertices are nearest. A
+/// primitive with another material goes to the geometry nearest to it. A geometry takes all it is given, however much
+/// (`write_mesh`). With `clear`, the geometries of that level nothing went to draw nothing. The bounds grow to fit.
 pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool) -> Result<ReplaceReport> {
     let prims = read_glb(glb)?;
     let mut l = layout(d, virt)?;
     let mut report = ReplaceReport { primitives: prims.len(), ..Default::default() };
-    ensure!(!prims.is_empty(), "the glTF has no triangle primitives");
-    let level: Vec<usize> = {
-        let mut v: Vec<usize> = l.models.iter().filter(|(lv, _)| *lv == lod).flat_map(|(_, m)| m.geoms.iter().copied()).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    };
+    ensure!(prims.iter().any(|p| l.holds(p.piece)), "the glTF has nothing of this entry's mesh");
+    let names = pieces(&l, lod);
+    let level: Vec<usize> = names.iter().map(|n| n.0).collect();
     report.lower_lods = l.buffers.len() - level.len();
 
     // the old vertices of the level's geometries, and which geometry each is
     let olds: Vec<Vec<[f32; 3]>> = level.iter().map(|&b| l.buffers[b].positions(d, if l.buffers[b].used > 0 { l.buffers[b].used } else { l.buffers[b].n })).collect();
-    let all: Vec<[f32; 3]> = olds.iter().flatten().copied().collect();
-    let owner: Vec<usize> = olds.iter().enumerate().flat_map(|(k, o)| std::iter::repeat_n(k, o.len())).collect();
-    ensure!(!all.is_empty(), "the entry has no geometry with quantized positions at detail level {lod}");
-    let grid = Grid::new(&all);
-
-    // each primitive to the geometry most of its vertices are nearest to
-    let mut given: Vec<Vec<usize>> = vec![Vec::new(); level.len()];
-    for (pi, p) in prims.iter().enumerate() {
-        let mut votes = vec![0usize; level.len()];
-        for q in &p.positions {
-            let near = grid.nearest(&all, q, 8).or_else(|| {
-                (0..all.len()).min_by(|&x, &y| {
-                    let dist = |i: usize| (0..3).map(|a| (all[i][a] - q[a]).powi(2)).sum::<f32>();
-                    dist(x).total_cmp(&dist(y))
-                })
-            });
-            if let Some(i) = near {
-                votes[owner[i]] += 1;
-            }
+    ensure!(olds.iter().any(|o| !o.is_empty()), "the entry has no geometry with quantized positions at detail level {lod}");
+    /// The vertices of some geometries, to ask which of them lies nearest to others.
+    struct Near {
+        of: Vec<usize>,
+        all: Vec<[f32; 3]>,
+        owner: Vec<usize>,
+        grid: Grid,
+    }
+    impl Near {
+        fn new(of: Vec<usize>, olds: &[Vec<[f32; 3]>]) -> Self {
+            let all: Vec<[f32; 3]> = of.iter().flat_map(|&k| olds[k].iter().copied()).collect();
+            let owner = of.iter().flat_map(|&k| std::iter::repeat_n(k, olds[k].len())).collect();
+            Self { of, grid: Grid::new(&all), all, owner }
         }
-        let (k, _) = votes.iter().enumerate().max_by_key(|(_, v)| **v).unwrap();
-        given[k].push(pi);
+        /// The geometry most of `ps` are nearest to.
+        fn most<'a>(&self, ps: impl Iterator<Item = &'a [f32; 3]>) -> usize {
+            if self.of.len() == 1 || self.all.is_empty() {
+                return self.of[0];
+            }
+            let mut votes: HashMap<usize, usize> = HashMap::new();
+            for q in ps {
+                let near = self.grid.nearest(&self.all, q, 8).or_else(|| {
+                    (0..self.all.len()).min_by(|&x, &y| {
+                        let dist = |i: usize| (0..3).map(|a| (self.all[i][a] - q[a]).powi(2)).sum::<f32>();
+                        dist(x).total_cmp(&dist(y))
+                    })
+                });
+                *votes.entry(self.owner[near.unwrap()]).or_default() += 1;
+            }
+            votes.into_iter().max_by_key(|v| (v.1, std::cmp::Reverse(v.0))).map_or(self.of[0], |v| v.0)
+        }
+    }
+
+    // (primitive, its triangles) of each geometry
+    let mut given: Vec<Vec<(usize, Vec<usize>)>> = vec![Vec::new(); level.len()];
+    let mut by_piece: HashMap<(usize, usize), Near> = HashMap::new();
+    let mut any: Option<Near> = None;
+    for (pi, p) in prims.iter().enumerate() {
+        if !l.holds(p.piece) {
+            report.elsewhere += 1;
+            continue;
+        }
+        let own: Vec<usize> = p.piece.map_or(Vec::new(), |piece| (0..level.len()).filter(|&k| names[k].1.contains(&piece)).collect());
+        if own.is_empty() {
+            report.unnamed += 1;
+            let near = any.get_or_insert_with(|| Near::new((0..level.len()).collect(), &olds));
+            given[near.most(p.positions.iter())].push((pi, (0..p.indices.len() / 3).collect()));
+            continue;
+        }
+        let near = by_piece.entry(p.piece.unwrap()).or_insert_with(|| Near::new(own, &olds));
+        if near.of.len() == 1 {
+            given[near.of[0]].push((pi, (0..p.indices.len() / 3).collect()));
+            continue;
+        }
+        let mut parts: HashMap<usize, Vec<usize>> = HashMap::new();
+        for island in p.islands() {
+            let k = near.most(island.iter().flat_map(|&t| &p.indices[3 * t..3 * t + 3]).map(|&i| &p.positions[i as usize]));
+            parts.entry(k).or_default().extend(island);
+        }
+        for (k, triangles) in parts {
+            given[k].push((pi, triangles));
+        }
     }
 
     for (k, &bi) in level.iter().enumerate() {
-        if given[k].is_empty() {
+        if given[k].iter().all(|g| g.1.is_empty()) {
             if clear && clear_geometry(d, virt, &mut l, bi).is_ok() {
                 report.cleared += 1;
             } else {
@@ -1014,13 +1228,18 @@ pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool
         }
         // the mesh: the primitives one after another
         let mut m = GeomMesh::default();
-        for &pi in &given[k] {
-            let p = &prims[pi];
-            let base = m.pos.len() as u32;
-            m.pos.extend_from_slice(&p.positions);
-            m.nrm.extend((0..p.positions.len()).map(|i| p.normals.as_ref().map(|n| n[i])));
-            m.uv.extend((0..p.positions.len()).map(|i| p.uvs.as_ref().map(|u| u[i])));
-            m.idx.extend(p.indices.iter().map(|i| i + base));
+        for (pi, triangles) in &given[k] {
+            let p = &prims[*pi];
+            let mut to = vec![u32::MAX; p.positions.len()];
+            for i in triangles.iter().flat_map(|&t| &p.indices[3 * t..3 * t + 3]).map(|&i| i as usize) {
+                if to[i] == u32::MAX {
+                    to[i] = m.pos.len() as u32;
+                    m.pos.push(p.positions[i]);
+                    m.nrm.push(p.normals.as_ref().map(|n| n[i]));
+                    m.uv.push(p.uvs.as_ref().map(|u| u[i]));
+                }
+                m.idx.push(to[i]);
+            }
         }
         match write_mesh(d, virt, &mut l, bi, &m) {
             Ok(meshlets) => {
@@ -1029,13 +1248,60 @@ pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool
                 report.triangles += m.idx.len() / 3;
                 report.meshlets += meshlets;
             }
-            Err(why) => report.refused.push(format!("geometry {k}: {why}")),
+            Err(why) => report.refused.push(match names[k].1.first() {
+                Some((drawable, shader)) => format!("drawable{drawable}_shader{shader}: {why}"),
+                None => format!("geometry {k}: {why}"),
+            }),
         }
     }
-    if report.replaced > 0 {
+    if report.replaced + report.cleared > 0 {
         grow_bounds(d, &l);
     }
     Ok(report)
+}
+
+/// The geometries of a detail level (indices into `Layout::buffers`), each with the (drawable, shader) it draws with.
+/// A place 16 bytes into a drawable looks like one whose high detail is the true one's low: vicerpf's glTF doesn't
+/// have those, so they aren't in here either.
+fn pieces(l: &Layout, lod: usize) -> Vec<(usize, Vec<(usize, usize)>)> {
+    let mut out: std::collections::BTreeMap<usize, Vec<(usize, usize)>> = Default::default();
+    for (_, m) in l.models.iter().filter(|(lv, _)| *lv == lod) {
+        for (&g, &s) in m.geoms.iter().zip(&m.shaders) {
+            if let Some(d) = l.numbers[m.drawable] {
+                out.entry(g).or_default().push((d, s));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Whether `glb` (vicerpf's glTF of this entry, edited) still has the entry's own mesh: the same number of triangles
+/// in every material. Then `import` can write what was moved; else the mesh was rebuilt, and `replace` has to.
+pub fn same_mesh(d: &[u8], virt: usize, glb: &[u8]) -> Result<bool> {
+    let l = layout(d, virt)?;
+    let prims: Vec<Prim> = read_glb(glb)?.into_iter().filter(|p| l.holds(p.piece)).collect();
+    let named = prims.iter().all(|p| p.piece.is_some());
+    let mut left: HashMap<Option<(usize, usize)>, i64> = HashMap::new();
+    for (_, m) in l.models.iter().filter(|(lv, _)| *lv == 0) {
+        let Some(number) = l.numbers[m.drawable] else { continue };
+        for (&g, &s) in m.geoms.iter().zip(&m.shaders) {
+            let triangles = mesh_store::triangles(d, virt, l.buffers[g].g)?;
+            *left.entry(named.then_some((number, s))).or_default() += triangles as i64;
+        }
+    }
+    for p in &prims {
+        let key = p.piece.filter(|_| named);
+        // a piece with positions of another form: neither way can write it
+        if l.skipped == 0 || left.contains_key(&key) {
+            *left.entry(key).or_default() -= p.indices.len() as i64 / 3;
+        }
+    }
+    Ok(left.values().all(|&n| n == 0))
+}
+
+/// Whether the glTF's materials are named as vicerpf names those of an entry.
+pub fn names_pieces(glb: &[u8]) -> Result<bool> {
+    Ok(read_glb(glb)?.iter().any(|p| p.piece.is_some()))
 }
 
 #[cfg(test)]
@@ -1049,6 +1315,45 @@ mod tests {
             let back = f32::from_bits(((h as u32 >> 10) + 112) << 23 | (h as u32 & 0x3FF) << 13);
             assert!(h == 0 || back >= x, "{x} -> {h:#x} = {back}");
         }
+    }
+
+    #[test]
+    fn pieces_are_named() {
+        assert_eq!(piece_named("drawable0_shader12"), Some((0, 12)));
+        assert_eq!(piece_named("drawable3_shader1.001"), Some((3, 1)));
+        assert_eq!(piece_named("Material.001"), None);
+        assert_eq!(piece_named("drawable_shader"), None);
+    }
+
+    #[test]
+    fn nodes_place_meshes() {
+        // a quarter turn about y, twice the size, a metre up; its parent a metre along x
+        let json = serde_json::json!({ "meshes": [{}], "nodes": [
+            { "mesh": 0, "rotation": [0.0, 0.5f64.sqrt(), 0.0, 0.5f64.sqrt()], "scale": [2.0, 2.0, 2.0], "translation": [0.0, 1.0, 0.0] },
+            { "children": [0], "translation": [1.0, 0.0, 0.0] } ] });
+        let placed = placed_meshes(&json).unwrap();
+        assert_eq!(placed.len(), 1);
+        let mut p = Prim { piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, indices: vec![] };
+        p.place(&placed[0].1.unwrap());
+        // the glTF's (1, 0, 0) turns to (0, 0, -1), in the game's axes (0, 1, 0)
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+        assert!(near(p.positions[0], [1.0, 2.0, 1.0]), "{:?}", p.positions[0]);
+        assert!(near(p.normals.unwrap()[0], [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn mirrored_meshes_keep_their_outside() {
+        let json = serde_json::json!({ "nodes": [{ "mesh": 0, "scale": [-1.0, 1.0, 1.0] }] });
+        let mut p = Prim { piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, indices: vec![0, 1, 2] };
+        p.place(&placed_meshes(&json).unwrap()[0].1.unwrap());
+        assert_eq!((p.positions[0], p.normals.unwrap()[0], p.indices), ([-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], vec![0, 2, 1]));
+    }
+
+    #[test]
+    fn islands_weld_seams() {
+        let p = |x: f32| [x, 0.0, 0.0];
+        let p = Prim { piece: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, indices: (0..9).collect() };
+        assert_eq!(p.islands(), vec![vec![0, 1], vec![2]]);
     }
 
     #[test]

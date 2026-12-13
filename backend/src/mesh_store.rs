@@ -116,6 +116,11 @@ fn axis_fields(order: u32) -> Result<[usize; 3]> {
     })
 }
 
+/// How many triangles the geometry at `g` has.
+pub(crate) fn triangles(d: &[u8], virt: usize, g: usize) -> Result<usize> {
+    Ok(u32_at(d, places(d, virt, g)?.md + 4)? as usize)
+}
+
 /// Reads the geometry at `g` (an offset in the virtual block).
 pub(crate) fn read(d: &[u8], virt: usize, g: usize) -> Result<Mesh> {
     let p = places(d, virt, g)?;
@@ -368,6 +373,14 @@ impl Mesh {
             let Some(s) = self.tangent_slot() else { return };
             let w = (0..3).fold(side << 30, |w, k| w | (((t[k] + 1.0) / 2.0 * 1023.0).round() as u32).min(1023) << (10 * k));
             put(&mut s.data, 4 * v, &w.to_le_bytes());
+        }
+    }
+
+    /// Takes the tangent of vertex `v` from `other`, a mesh with the same vertices.
+    pub(crate) fn copy_tangent(&mut self, v: usize, other: &Mesh) {
+        let Some(from) = other.streams.iter().find(|s| matches!(s.slot, 9 | 11) && (s.size, s.format) == (4, 0x18)) else { return };
+        if let Some(s) = self.tangent_slot() {
+            put(&mut s.data, 4 * v, &from.data[4 * v..4 * v + 4]);
         }
     }
 

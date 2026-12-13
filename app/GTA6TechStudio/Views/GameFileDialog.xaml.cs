@@ -8,21 +8,30 @@ namespace GTA6TechStudio.Views;
 public sealed partial class GameFileDialog : ContentDialog
 {
     private static int _group = 1;
+    private readonly IReadOnlyCollection<string>? _types;
     private List<GameFileRow> _files = new();
     private bool _taken;
 
     public string? Entry => (FileList.SelectedItem as GameFileRow)?.Path;
 
-    public GameFileDialog()
+    /// <param name="types">Only files of these types, also those the editors can't open.</param>
+    public GameFileDialog(IReadOnlyCollection<string>? types = null)
     {
+        _types = types is { Count: > 0 } ? types : null;
         InitializeComponent();
         XamlRoot = App.MainWindow!.Content.XamlRoot;
         GroupBox.ItemsSource = GameFiles.Groups.Select(g => g.Name).ToList();
         GroupBox.SelectedIndex = _group;
+        if (types != null)
+        {
+            Title = "Choose a game file";
+            PrimaryButtonText = "Choose";
+        }
+        if (_types != null) GroupBox.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         Loaded += async (_, _) =>
         {
             CountText.Text = "Listing the game's files…";
-            try { _files = await GameFiles.AllAsync(); Filter(); }
+            try { _files = _types == null ? await GameFiles.AllAsync() : await GameFiles.OfTypesAsync(_types); Filter(); }
             catch (Exception ex) { CountText.Text = ex.Message; }
             Busy.IsActive = false;
         };
@@ -35,7 +44,7 @@ public sealed partial class GameFileDialog : ContentDialog
     {
         if (_files.Count == 0) return;
         var words = SearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var has = GameFiles.Groups[_group].Has;
+        var has = _types == null ? GameFiles.Groups[_group].Has : _ => true;
         var rows = _files.Where(f => has(f.Path) && words.All(w => f.Path.Contains(w, StringComparison.OrdinalIgnoreCase)))
             // files with a name come before those only known by their hash, names that match before paths that do
             .OrderBy(f => f.Name.Length > 16 && f.Name[..16].All(Uri.IsHexDigit) ? 1 : 0)

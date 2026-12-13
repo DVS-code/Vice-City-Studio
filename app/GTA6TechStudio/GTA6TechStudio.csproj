@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <WindowsPackageType>None</WindowsPackageType>
@@ -18,6 +18,9 @@
     <SelfContained>true</SelfContained>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Program.cs has the Main: it also runs plugins -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <StartupObject>GTA6TechStudio.Program</StartupObject>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
@@ -30,6 +33,8 @@
     <Content Include="..\..\data\**\*" LinkBase="data" CopyToOutputDirectory="PreserveNewest" />
     <!-- The GTA VI Save Tool (savetool/, copied from its own project by tools/sync_savetool.py) for the Save Editor page. -->
     <None Include="..\..\savetool\**\*" Exclude="..\..\savetool\**\__pycache__\**" LinkBase="tools\savetool" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The helper for Python plugins, and the example new plugins start from. -->
+    <None Include="..\..\plugins\**\*" Exclude="..\..\plugins\**\__pycache__\**" LinkBase="tools\plugins" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\docs\*.md" LinkBase="docs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

@@ -86,27 +86,13 @@ public static class Backend
     }
 
     /// <summary>
-    /// Writes the vertex positions (and normals) of <paramref name="glb"/>, vicerpf's glTF of the entry edited, back into
-    /// the decoded entry <paramref name="entry"/> (virtual block <paramref name="virt"/> bytes) as <paramref name="output"/>,
-    /// at the same length. Returns the backend's report (vertices matched, moved, ...).
+    /// Writes an edited glTF of a model (vicerpf's of the same entry) into the decoded entry. Where only points were
+    /// moved all else of the model stays; a rebuilt mesh takes the place of the old one ("rebuilt").
     /// </summary>
-    public static async Task<JsonNode> ModelImportAsync(string entry, ulong virt, string glb, string output)
+    public static async Task<JsonNode> ModelEditAsync(string entry, ulong virt, string glb, string output)
     {
-        var args = new List<string> { "model-import", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--gltf", glb, "--out", output };
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Importing the edited glTF");
-        return node["report"]!;
-    }
-
-    /// <summary>
-    /// Puts the meshes of <paramref name="glb"/> (any topology: vertices added or removed) into the decoded entry
-    /// <paramref name="entry"/>'s own buffers as <paramref name="output"/>, at the same length; each new vertex takes
-    /// its skin and other data from the nearest old vertex. Returns the backend's report (refused geometries say why).
-    /// </summary>
-    public static async Task<JsonNode> ModelReplaceAsync(string entry, ulong virt, string glb, string output)
-    {
-        var args = new List<string> { "model-replace", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--gltf", glb, "--out", output };
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Writing the new mesh");
-        return node["report"]!;
+        var args = new List<string> { "model-edit", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--gltf", glb, "--out", output };
+        return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Writing the edited glTF");
     }
 
     public static async Task<JsonNode> ArchivesAsync()

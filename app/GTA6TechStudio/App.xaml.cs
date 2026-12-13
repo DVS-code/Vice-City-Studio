@@ -60,7 +60,11 @@ public partial class App : Application
             }
         }
         MainWindow = new MainWindow();
-        MainWindow.Closed += (_, _) => SaveTool.Stop();
+        MainWindow.Closed += (_, _) =>
+        {
+            SaveTool.Stop();
+            PluginRun.StopAll();
+        };
         MainWindow.Activate();
     }
 

@@ -42,6 +42,13 @@ public sealed class AppSettings
     /// <summary>The mod the File Editor and the Menu Editor save into.</summary>
     public string EditMod { get; set; } = "my-mod";
 
+    /// <summary>The ids of the plugins that are turned on.</summary>
+    public List<string> Plugins { get; set; } = new();
+
+    /// <summary>Where the plugins are, a folder each.</summary>
+    public static string PluginsFolder { get; } = Environment.GetEnvironmentVariable("VCS_DATA") is { Length: > 0 }
+        ? Path.Combine(DataFolder, "Plugins") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Vice City Studio", "Plugins");
+
     public bool ShowGrid { get; set; } = true;
 
     /// <summary>The Save Editor's platform: pc, ps5 or xbox; empty until one was picked.</summary>

@@ -94,6 +94,11 @@
                 <NavigationViewItem Content="Save Editor" Tag="Saves">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE74E;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
+
+                <!-- Its items are the plugins that are turned on -->
+                <NavigationViewItem x:Name="PluginsItem" Content="Plugins" Tag="Plugins">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xEA86;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>

@@ -23,9 +23,10 @@
 | **File Editor** | Edits data (XML), texts and textures |
 | **Archive Browser** | Browses, converts and extracts the game's files |
 | **3D Viewer** | Opens `.glb`, `.gltf` and zipped models |
-| **Model Swap** | Replaces one model with another, or with your edited glTF |
+| **Model Swap** | Replaces one model with another, or with your own version from Blender |
 | **Mod Manager** | Installs and removes mods |
 | **Save Editor** | Edits saves of the PC port, PS5 and Xbox (beta) |
+| **Plugins** | Adds tools made by others, in Python, .NET or any other language |
 
 | Menu Editor | File Editor |
 |---|---|
@@ -40,6 +41,12 @@ You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series 
 3. Open the app, go to **Game Setup** and press **Set up**.
 
 To remove it, use Windows' list of apps. Your mods and settings stay.
+
+## Guides
+
+- [Cars in Blender](docs/07-editing-cars.md): how the game's cars are put together, and how to reshape one or its interior
+- [Car Converter](docs/07-cars.md): preparing a car model of your own
+- [Making plugins](docs/17-making-plugins.md): bring your own tool or library into the app
 
 ## Good to know
 
@@ -68,6 +75,7 @@ This builds the tools, the mod loader, the app and the installer, `dist\Vice Cit
 | `modloader` | The mod loader, and its starter for Darner (C++) |
 | `savetool` | The engine of the Save Editor (Python) |
 | `third_party/vicerpf` | vicerpf with one change: archives, conversion and building mods (Rust) |
+| `plugins` | The helper for plugins in Python, and the example new ones start from |
 | `data` | The list of the game's file names |
 | `docs` | The documentation, also shown in the app |
 | `packaging` | The installer and the script that builds everything |

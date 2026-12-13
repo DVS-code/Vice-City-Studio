@@ -92,6 +92,26 @@ public static class GameFiles
         return _all = (await File.ReadAllLinesAsync(keep)).Select(l => new GameFileRow { Path = l }).ToList();
     }
 
+    private static readonly Dictionary<string, List<GameFileRow>> Found = new();
+
+    /// <summary>Every file of the game of these types (without the dot), also those the editors can't open.</summary>
+    public static async Task<List<GameFileRow>> OfTypesAsync(IReadOnlyCollection<string> types)
+    {
+        var list = new List<GameFileRow>();
+        foreach (var type in types)
+        {
+            if (!Found.TryGetValue(type, out var rows))
+            {
+                var found = await ToolRunner.RunAsync(Vicerpf.Exe, new[] { "--exe", S.GameExe, "find", S.GameFolder, "*." + type }, S.GameFolder);
+                if (!found.Ok && found.StdOut.Length == 0) throw new ToolException(found.Combined);
+                Found[type] = rows = found.StdOut.Split('\n').Select(l => l.Trim()).Where(l => l.EndsWith("." + type, StringComparison.OrdinalIgnoreCase))
+                    .Select(l => new GameFileRow { Path = l }).ToList();
+            }
+            list.AddRange(rows);
+        }
+        return list;
+    }
+
     /// <summary>Opens a file of the game in the form it is edited in.</summary>
     public static async Task<GameFile> OpenAsync(string entry)
     {
@@ -250,6 +270,40 @@ public static class EditMod
         if (Files().Count > 0) await ModInstaller.PackageAsync(Folder, Name);
         Name = name;
         foreach (var p in Pages) await p.Reload();
+    }
+
+    /// <summary>Copies files laid out like the game into the mod <paramref name="name"/>, over what it has for them.</summary>
+    public static Task AddAsync(string name, string from, IReadOnlyCollection<string> files) => OnUi(async () =>
+    {
+        // what is open in the editors is saved first, or it would be written over the new files later
+        bool open = name == Name;
+        if (open) foreach (var p in Pages) await p.Save();
+        var folder = ModInstaller.FolderOf(name);
+        await Task.Run(() =>
+        {
+            foreach (var f in files)
+            {
+                var to = Path.Combine(folder, f);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(Path.Combine(from, f), to, true);
+            }
+        });
+        if (open) foreach (var p in Pages) await p.Reload();
+        Changed?.Invoke();
+    });
+
+    private static Task OnUi(Func<Task> work)
+    {
+        var queue = App.MainWindow.DispatcherQueue;
+        if (queue.HasThreadAccess) return work();
+        var done = new TaskCompletionSource();
+        async void Run()
+        {
+            try { await work(); done.SetResult(); }
+            catch (Exception ex) { done.SetException(ex); }
+        }
+        if (!queue.TryEnqueue(Run)) done.SetCanceled();
+        return done.Task;
     }
 
     /// <summary>A name no mod has yet.</summary>

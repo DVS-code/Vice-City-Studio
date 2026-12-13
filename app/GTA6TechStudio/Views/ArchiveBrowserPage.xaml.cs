@@ -48,6 +48,7 @@ public sealed partial class ArchiveBrowserPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        UpdateActions();
         if (ArchiveList.ItemsSource == null) await LoadArchivesAsync();
     }
 
@@ -169,6 +170,17 @@ public sealed partial class ArchiveBrowserPage : Page
         ExtractButton.IsEnabled = entry;
         SwapTargetButton.IsEnabled = SwapSourceButton.IsEnabled = entry && !item!.IsArchive;
         CopyPathButton.IsEnabled = entry || Selected?.FolderPath != null;
+
+        // what the plugins do with a file of this type
+        PluginsMenu.Items.Clear();
+        if (item != null)
+            foreach (var (plugin, action) in Plugins.For(item.Extension))
+            {
+                var one = new MenuFlyoutItem { Text = plugin.Actions.Count > 1 ? $"{plugin.Name}: {action.Name}" : plugin.Name };
+                one.Click += (_, _) => PluginPage.Open(plugin.Id, action.Id, item.Path.Replace('\\', '/'));
+                PluginsMenu.Items.Add(one);
+            }
+        PluginsButton.Visibility = PluginsMenu.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void EntryList_SelectionChanged(object sender, SelectionChangedEventArgs e)

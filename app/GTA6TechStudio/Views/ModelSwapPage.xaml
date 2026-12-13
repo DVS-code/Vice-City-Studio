@@ -59,8 +59,6 @@
                             <TextBox x:Name="SourceFileBox" PlaceholderText="A file of the same kind" TextChanged="Inputs_Changed"/>
                             <Button Grid.Column="1" Content="Browse…" Click="BrowseSource_Click"/>
                         </Grid>
-                        <CheckBox x:Name="RebuiltBox" Visibility="Collapsed" Content="The mesh was rebuilt"
-                                  ToolTipService.ToolTip="Points were added or removed"/>
                     </StackPanel>
                 </Grid>
             </Border>

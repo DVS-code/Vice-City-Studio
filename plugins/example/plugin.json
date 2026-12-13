@@ -1,0 +1,24 @@
+{
+  "api": 1,
+  "id": "example",
+  "name": "Find and replace text",
+  "version": "1.0.0",
+  "author": "",
+  "description": "Replaces a word everywhere in one of the game's text files.",
+  "run": ["python", "main.py"],
+  "actions": [
+    {
+      "id": "replace",
+      "name": "Replace a word",
+      "button": "Replace",
+      "output": "mod",
+      "inputs": [
+        { "id": "file", "label": "Text file", "type": "entry", "extensions": ["zldbmt"], "required": true },
+        { "id": "find", "label": "Find", "type": "text", "required": true },
+        { "id": "with", "label": "Replace with", "type": "text" },
+        { "id": "whole", "label": "Whole words only", "type": "check", "default": true },
+        { "id": "case", "label": "Capitals have to match", "type": "check", "default": true }
+      ]
+    }
+  ]
+}

@@ -37,6 +37,10 @@
                     <AppBarButton.Icon><FontIcon Glyph="&#xE8C8;"/></AppBarButton.Icon>
                 </AppBarButton>
                 <AppBarButton x:Name="CopyPathButton" Icon="Copy" Label="Copy path" Click="CopyPath_Click" IsEnabled="False"/>
+                <AppBarButton x:Name="PluginsButton" Label="Plugins" Visibility="Collapsed">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xEA86;"/></AppBarButton.Icon>
+                    <AppBarButton.Flyout><MenuFlyout x:Name="PluginsMenu"/></AppBarButton.Flyout>
+                </AppBarButton>
             </CommandBar>
         </Grid>
 

@@ -42,7 +42,6 @@ public sealed partial class ModelSwapPage : Page
     {
         SourceEntryBox.Visibility = UsesFile ? Visibility.Collapsed : Visibility.Visible;
         SourceFileRow.Visibility = UsesFile ? Visibility.Visible : Visibility.Collapsed;
-        RebuiltBox.Visibility = UsesGltf ? Visibility.Visible : Visibility.Collapsed;
         SourceFileBox.PlaceholderText = UsesGltf
             ? "The edited .glb of this model"
             : "A file of the same kind";
@@ -57,7 +56,37 @@ public sealed partial class ModelSwapPage : Page
         bool valid = TargetBox.Text.Contains(".rpf/", StringComparison.OrdinalIgnoreCase) && source && IsValidName(ModName)
                      && (!UsesGltf || IsModelPath(TargetBox.Text));
         BuildButton.IsEnabled = valid && App.Settings.GameFolderValid;
-        ModFolderText.Text = IsValidName(ModName) ? $"Mod folder: {ModFolder}" : "Name: letters, digits, - and _ only.";
+        ModFolderText.Text = IsValidName(ModName) ? $"Mod folder: {ModFolder}{OthersIn(ModFolder)}" : "Name: letters, digits, - and _ only.";
+    }
+
+    /// <summary>Says when a mod already holds other files of the game: they stay.</summary>
+    private string OthersIn(string folder)
+    {
+        if (!Directory.Exists(folder)) return "";
+        var own = Path.Combine(folder, TargetBox.Text.Trim().Trim('/').Replace('/', Path.DirectorySeparatorChar));
+        var count = Directory.EnumerateDirectories(folder).SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
+            .Count(f => !string.Equals(f, own, StringComparison.OrdinalIgnoreCase));
+        return count == 0 ? "" : count == 1 ? " (it keeps the other file in it)" : $" (it keeps the {count} other files in it)";
+    }
+
+#if DEBUG
+    /// <summary>The page's test: builds with these values and says how it went.</summary>
+    internal async Task<string> TestBuild(string target, string glb, string mod)
+    {
+        (TargetBox.Text, ModNameBox.Text, SourceKind.SelectedIndex, SourceFileBox.Text) = (target, mod, 2, glb);
+        await Task.Delay(300);
+        var folder = ModFolderText.Text;
+        Build_Click(this, null!);
+        while (!BuildButton.IsEnabled) await Task.Delay(200);
+        await Task.Delay(300);
+        return $"{ResultBar.Severity}: {ResultBar.Title} {ResultBar.Message} | {folder} | install {InstallButton.IsEnabled}\n{LogBox.Text}";
+    }
+#endif
+
+    private static void TryDelete(string folder)
+    {
+        try { Directory.Delete(folder, true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"model swap: {folder} stays: {ex.Message}"); }
     }
 
     private static bool IsModelPath(string path) =>
@@ -98,12 +127,7 @@ public sealed partial class ModelSwapPage : Page
         BuildButton.IsEnabled = false;
         try
         {
-            // The mod folder: <name>\<archive>\<inside>\<entry>, as laid out in the package.
-            if (Directory.Exists(ModFolder))
-            {
-                if (!await App.ConfirmAsync("Replace the mod folder?", $"{ModFolder} exists. Its contents are replaced.", "Replace")) return;
-                Directory.Delete(ModFolder, recursive: true);
-            }
+            // The mod folder: <name>\<archive>\<inside>\<entry>, as laid out in the package. What else the mod holds stays.
             var targetFile = Path.Combine(ModFolder, target.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
 
@@ -196,29 +220,45 @@ public sealed partial class ModelSwapPage : Page
             Show(InfoBarSeverity.Error, "Could not extract the model", extract.Combined);
             return false;
         }
-        if (RebuiltBox.IsChecked == true)
+        Log($"Writing {glb} into it");
+        var edited = Path.Combine(temp, "edited");
+        JsonNode edit;
+        try { edit = await Backend.ModelEditAsync(raw, item.Virtual, glb, edited); }
+        catch { TryDelete(temp); throw; }
+        var r = edit["report"]!;
+        if (edit["rebuilt"]?.GetValue<bool>() != true)
         {
-            Log($"Writing the mesh of {glb} into it (new topology)");
-            var r = await Backend.ModelReplaceAsync(raw, item.Virtual, glb, output);
-            Log($"  {r["replaced"]} geometries rebuilt: {r["vertices"]} vertices, {r["triangles"]} triangles in {r["meshlets"]} meshlets; " +
-                $"{r["kept"]} kept as they were, {r["lowerLods"]} lower detail levels left as they were");
-            foreach (var why in r["refused"]?.AsArray() ?? new JsonArray()) Log($"  refused: {why}");
-            try { Directory.Delete(temp, true); } catch { }
-            if (r["replaced"]?.GetValue<int>() == 0)
+            Log($"  {r["moved"]} of {r["vertices"]} points moved, at most {r["maxMove"]?.GetValue<double>():0.###} m");
+            if (r["moved"]?.GetValue<int>() == 0)
             {
-                Show(InfoBarSeverity.Error, "The mesh did not go in", "See the log: no geometry took the new mesh.");
+                TryDelete(temp);
+                Show(InfoBarSeverity.Error, "Nothing was changed", "The .glb is the model as it was. Was the edited one exported under another name?");
                 return false;
             }
+            Keep();
             return true;
         }
-        Log($"Writing the vertices of {glb} into it");
-        var report = await Backend.ModelImportAsync(raw, item.Virtual, glb, output);
-        Log($"  {report["vertices"]} vertices: {report["matched"]} matched to the glTF ({report["byOrder"]} geometries in order, " +
-            $"{report["byUv"]} by UV), {report["followed"]} following their neighbours, {report["moved"]} moved " +
-            $"(at most {report["maxMove"]} m), {report["normals"]} normals");
-        try { Directory.Delete(temp, true); } catch { }
-        if (report["moved"]?.GetValue<int>() == 0) Log("  No vertex moved: the glTF is the model as it was.");
-        return true;
+        Log($"  The mesh was rebuilt: {r["replaced"]} pieces, {r["vertices"]} points, {r["triangles"]} triangles");
+        if (r["cleared"]?.GetValue<int>() is > 0 and var gone) Log($"  Pieces that aren't in the .glb any more, taken off: {gone}");
+        if (r["unnamed"]?.GetValue<int>() is > 0 and var unnamed) Log($"  Pieces with a new material, given the one of the piece nearest to them: {unnamed}");
+        if (r["lowerLods"]?.GetValue<int>() is > 0 and var lower) Log($"  Pieces for farther away, which keep their old shape: {lower}");
+        var refused = r["refused"]?.AsArray().Select(w => w.S()).ToList() ?? new();
+        foreach (var why in refused) Log($"  Refused: {why}");
+        if (refused.Count == 0)
+        {
+            Keep();
+            return true;
+        }
+        TryDelete(temp);
+        Show(InfoBarSeverity.Error, "The mesh did not go in", refused[0]);
+        return false;
+
+        // only now in the mod: what went wrong leaves the mod as it was
+        void Keep()
+        {
+            File.Copy(edited, output, overwrite: true);
+            TryDelete(temp);
+        }
     }
 
     private async void ExportGltf_Click(object sender, RoutedEventArgs e)
@@ -239,7 +279,7 @@ public sealed partial class ModelSwapPage : Page
             }
             SourceKind.SelectedIndex = 2;
             SourceFileBox.Text = glb;
-            Show(InfoBarSeverity.Informational, "Exported", glb + "\nEdit it (keep its vertex count), save it as .glb, then Build and check.");
+            Show(InfoBarSeverity.Informational, "Exported", glb + "\nEdit it in Blender, export it as a .glb under another name, and choose that one here.");
             Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + glb + "\"") { UseShellExecute = true });
         }
         finally

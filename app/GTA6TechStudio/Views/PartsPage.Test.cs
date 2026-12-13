@@ -160,6 +160,25 @@ public sealed partial class PartsPage
                 break;
             }
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "plug":
+            {
+                if (a[1] == "open") { PluginPage.Open(a[2], a.Length > 3 ? a[3] : null, a.Length > 4 ? a[4] : null); await Task.Delay(800); return "ok"; }
+                if (a[1] == "on") { Plugins.Enable(Plugins.All.First(p => p.Id == a[2]), a[3] == "1"); return "ok"; }
+                if (a[1] == "list") return string.Join("; ", Plugins.All.Select(p => $"{p.Id} {p.Version} on={p.Enabled} problem={p.Problem}"));
+                if (a[1] == "run") return await ((PluginPage)ShellPage.Current.TestPage).TestRun(a.Length > 2 ? int.Parse(a[2]) : 0);
+                if (a[1] == "set") { ((PluginPage)ShellPage.Current.TestPage).Test(a[2], a[3]); return "ok"; }
+                var page = (PluginsPage)ShellPage.Current.TestPage;
+                switch (a[1])
+                {
+                    case "install": await page.InstallAsync(a[2]); break;
+                    case "new": page.Create(a[2]); break;
+                    case "remove": await page.RemoveAsync(Plugins.All.First(p => p.Id == a[2])); break;
+                }
+                var bar = (Microsoft.UI.Xaml.Controls.InfoBar)page.FindName("ResultBar");
+                return $"{bar.Severity}: {bar.Title} {bar.Message}";
+            }
+            case "doc": ShellPage.Current.Navigate(typeof(DocsPage), a[1]); await Task.Delay(800); break;
+            case "swap": return await ((ModelSwapPage)ShellPage.Current.TestPage).TestBuild(a[1], a[2], a[3]);
             case "wait": await Task.Delay(int.Parse(a[1])); break;
             case "shot":
                 File.WriteAllText(Path.Combine(folder, a[1] + ".req"), "");

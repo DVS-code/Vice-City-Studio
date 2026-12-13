@@ -23,6 +23,7 @@
 //!   model-import    <in> --virt N --gltf edited.glb --out <file>   (vertex positions of vicerpf's glTF of <in>, edited)
 //!   model-replace   <in> --virt N --gltf remodelled.glb --out <file> [--lod 0..3] [--clear]   (a new mesh, any
 //!                   topology, within <in>'s room)
+//!   model-edit      <in> --virt N --gltf edited.glb --out <file>   (the one of those two it takes)
 //!   car-split       --game G <car.glb|.gltf|.obj> --entry levels.rpf/.../<donor>_hi.zft --donor-glb <vicerpf's glTF of it>
 //!                   [--fit wheels|uniform|bounds|none] [--yaw 0..3] --out <folder>
 //!                   (a car from outside the game fitted onto a donor, a glTF for each finish and door)
@@ -467,6 +468,38 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             }
             std::fs::write(&out, &bytes)?;
             json!({ "out": out, "bytes": bytes.len(), "report": report })
+        }
+
+        // Either of the two around this: `model-import` when the glTF still has the entry's own mesh, else
+        // `model-replace`, with the pieces that are gone from the glTF emptied.
+        "model-edit" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let gltf = args.path("gltf")?;
+            let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
+            let moved = if geometry_edit::same_mesh(&bytes, virt, &glb)? {
+                let mut d = bytes.clone();
+                // a vertex the glTF has no more: its UVs were changed, which only a new mesh can hold
+                geometry_edit::import(&mut d, virt, &glb).ok().filter(|r| r.lost == 0).map(|r| (d, r))
+            } else {
+                None
+            };
+            let (out_bytes, report, rebuilt) = match moved {
+                Some((d, r)) => (d, serde_json::to_value(r)?, false),
+                None => {
+                    let before = bytes.len();
+                    let mut d = bytes;
+                    let r = geometry_edit::replace(&mut d, virt, &glb, 0, geometry_edit::names_pieces(&glb)?)?;
+                    (mesh_store::finish(d, virt, before), serde_json::to_value(r)?, true)
+                }
+            };
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &out_bytes)?;
+            json!({ "out": out, "bytes": out_bytes.len(), "rebuilt": rebuilt, "report": report })
         }
 
         // A glTF of any topology (vicerpf's glTF of this entry, remodelled) put into the entry's own buffers.

@@ -11,7 +11,7 @@ namespace GTA6TechStudio.Views;
 /// <param name="Name">the file's name without its number</param>
 public sealed record DocTopic(string Name, string Title, string Text);
 
-/// <summary>The documents in docs, which lie beside the program: Markdown with headings, lists, bold, code and links.</summary>
+/// <summary>The documents in docs, which lie beside the program: Markdown with headings, lists, bold, code, blocks of code and links.</summary>
 public sealed partial class DocsPage : Page
 {
     private static List<DocTopic>? _all;
@@ -68,9 +68,22 @@ public sealed partial class DocsPage : Page
 
     private IEnumerable<Paragraph> Blocks(string text)
     {
+        Paragraph? code = null;
         foreach (var raw in text.ReplaceLineEndings("\n").Split('\n'))
         {
             var line = raw.TrimEnd();
+            if (line.StartsWith("```"))
+            {
+                if (code != null) yield return code;
+                code = code != null ? null : new Paragraph { Margin = new Thickness(22, 2, 0, 14), FontFamily = new FontFamily("Consolas"), FontSize = 13, LineHeight = 19 };
+                continue;
+            }
+            if (code != null)
+            {
+                if (code.Inlines.Count > 0) code.Inlines.Add(new LineBreak());
+                code.Inlines.Add(new Run { Text = line });
+                continue;
+            }
             if (line.Length == 0) continue;
             var p = new Paragraph { Margin = new Thickness(0, 0, 0, 10) };
             if (Regex.Match(line, "^(#{1,3}) (.+)$") is { Success: true } h)

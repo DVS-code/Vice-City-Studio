@@ -33,6 +33,35 @@ public static class Pictures
         await mem.AsStreamForRead().CopyToAsync(o);
     }
 
+    /// <summary>
+    /// A solid material's texture without its alpha channel, which holds something else there (paint masks, gloss) and would
+    /// make the viewport draw the surface see-through. One with fully clear spots stays as it is: it cuts out a grille or a badge.
+    /// </summary>
+    public static byte[] Solid(byte[] png)
+    {
+        // the colour type in a PNG's header: 4 and 6 have alpha
+        if (png.Length < 33 || png[0] != 0x89 || png[25] is not (4 or 6)) return png;
+        return Task.Run(async () =>
+        {
+            using var s = new MemoryStream(png).AsRandomAccessStream();
+            var d = await BitmapDecoder.CreateAsync(s);
+            var data = await d.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            var px = data.DetachPixelData();
+            byte least = 255;
+            for (int i = 3; i < px.Length; i += 4) least = Math.Min(least, px[i]);
+            if (least is 0 or 255) return png;
+            for (int i = 3; i < px.Length; i += 4) px[i] = 255;
+            using var mem = new InMemoryRandomAccessStream();
+            var e = await BitmapEncoder.CreateAsync(BitmapEncoder.BmpEncoderId, mem);
+            e.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, d.PixelWidth, d.PixelHeight, 96, 96, px);
+            await e.FlushAsync();
+            var o = new byte[mem.Size];
+            mem.Seek(0);
+            await mem.AsStreamForRead().ReadExactlyAsync(o);
+            return o;
+        }).GetAwaiter().GetResult();
+    }
+
     /// <summary>Lets the user pick a picture; null when they don't.</summary>
     public static async Task<string?> PickAsync()
     {

@@ -244,6 +244,8 @@ public static class SceneBuilder
         byte[]? baseImage = null;
         if (pbr?["baseColorTexture"]?["index"] is JsonNode bt && doc.TextureImage(bt.GetValue<int>()) is int bi)
             baseImage = doc.ImageBytes(bi);
+        var alpha = m["alphaMode"]?.GetValue<string>() ?? "OPAQUE";
+        if (baseImage != null && alpha == "OPAQUE") baseImage = Pictures.Solid(baseImage);
         byte[]? normalImage = null;
         if (m["normalTexture"]?["index"] is JsonNode nt && doc.TextureImage(nt.GetValue<int>()) is int ni)
             normalImage = doc.ImageBytes(ni);
@@ -256,7 +258,7 @@ public static class SceneBuilder
             BaseColorImage = baseImage,
             NormalImage = normalImage,
             DoubleSided = m["doubleSided"]?.GetValue<bool>() ?? false,
-            AlphaMode = m["alphaMode"]?.GetValue<string>() ?? "OPAQUE"
+            AlphaMode = alpha
         };
     }
 

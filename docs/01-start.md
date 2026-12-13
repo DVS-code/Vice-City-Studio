@@ -13,4 +13,6 @@ Every editor works the same way: change something, give the mod a name, press **
 - The game's own files are never changed. Removing a mod in the **Mod Manager** puts everything back.
 - Several editors can save into the same mod: give it the same name.
 
+More tools can be added as [plugins](16-plugins.md).
+
 Mods are for the offline story mode. Don't use them online.

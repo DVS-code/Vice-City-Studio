@@ -25,9 +25,13 @@ public sealed partial class ShellPage : Page
         ["Menus"] = typeof(MenuEditorPage),
         ["Mods"] = typeof(ModManagerPage),
         ["Saves"] = typeof(SaveEditorPage),
+        ["Plugins"] = typeof(PluginsPage),
         ["Docs"] = typeof(DocsPage),
         ["Settings"] = typeof(SetupPage)
     };
+
+    /// <summary>A plugin's menu item has this and its id as its tag.</summary>
+    private const string PluginTag = "plugin:";
 
     private bool _syncing;
 
@@ -61,6 +65,8 @@ public sealed partial class ShellPage : Page
             settings.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         }
 
+        ShowPlugins();
+        Services.Plugins.Changed += ShowPlugins;
         AttachIconAnimations(NavView.MenuItems);
         AttachIconAnimations(NavView.FooterMenuItems);
         if (ContentFrame.Content == null)
@@ -91,6 +97,18 @@ public sealed partial class ShellPage : Page
     public object TestPage => ContentFrame.Content;
 #endif
 
+    private void ShowPlugins()
+    {
+        _syncing = true;
+        // open before it had items, it would not show them
+        PluginsItem.IsExpanded = false;
+        PluginsItem.MenuItems.Clear();
+        foreach (var p in Services.Plugins.Enabled) PluginsItem.MenuItems.Add(new NavigationViewItem { Content = p.Name, Tag = PluginTag + p.Id });
+        PluginsItem.UpdateLayout();
+        PluginsItem.IsExpanded = true;
+        _syncing = false;
+    }
+
     public void RefreshSetupBanner() => SetupInfoBar.IsOpen = !App.Settings.GameFolderValid;
 
     /// <summary>Navigates to <paramref name="page"/> (with an optional parameter) and selects its menu item.</summary>
@@ -105,12 +123,14 @@ public sealed partial class ShellPage : Page
         string? tag = args.IsSettingsSelected ? "Settings" : (args.SelectedItem as NavigationViewItem)?.Tag as string;
         if (tag != null && Pages.TryGetValue(tag, out var page) && ContentFrame.CurrentSourcePageType != page)
             ContentFrame.Navigate(page);
+        else if (tag?.StartsWith(PluginTag) == true && (ContentFrame.Content as PluginPage)?.Id != tag[PluginTag.Length..])
+            PluginPage.Open(tag[PluginTag.Length..]);
     }
 
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
     {
         NavView.IsBackEnabled = ContentFrame.CanGoBack;
-        var tag = Pages.FirstOrDefault(p => p.Value == e.SourcePageType).Key;
+        var tag = e.Parameter is PluginTarget plugin ? PluginTag + plugin.Id : Pages.FirstOrDefault(p => p.Value == e.SourcePageType).Key;
         _syncing = true;
         try
         {
