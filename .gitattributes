@@ -1,0 +1,8 @@
+* text=auto
+*.png binary
+*.ico binary
+# copied as they are
+/data/names.txt -text
+/savetool/** -text
+/third_party/** -text linguist-vendored
+/savetool/** linguist-vendored

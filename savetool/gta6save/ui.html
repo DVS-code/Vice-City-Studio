@@ -1,0 +1,951 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTA VI Save Tool</title>
+<link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<style>
+[hidden]{display:none!important}
+:root{
+  --bg:#0e1014;--rail:#12151a;--card:#161a20;--card2:#1b2028;--line:#252b35;--line2:#303744;
+  --text:#e8eaef;--sub:#a3abba;--mute:#6f788a;--accent:#f0739d;--accent-ink:#1a0a10;--ok:#4fc08d;--warn:#e8b25a;--bad:#ef6b6b;
+  --mono:"Cascadia Mono",Consolas,ui-monospace,monospace;--sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --r:10px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--accent)}
+.app{display:grid;grid-template-columns:248px 1fr;height:100vh}
+.rail{background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 14px 14px}
+.brand{padding:0 10px 22px 54px;position:relative}
+.brand img{position:absolute;left:8px;top:1px;width:36px;height:36px}
+.brand b{display:block;font-size:15px;letter-spacing:.2px}
+.brand span{font-size:12px;color:var(--mute)}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:#0f1217;border:1px solid var(--line);border-radius:9px;padding:3px;margin:0 6px 18px}
+.seg button{background:none;border:0;border-radius:6px;padding:6px 0;color:var(--mute);cursor:pointer;font-size:12.5px}
+.seg button.on{background:#20252e;color:var(--text)}
+.beta{font-size:10px;color:var(--warn);margin-left:4px}
+.slotgrid{display:flex;gap:8px;flex-wrap:wrap;margin:-8px 0 18px}
+.steps{display:flex;flex-direction:column;gap:2px}
+.step{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:8px;cursor:pointer;color:var(--sub);user-select:none}
+.step:hover{background:#181c23;color:var(--text)}
+.step.on{background:#1c2129;color:var(--text)}
+.step .n{width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-size:11px;font-weight:600;flex:none}
+.step.on .n{border-color:var(--accent);color:var(--accent)}
+.step.done .n{background:var(--ok);border-color:var(--ok);color:#06140d}
+.sub{margin:2px 0 6px 34px;display:none;flex-direction:column}
+.sub.show{display:flex}
+.sub a{color:var(--mute);text-decoration:none;padding:4px 10px;border-radius:6px;font-size:13px;cursor:pointer}
+.sub a:hover{color:var(--text)}.sub a.on{color:var(--text);background:#1a1f27}
+.rail .foot{margin-top:auto;border-top:1px solid var(--line);padding:12px 10px 0;font-size:12px;color:var(--mute);display:flex;flex-direction:column;gap:6px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--mute);margin-right:7px;vertical-align:1px}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}
+main{overflow:auto;position:relative;display:flex;flex-direction:column}
+.page{display:none;width:100%;max-width:980px;margin:0 auto;padding:34px 36px 56px}
+.page.on{display:block}
+.page.wide{max-width:1240px}
+h1{font-size:22px;font-weight:600;margin:0 0 6px;letter-spacing:-.2px}
+.lead{color:var(--sub);margin:0 0 26px;max-width:680px}
+h2{font-size:15px;font-weight:600;margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;margin-bottom:16px}
+.card .head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.card p{color:var(--sub);margin:6px 0 0}
+.muted{color:var(--mute)}.small{font-size:12.5px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.spacer{flex:1}
+.btn{background:var(--card2);border:1px solid var(--line2);border-radius:8px;padding:8px 14px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:#4a5262}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.ghost{background:none;border-color:transparent;color:var(--sub)}.btn.ghost:hover{color:var(--text)}
+.btn:disabled{opacity:.45;cursor:default;filter:none}
+input,select,textarea{background:#0f1217;border:1px solid var(--line2);border-radius:8px;padding:8px 10px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+.pill{font-size:11.5px;padding:2px 9px;border-radius:99px;border:1px solid var(--line2);color:var(--sub);white-space:nowrap}
+.pill.ok{color:var(--ok);border-color:#2b5a45}.pill.warn{color:var(--warn);border-color:#5f4a24}.pill.accent{color:var(--accent);border-color:#6b3247}
+.hint{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--line2);color:var(--mute);font-size:11px;cursor:help;position:relative;flex:none}
+.hint:hover{color:var(--text);border-color:var(--mute)}
+.hint:hover::after{content:attr(data-tip);position:absolute;left:24px;top:-6px;width:280px;background:#20252e;border:1px solid var(--line2);color:var(--text);padding:9px 11px;border-radius:8px;font-size:12.5px;line-height:1.45;z-index:20;white-space:normal;text-align:left;box-shadow:0 10px 30px #0008}
+.list{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-top:12px}
+.item{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid var(--line)}
+.item:first-child{border-top:0}
+.item .t{font-weight:500}.item .s{font-size:12.5px;color:var(--mute)}
+.callout{border:1px solid #5f4a24;background:#1d1912;border-radius:8px;padding:12px 14px;color:#e9d2a5;margin-top:12px}
+.callout.go{border-color:#6b3247;background:#1e1218;color:#f6c6d6}
+.code{font:600 26px/1 var(--mono);letter-spacing:4px;color:var(--text);margin:10px 0}
+ol.olist{margin:10px 0 0;padding-left:20px;color:var(--sub)}ol.olist li{margin:5px 0}
+.drawer{position:fixed;left:248px;right:0;bottom:0;background:#11141a;border-top:1px solid var(--line);padding:10px 22px;display:none;gap:14px;align-items:center;z-index:10}
+.drawer.on{display:flex}
+.spin{width:14px;height:14px;border:2px solid var(--line2);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;flex:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+.drawer .msg{flex:1;color:var(--sub)}
+.drawer details{font-size:12px;color:var(--mute)}
+.logbox{max-height:180px;overflow:auto;font:12px/1.5 var(--mono);color:var(--mute);white-space:pre-wrap;margin-top:6px}
+.tabsbar{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 20px}
+.tabsbar a{padding:9px 14px;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabsbar a.on{color:var(--text);border-color:var(--accent)}
+.sv{display:none}.sv.on{display:block}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
+.money .big{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.4px;margin:4px 0 10px}
+.money input{width:100%;font-size:16px;font-variant-numeric:tabular-nums}
+.boxes{margin-top:12px;font-size:12px;color:var(--mute)}
+.boxes .b{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+.bar{height:3px;background:#0f1217;border-radius:3px;margin:3px 0 7px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.check{display:flex;gap:10px;align-items:flex-start;color:var(--sub);margin-top:14px}
+.check input{margin-top:4px}
+.pf{display:grid;grid-template-columns:1fr 84px 44px;gap:7px 10px;align-items:center}
+.pf input{width:84px;padding:5px 8px}.pf .g{grid-column:1/-1;color:var(--mute);font-size:11.5px;text-transform:uppercase;letter-spacing:.8px;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--mute);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.8px;padding:8px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg)}
+td{padding:7px 8px;border-bottom:1px solid #171b22}
+tr:hover td{background:#13161c}
+td.v{font-family:var(--mono);cursor:text;width:140px;white-space:nowrap}
+td.v.changed{color:var(--warn)}td.v.locked{color:var(--mute);cursor:not-allowed}
+td.v input{width:120px;padding:3px 6px;font-family:var(--mono)}
+td .nm,td.nm{font-weight:500}td .tech,td.tech{color:var(--mute);font:11px var(--mono)}
+.filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.filters input[type=search]{flex:1;min-width:240px;max-width:420px}
+.log{font:12px/1.6 var(--mono);color:var(--ok);white-space:pre-wrap;margin-top:12px}
+.adv{display:grid;grid-template-columns:230px 1fr;gap:16px;height:calc(100vh - 230px)}
+.secs{overflow:auto;border:1px solid var(--line);border-radius:8px}
+.sec{padding:6px 12px;cursor:pointer;color:var(--sub);font-size:13px;display:flex;gap:8px}
+.sec:hover{background:#151920}.sec.on{background:#1b2028;color:var(--text)}.sec.ch::after{content:"•";color:var(--warn)}
+.sec .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grp{padding:10px 12px 4px;font:600 11px var(--sans);color:var(--sub);text-transform:uppercase;letter-spacing:.04em}
+.atlas{font:13px var(--sans);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px;background:#12161c}
+.atlas h3{margin:0 0 4px;font-size:15px}.atlas .g{color:var(--sub);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.atlas p{margin:6px 0}.atlas .careful{color:#ffcf7a;background:#2a2212;border-radius:6px;padding:6px 9px}.atlas .edit{color:var(--sub)}.atlas ul{margin:4px 0 0 18px;padding:0}.atlas li{margin:2px 0}.atlas a{color:#c7b7ff;cursor:pointer}
+.k[title],.tag[title]{text-decoration:underline dotted;cursor:help}
+#view{overflow:auto;border:1px solid var(--line);border-radius:8px;padding:10px;font:13px var(--mono)}
+.r{display:flex;gap:8px;align-items:center;padding:1px 4px;white-space:nowrap}
+.cr{width:14px;color:var(--mute);cursor:pointer;text-align:center}
+.k{color:var(--sub)}.k .h{color:var(--mute);font-size:11px;margin-left:4px}
+.kids{padding-left:16px;border-left:1px solid #1d222b;margin-left:6px}
+.val{cursor:text;padding:0 4px;border-radius:3px}.val:hover{background:#1b2028}
+.val.n{color:#8fc1ff}.val.s{color:#9fd8a0}.val.b{color:#f0a57d}.val.changed{color:var(--warn)}
+.val input{font:13px var(--mono);padding:1px 5px}
+.tag{font:11px var(--sans);color:#c7b7ff;background:#221d33;border-radius:4px;padding:0 6px}
+.more{color:var(--accent);cursor:pointer;padding:3px 20px}
+.hit{display:grid;grid-template-columns:160px 1fr auto;gap:10px;padding:5px 8px;cursor:pointer;border-radius:5px}.hit:hover{background:#151920}
+.toast{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);background:#20252e;border:1px solid var(--line2);padding:9px 16px;border-radius:8px;display:none;z-index:30;max-width:70vw}
+.toast.err{border-color:#6a2c2c;color:#ffb1b1}
+.empty{color:var(--mute);padding:30px;text-align:center}
+.kv{display:flex;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-size:13.5px}.kv:first-of-type{border-top:0}
+.kv span:first-child{color:var(--mute)}.kv span:last-child{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.stat{font-size:30px;font-weight:600;letter-spacing:-.5px;font-variant-numeric:tabular-nums;margin:2px 0 10px}
+.stat small{font-size:13px;font-weight:400;color:var(--mute);margin-left:6px;letter-spacing:0}
+.opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:2px 18px}
+.opts .check{margin-top:8px}
+.optgroup{margin-top:16px}.optgroup:first-of-type{margin-top:4px}
+.optgroup h3{font-size:11px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.8px;margin:0}
+.who{display:flex;gap:18px;flex-wrap:wrap}.who .check{margin-top:10px}
+.radio{display:flex;flex-direction:column;gap:2px;margin-top:12px}
+.radio label{display:flex;gap:10px;align-items:flex-start;color:var(--sub);cursor:pointer;padding:6px 8px;margin:0 -8px;border-radius:7px}
+.radio label:hover{background:#1a1f27}.radio input{margin-top:3px}
+.radio b{color:var(--text);font-weight:500}.radio .muted{display:block;font-size:12px}
+.pick{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.3fr) auto;gap:10px;align-items:center;margin-top:16px}
+.pick select{width:100%}.pick .to{color:var(--mute)}
+.plates{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px 12px;align-items:center;margin-top:12px}
+.plates .plate{font-family:ui-monospace,Consolas,monospace;letter-spacing:1px;padding:3px 8px;border:1px solid var(--line2);border-radius:6px;white-space:nowrap}
+.plates .set{display:flex;gap:6px;align-items:center}.plates .set input{width:110px;margin:0;text-transform:uppercase;font-family:ui-monospace,Consolas,monospace}
+.plates .why{color:var(--mute);font-size:12.5px}
+.outnow{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}.outnow .chip{display:flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:8px;padding:4px 6px 4px 10px;font-size:13px}
+.outnow .chip button{background:none;border:0;color:var(--mute);cursor:pointer;font-size:12px}.outnow .chip button:hover{color:var(--text)}
+.outlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px 14px;margin-top:12px;max-height:340px;overflow:auto}
+.outlist label{display:flex;gap:8px;align-items:flex-start;font-size:13.5px;cursor:pointer}.outlist label.has{opacity:.55;cursor:default}
+.outlist input{width:auto;margin:3px 0 0}.outlist .sub{display:block;color:var(--mute);font-size:12px}
+.pglines{margin-top:12px;max-height:520px;overflow:auto}.pglines h3{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:14px 0 6px}
+.pglines label{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--line);font-size:13.5px}
+.pglines label input{width:auto;margin:0}.pglines .sub{display:inline;color:var(--mute);font-size:12px;margin-left:6px}.pglines .done{opacity:.55}
+.pglines .num{color:var(--sub);font-variant-numeric:tabular-nums;font-size:12.5px;white-space:nowrap}
+.pgcons{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 14px;font-size:13px}.pgcons .who{grid-column:1/-1;font-weight:600;margin-top:6px}
+.pgcons .num{text-align:right;font-variant-numeric:tabular-nums;color:var(--sub)}
+.fix{border-top:1px solid var(--line);padding:8px 0}.fix .row{margin-top:6px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
+.detail{margin-top:10px;font-size:12.5px;color:var(--sub);min-height:18px}
+.cmp{width:100%;margin-top:14px;font-size:13px}.cmp th{background:none;position:static}
+.cmp td:first-child{color:var(--mute);width:150px}.cmp td{font-variant-numeric:tabular-nums}
+.warns{margin:12px 0 0;padding-left:18px;color:#e9d2a5}.warns li{margin:4px 0}
+.hist td:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hist th:nth-child(n+2){text-align:right}.hist td.pos{color:var(--ok)}
+.linkbtn{background:none;border:0;color:var(--accent);cursor:pointer;padding:6px 0;font-size:12.5px}
+.unavail{margin-top:14px;font-size:12.5px;color:var(--mute)}.unavail summary{cursor:pointer}
+.unavail p{margin:8px 0 6px}
+.unavail ul{list-style:none;margin:0;padding:8px 10px;columns:4 170px;column-gap:18px;max-height:220px;overflow:auto;background:#0f1217;border:1px solid var(--line);border-radius:8px}
+.unavail li{padding:2px 0;break-inside:avoid;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg.tabs{display:inline-grid;grid-template-columns:none;grid-auto-flow:column;margin:0}.seg.tabs button{padding:5px 14px}
+.credit{width:100%;margin-top:auto;padding:14px 36px 16px;font-size:11.5px;color:var(--mute);border-top:1px solid var(--line)}
+body:has(.drawer.on) .credit{padding-bottom:70px}
+.credit a{color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><img src="/icon.png" alt=""><b>GTA VI Save Tool</b><span id="brandSub">PlayStation 5 · story mode</span></div>
+    <div class="seg"><button data-plat="ps5" class="on">PS5</button><button data-plat="xbox">Xbox<span class="beta">beta</span></button><button data-plat="pc">PC port</button></div>
+    <div class="steps">
+      <div class="step" data-go="connect"><span class="n">1</span>Connect</div>
+      <div class="step" data-go="get"><span class="n">2</span>Get your save</div>
+      <div class="step" data-go="edit"><span class="n">3</span>Edit</div>
+      <div class="sub" id="editSub">
+        <a data-sv="summary">Summary</a><a data-sv="money">Money</a><a data-sv="player">Player</a><a data-sv="items">Items &amp; ammo</a><a data-sv="unlocks">Unlocks</a><a data-sv="progress">Progress</a><a data-sv="vehicles">Vehicles</a><a data-sv="transfer">Replace save</a><a data-sv="convert">Convert</a><a data-sv="stats">Stats</a><a data-sv="adv">All data</a>
+      </div>
+      <div class="step" data-go="send"><span class="n">4</span><span id="sendStepLabel">Send back to PS5</span></div>
+    </div>
+    <div class="foot">
+      <div id="footAcct"><span class="dot"></span>Not signed in</div>
+      <div id="footPs5"><span class="dot"></span>No PS5 selected</div>
+      <a class="small" style="cursor:pointer;color:var(--mute)" data-go="help">How it works &amp; help</a>
+    </div>
+  </aside>
+
+  <main id="main">
+    <section class="page" id="p-connect">
+      <h1>Connect</h1>
+      <p class="lead">Two one-time steps: sign in to GarlicSaves, then find and pair your PS5. You won't need to do this again on this PC.</p>
+      <div class="card">
+        <div class="head"><h2>GarlicSaves account</h2><span class="hint" data-tip="A PS5 locks every save to its console. GarlicSaves unlocks and re-locks them on a volunteer PS5, so you don't need a jailbroken console. Your save file and PSN account ID are sent to their service for this. The account is free.">?</span><span class="spacer"></span><span id="acctPill" class="pill">Not signed in</span></div>
+        <div id="acctBody"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>Your PS5</h2><span class="hint" data-tip="Your PC and PS5 must be on the same home network (Wi-Fi or cable is fine). Turn the PS5 on and leave it on the home screen.">?</span><span class="spacer"></span><span id="ps5Pill" class="pill">Not found</span></div>
+        <div class="row"><button class="btn primary" id="findBtn">Find my PS5</button>
+          <input id="ipIn" placeholder="or type its IP, e.g. 192.168.1.20" style="width:240px"><span class="hint" data-tip="On the PS5: Settings › Network › Connection Status › View Connection Status › IPv4 Address.">?</span></div>
+        <div id="ps5List"></div>
+        <div id="pairBox"></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-get">
+      <h1>Get your save</h1>
+      <p class="lead">Copy your GTA VI save from the PS5 to this PC, then open it. Opening unlocks it with GarlicSaves; the original is backed up first.</p>
+      <div class="card">
+        <div class="head"><h2>Download from PS5</h2><span class="hint" data-tip="This uses the PS5's built-in Data Transfer over your network. Save in game and quit to the PS5 home screen first so the newest progress is on the console.">?</span></div>
+        <ol class="olist"><li>In GTA VI, save your game, then quit to the PS5 home screen.</li><li>Click <b>Connect to PS5</b>. If asked, press the PS5 power button until it beeps.</li></ol>
+        <div class="row" style="margin-top:14px"><button class="btn primary" id="browseBtn">Connect to PS5</button></div>
+        <div id="powerBox"></div>
+        <div id="entryList"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>Saves on this PC</h2><span class="hint" data-tip="The autosave holds your latest progress. The manual save is the slot you saved yourself. Edit whichever you load in game, or both.">?</span></div>
+        <div id="libList"><p class="muted">Nothing downloaded yet.</p></div>
+      </div>
+      <div class="card" id="batchCard" hidden>
+        <div class="head"><h2>Edit every slot at once</h2><span class="spacer"></span><span class="muted small" id="batchNote"></span></div>
+        <p class="small">Applies the same edits to your autosave and every manual save in this download, with the same checks as the Edit tabs. Nothing is saved unless every slot passes. <span id="batchSend"></span></p>
+        <div class="optgroup"><h3>Money</h3><div class="opts">
+          <label class="check"><input type="checkbox" id="bFix"><span>Fix BuckMe if frozen</span></label>
+          <label class="check"><input type="checkbox" id="bMoney"><span>Fill to the game's limits</span></label>
+          <label class="check"><input type="checkbox" id="bOver"><span>Allow BuckMe above the limit</span></label>
+          <label class="check"><span>BuckMe amount <input id="bChecking" type="number" min="0" max="999999999" placeholder="optional" style="width:120px;margin-left:6px"></span></label>
+        </div></div>
+        <div class="optgroup"><h3>Player</h3><div class="opts">
+          <label class="check"><input type="checkbox" id="bPlayer"><span>Max stats and skills</span></label>
+          <label class="check"><input type="checkbox" id="bAmmo"><span>Max ammo</span></label>
+        </div></div>
+        <div class="optgroup"><h3>Unlocks</h3><div class="opts">
+          <label class="check"><input type="checkbox" id="bCheats"><span>All cheats</span></label>
+          <label class="check"><input type="checkbox" id="bChal"><span>All 80 challenges</span></label>
+          <label class="check"><input type="checkbox" id="bWard"><span>Full clothing catalogue <span class="muted">(experimental)</span></span></label>
+          <label class="check"><input type="checkbox" id="bTat"><span>All tattoos <span class="muted">(experimental)</span></span></label>
+          <label class="check"><input type="checkbox" id="bShop"><span>Known clothing in shops</span></label>
+        </div></div>
+        <div class="row" style="margin-top:16px"><button class="btn primary" id="batchBtn">Apply to every slot</button></div>
+      </div>
+      <details class="card"><summary class="muted" style="cursor:pointer">Open a save file instead (advanced)</summary>
+        <div class="row" style="margin-top:12px"><input id="zipIn" style="flex:1" placeholder="Path to a save ZIP or folder (PS5, Xbox or PC port)"><button class="btn" id="zipBtn">Open</button></div></details>
+    </section>
+
+    <section class="page wide" id="p-edit">
+      <div class="row" style="margin-bottom:4px"><h1 id="saveTitle">Edit</h1><span class="spacer"></span><span id="badges" class="row"></span></div>
+      <p class="lead" id="saveSub">Open a save in step 2 first.</p>
+      <div class="slotgrid" id="slotBar"></div>
+      <div class="tabsbar"><a data-sv="summary">Summary</a><a data-sv="money">Money</a><a data-sv="player">Player</a><a data-sv="items">Items &amp; ammo</a><a data-sv="unlocks">Unlocks</a><a data-sv="progress">Progress</a><a data-sv="vehicles">Vehicles</a><a data-sv="transfer">Replace save</a><a data-sv="convert">Convert</a><a data-sv="stats">Stats</a><a data-sv="adv">All data</a><span class="spacer"></span><a id="chBtn">Changes (0)</a></div>
+
+      <div class="sv" id="sv-summary">
+        <div class="grid3" id="sumCards"></div>
+        <div class="card" style="margin-top:14px"><div class="head"><h2>Statement</h2><span class="spacer"></span><div class="seg tabs" id="sumHistTabs"></div></div><div id="sumHist"></div></div>
+      </div>
+
+      <div class="sv" id="sv-vehicles">
+        <div class="card"><div class="head"><h2>Change a garage vehicle</h2><span class="pill warn">experimental</span></div>
+          <p>Turn a car parked in one of your garages into another vehicle, including ones the game normally won't store, like the Rhino Tank. It keeps the garage spot, keys and registration. Its upgrades, paint and plate go.</p>
+          <div class="pick"><select id="vehCar"></select><span class="to">becomes</span><select id="vehModel"></select><button class="btn primary" id="vehApply">Change</button></div>
+          <div class="detail" id="vehDetail"></div>
+          <p class="small muted">Load the save in game once and check the vehicle is in your garage before relying on it. The game gives it a new plate the first time it spawns.</p>
+          <details class="unavail" id="vehUnavail" hidden><summary></summary><div></div></details>
+          <div class="log" id="vehLog"></div>
+        </div>
+        <div class="card" style="margin-top:14px"><div class="head"><h2>Licence plates</h2></div>
+          <p>Give a car parked in one of your garages a plate of your own: 1 to 3 characters, a space, then 3 more, using A-Z and 0-9 (for example GTA 626). The right half always needs all 3, or the game puts its own plate back.</p>
+          <div class="plates" id="plates"></div>
+          <div class="log" id="plateLog"></div>
+        </div>
+      </div>
+
+      <div class="sv" id="sv-transfer">
+        <div class="card"><div class="head"><h2>Replace save</h2><span class="pill warn">experimental</span></div>
+          <p>Put the whole progress of another GTA VI save into the one you have open. Your account lock, slot and icon stay yours, so the result loads on your PS5.</p>
+          <p id="trNotPs5" hidden class="muted">This works on PS5 saves. To move the save you have open to a PS5, use <a href="#" data-sv="convert">Convert</a>.</p>
+          <div id="trBody"><div class="row" style="margin-top:14px"><select id="trSrc" style="flex:1;min-width:0"></select><button class="btn" id="trCheck">Check</button></div>
+          <div class="row" id="trOther" hidden style="margin-top:8px"><input id="trPath" style="flex:1" placeholder="Path to a decrypted save ZIP or folder, or an Xbox download folder"><input id="trSlot" style="width:110px" placeholder="Xbox slot"></div>
+          <div id="trPreview"></div>
+          <p class="small muted" style="margin-top:14px">To undo before sending, use Changes › Revert everything. After sending, use Restore original in step 2.</p></div>
+          <div class="log" id="trLog"></div>
+        </div>
+      </div>
+
+      <div class="sv" id="sv-convert">
+        <div class="card" id="cvPc"><div class="head"><h2>Make a PC port save</h2><span class="pill warn">experimental</span></div>
+          <p>Turns this save, with your edits, into an autosave for the Xbox-version PC port. The save you have open isn't changed.</p>
+          <div class="warns" id="cvPcWarn"></div>
+          <div class="row" style="margin-top:14px"><button class="btn primary" id="cvInstall">Put it in the PC port</button><span class="muted small" id="cvWhere"></span></div>
+          <details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">Save it to a folder instead</summary>
+            <div class="row" style="margin-top:10px"><input id="cvDest" style="flex:1" placeholder="Folder to save the PC port save in"><button class="btn" id="cvExport">Save</button></div></details>
+          <p class="small muted" style="margin-top:14px">Close the game and darner first. It's added as a new version, so your current PC save stays. To undo, delete the new version folder; the one before it then loads again.</p>
+          <div class="log" id="cvPcLog"></div>
+        </div>
+        <div class="card" id="cvPs" style="margin-top:14px"><div class="head"><h2>Make a PS5 save</h2><span class="pill warn">experimental</span></div>
+          <p>Puts this save's progress, with your edits, into one of your own PS5 saves, so the result stays locked to your PSN account. Pick the PS5 save it goes into:</p>
+          <div id="cvTargets"></div>
+          <p class="small muted" style="margin-top:12px">Saves downloaded from your PS5 (step 2) can be sent back in step 4. A manual save slot is larger than the autosave, so use one if the autosave is too small.</p>
+        </div>
+      </div>
+
+      <div class="sv" id="sv-money">
+        <div class="grid3 money" id="moneyCards"></div>
+        <div class="card" id="moneyFix" style="display:none;margin-top:14px"><h2>BuckMe is frozen</h2><div id="moneyWhy" class="small"></div><div class="row" style="margin-top:10px"><button class="btn primary" id="moneyRepair">Fix BuckMe</button></div></div>
+        <label class="check"><input type="checkbox" id="overLimit"><span><b style="color:var(--text)">Allow BuckMe above the game's limit</b>, up to $999,999,999. Adds extra money stacks; bigger amounts need more of them. Without it, BuckMe goes up to what the game's own boxes hold.</span></label>
+        <div class="small muted" id="rowNote" style="margin:6px 0 0 24px"></div>
+        <div class="row" style="margin-top:16px"><button class="btn primary" id="moneyApply">Apply</button><button class="btn" id="moneyMax">Fill to maximum</button><button class="btn ghost" id="moneyReset">Reset</button></div>
+        <div class="log" id="moneyLog"></div>
+      </div>
+
+      <div class="sv" id="sv-player">
+        <div class="row" style="margin-bottom:14px"><button class="btn primary" id="maxPlayer">Max everything</button><span class="muted small">Strength, cardio, focus, the health / stamina / focus bars and skills, for Lucia and Jason.</span></div>
+        <div class="grid3" id="playerCards"></div>
+        <div class="row" style="margin-top:14px"><button class="btn" id="playerApply">Apply changes</button></div>
+        <div class="log" id="playerLog"></div>
+      </div>
+
+      <div class="sv" id="sv-items">
+        <div class="card"><div class="head"><h2>Add a weapon</h2><span class="pill warn">experimental</span></div>
+          <p>Give Lucia or Jason a weapon they don't have yet. It's added the way the game adds a weapon you buy, with its standard parts.</p>
+          <div class="pick"><select id="wpWho"><option>Lucia</option><option>Jason</option></select><span class="to">gets</span><select id="wpPick"></select><button class="btn primary" id="wpAdd">Add</button></div>
+          <div class="detail" id="wpDetail"></div>
+          <div class="row" style="margin-top:10px"><button class="btn" id="wpAll">Add every weapon</button><span class="muted small">Load the save in game and check your weapon wheel before relying on it.</span></div>
+          <details class="unavail" id="wpUnavail" hidden><summary></summary><div></div></details>
+          <div class="log" id="wpLog"></div>
+        </div>
+        <div class="filters"><input type="search" id="itemQ" placeholder="Search items: ammo, pistol, grenade…"><button class="btn" data-f="ammo">Ammo</button><button class="btn" data-f="weaponkit">Weapons</button><button class="btn" data-f="">All</button><button class="btn primary" id="maxAmmo">Max all ammo</button><span class="hint" data-tip="Each ammo type is set to the most the game allows (pistol 100, rifle 300, grenades 5…). Higher values are cut back by the game.">?</span><span class="muted small">Set all ammo to</span><input type="number" id="ammoTo" min="0" max="9999" value="9999" style="width:84px"><button class="btn" id="setAmmo">Set</button><span class="hint" data-tip="Writes this amount, up to 9,999, into every ammo type Lucia and Jason have. The game may cut it back to the full load when the save loads, so check in game.">?</span><span class="muted small" id="itemCount"></span></div>
+        <table><thead><tr><th>Owner</th><th>Item</th><th>Slot</th><th>Quantity</th></tr></thead><tbody id="itemBody"></tbody></table>
+      </div>
+
+      <div class="sv" id="sv-unlocks">
+        <div class="grid3" id="unlockCards"></div>
+        <div class="row" style="margin-top:16px"><button class="btn primary" id="unlockApply">Apply selected</button><span class="muted small">Your save is checked after every change, and nothing is written until you save it in step 4. The original stays in Backups.</span></div>
+        <div class="log" id="unlockLog"></div>
+        <div class="card" style="margin-top:18px"><div class="head"><h2>Saved outfits</h2><span class="spacer"></span><div class="seg tabs" id="outWho"></div></div>
+          <p>Copy ready-made outfits into a character's Saved Outfits, then pick one from the wardrobe in game. The game lists 10 saved outfits a character, so the tool fills 10 at most. What the character is wearing doesn't change.</p>
+          <div class="outnow" id="outNow"></div>
+          <div class="outlist" id="outList"></div>
+          <div class="row" style="margin-top:12px"><button class="btn primary" id="outAdd">Add selected</button><span class="muted small" id="outRoom"></span></div>
+          <div class="log" id="outLog"></div>
+        </div>
+      </div>
+
+      <div class="sv" id="sv-progress">
+        <div class="card"><div class="head"><h2>100% completion</h2><span class="spacer"></span><span class="pill" id="pgOverall"></span></div>
+          <p>Tick the checklist lines to complete. Each is written the way Save Garage writes it, and the 100% figure is worked out again as the game does. Lines marked <b>play it</b> can only be done in the game.</p>
+          <div class="pglines" id="pgLines"></div>
+          <div class="row" style="margin-top:12px"><button class="btn" id="pgAll">Tick every line the tool can do</button><button class="btn primary" id="pgDo">Complete ticked lines</button><span class="muted small">A save completed this way read 100% on a PS5 in Save Garage's tests. Lines marked experimental haven't been tried on a console yet.</span></div>
+          <div class="log" id="pgLog"></div>
+        </div>
+        <div class="grid2" style="margin-top:18px">
+          <div class="card"><div class="head"><h2>Map</h2><span class="spacer"></span><span class="pill" id="mapPill"></span></div>
+            <p>Clear the fog from every map region, the way the game writes a region you have been to. Regions already uncovered stay as they are.</p>
+            <div class="row"><button class="btn primary" id="mapDo">Reveal the whole map</button></div><div class="log" id="mapLog"></div></div>
+          <div class="card"><div class="head"><h2>Story fixes</h2></div>
+            <p>Repairs for known places where the story gets stuck. A fix is only offered when this save is stuck there.</p>
+            <div id="fixList"></div><div class="log" id="fixLog"></div></div>
+        </div>
+        <div class="grid2" style="margin-top:18px">
+          <div class="card"><div class="head"><h2>Consumables</h2></div>
+            <p>Fill each character's pockets to the most the game lets them carry. Lucia's Adrenaline and Zombix were tested on a PS5; the rest not yet.</p>
+            <div class="pgcons" id="consList"></div>
+            <div class="row" style="margin-top:10px"><button class="btn" data-cons="lucia">Fill Lucia's</button><button class="btn" data-cons="jason">Fill Jason's</button><button class="btn primary" data-cons="both">Fill both</button></div><div class="log" id="consLog"></div></div>
+          <div class="card"><div class="head"><h2>Load-in position</h2><span class="spacer"></span><span class="pill warn">experimental</span></div>
+            <p>Choose where the player appears when this save loads: a place where the game itself loaded a player in, or a street spot the game recorded.</p>
+            <p class="small muted" id="tpNow"></p>
+            <div class="pick"><select id="tpArea"></select><select id="tpSpot"></select><button class="btn primary" id="tpDo">Move here</button></div>
+            <div class="log" id="tpLog"></div></div>
+        </div>
+      </div>
+
+      <div class="sv" id="sv-stats">
+        <div class="filters"><input type="search" id="statQ" placeholder="Search stats: kills, distance, races…"><select id="statOwner"><option value="">Everyone</option><option>Total</option><option>Lucia</option><option>Jason</option></select><label class="muted small"><input type="checkbox" id="statLabelled" checked> named only</label><span class="muted small" id="statCount"></span></div>
+        <table><thead><tr><th>Stat</th><th>Who</th><th>Value</th></tr></thead><tbody id="statBody"></tbody></table>
+      </div>
+
+      <div class="sv" id="sv-adv">
+        <div class="filters"><input type="search" id="search" placeholder="Search every value or name in the save"><button class="btn" id="rawBtn" disabled>Raw JSON</button><button class="btn ghost" id="revBtn" disabled>Revert section</button><span class="hint" data-tip="Every part of your save, grouped by what it does. Each part opens with what it is for, where to edit it safely and what it is linked to. Point at an underlined name for a note. Click a value to edit it. Purple tags show what an ID refers to. Edits here aren't checked, so only change what you understand.">?</span></div>
+        <div class="adv"><div class="secs" id="sections"></div><div id="view"><div class="empty">Pick a section, or search.</div></div></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-send">
+      <h1>Send back to PS5</h1>
+      <p class="lead">First lock your edited save for your PS5 account, then send it over the network.</p>
+      <div class="card">
+        <div class="head"><h2>1 · Save your changes for PS5</h2><span class="hint" data-tip="Rebuilds the save, checks it, and has GarlicSaves lock it to your PSN account. The result replaces the copy in your PC library. Your original stays backed up.">?</span></div>
+        <div id="saveBox"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>2 · Send to PS5</h2></div>
+        <ol class="olist">
+          <li><b>Delete GTA VI's saved data on the PS5</b>: Settings › Saved Data and Game/App Settings › Saved Data (PS5) › Console Storage › Delete. The PS5 won't overwrite existing saves. Your originals are backed up on this PC.</li>
+          <li>Turn off auto-upload of saves for GTA VI while testing, so the cloud copy doesn't replace your edit.</li>
+          <li>Click <b>Send to PS5</b>, then on the PS5 open Settings › System › System Software › Data Transfer › Continue and choose <b>GTA6 Save Tool</b>.</li>
+        </ol>
+        <div class="row" style="margin-top:14px"><button class="btn primary" id="sendBtn">Send to PS5</button><span class="muted small" id="sendNote"></span></div>
+      </div>
+    </section>
+
+
+    <section class="page" id="p-connect-x">
+      <h1>Connect your Xbox account</h1>
+      <p class="lead">Sign in with the Microsoft account that plays GTA VI. Your saves are read from Xbox cloud storage, so no console connection is needed.</p>
+      <div class="card">
+        <div class="head"><h2>Microsoft / Xbox account</h2><span class="hint" data-tip="Uses Microsoft's normal device sign-in: you approve this app on microsoft.com/link. The app keeps a sign-in token on this PC (in %APPDATA%\\GTA6SaveTool) so you don't have to sign in every time. Sign out removes it.">?</span><span class="spacer"></span><span id="xPill" class="pill">Not signed in</span></div>
+        <div id="xAcct"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>Before you start</h2></div>
+        <ol class="olist"><li>Play GTA VI on your Xbox (or Xbox PC) with an internet connection so the latest save is in the cloud.</li><li>Quit the game completely before downloading or uploading.</li></ol>
+        <div class="row" style="margin-top:14px"><button class="btn" id="xCheckBtn">Check cloud access</button><span class="muted small">Read-only test: lists your GTA VI saves and checks whether Xbox issues a signed upload session. Nothing is changed.</span></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-get-x">
+      <h1>Get your save</h1>
+      <p class="lead">Download your GTA VI cloud saves, then open the slot you want to edit. Everything downloaded is backed up first.</p>
+      <div class="card">
+        <div class="head"><h2>Download from Xbox cloud</h2></div>
+        <div class="row"><button class="btn primary" id="xDownloadBtn">Download my saves</button><span class="muted small">Takes a few seconds. Quit GTA VI first.</span></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>Saves on this PC</h2><span class="hint" data-tip="SARC0015 is the autosave (latest progress). The other SARC slots are your manual saves. Edit the one you load in game.">?</span></div>
+        <div id="xLib"><p class="muted">Nothing downloaded yet.</p></div>
+      </div>
+      <details class="card"><summary class="muted" style="cursor:pointer">Open an XBsync download instead</summary>
+        <p class="small">A ZIP or folder downloaded with XBsync (slot folders with “Save Game Data” and “Save Game Header”).</p>
+        <div class="row" style="margin-top:10px"><input id="xZipIn" style="flex:1" placeholder="Path to the XBsync ZIP or folder"><button class="btn" id="xZipBtn">Open</button></div></details>
+    </section>
+
+    <section class="page" id="p-send-x">
+      <h1>Send back to Xbox <span class="pill warn" style="vertical-align:4px">beta</span></h1>
+      <p class="lead">Save your changes, then replace the slot in your Xbox cloud storage. Upload is experimental: <b>Xbox may refuse it</b> (HTTP 403), in which case your cloud save stays as it was. Test it on a save you can afford to lose.</p>
+      <div class="card">
+        <div class="head"><h2>1 · Save your changes</h2><span class="hint" data-tip="Rebuilds the game file and its Xbox header and checks both. The original stays in the download folder and in Backups.">?</span></div>
+        <div id="xSaveBox"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>2 · Upload to Xbox cloud</h2><span class="hint" data-tip="Safety: it re-reads the cloud first, refuses if you have played since the download, if it is another account or if the slot shares data with another slot, backs up the current cloud copy, uploads the data then the header, re-downloads to verify, and rolls back automatically if anything fails.">?</span></div>
+        <ol class="olist">
+          <li>Quit GTA VI on every device signed in to this account.</li>
+          <li>Upload. The current cloud copy of the slot is backed up to this PC first.</li>
+          <li>Start GTA VI. If the console offers a choice between local and cloud data, pick the <b>cloud</b> copy. If the old save still loads, delete the game's <i>local</i> saved data on the console (Manage game › Saved data) so it pulls the cloud copy.</li>
+        </ol>
+        <label class="small muted" style="display:block;margin-top:10px"><input type="checkbox" id="xForce"> Replace the slot even if the cloud copy changed since I downloaded it (for restoring an older save)</label>
+        <div id="xUpBox" style="margin-top:12px"></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-connect-pc">
+      <h1>Find the PC port's saves</h1>
+      <p class="lead">The Xbox-version PC port keeps its saves on this PC, so there's nothing to sign in to. The tool reads them from darner's save folder.</p>
+      <div class="card">
+        <div class="head"><h2>PC port save folder</h2><span class="spacer"></span><span id="pcPill" class="pill">Not found</span></div>
+        <div id="pcFolder"></div>
+        <div class="row" style="margin-top:14px"><button class="btn" id="pcRecheck">Check again</button></div>
+      </div>
+    </section>
+
+    <section class="page" id="p-get-pc">
+      <h1>Get your save</h1>
+      <p class="lead">Open a PC port save to edit it. Nothing changes in the PC port until you save in step 4.</p>
+      <div class="card">
+        <div class="head"><h2>PC port saves on this PC</h2></div>
+        <div id="pcLib"><p class="muted">No PC port saves found.</p></div>
+      </div>
+      <details class="card"><summary class="muted" style="cursor:pointer">Open any save file or folder</summary>
+        <p class="small">A PS5 decrypted save, an Xbox download or a PC port save folder. The tool works out which it is.</p>
+        <div class="row" style="margin-top:10px"><input id="pcAnyIn" style="flex:1" placeholder="Path to a save ZIP or folder"><button class="btn" id="pcAnyBtn">Open</button></div></details>
+    </section>
+
+    <section class="page" id="p-send-pc">
+      <h1>Save to the PC port</h1>
+      <p class="lead">Your changes are added to the PC port as a new version of the save, so the version you had stays until the game saves over it.</p>
+      <div class="card">
+        <div class="head"><h2>Save your changes</h2></div>
+        <div id="pcSaveBox"></div>
+        <ol class="olist" style="margin-top:12px"><li>Close the game and darner.</li><li>Save. The PC port's save folder is backed up first.</li><li>Start the game through darner and load the save.</li></ol>
+        <p class="small muted">To undo: close the game and delete the new version folder (shown after saving). The version before it loads again.</p>
+      </div>
+    </section>
+
+    <section class="page" id="p-help">
+      <h1>How it works</h1>
+      <p class="lead">A PS5 save has two locks. The outer one is tied to your console; GarlicSaves opens and re-closes it on a volunteer PS5. The inner one is the game's own, and this app handles that itself, on your PC.</p>
+      <div class="card"><h2>Safety</h2><p>Every download is copied to <span id="dataDir" class="muted"></span> before anything changes. To undo an edit, use “Restore original” in step 2 and send it back. Keep PS Plus auto-upload off while you test.</p></div>
+      <div class="card"><h2>Limits the game enforces</h2><p>Cash on hand: $20,000 (more is wiped). BuckMe: $2,000,000 normally; more needs “Allow BuckMe above the game's limit”. Family Savings: $2,000,000. Ammo: each type's full load (Set all ammo writes up to 9,999, which the game may cut back). Strength 5, Cardio 4, Focus 4, bars 100, skills 99.</p></div>
+      <div class="card"><h2>Troubleshooting</h2>
+        <p><b>“No GTA VI save found”.</b> The PS5 only has a GTA VI save once the game has written one. Start GTA VI, play until the first autosave (the spinning icon in the corner), or save in a safehouse, then quit to the PS5 home screen (close the game, don't just switch apps) and click Connect to PS5 again. The PS5 user signed in must be the one who plays. If you play on a different PS5 user, pair again with that user signed in.</p>
+        <p><b>Can't find the PS5.</b> Both must be on the same network and the PS5 on its home screen. Type its IP if the search misses it. The first time, Windows may ask to allow network access: allow it on private networks.</p>
+        <p><b>“Rejected with result 0x11”.</b> The pairing belongs to another PSN user. Pair again while your user is signed in on the PS5.</p>
+        <p><b>Upload doesn't start.</b> The PS5 must list “GTA6 Save Tool” in Data Transfer. If it doesn't, check the Windows firewall and try again.</p>
+        <p><b>Rate limited.</b> GarlicSaves limits jobs per minute. Wait a moment and retry.</p></div>
+      <div class="card"><h2>Xbox</h2>
+        <p>An Xbox save has no console lock, so this app edits it on your PC. Download and editing work. Upload is experimental because Xbox decides whether an app may write to a game's cloud saves.</p>
+        <p><b>Upload refused (HTTP 403).</b> Xbox said no to the write. The cloud save isn't changed, and signing in again doesn't help. The reason Xbox gave is in Details and in <i>Logs\xbox.log</i> in the app's folder (no passwords or tokens are logged).</p>
+        <p><b>“Different from the one you downloaded”.</b> You played after downloading. Download again and redo the edit, so newer progress isn't lost.</p></div>
+      <div class="card"><h2>PC port</h2>
+        <p>The Xbox-version PC port (started through darner) keeps its saves on this PC. Pick <b>PC port</b> at the top left to open and edit them. Saving adds a new version of the save, so the one you had stays until the game saves over it. To undo, close the game and delete the new version folder the app shows.</p>
+        <p><b>Converting.</b> Edit › Convert turns a PS5 save into a PC port autosave, or puts a PC port save's progress into one of your own PS5 saves, so it stays locked to your PSN account. A save from a newer game version than the PC port's may not load there.</p></div>
+      <div class="card"><h2>Credits</h2><p>PS5 transfer: GarlicTransfer by earthonion (GPL-3.0). Unlock and lock: GarlicSaves volunteers. Save research: gta-vi-save-tools, Save Garage by NotHGM, CoreyLyu76 and NinjaSaves' public option list. Cheat unlock mapping: GTA-VI-61-CheatCodes-Unlocker by EizoVoid (GPL-3.0). Clothing names confirmed with the public name lists of ahmed605 (GTA6-StringsDatabase) and asm512 (gta6-name-recovery), both MIT. This tool is free software under GPL-3.0 and isn't affiliated with Rockstar Games or Sony.</p><p class="small">Wardrobe catalogue, saved outfits, vehicle records, weapon recipes and the Progress page: Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage). This tool includes a modified version of parts of Save Garage's data and code; it is not the official Save Garage, and NotHGM doesn't make, check or support it. Save Garage: <a href="https://github.com/NotHGM/save-garage" target="_blank" rel="noopener">github.com/NotHGM/save-garage</a> · support it at <a href="https://savegarage.dev/support" target="_blank" rel="noopener">savegarage.dev/support</a>.</p><p class="small">Vehicle builds: part lists from the SaveRift native vehicle catalog (Copyright 2026 SaveRift contributors, Apache-2.0) and Neon Tide by NeonTideVI (GPL-3.0-or-later), as collected by Save Garage. Details and the Apache licence: VEHICLE-BUILDS-NOTICE.txt in the app's data folder and source.zip.</p><p class="small">Saved outfits: Save Garage's ready-made outfits; the blue fursuit from gta6-fursuit-save by v.victory (GPL-3.0-or-later).</p><p class="small">Progress page: Save Garage's own save engine (version 1.56.2), copied with only its imports changed, from the source of After Hours Save Lab (an unofficial modified version of Save Garage). The people Save Garage credits for it, among them EizoVoid for the cheat mapping and the players who shared the Raul story fix, are listed in SAVE-GARAGE-CREDITS.md in the app's data folder.</p></div>
+    </section>
+    <footer class="credit">Based on Save Garage by NotHGM (<a href="https://github.com/NotHGM/save-garage" target="_blank" rel="noopener">https://github.com/NotHGM/save-garage</a>). This is a modified version, not the official Save Garage. <a href="#" data-go="help">Credits</a></footer>
+  </main>
+</div>
+
+<div class="drawer" id="drawer"><div class="spin" id="spin"></div><div class="msg" id="dmsg"></div><button class="btn ghost" id="cancelBtn">Cancel</button>
+  <details id="dlog"><summary>Details</summary><div class="logbox" id="logbox"></div></details></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const fmt=n=>Number(n).toLocaleString('en-US');
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined&&x!==null)e.textContent=x;return e};
+function toast(m,err){const t=$('toast');t.textContent=m;t.className='toast'+(err?' err':'');t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',err?7000:2600)}
+async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-GTA6':'1'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({error:'bad reply'}));if(!r.ok)throw new Error(j.error||r.statusText);return j}
+setInterval(()=>fetch('/api/ping').catch(()=>{}),10000);fetch('/api/ping');
+
+let APP=null,INFO=null,NAMES={},PAGE='connect',SV='summary';
+document.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go(e.dataset.go));
+document.querySelectorAll('[data-sv]').forEach(e=>e.onclick=()=>{go('edit');subview(e.dataset.sv)});
+const XP={connect:1,get:1,send:1};const isPC=()=>APP&&APP.platform==='pc';const PSUF=()=>isPC()?'-pc':isX()?'-x':'';
+function go(p){PAGE=p;const pid=XP[p]?p+PSUF():p;document.querySelectorAll('.page').forEach(s=>s.classList.toggle('on',s.id==='p-'+pid));
+  document.querySelectorAll('.step').forEach(s=>s.classList.toggle('on',s.dataset.go===p));$('editSub').classList.toggle('show',p==='edit');
+  if(p==='edit')subview(SV);if(p==='send')(isPC()?renderPcSend():isX()?renderXSend():renderSend());if(p==='get')(isPC()?renderPcLib():isX()?renderXLib():renderLib());if(p==='connect'){if(isX())renderXConnect();if(isPC())renderPcConnect()}}
+const isX=()=>APP&&APP.platform==='xbox';
+function subview(v){SV=v;document.querySelectorAll('.sv').forEach(s=>s.classList.toggle('on',s.id==='sv-'+v));
+  document.querySelectorAll('[data-sv]').forEach(a=>a.classList.toggle('on',a.dataset.sv===v));
+  if(!INFO)return;if(v==='money')loadMoney();if(v==='player')loadPlayer();if(v==='items'){if(!ITEMS)loadItems();loadWeapons()}if(v==='stats'&&!STATS)loadStats();if(v==='adv')renderSections();if(v==='unlocks'){loadUnlocks();loadOutfits()}if(v==='progress')loadProgress();if(v==='summary')loadSummary();if(v==='vehicles')loadVehicles();if(v==='transfer')loadTransfer();if(v==='convert')loadConvert()}
+
+async function refresh(){APP=await api('/api/app');renderRail();renderConnect();if(isPC()){renderPcConnect();if(PAGE==='get')renderPcLib();if(PAGE==='send')renderPcSend()}else if(isX()){renderXConnect();if(PAGE==='get')renderXLib();if(PAGE==='send')renderXSend()}else{if(PAGE==='get')renderLib();if(PAGE==='send')renderSend()}return APP}
+function renderRail(){
+  const a=APP;document.querySelectorAll('[data-plat]').forEach(b=>b.classList.toggle('on',b.dataset.plat===a.platform));
+  $('brandSub').textContent=isPC()?'PC port · story mode':isX()?'Xbox · story mode':'PlayStation 5 · story mode';$('sendStepLabel').textContent=isPC()?'Save to the PC port':isX()?'Send back to Xbox':'Send back to PS5';
+  if(isPC()){const c=a.pc;$('footAcct').innerHTML='';$('footAcct').append(el('span','dot'+(c.saves.length?' ok':'')),document.createTextNode(c.saves.length?'PC port saves found':'No PC port saves found'));$('footPs5').innerHTML='';
+    const au=c.saves.find(x=>x.autosave);$('footPs5').append(el('span','dot'+(au?' ok':'')),document.createTextNode(au?'Autosave · version '+au.version:'No autosave yet'));
+    document.querySelectorAll('.step').forEach(s=>s.classList.toggle('done',!!({connect:c.saves.length,get:a.loaded&&a.loadedPlatform==='pc'})[s.dataset.go]));$('dataDir').textContent=a.data;return}
+  if(isX()){const x=a.xbox;$('footAcct').innerHTML='';$('footAcct').append(el('span','dot'+(x.signedIn?' ok':'')),document.createTextNode(x.signedIn?('Xbox · '+(x.gamertag||'signed in')):'Not signed in'));$('footPs5').innerHTML='';$('footPs5').append(el('span','dot'+(x.game?' ok':'')),document.createTextNode(x.game?x.game.name:'GTA VI not found yet'));
+    document.querySelectorAll('.step').forEach(s=>s.classList.toggle('done',!!({connect:x.signedIn,get:a.loaded&&a.loadedPlatform==='xbox'})[s.dataset.go]));$('dataDir').textContent=a.data;return}$('footAcct').innerHTML='';$('footAcct').append(el('span','dot'+(a.signedIn?' ok':'')),document.createTextNode(a.signedIn?('GarlicSaves · '+(a.user||'signed in')):'Not signed in'));
+  $('footPs5').innerHTML='';$('footPs5').append(el('span','dot'+(a.console?(a.paired?' ok':' warn'):'')),document.createTextNode(a.console?(a.console.name+' · '+a.console.firmwarePretty+(a.paired?'':' · not paired')):'No PS5 selected'));
+  const done={connect:a.signedIn&&a.paired,get:a.loaded};
+  document.querySelectorAll('.step').forEach(s=>s.classList.toggle('done',!!done[s.dataset.go]));
+  $('dataDir').textContent=a.data}
+let signing=false;
+function renderConnect(){
+  const a=APP,b=$('acctBody');$('acctPill').textContent=a.signedIn?'Signed in':'Not signed in';$('acctPill').className='pill'+(a.signedIn?' ok':'');
+  if(!signing){b.innerHTML='';
+    if(a.signedIn){const r=el('div','row');r.append(el('span','',`Signed in as ${a.user||'your account'}.`),el('span','spacer'));const o=el('button','btn ghost','Sign out');o.onclick=async()=>{await api('/api/garlic/signout',{});refresh()};r.append(o);b.append(r)}
+    else{const p=el('p','',"No account yet? Create a free one at garlicsaves.com/register, then sign in here.");const r=el('div','row');r.style.marginTop='12px';const s=el('button','btn primary','Sign in');s.onclick=signin;r.append(s);b.append(p,r)}}
+  $('ps5Pill').textContent=a.console?(a.paired?'Paired':'Needs pairing'):'Not found';$('ps5Pill').className='pill'+(a.console?(a.paired?' ok':' warn'):'');
+  const L=$('ps5List');L.innerHTML='';
+  if(a.consoles.length){const list=el('div','list');for(const c of a.consoles){const it=el('div','item');const t=el('div');t.append(el('div','t',c.name),el('div','s',`${c.host} · firmware ${c.firmwarePretty} · ID ${c.hostId}`));it.append(t,el('span','spacer'));
+    if(a.console&&a.console.hostId===c.hostId)it.append(el('span','pill accent','Selected'));else{const s=el('button','btn','Use this PS5');s.onclick=async()=>{APP=await api('/api/ps5/select',{hostId:c.hostId});renderRail();renderConnect()};it.append(s)}list.append(it)}L.append(list)}
+  const P=$('pairBox');P.innerHTML='';
+  if(a.console&&!a.paired){const c=el('div','callout');c.innerHTML='<b>Pair this PS5 once.</b> Click Pair, then on the PS5 open <b>Settings › System › System Software › Data Transfer › Continue</b> and choose <b>GarlicTransfer Pairing</b>. The PS5 then sits on “Preparing to transfer”. That\'s expected: back out with Circle.';
+    const r=el('div','row');r.style.marginTop='10px';const b2=el('button','btn primary','Pair');b2.disabled=!a.signedIn;b2.onclick=()=>runJob('/api/ps5/pair',{},'Waiting for your PS5…',refresh);r.append(b2);if(!a.signedIn)r.append(el('span','muted small','Sign in first: pairing uses GarlicSaves.'));c.append(r);P.append(c)}
+}
+async function signin(){try{signing=true;const r=await api('/api/garlic/signin',{});const b=$('acctBody');b.innerHTML='';
+  b.append(el('p','','We opened garlicsaves.com in your browser. Check the code there matches, then approve:'),el('div','code',r.user_code));
+  const a=el('a','small','Open the page again');a.href=r.verification_uri;a.target='_blank';b.append(a);
+  const poll=async()=>{try{const s=await api('/api/garlic/poll',{});if(s.status==='authorized'){signing=false;toast('Signed in');refresh();return}setTimeout(poll,3000)}catch(e){signing=false;toast(e.message,true);refresh()}};setTimeout(poll,3000)}catch(e){signing=false;toast(e.message,true)}}
+$('findBtn').onclick=async()=>{const b=$('findBtn');b.disabled=true;b.textContent='Searching…';try{APP=await api('/api/ps5/discover',{ip:$('ipIn').value});renderRail();renderConnect();if(!APP.consoles.length)toast("No PS5 answered. Check it's on and on the same network, or type its IP.",true)}catch(e){toast(e.message,true)}b.disabled=false;b.textContent='Find my PS5'};
+
+let JOBSEQ=0,JOBCB=null,ONEV=null,POLLFAIL=0;
+function drawer(msg,busy=true){$('drawer').classList.add('on');$('dmsg').textContent=msg;$('spin').style.display=busy?'block':'none';$('cancelBtn').style.display=busy?'inline-block':'none'}
+function logline(m){const b=$('logbox');b.textContent+=m+'\n';b.scrollTop=b.scrollHeight}
+async function runJob(path,body,label,after,onEvent){try{$('logbox').textContent='';JOBSEQ=0;ONEV=onEvent||null;JOBCB=after||null;await api(path,body);drawer(label);pollJob()}catch(e){toast(friendly(e.message),true)}}
+async function pollJob(){try{const r=await api('/api/events?since='+JOBSEQ);for(const ev of r.events){JOBSEQ=ev.seq+1;handleEvent(ev)}POLLFAIL=0;if(!r.done)setTimeout(pollJob,700)}catch(e){if(++POLLFAIL===4)drawer('This app has stopped. Close this window and open the app again. Your saves are still on this PC.',false);setTimeout(pollJob,1500)}}
+function handleEvent(ev){
+  if(ev.message)logline(ev.message);
+  if(ev.type==='status'&&ev.message)$('dmsg').textContent=ev.message;
+  if(ev.type==='error')toast(friendly(ev.message),true);
+  if(ONEV)ONEV(ev);
+  if(ev.type==='finished'){drawer(ev.ok?'Done.':'Stopped. Open Details for more.',false);setTimeout(()=>$('drawer').classList.remove('on'),ev.ok?2500:9000);const cb=JOBCB;JOBCB=null;refresh().then(()=>cb&&cb(ev.ok))}}
+function friendly(m){m=String(m||'');if(/0x11/.test(m))return'The PS5 rejected the request (0x11): this pairing belongs to another PSN user. Pair again.';if(/refused the sign-in|not signed in/i.test(m))return'Your GarlicSaves sign-in has expired. Sign in again in step 1.';return m}
+$('cancelBtn').onclick=()=>api('/api/ps5/cancel',{}).catch(()=>toast('This app has stopped, so there is nothing to cancel. Close this window and open the app again.',true));
+
+$('browseBtn').onclick=()=>{if(!APP.signedIn||!APP.paired){toast('Finish step 1 first: sign in and pair your PS5.',true);go('connect');return}
+  $('entryList').innerHTML='';$('powerBox').innerHTML='';runJob('/api/ps5/browse',{},'Connecting to your PS5…',null,ev=>{
+   if(ev.type==='powerRequired'){$('powerBox').innerHTML='';const c=el('div','callout go');c.innerHTML='<b>Press the PS5 power button now.</b> Hold it until it beeps, then let go.';$('powerBox').append(c)}
+   if(ev.type==='entries'){$('powerBox').innerHTML='';showEntries(ev.entries)}
+   if(ev.type==='downloaded'){toast('Downloaded. Finishing up; the PS5 will restart.');api('/api/ps5/finish',{})}
+   if(ev.type==='done'){$('entryList').innerHTML='';renderLib()}})};
+function showEntries(entries){const L=$('entryList');L.innerHTML='';const g=entries.filter(e=>e.gta6);
+  if(!g.length){const c=el('div','callout');c.innerHTML='<b>No GTA VI save found for this PS5 user.</b> The PS5 only has one once the game has saved:<ol class="olist" style="margin:8px 0 0"><li>Start GTA VI and play until the first autosave (the spinning icon in the corner), or save in a safehouse.</li><li>Quit to the PS5 home screen: close the game, don\'t just switch apps.</li><li>Click <b>Connect to PS5</b> again.</li></ol><p style="margin:8px 0 0">Make sure the PS5 user signed in is the one who plays GTA VI. Another user? Pair again in step 1 with that user signed in.</p>';L.append(c);return}
+  const list=el('div','list');for(const e of g){const it=el('div','item');const t=el('div');t.append(el('div','t','Grand Theft Auto VI'),el('div','s',`${e.title} · ${(e.size/1048576).toFixed(0)} MB${e.downloaded?' · downloaded before':''}`));
+   const b=el('button','btn primary','Download');b.onclick=()=>{b.disabled=true;b.textContent='Downloading…';api('/api/ps5/download',{entryIds:[e.id]}).catch(x=>toast(x.message,true))};it.append(t,el('span','spacer'),b);list.append(it)}L.append(list)}
+const KIND={autosave:['Autosave','your latest progress'],manual:['Manual save','the slot you saved yourself'],other:['Other','profile / settings']};
+function renderLib(){const L=$('libList');if(!APP)return;L.innerHTML='';const lib=APP.library||[];
+  if(!APP.console){L.append(el('p','muted','Select your PS5 in step 1 to see its saves.'));return}
+  if(!lib.length){L.append(el('p','muted','Nothing downloaded yet.'));return}
+  for(const e of lib){const list=el('div','list');for(const f of e.files){if(f.kind==='other')continue;const it=el('div','item');const t=el('div');
+    t.append(el('div','t',KIND[f.kind][0]),el('div','s',KIND[f.kind][1]+' · '+f.file));it.append(t,el('span','spacer'));
+    if(f.edited)it.append(el('span','pill warn','Edited, ready to send'));
+    if(APP.src&&APP.src.file===f.path)it.append(el('span','pill accent','Open now'));
+    const o=el('button','btn primary','Open');o.onclick=()=>runJob('/api/flow/open',{path:f.path},'Unlocking your save…',ok=>{if(ok){INFO=null;loadEditor().then(()=>{go('edit');subview('summary')})}});it.append(o);
+    if(f.edited){const r=el('button','btn ghost','Restore original');r.onclick=async()=>{if(confirm('Put the untouched original back? Your edit stays in the Edited folder.')){APP=await api('/api/flow/restore',{path:f.path});renderLib()}};it.append(r)}
+    list.append(it)}L.append(list)}renderBatch()}
+function batchEntry(){if(isX()){const d=(APP.xbox.library||[])[0];return d&&{folder:d.folder,slots:d.slots}}
+  const e=(APP&&APP.library||[]).find(x=>x.files.some(f=>f.kind!=='other'));return e&&APP.console?{entryId:e.entryId,slots:e.files.filter(f=>f.kind!=='other')}:null}
+function renderBatch(){const C=$('batchCard'),e=batchEntry();C.hidden=!e;if(!e)return;
+  const page=$(isX()?'p-get-x':'p-get');if(C.parentNode!==page)page.insertBefore(C,page.querySelector('details.card'));
+  const n=e.slots.length,names=isX()?e.slots.map(x=>x.autosave?'Autosave':x.slot):e.slots.map(f=>KIND[f.kind][0]);
+  $('batchNote').textContent=(isX()?'Latest download · ':'')+n+' slot'+(n>1?'s':'')+': '+names.join(', ');
+  $('batchSend').textContent=isX()?'Then upload each edited slot in step 4.':'Takes a few minutes. Then send them in step 4.'}
+$('batchBtn').onclick=()=>{const e=batchEntry();if(!e)return;const ck=id=>$(id).checked,LJ=b=>b?['L','J']:[],amt=$('bChecking').value.trim();
+  const recipe={fix_buckme:ck('bFix'),money_max:ck('bMoney'),over_limit:ck('bOver'),checking:amt===''?null:Number(amt),max_player:ck('bPlayer'),max_ammo:ck('bAmmo'),
+    unlocks:{cheats:ck('bCheats'),challenges:ck('bChal'),wardrobe_all:LJ(ck('bWard')),tattoos_all:LJ(ck('bTat')),shop_clothes:ck('bShop')}};
+  if(!confirm('Apply these edits to every slot of this download? Your originals stay backed up.'))return;
+  const x=isX();runJob(x?'/api/xbox/batch':'/api/batch',x?{folder:e.folder,recipe}:{entryId:e.entryId,recipe},'Editing every slot…',async ok=>{if(!ok)return;
+    toast(x?'Every slot edited. Upload them in step 4.':'Every slot edited. Send them in step 4.');INFO=null;loadEditor();await refresh()})};
+async function openAny(path){try{const i=await api('/api/load',{path});INFO=null;await refresh();await loadEditor();go('edit');subview('summary');if(i.platform!=='ps5')toast('Opened as '+({xbox:'an Xbox',pc:'a PC port'}[i.platform])+' save.')}catch(e){toast(e.message,true)}}
+$('zipBtn').onclick=()=>openAny($('zipIn').value);
+
+function renderSend(){const B=$('saveBox');B.innerHTML='';if(!APP)return;
+  if(!APP.loaded)B.append(el('p','muted','Open and edit a save first.'));
+  else if(!APP.src)B.append(el('p','muted',"This save was opened from a ZIP, not your PS5 library, so there's nothing to send."));
+  else{const r=el('div','row');r.append(el('span','',`Open now: ${KIND[APP.src.name==='sdimg_sce_sdmemory'?'autosave':'manual'][0]}`),el('span','spacer'));const b=el('button','btn primary','Save for PS5');b.onclick=()=>runJob('/api/flow/save',{},'Rebuilding and locking your save…',ok=>{if(ok)toast('Saved. Now send it to your PS5.')});r.append(b);B.append(r);
+    B.append(el('p','small','Edited both the autosave and the manual save? Open the other one in step 2, edit it and save it here too. Then send once.'))}
+  const ed=(APP.library||[]).flatMap(e=>e.files.filter(f=>f.edited));$('sendNote').textContent=ed.length?`${ed.length} edited save${ed.length>1?'s':''} ready.`:'Nothing saved for PS5 yet.';$('sendBtn').disabled=!ed.length}
+$('sendBtn').onclick=()=>{const e=(APP.library||[]).find(x=>x.files.some(f=>f.edited));if(!e)return;
+  if(!confirm("Have you deleted GTA VI's saved data on the PS5? It won't overwrite existing saves."))return;
+  runJob('/api/ps5/upload',{entryId:e.entryId},'Waiting for your PS5. Open Data Transfer and choose “GTA6 Save Tool”.',ok=>{if(ok)toast('Sent! Load the save in GTA VI.')})};
+
+let MONEY=null,STATS=null,ITEMS=null,PLAYER=null,SEC=null,RAW=false,CHANGED=new Set();
+async function loadEditor(){const st=await api('/api/state');if(!st.loaded){INFO=null;$('saveTitle').textContent='Edit';$('saveSub').textContent='Open a save in step 2 first.';return}INFO=st.info;NAMES=await api('/api/names');MONEY=STATS=ITEMS=PLAYER=null;CHANGED.clear();
+  const h=INFO.header;$('saveTitle').textContent=h?h.title:'Save';$('saveSub').textContent=[{xbox:'Xbox',pc:'PC port'}[INFO.platform]||'PS5',INFO.slot,INFO.pcVersion&&('version '+INFO.pcVersion),h&&('Saved '+h.saved),INFO.build&&('Game build '+INFO.build)].filter(Boolean).join(' · ');
+  const sb=$('slotBar');sb.innerHTML='';if((INFO.platform==='xbox'||INFO.platform==='pc')&&INFO.slots&&INFO.slots.length>1){for(const x of INFO.slots){const bt=el('button','btn'+(x.slot===INFO.slot?' primary':''),(x.autosave?'Autosave':x.slot)+' · '+x.title.replace(/^\(Autosave\)\s*/,''));bt.title='Saved '+x.saved;bt.onclick=async()=>{if(x.slot===INFO.slot)return;const ch=await api('/api/changes');if(ch.length&&!confirm('Switch slot? Unsaved edits to this slot will be lost.'))return;const src=APP.src;if(INFO.platform==='pc')await api('/api/pc/open',{path:INFO.path,slot:x.slot});else await api('/api/xbox/open',src&&src.folder?{folder:src.folder,slot:x.slot}:{path:INFO.path,slot:x.slot});INFO=null;await loadEditor();await refresh();subview(SV)};sb.append(bt)}}
+  const b=$('badges');b.innerHTML='';const ok=Object.entries(INFO.integrity).filter(([k])=>['header_checksum','trailer'].includes(k)).every(([,v])=>v);b.append(el('span','pill'+(ok?' ok':' warn'),ok?'Save verified':'Integrity warning'));await updateChanges()}
+async function updateChanges(){if(!INFO)return[];const ch=await api('/api/changes');$('chBtn').textContent=`Changes (${ch.length})`;const s=new Set(ch.map(c=>c.i));for(const x of INFO.sections)x.changed=s.has(x.i);return ch}
+const hx=h=>(h>>>0).toString(16).padStart(8,'0');const nameOfKey=k=>{const m=/^\$0x([0-9a-f]{8})$/i.exec(k);return m?NAMES[m[1].toLowerCase()]:null};const pretty=k=>typeof k==='number'?`[${k}]`:(nameOfKey(k)||k);
+async function loadMoney(){MONEY=await api('/api/money');if(MONEY.checking&&MONEY.checking.over)$('overLimit').checked=true;renderMoney()}
+function cap(key,max){return $('overLimit').checked&&key==='checking'&&MONEY.checking?Math.max(max,MONEY.checking.max_stacks):max}
+function mcard(title,sub,val,key,max,boxes){const c=el('div','card');c.append(el('h2','',title),el('div','muted small',sub),el('div','big','$'+fmt(val)));const i=el('input');i.type='number';i.min=0;i.max=cap(key,max);i.value=val;i.dataset.key=key;c.append(i,el('div','muted small','Up to $'+fmt(cap(key,max))));
+  if(boxes){const bx=el('div','boxes');for(const b of boxes){const r=el('div','b');r.append(el('span','',b.label.replace('Checking box ','Tier ').replace('Savings box ','Box ')),el('span','','$'+fmt(b.qty)+(b.cap?' / '+fmt(b.cap):'')));const bar=el('div','bar'),f=el('i');f.style.width=(b.cap?Math.min(100,b.qty/b.cap*100):0)+'%';bar.append(f);bx.append(r,bar)}c.append(bx)}return c}
+function renderMoney(){const B=$('moneyCards');B.innerHTML='';const m=MONEY;
+  if(m.checking)B.append(mcard('BuckMe','Checking: what the BuckMe app shows',m.checking.total,'checking',m.checking.max,m.checking.boxes));
+  if(m.savings)B.append(mcard('Family Savings','Savings goals account',m.savings.total,'savings',m.savings.max,m.savings.boxes));
+  for(const c of m.cash)B.append(mcard('Cash · '+c.who,'In the wallet (game limit $20,000)',c.qty,'cash:'+c.inv,c.max));const p=m.checking?m.checking.problems:[];$('moneyFix').style.display=p.length?'':'none';const w=$('moneyWhy');w.innerHTML='';for(const t of p)w.append(el('p','',t));$('moneyRepair').style.display=m.checking&&m.checking.can_fix?'':'none';if(m.checking&&m.checking.can_fix)w.append(el('p','','Fix BuckMe switches the freeze off. Your money stays as it is.'));rowNote()}
+function rowNote(){const i=document.querySelector('#moneyCards input[data-key=checking]'),c=MONEY&&MONEY.checking;if(!i||!c){$('rowNote').textContent='';return}const x=Math.max(0,Math.ceil((+i.value-c.native)/(c.stack_cap||1)));$('rowNote').textContent=x?`Uses ${fmt(x)} extra money stack${x>1?'s':''}.`:''}
+document.addEventListener('input',e=>{if(e.target.dataset&&e.target.dataset.key==='checking')rowNote()});
+$('overLimit').onchange=renderMoney;$('moneyReset').onclick=renderMoney;$('moneyMax').onclick=()=>{for(const i of document.querySelectorAll('#moneyCards input'))i.value=i.max;rowNote()};
+$('moneyRepair').onclick=async()=>{try{const r=await api('/api/money/repair',{});$('moneyLog').textContent=r.log.length?'Fixed:\n'+r.log.filter(l=>!/ row \d+:/.test(l)).join('\n'):'Nothing to fix.';await loadMoney();await updateChanges();STATS=ITEMS=null;toast('BuckMe fixed')}catch(e){toast(e.message,true)}};
+$('moneyApply').onclick=async()=>{const body={cash:{},over_limit:$('overLimit').checked};for(const i of document.querySelectorAll('#moneyCards input')){const v=Math.floor(+i.value);if(!(v>=0)){toast('Enter whole dollar amounts',true);return}if(i.dataset.key.startsWith('cash:'))body.cash[i.dataset.key.slice(5)]=v;else body[i.dataset.key]=v}
+  try{const r=await api('/api/money',body);$('moneyLog').textContent=r.log.length?'Applied:\n'+r.log.filter(l=>!/ row \d+:/.test(l)).join('\n'):'Nothing changed.';await loadMoney();await updateChanges();STATS=ITEMS=null;toast(r.log.length?'Money updated':'No change')}catch(e){toast(e.message,true)}};
+async function loadPlayer(){PLAYER=await api('/api/player');const B=$('playerCards');B.innerHTML='';
+  for(const c of PLAYER){const card=el('div','card');card.append(el('h2','',c.who));const g=el('div','pf');let last='';for(const f of c.fields){if(f.group!==last){g.append(el('div','g',f.group.replace(' (99 kept by the game)','')));last=f.group}g.append(el('span','',f.label));const i=el('input');i.type='number';i.min=0;i.max=f.max;i.value=f.value;Object.assign(i.dataset,{who:c.who,key:f.key,orig:f.value});g.append(i,el('span','muted small','/ '+f.max))}card.append(g);B.append(card)}}
+async function playerDone(r){$('playerLog').textContent=r.log.length?'Applied:\n'+r.log.join('\n'):'Already at maximum.';await loadPlayer();await updateChanges();STATS=null;toast(r.log.length?'Player updated':'No change')}
+$('playerApply').onclick=async()=>{const ch={};for(const i of document.querySelectorAll('#playerCards input'))if(i.value!==i.dataset.orig)(ch[i.dataset.who]=ch[i.dataset.who]||{})[i.dataset.key]=+i.value;try{await playerDone(await api('/api/player',{changes:ch}))}catch(e){toast(e.message,true)}};
+$('maxPlayer').onclick=async()=>{try{await playerDone(await api('/api/maxplayer',{skills:true}))}catch(e){toast(e.message,true)}};
+let itemFilter='ammo';document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{itemFilter=b.dataset.f;$('itemQ').value='';renderItems()});$('itemQ').oninput=()=>{itemFilter=null;renderItems()};
+$('maxAmmo').onclick=async()=>{try{const r=await api('/api/maxammo',{});toast(r.log.length?'Ammo maxed':'Ammo is already full');await loadItems();await updateChanges()}catch(e){toast(e.message,true)}};
+$('setAmmo').onclick=async()=>{const v=$('ammoTo').value;try{const r=await api('/api/setammo',{value:v});toast(r.log.length?'Ammo set to '+fmt(+v):'Ammo is already at '+fmt(+v));await loadItems();await updateChanges()}catch(e){toast(e.message,true)}};
+async function loadItems(){ITEMS=await api('/api/inventory');renderItems()}
+let WEAP=null;
+async function loadWeapons(){try{WEAP=await api('/api/weapons')}catch(e){WEAP=null;$('wpDetail').textContent=e.message;return}renderWeapons()}
+const wpChar=()=>WEAP&&WEAP.characters.find(c=>c.who===$('wpWho').value);
+function renderWeapons(){const c=wpChar(),P=$('wpPick');P.innerHTML='';if(!c)return;const btns=[$('wpAdd'),$('wpAll')];
+  if(c.problem){P.append(el('option','',"Can't add weapons to this save"));P.disabled=true;btns.forEach(b=>b.disabled=true);$('wpDetail').textContent=c.problem;return}
+  const by=(a,b)=>a.kind.localeCompare(b.kind)||a.label.localeCompare(b.label);
+  for(const [label,list] of [['Weapons',c.addable.filter(w=>!w.experimental)],['Experimental: may not show in game',c.addable.filter(w=>w.experimental)]]){
+    if(!list.length)continue;const g=el('optgroup');g.label=label;for(const w of list.sort(by)){const o=el('option','',w.kind+' · '+w.label);o.value=w.id;g.append(o)}P.append(g)}
+  if(!c.addable.length)P.append(el('option','',c.who+' has every weapon the tool can add'));P.disabled=!c.addable.length;btns.forEach(b=>b.disabled=!c.addable.length);P.onchange=wpDetail;wpDetail();
+  const un=(WEAP.unavailable||[]).filter(u=>!/arcade/.test(u.why)),U=$('wpUnavail');U.hidden=!un.length;
+  if(un.length){U.querySelector('summary').textContent="Weapons the tool can't add yet ("+un.length+")";const d=U.querySelector('div');d.innerHTML='';d.append(el('p','',"The tool doesn't have the parts list for these weapons yet."));
+    const ul=el('ul');for(const n of un.map(u=>u.label||u.spec.replace(/^weaponspec_/,'').replace(/_(default|01a)$/,'').replace(/_/g,' ')).sort((a,b)=>a.localeCompare(b)))ul.append(el('li','',n));d.append(ul)}}
+function wpDetail(){const c=wpChar(),D=$('wpDetail');if(!c||c.problem)return;const w=c.addable.find(x=>x.id===$('wpPick').value);
+  D.textContent=c.who+' has '+c.owned.length+' weapon'+(c.owned.length===1?'':'s')+'.'+(w?(w.thrown?' Comes with its own grenades.':' Comes without ammo; set ammo below if this type is empty.')+(w.experimental?' Experimental: the game may leave it out.':''):'')}
+async function wpAdd(ids){try{const r=await api('/api/weapons/add',{who:$('wpWho').value,ids});$('wpLog').textContent='Added:\n'+r.log.join('\n');await updateChanges();await loadWeapons();await loadItems();toast('Added. Save it in step 4.')}catch(e){toast(e.message,true)}}
+$('wpWho').onchange=renderWeapons;
+$('wpAdd').onclick=()=>{const v=$('wpPick').value;if(v&&wpChar()&&wpChar().addable.some(w=>w.id===v))wpAdd([v])};
+$('wpAll').onclick=()=>{const c=wpChar();if(!c||!c.addable.length)return;if(!confirm('Add all '+c.addable.length+' weapons to '+c.who+'? Experimental ones may not show in game. Nothing is written until you save in step 4.'))return;wpAdd(c.addable.map(w=>w.id))};
+function editCell(td,cur,save){if(td.querySelector('input'))return;const inp=el('input');inp.value=cur;td.textContent='';td.append(inp);inp.focus();inp.select();let done=false;
+  const fin=async ok=>{if(done)return;done=true;let txt=typeof cur==='number'?fmt(cur):String(cur);if(ok&&inp.value!==String(cur)){try{txt=await save(inp.value);td.classList.add('changed');updateChanges()}catch(e){toast(e.message,true)}}td.textContent=txt};
+  inp.onkeydown=e=>{if(e.key==='Enter')fin(true);if(e.key==='Escape')fin(false)};inp.onblur=()=>fin(true)}
+function renderItems(){if(!ITEMS)return;document.querySelectorAll('[data-f]').forEach(b=>b.classList.toggle('primary',itemFilter!==null&&b.dataset.f===itemFilter));
+  const q=(itemFilter!==null?itemFilter:$('itemQ').value).toLowerCase(),tb=$('itemBody');tb.innerHTML='';let n=0,shown=0;
+  for(const r of ITEMS.rows){if(r.who!=='Lucia'&&r.who!=='Jason'&&!q)continue;const nm=NAMES[r.item];if(!nm)continue;const sl=NAMES[r.slot]||r.slot;if(q&&!(nm+' '+sl).toLowerCase().includes(q))continue;n++;if(shown>=500)continue;shown++;
+    const tr=el('tr');tr.append(el('td','',r.who));const t=el('td');t.append(el('div','nm',nm.replace(/\s*\(.*\)$/,'')),el('div','tech',(nm.match(/\((.*)\)$/)||[,''])[1]));tr.append(t,el('td','tech',sl));
+    const key='i'+r.path.join('/');const v=el('td','v'+(r.money?' locked':'')+(CHANGED.has(key)?' changed':''),fmt(r.qty));if(r.money)v.title='Change money in the Money tab';else v.onclick=()=>editCell(v,r.qty,async val=>{const x=await api('/api/qty',{path:r.path,value:val});r.qty=+x.raw;CHANGED.add(key);return fmt(x.raw)});tr.append(v);tb.append(tr)}
+  $('itemCount').textContent=`${n} item${n===1?'':'s'}`}
+$('statQ').oninput=()=>{clearTimeout($('statQ')._t);$('statQ')._t=setTimeout(renderStats,200)};$('statOwner').onchange=renderStats;$('statLabelled').onchange=renderStats;
+async function loadStats(){STATS=await api('/api/stats');renderStats()}
+const cap1=s=>s.charAt(0)+s.slice(1).toLowerCase();
+function renderStats(){if(!STATS)return;const q=$('statQ').value.toLowerCase(),own=$('statOwner').value,lab=$('statLabelled').checked,tb=$('statBody');tb.innerHTML='';let n=0,shown=0;
+  for(const r of STATS.rows){if(lab&&!r[8])continue;if(own&&r[6]!==own)continue;const t=r[8]?cap1(r[8].replace(/\s*\((Lucia|Jason)\)$/,'')):[r[4],r[5]].filter(Boolean).join(' · ');if(q&&!(t+' '+r[4]+' '+r[5]).toLowerCase().includes(q))continue;n++;if(shown>=400)continue;shown++;
+    const tr=el('tr');tr.append(el('td','nm',t),el('td','',r[6]));const key='s'+r[0]+'/'+r[2];const v=el('td','v'+(r[9]?' locked':'')+(CHANGED.has(key)?' changed':''),r[1]==='bool'?String(r[7]):r[1]==='float'?Number(r[7]).toFixed(2):fmt(r[7]));
+    if(r[9])v.title='Kept in sync by the Money tab';else v.onclick=()=>editCell(v,r[7],async val=>{const x=await api('/api/stat',{group:r[0],row:r[2],value:val});r[7]=r[1]==='bool'?x.raw==='true':+x.raw;CHANGED.add(key);return r[1]==='bool'?x.raw:r[1]==='float'?(+x.raw).toFixed(2):fmt(x.raw)});tr.append(v);tb.append(tr)}
+  $('statCount').textContent=`${n} stat${n===1?'':'s'}${n>shown?', search to narrow':''}`}
+let ATLAS=null;async function atlas(){if(!ATLAS){try{ATLAS=await api('/api/atlas')}catch(e){ATLAS={sections:{},fields:{}}}}return ATLAS}
+const secTitle=s=>{const a=ATLAS&&ATLAS.sections[s.name];return (a&&a.title)||(s.name.startsWith('0x')?(NAMES[s.name.slice(2)]||s.name):s.name)};
+async function renderSections(){if(!INFO)return;await atlas();const B=$('sections');B.innerHTML='';const groups=new Map();for(const s of INFO.sections){const a=ATLAS.sections[s.name];const g=a?a.group:'Not mapped yet';if(!groups.has(g))groups.set(g,[]);groups.get(g).push(s)}
+  const order=[...new Set(Object.values(ATLAS.sections).map(x=>x.group))];const rank=g=>{const i=order.indexOf(g);return i<0?999:i};
+  for(const [g,L] of [...groups].sort((x,y)=>rank(x[0])-rank(y[0]))){B.append(el('div','grp',g));for(const s of L){const a=ATLAS.sections[s.name];const r=el('div','sec'+(SEC&&SEC.i===s.i?' on':'')+(s.changed?' ch':''));const n=el('span','n',secTitle(s));if(a)n.title=a.what;r.append(n);r.onclick=()=>openSection(s.i);B.append(r)}}}
+function atlasCard(name){const a=ATLAS&&ATLAS.sections[name];if(!a)return null;const c=el('div','atlas');const h=el('h3','',a.title);h.title='Save name: '+(name.startsWith('0x')?'$'+name:name);c.append(el('div','g',a.group),h,el('p','',a.what));
+  if(a.edit){const p=el('p','edit');p.append(el('span','','Edit this in '));a.edit.split(',').map(x=>x.trim()).forEach((x,j)=>{const key={'Money':'money','Player':'player','Items & ammo':'items','Unlocks':'unlocks','Stats':'stats'}[x];const l=el('a','',x);if(key)l.onclick=()=>document.querySelector('a[data-sv='+key+']').click();if(j)p.append(document.createTextNode(', '));p.append(l)});p.append(document.createTextNode('. It checks your changes; this tab does not.'));c.append(p)}
+  for(const w of a.careful)c.append(el('p','careful',w));
+  if(a.links.length){const u=el('ul');for(const l of a.links){const li=el('li');l.with.forEach((w,j)=>{const t=INFO.sections.find(s=>s.name===w);const x=el('a','',t?secTitle(t):((ATLAS.sections[w]||{}).title||w));if(t)x.onclick=()=>openSection(t.i);if(j)li.append(document.createTextNode(', '));li.append(x)});if(l.value)li.append(el('span','muted',' — '+l.value));u.append(li)}c.append(el('div','g','Linked to'),u)}
+  return c}
+const fieldNote=h=>ATLAS&&ATLAS.fields[h];
+function keyEl(k){const s=el('span','k');if(typeof k==='number'){s.textContent='['+k+']';return s}const n=nameOfKey(k);if(n){s.append(el('span','',n),el('span','h',k))}else s.textContent=k;const m=/^\$0x([0-9a-f]{8})$/i.exec(k);const fn=m&&fieldNote(m[1].toLowerCase());if(fn)s.title=fn;return s}
+function vtag(kind,raw){let h=null;if(kind==='n'&&/^-?\d+$/.test(raw)){const v=Number(raw);if(Math.abs(v)>=65536&&Math.abs(v)<4294967296)h=hx(v)}else if(kind==='s'){const m=/^"0x([0-9a-f]{8})"$/.exec(raw);if(m)h=m[1]}const n=h&&NAMES[h];const fn=h&&fieldNote(h);if(!n&&!fn)return null;const t=el('span','tag',n||'note');if(fn)t.title=fn;return t}
+const CH=200;
+function cont(node,open){const w=el('div'),r=el('div','r'),c=el('span','cr',open?'▾':'▸');r.append(c);if(node[1]!==null)r.append(keyEl(node[1]));const sm=el('span','muted',node[0]==='o'?`{${node[2].length}}`:`[${node[2].length}]`);sm.style.cursor='pointer';r.append(sm);
+  const k=el('div','kids');k.style.display=open?'block':'none';node._k=k;node._n=0;node._c=c;const tg=()=>{const on=k.style.display==='none';k.style.display=on?'block':'none';c.textContent=on?'▾':'▸';if(on&&!node._n)more(node)};c.onclick=tg;sm.onclick=tg;w.append(r,k);if(open)more(node);return w}
+function more(node){const k=node._k,l=node[2],e=Math.min(l.length,node._n+CH);k.querySelector(':scope > .more')?.remove();for(let i=node._n;i<e;i++)k.append(nodeEl(l[i]));node._n=e;if(e<l.length){const m=el('div','more',`show more (${l.length-e})`);m.onclick=()=>more(node);k.append(m)}}
+function nodeEl(node){if(node[0]==='o'||node[0]==='a')return cont(node,false);const r=el('div','r');r.append(el('span','cr',''));if(node[1]!==null)r.append(keyEl(node[1]),el('span','muted',':'));const v=el('span','val '+node[0],node[2]);if(SEC.changed.has(node[3]))v.classList.add('changed');v.onclick=()=>editVal(node,v);node._el=v;r.append(v);const t=vtag(node[0],node[2]);if(t)r.append(t);return r}
+function editVal(node,v){if(v.querySelector('input'))return;const cur=node[0]==='s'?JSON.parse(node[2]):node[2];const i=el('input');i.value=cur;v.textContent='';v.append(i);i.focus();i.select();let d=false;
+  const f=async ok=>{if(d)return;d=true;if(ok&&i.value!==String(cur)){try{const r=await api('/api/edit',{i:SEC.i,id:node[3],value:i.value});node[2]=r.raw;SEC.changed.add(node[3]);v.classList.add('changed');MONEY=STATS=ITEMS=null;updateChanges()}catch(e){toast(e.message,true)}}v.textContent=node[2]};i.onkeydown=e=>{if(e.key==='Enter')f(true);if(e.key==='Escape')f(false)};i.onblur=()=>f(true)}
+async function openSection(i,path){RAW=false;$('rawBtn').textContent='Raw JSON';const s=await api('/api/section?i='+i);s.changed=new Set(s.changed);SEC=s;$('rawBtn').disabled=$('revBtn').disabled=false;renderSections();
+  const V=$('view');V.innerHTML='';await atlas();const card=atlasCard(INFO.sections.find(x=>x.i===i)?.name||'');if(card)V.append(card);const root=s.tree;if(root[0]==='o'||root[0]==='a'){root._k=V;root._n=0;more(root);let n=root;while(n[2].length===1&&(n[2][0][0]==='o'||n[2][0][0]==='a')&&n[2][0]._k){n=n[2][0];n._k.style.display='block';n._c.textContent='▾';if(!n._n)more(n)}}
+  if(path){let n=root;for(const k of path){const x=n[2].findIndex(c=>c[1]===k);if(x<0)break;if(n._k&&n._k!==V){n._k.style.display='block';n._c.textContent='▾'}while(n._n<=x)more(n);n=n[2][x]}const t=n._el;if(t)t.scrollIntoView({block:'center'})}}
+let sT;$('search').oninput=()=>{clearTimeout(sT);sT=setTimeout(async()=>{const q=$('search').value.trim();if(!q){if(SEC)openSection(SEC.i);return}const h=await api('/api/search?q='+encodeURIComponent(q));const V=$('view');V.innerHTML='';if(!h.length){V.append(el('div','empty','No matches.'));return}
+  for(const x of h){const r=el('div','hit');r.append(el('span','',x.section.startsWith('0x')?(NAMES[x.section.slice(2)]||x.section):x.section),el('span','muted',x.path.map(pretty).join(' › ')),el('span','val n',x.value));r.onclick=()=>openSection(x.i,x.path);V.append(r)}},300)};
+$('rawBtn').onclick=async()=>{if(!SEC)return;if(RAW){try{await api('/api/setraw',{i:SEC.i,text:$('view').querySelector('textarea').value});toast('Section saved');MONEY=STATS=ITEMS=null;await updateChanges();openSection(SEC.i)}catch(e){toast(e.message,true)}return}
+  const r=await api('/api/raw?i='+SEC.i);const t=el('textarea');t.style.cssText='width:100%;height:100%;font:12px var(--mono)';t.value=r.text;$('view').innerHTML='';$('view').append(t);RAW=true;$('rawBtn').textContent='Apply raw JSON'};
+$('revBtn').onclick=async()=>{if(!SEC)return;await api('/api/revert',{i:SEC.i});MONEY=STATS=ITEMS=null;await updateChanges();openSection(SEC.i)};
+$('chBtn').onclick=async()=>{const ch=await updateChanges();if(!ch.length){toast('No changes yet');return}if(confirm(`${ch.length} pending change${ch.length>1?'s':''}. Revert everything?`)){await api('/api/revert',{});INFO=null;await loadEditor();subview(SV)}};
+
+
+/* ---------- platform ---------- */
+document.querySelectorAll('[data-plat]').forEach(b=>b.onclick=async()=>{APP=await api('/api/platform',{platform:b.dataset.plat});renderRail();go(PAGE)});
+/* ---------- Unlocks ---------- */
+function ucheck(id,label,sub,opts){const l=el('label','check');const i=el('input');i.type='checkbox';i.id=id;if(opts&&opts.disabled)i.disabled=true;if(opts&&opts.checked)i.checked=true;const s=el('span');s.append(el('b','',label));if(sub){s.append(document.createTextNode(' '+sub))}l.append(i,s);return l}
+function uradio(name,opts){const w=el('div','radio');opts.forEach(([v,label,sub],i)=>{const l=el('label');const r=el('input');r.type='radio';r.name=name;r.value=v;r.id=name+'_'+v;r.checked=!i;const s=el('span');s.append(el('b','',label),el('span','muted',sub));l.append(r,s);w.append(l)});return w}
+function ucard(title,pill,pillCls){const c=el('div','card');const h=el('div','head');h.append(el('h2','',title),el('span','spacer'));if(pill)h.append(el('span','pill'+(pillCls?' '+pillCls:''),pill));c.append(h);return c}
+let UNL=null;
+let PROG=null;
+async function loadProgress(){try{PROG=await api('/api/progress')}catch(e){$('pgLines').innerHTML='';$('pgLines').append(el('p','muted',e.message));return}renderProgress()}
+function pgNum(x){return x==null?'':(Math.round(x*100)/100).toLocaleString()}
+function renderProgress(){const P=PROG,c=P.checklist,L=$('pgLines');L.innerHTML='';
+  if(c.problem){L.append(el('p','muted',c.problem));$('pgDo').disabled=true}else{$('pgOverall').textContent=pgNum(c.overall)+'%';$('pgOverall').className='pill'+(c.overall>=100?' ok':'');
+    let sec=null;for(const x of c.lines){if(x.section!==sec){sec=x.section;L.append(el('h3','',sec||''))}const lb=el('label',x.done?'done':'');const cb=el('input');cb.type='checkbox';cb.value=x.key;cb.disabled=x.done||!x.offered;
+      const tx=el('span','',x.label);const sub=[];if(x.done)sub.push('done');else if(!x.offered)sub.push('play it');if(!x.done&&x.offered&&x.partial)sub.push('the tool does part of it');if(!x.done&&x.offered&&x.experimental)sub.push('experimental');if(sub.length)tx.append(el('span','sub',sub.join(' · ')));
+      lb.append(cb,tx,el('span','num',(x.of?pgNum(x.value)+' / '+pgNum(x.of)+' · ':'')+pgNum(x.percent)+'%'));L.append(lb)}$('pgDo').disabled=false}
+  const m=P.map;$('mapPill').textContent=m.problem?'':m.revealed+' / '+m.regions+' regions';$('mapPill').className='pill'+(!m.problem&&m.revealed>=m.regions&&!m.missing?' ok':'');if(m.problem)$('mapLog').textContent=m.problem;
+  const F=$('fixList');F.innerHTML='';if(!P.fixes.length)F.append(el('p','muted small','No story fixes apply to this save.'));
+  const ST={done:'This save is past it.',armed:'Already set to happen.',stuck:'This save is stuck here.',have:'This save already has it.',not_reached:'This save hasn\'t reached it yet.'};
+  for(const f of P.fixes){const d=el('div','fix');d.append(el('b','',f.name));d.append(el('p','small muted',(ST[f.state]||'Not needed for this save.')+(f.about?' '+f.about:'')));
+    if(f.canFix){const r=el('div','row');const b=el('button','btn primary','Apply this fix');b.onclick=()=>pgRun('/api/progress/fix',{key:f.key},'fixLog','Fix applied.');r.append(b);d.append(r)}F.append(d)}
+  const C=$('consList');C.innerHTML='';for(const ch of P.consumables){C.append(el('div','who',ch.name));if(ch.problem){const p=el('div','muted small',ch.problem);p.style.gridColumn='1/-1';C.append(p);continue}
+    for(const x of ch.items){C.append(el('span','',x.label),el('span','num',x.value+' / '+x.max),el('span','muted small',x.state==='full'?'full':x.state==='over'?'over, left alone':''))}}
+  const T=P.teleport;$('tpNow').textContent=T.problem||('Now: '+T.character+' in '+T.area+', near '+T.nearest+' ('+T.distance+' m away).');
+  const A=$('tpArea');A.innerHTML='';for(const a of T.areas)A.append(new Option(a,a));A.onchange=tpSpots;tpSpots();$('tpDo').disabled=!!T.problem}
+function tpSpots(){const S=$('tpSpot');S.innerHTML='';for(const x of PROG.teleport.spots.filter(s=>s.area===$('tpArea').value))S.append(new Option(x.label+(x.kind==='save'?'':' (street)'),x.id))}
+async function pgRun(url,body,logId,msg){try{const r=await api(url,body);$(logId).textContent=r.log.join('\n');await updateChanges();ITEMS=null;STATS=null;await loadProgress();toast(msg+' Save it in step 4.')}catch(e){toast(e.message,true)}}
+$('pgAll').onclick=()=>$('pgLines').querySelectorAll('input:not(:disabled)').forEach(x=>x.checked=true);
+$('pgDo').onclick=()=>{const keys=[...$('pgLines').querySelectorAll('input:checked')].map(x=>x.value);if(!keys.length){toast('Tick at least one line.',true);return}pgRun('/api/progress/complete',{keys},'pgLog','Lines completed.')};
+$('mapDo').onclick=()=>pgRun('/api/progress/map',{},'mapLog','Map revealed.');
+document.querySelectorAll('[data-cons]').forEach(b=>b.onclick=()=>pgRun('/api/progress/consumables',{who:b.dataset.cons},'consLog','Consumables filled.'));
+$('tpDo').onclick=()=>{const id=$('tpSpot').value;if(!id){toast('Pick a place.',true);return}pgRun('/api/progress/teleport',{spot:id},'tpLog','Load-in position set.')};
+let OUTF=null,OUTWHO='jason';
+async function loadOutfits(){try{OUTF=await api('/api/outfits')}catch(e){$('outNow').innerHTML='';$('outList').innerHTML='';$('outNow').append(el('p','muted',e.message));$('outAdd').disabled=true;return}renderOutfits()}
+function renderOutfits(){const W=$('outWho');W.innerHTML='';for(const [k,l] of [['jason','Jason'],['lucia','Lucia']]){const b=el('button',k===OUTWHO?'on':'',l);b.onclick=()=>{OUTWHO=k;renderOutfits()};W.append(b)}
+  const c=OUTF[OUTWHO],N=$('outNow'),L=$('outList');N.innerHTML='';L.innerHTML='';
+  const used=c.slots.filter(x=>!x.empty);if(!used.length)N.append(el('span','muted small','No saved outfits yet.'));
+  for(const x of used){const ch=el('span','chip',x.name);const b=el('button','','Remove');b.title='Empty this saved-outfit slot';b.onclick=async()=>{try{const r=await api('/api/outfits/clear',{who:OUTWHO,slot:x.slot});$('outLog').textContent=r.log.join('\n');await updateChanges();await loadOutfits();toast('Removed. Save it in step 4.')}catch(e){toast(e.message,true)}};ch.append(b);N.append(ch)}
+  for(const o of c.outfits){const lb=el('label',o.has?'has':'');const cb=el('input');cb.type='checkbox';cb.value=o.id;cb.disabled=o.has;const tx=el('span','',o.name+(o.variant?' ('+o.variant.replace(/_/g,' ')+')':''));
+    const sub=[o.has?'already saved':o.tested?'tested on a PS5':'not tried on a console yet'].concat(o.notes);tx.append(el('span','sub',sub.join(' · ')));lb.append(cb,tx);L.append(lb)}
+  const room=Math.max(0,c.limit-c.filled);$('outRoom').textContent=c.filled+' of '+c.limit+' saved outfits used; room for '+room+'.';$('outAdd').disabled=!room}
+$('outAdd').onclick=async()=>{const ids=[...$('outList').querySelectorAll('input:checked')].map(x=>x.value);if(!ids.length){toast('Pick at least one outfit.',true);return}
+  try{const r=await api('/api/outfits/add',{who:OUTWHO,ids});$('outLog').textContent=r.log.join('\n');await updateChanges();await loadOutfits();toast('Outfits added. Save it in step 4.')}catch(e){toast(e.message,true)}};
+async function loadUnlocks(){let u;try{u=await api('/api/unlocks')}catch(e){$('unlockCards').innerHTML='';$('unlockCards').append(el('p','muted',e.message));return}
+  UNL=u;const B=$('unlockCards');B.innerHTML='';const L=u.characters.L,Jc=u.characters.J,nc=u.cheats.filter(c=>c.unlocked).length;
+  const NC=u.cheats.filter(c=>c.present!==false).length;let c=ucard('Cheats',nc+' / '+NC+' unlocked',nc>=NC?'ok':'');
+  c.append(el('p','small muted','Unlocks every story-mode cheat the way the game does when you earn one (tested on a PS5 by EizoVoid). Using a cheat turns off trophies and saving for that session; that is the game\'s own rule.'));
+  c.append(ucheck('uCheats','Unlock all '+NC+' cheats','',{disabled:nc>=NC}));
+  if(!(u.storyMarker&2))c.append(ucheck('uStory','Let me use them before the story ends','(can also show some post-story menus)'));
+  const det=el('details');det.append(el('summary','small muted','Button codes'));const tb=el('div','small');tb.style.cssText='max-height:220px;overflow:auto;margin-top:8px';
+  const AR={UP:'↑',DOWN:'↓',LEFT:'←',RIGHT:'→'};for(const x of u.cheats){const r=el('div');r.style.cssText='display:flex;gap:8px;padding:3px 0;border-top:1px solid var(--line)';r.append(el('span','',(x.unlocked?'✓ ':'')+x.name+(x.tested===false?' (not tested on a PS5 yet)':'')),el('span','spacer'),el('span','muted',x.buttons.split(' ').map(b=>AR[b]||b).join(' ')));tb.append(r)}
+  det.append(el('p','small muted','In game: press up for the phone, hold L1 + R1, then enter the code.'),tb);c.append(det);B.append(c);
+  const cd=u.challenges.reduce((a,x)=>a+x.done,0);c=ucard('Progression challenges',cd+' / 80',cd===80?'ok':'');
+  const g=el('div','small');for(const x of u.challenges){const r=el('div');r.style.cssText='display:flex;padding:2px 0';r.append(el('span','',x.name),el('span','spacer'),el('span','muted',x.done+' / '+x.of));g.append(r)}c.append(g);
+  c.append(ucheck('uChal','Complete all 80','and update the category counters and the 100% checklist line',{disabled:cd===80}));
+  c.append(el('p','small muted','Rewards the game hands out when a category finishes (its cheats) are covered by the cheats option. Trophies are not touched.'));B.append(c);
+  c=ucard('Clothing');
+  c.append(el('p','small muted','Adds clothes to the wardrobe. Nothing you own is removed.'));
+  const who=el('div','who');who.append(ucheck('uClL','Lucia',L.clothingOwned+' owned'),ucheck('uClJ','Jason',Jc.clothingOwned+' owned'));c.append(who);
+  c.append(uradio('uClMode',[['seen','Confirmed clothing',fmt(L.clothingAddable+Jc.clothingAddable)+' to add. The safest set.'],
+    ['full','Full catalogue',fmt(L.wardrobeAddable+Jc.wardrobeAddable)+' to add. Experimental: the game may drop a few.']]));
+  c.append(ucheck('uInf','Also add items with an uncertain slot','',{}));const infCount=el('span','muted');c.lastChild.lastChild.append(infCount);c.lastChild.title='The tool picks the slot from similar items. Experimental.';B.append(c);
+  const infN=()=>$('uClMode_full').checked?L.wardrobeInferredAddable+Jc.wardrobeInferredAddable:L.clothingAddableInferred+Jc.clothingAddableInferred;
+  const infUpd=()=>{const n=infN();$('uInf').disabled=!n;if(!n)$('uInf').checked=false;infCount.textContent=n?' (+'+fmt(n)+')':' (none left)'};
+  for(const r of c.querySelectorAll('input[name=uClMode]'))r.onchange=infUpd;infUpd();
+  c=ucard('Tattoos');
+  c.append(el('p','small muted','Adds tattoos to the wardrobe. Apply them at a tattoo parlour or wardrobe.'));
+  const tw=el('div','who');tw.append(ucheck('uTaL','Lucia',L.tattoosOwned+' owned'),ucheck('uTaJ','Jason',Jc.tattoosOwned+' owned'));c.append(tw);
+  c.append(uradio('uTaMode',[['seen','Confirmed tattoos',fmt(L.tattoosAddable+Jc.tattoosAddable)+' to add. The safest set.'],
+    ['full','All tattoos',fmt(L.tattoosAllAddable+Jc.tattoosAllAddable)+' to add. Experimental.']]));B.append(c);
+  c=ucard('Shops');c.append(el('p','small muted','Makes locked items buyable in shops.'));
+  c.append(ucheck('uShopC','Known clothing','('+fmt(u.shop.lockedNamedClothing)+' locked)',{disabled:!u.shop.lockedNamedClothing}));
+  c.append(ucheck('uShopAll','Every locked shop entry','('+fmt(u.shop.lockedAll)+', experimental)',{disabled:!u.shop.lockedAll}));c.lastChild.title='Includes entries the tool has no name for, such as hairstyles and parts. Not tested on a console yet.';B.append(c);
+  const free=Math.min(L.freeRows,Jc.freeRows);if(free<600)B.append(el('p','small','Inventory space left: Lucia '+L.freeRows+', Jason '+Jc.freeRows+' rows (the game allows 4,095 per character; money stacks use them too).'))}
+$('unlockApply').onclick=async()=>{const ck=id=>!!($(id)&&$(id).checked);const body={cheats:ck('uCheats'),story_flag:ck('uStory'),challenges:ck('uChal'),
+  clothes:[],tattoos:[],wardrobe_all:[],tattoos_all:[],inferred:ck('uInf'),shop_clothes:ck('uShopC'),shop_all:ck('uShopAll')};
+  const cw=[ck('uClL')&&'L',ck('uClJ')&&'J'].filter(Boolean),tw=[ck('uTaL')&&'L',ck('uTaJ')&&'J'].filter(Boolean);
+  if(ck('uClMode_full'))body.wardrobe_all=cw;else body.clothes=cw;if(ck('uTaMode_full'))body.tattoos_all=tw;else body.tattoos=tw;if(!cw.length)body.inferred=false;
+  if(!Object.values(body).some(v=>v===true||(Array.isArray(v)&&v.length))){toast('Tick something to unlock first.',true);return}
+  if(body.shop_all&&!confirm('The experimental shop unlock changes '+fmt(UNL.shop.lockedAll)+' entries, and the tool has no name for some of them. Keep your backup. Continue?'))return;
+  try{const r=await api('/api/unlocks',body);$('unlockLog').textContent=r.log.length?'Applied:\n'+r.log.join('\n'):'Nothing changed.';await updateChanges();ITEMS=null;STATS=null;await loadUnlocks();toast('Unlocks applied. Save in step 4.')}catch(e){toast(e.message,true)}};
+
+/* ---------- Summary ---------- */
+function kv(c,k,v){if(v===undefined||v===null||v==='')return;const r=el('div','kv');r.append(el('span','',k),el('span','',String(v)));c.append(r)}
+const usd=n=>(n<0?'−$':'$')+fmt(Math.abs(n));
+async function loadSummary(){let r;const B=$('sumCards');try{r=await api('/api/summary')}catch(e){B.innerHTML='';B.append(el('p','muted',e.message));return}const s=r.info;B.innerHTML='';
+  let c=ucard('Progress');c.append(el('div','stat',s.completion!=null?s.completion+'%':'—'));c.lastChild.append(el('small','','complete'));
+  kv(c,'Story',s.story!=null?s.story+'%'+(s.storyFinished?' · finished':''):null);kv(c,'Challenges',s.challengesOf?s.challenges+' / '+s.challengesOf:null);kv(c,'Cheats',s.cheats!=null?s.cheats+' / 61':null);kv(c,'Time played',s.playHours!=null?s.playHours+' h':null);B.append(c);
+  if(s.money){c=ucard('Money',s.buckmeFrozen?'BuckMe frozen':'',s.buckmeFrozen?'warn':'');c.append(el('div','stat',usd(s.money.checking||0)));c.lastChild.append(el('small','','BuckMe'));
+    kv(c,'Family Savings',usd(s.money.savings||0));kv(c,'Cash on hand',usd(s.money.cash||0));if(s.money.pending)kv(c,'Waiting to clear',s.money.pending);B.append(c)}
+  c=ucard('This save');kv(c,'Name',s.title);kv(c,'Kind',s.kind==='autosave'?'Autosave':s.kind==='manual'?'Manual save':null);kv(c,'Saved',s.savedAt||s.headerSaved);kv(c,'Playing as',s.character);kv(c,'In-game date',s.inGame);kv(c,'Game version',s.build);B.append(c);
+  const H=$('sumHist');H.innerHTML='';const parts=[['checking','BuckMe'],['savings','Family Savings'],['pending','Waiting to clear']].filter(([k])=>(r.history[k]||[]).length);
+  const tabs=$('sumHistTabs');tabs.innerHTML='';tabs.hidden=parts.length<2;if(!parts.length){H.append(el('p','muted','No statement entries in this save.'));return}
+  const body=el('div');H.append(body);
+  const show=(k,all)=>{body.innerHTML='';for(const b of tabs.children)b.classList.toggle('on',b.dataset.k===k);const rows=r.history[k];const tb=el('table','hist');const hd=el('tr');for(const x of ['Who','Change','Balance'])hd.append(el('th','',x));tb.append(hd);
+    for(const e of all?rows:rows.slice(0,10)){const tr=el('tr');tr.append(el('td','',e.who||'Unknown'),el('td',e.change>0?'pos':'',e.change==null?'':(e.change>0?'+':'')+usd(e.change)),el('td','',e.balance==null||e.balance<0?'':usd(e.balance)));tb.append(tr)}body.append(tb);
+    if(!all&&rows.length>10){const m=el('button','linkbtn','Show all '+rows.length);m.onclick=()=>show(k,true);body.append(m)}};
+  for(const [k,label] of parts){const b=el('button','',label);b.dataset.k=k;b.onclick=()=>show(k,false);tabs.append(b)}show(parts[0][0],false)}
+
+/* ---------- Vehicles ---------- */
+let VEH=null;
+const vName=m=>m.cheat&&m.cheat!==m.label?m.cheat+' ('+m.label+')':m.label;
+function vehDetail(){const m=VEH&&VEH.models.find(x=>String(x.model)===$('vehModel').value),D=$('vehDetail');D.innerHTML='';if(!m)return;
+  const bits=[m.class];if(m.nonstorable)bits.push('the game normally won\'t store it');if(m.cheat)bits.push('Spawn Vehicle cheat');
+  bits.push(m.special==='ps5'?'tested on a PS5':m.nonstorable?'not tried on a console yet':'');D.textContent=bits.filter(Boolean).join(' · ');if(m.note){const w=el('div','small',m.note);w.style.color='var(--warn)';w.style.marginTop='4px';D.append(w)}}
+function renderPlates(){const P=$('plates');P.innerHTML='';const pl=VEH.plates||{};
+  if(!VEH.cars.length){P.append(el('div','why','No car parked in a garage.'));return}
+  for(const c of VEH.cars){const x=pl[c.guid]||{};P.append(el('div','',c.label+' · '+(c.where?c.where+', ':'')+'spot '+c.spot),el('span','plate',x.plate||'none'));
+    if(!x.editable){P.append(el('span','why',x.why||''));continue}
+    const box=el('span','set'),inp=el('input');inp.maxLength=7;inp.placeholder='GTA 626';inp.spellcheck=false;const b=el('button','btn','Set');
+    const go=async()=>{try{const r=await api('/api/vehicles/plate',{guid:c.guid,plate:inp.value});$('plateLog').textContent=r.log.join(' ');await updateChanges();await loadVehicles();toast('Plate changed. Save it in step 4.')}catch(e){toast(e.message,true)}};
+    b.onclick=go;inp.onkeydown=e=>{if(e.key==='Enter')go()};box.append(inp,b);P.append(box)}}
+async function loadVehicles(){const car=$('vehCar'),mod=$('vehModel'),btn=$('vehApply');try{VEH=await api('/api/vehicles')}catch(e){$('vehDetail').textContent=e.message;return}
+  renderPlates();
+  car.innerHTML='';const ok=VEH.cars.filter(c=>c.swappable);
+  for(const c of VEH.cars){const o=el('option','',c.label+' · '+(c.where?c.where+', ':'')+'spot '+c.spot);o.value=c.guid;o.disabled=!c.swappable;if(!c.swappable)o.textContent+=' (can\'t use: '+c.why+')';car.append(o)}
+  if(!ok.length){car.innerHTML='';car.append(el('option','','No car parked in a garage'))}car.disabled=btn.disabled=mod.disabled=!ok.length;if(ok.length)car.value=ok[0].guid;
+  mod.innerHTML='';const by=(a,b)=>(b.special==='ps5')-(a.special==='ps5')||vName(a).localeCompare(vName(b));
+  for(const [label,list] of [['Spawn Vehicle cheats',VEH.models.filter(m=>m.cheat)],['Special: the game won\'t store these',VEH.models.filter(m=>!m.cheat&&m.nonstorable)],['Cars, bikes and boats',VEH.models.filter(m=>!m.cheat&&!m.nonstorable)]]){
+    if(!list.length)continue;const g=el('optgroup');g.label=label;for(const m of list.sort(by)){const o=el('option','',vName(m));o.value=m.model;g.append(o)}mod.append(g)}
+  mod.onchange=vehDetail;vehDetail();
+  const un=VEH.unavailable||[],paid=un.filter(m=>/^paid/.test(m.why||''));
+  const names=[...new Set(un.filter(m=>!paid.includes(m)).map(vName).filter(n=>!/^[a-z0-9]+_[a-z0-9_]+$/.test(n)))].sort((a,b)=>a.localeCompare(b));
+  const U=$('vehUnavail');U.hidden=!names.length;if(names.length){U.querySelector('summary').textContent='Models the tool can\'t build yet ('+names.length+')';const d=U.querySelector('div');d.innerHTML='';
+    d.append(el('p','','The tool doesn\'t have the data for these models yet.'));const ul=el('ul');for(const n of names)ul.append(el('li','',n));d.append(ul);
+    if(paid.length)d.append(el('p','','Paid edition vehicles aren\'t offered: '+paid.map(vName).sort((a,b)=>a.localeCompare(b)).join(', ')+'.'))}}
+$('vehApply').onclick=async()=>{const g=$('vehCar').value,m=$('vehModel').value;const car=VEH.cars.find(c=>c.guid===g),mod=VEH.models.find(x=>String(x.model)===m);if(!car||!mod)return;
+  if(!confirm('Turn the '+car.label+' (spot '+car.spot+') into a '+vName(mod)+'? Its upgrades and paint go. Nothing is written until you save in step 4.'))return;
+  try{const r=await api('/api/vehicles/swap',{guid:g,model:Number(m)});$('vehLog').textContent=r.log.join('\n');ITEMS=null;await updateChanges();await loadVehicles();toast('Changed. Save it in step 4.')}catch(e){toast(e.message,true)}};
+
+/* ---------- PC port ---------- */
+function renderPcConnect(){const c=APP.pc,F=$('pcFolder');$('pcPill').textContent=c.saves.length?'Found':'Not found';$('pcPill').className='pill'+(c.saves.length?' ok':'');F.innerHTML='';
+  F.append(el('p','small muted',c.root));
+  F.append(el('p','',c.saves.length?c.saves.length+' story save'+(c.saves.length>1?'s':'')+' found.':c.found?'The folder is there, but it holds no story save yet. Start the game through darner and play until it saves.':'No PC port save folder on this PC. Start the game through darner and play until it saves, then check again.'))}
+$('pcRecheck').onclick=async()=>{await refresh();toast(APP.pc.saves.length?'PC port saves found.':'Still no PC port saves.',!APP.pc.saves.length)};
+function renderPcLib(){const L=$('pcLib');L.innerHTML='';const v=APP.pc.saves;if(!v.length){L.append(el('p','muted','No PC port saves found. Start the game through darner and play until it saves.'));return}
+  const list=el('div','list');for(const x of v){const it=el('div','item');const t=el('div');t.append(el('div','t',(x.autosave?'Autosave':x.slot)+' · '+x.title.replace(/^\(Autosave\)\s*/,'')),el('div','s','Saved '+x.saved+' · version '+x.version));it.append(t,el('span','spacer'));
+    if(APP.loadedPlatform==='pc'&&APP.loadedSlot===x.slot&&APP.src&&APP.src.path===x.path)it.append(el('span','pill accent','Open now'));
+    const o=el('button','btn primary','Open');o.onclick=async()=>{try{await api('/api/pc/open',{path:x.path});INFO=null;await refresh();await loadEditor();go('edit');subview('summary')}catch(e){toast(e.message,true)}};it.append(o);list.append(it)}L.append(list)}
+$('pcAnyBtn').onclick=()=>openAny($('pcAnyIn').value);
+function renderPcSend(){const B=$('pcSaveBox');B.innerHTML='';
+  if(!APP.loaded||APP.loadedPlatform!=='pc'){B.append(el('p','muted','Open a PC port save and edit it first. To bring a PS5 save over, open it and use Edit › Convert.'));return}
+  const r=el('div','row');r.append(el('span','','Open now: '+(APP.loadedSlot==='SARC0015'?'Autosave':APP.loadedSlot)),el('span','spacer'));const b=el('button','btn primary','Save to the PC port');
+  b.onclick=()=>pcWrite('install',null,B);r.append(b);B.append(r)}
+async function pcWrite(where,dest,logBox){if(where==='install'&&!confirm('Add this save to the PC port as a new version?\n\nClose the game and darner first. The PC port save folder is backed up before anything is written.'))return;
+  try{const r=await api('/api/pc/write',{where,dest});const msg=(where==='install'?'Added to the PC port':'Saved')+' as version '+r.number+' of '+(r.slot==='SARC0015'?'the autosave':r.slot)+'.';
+    const box=logBox.querySelector('.log')||logBox;const t=msg+'\n'+r.folder+(r.backup?'\nBackup of the PC port save: '+r.backup:'')+(where==='install'?'\nTo undo: close the game and delete that version folder.':'');
+    if(box.classList&&box.classList.contains('log'))box.textContent=t;else{const l=el('div','log');l.textContent=t;logBox.append(l)}
+    toast(msg);await refresh();if(INFO){INFO=null;await loadEditor()}}catch(e){toast(e.message,true)}}
+async function loadConvert(){const toPc=INFO.platform!=='pc',toPs=INFO.platform!=='ps5';$('cvPc').hidden=!toPc;$('cvPs').hidden=!toPs;$('cvPcLog').textContent='';
+  if(toPc){const W=$('cvPcWarn');W.innerHTML='';try{const r=await api('/api/pc/warnings');if(r.length){const ul=el('ul');for(const w of r)ul.append(el('li','',w));W.append(ul)}}catch(e){}
+    const au=APP.pc.saves.find(x=>x.autosave);$('cvWhere').textContent=APP.pc.saves.length?(au?'Your PC autosave is at version '+au.version+'; this becomes the next one.':''):'No PC port saves on this PC yet: save it to a folder instead.';$('cvInstall').disabled=!APP.pc.saves.length}
+  if(toPs){const T=$('cvTargets');T.innerHTML='';let srcs=[];try{srcs=(await api('/api/transfer/sources')).filter(x=>x.platform==='ps5')}catch(e){}
+    const lib=[];for(const e of (APP.library||[]))for(const f of e.files)if(f.kind!=='other')lib.push({f,e});
+    if(!lib.length&&!srcs.length){T.append(el('p','muted','No PS5 save on this PC yet. Switch to PlayStation 5 and download your save in step 2 first.'));return}
+    const list=el('div','list');
+    for(const {f} of lib){const it=el('div','item');const t=el('div');t.append(el('div','t',KIND[f.kind][0]+(f.title?' · '+f.title:'')),el('div','s','Downloaded from your PS5 · can be sent back'));it.append(t,el('span','spacer'));
+      const b=el('button','btn primary','Use this one');b.onclick=()=>{if(!confirm('Put this save\'s progress into your PS5 '+KIND[f.kind][0].toLowerCase()+'?\n\nIt is unlocked with GarlicSaves first. Nothing is sent to the PS5 until step 4.'))return;
+        runJob('/api/pc/to-ps5',{target:f.path,library:true},'Making a PS5 save…',async ok=>{if(ok){INFO=null;await refresh();await loadEditor();go('edit');subview('summary');toast('Your PS5 save now holds this progress. Send it in step 4.')}})};it.append(b);list.append(it)}
+    for(const x of srcs){const it=el('div','item');const t=el('div');t.append(el('div','t',x.title),el('div','s','Decrypted PS5 save · saved '+x.saved+' · gives a decrypted ZIP only'));it.append(t,el('span','spacer'));
+      const b=el('button','btn','Use this one');b.onclick=async()=>{if(!confirm('Put this save\'s progress into that PS5 save?'))return;try{await api('/api/pc/to-ps5',{target:x.path,library:false});INFO=null;await refresh();await loadEditor();go('edit');subview('summary');toast('Done. Save it from step 4 as a decrypted ZIP.')}catch(e){toast(e.message,true)}};it.append(b);list.append(it)}
+    T.append(list)}}
+$('cvInstall').onclick=()=>pcWrite('install',null,$('cvPcLog'));
+$('cvExport').onclick=()=>{const d=$('cvDest').value.trim();if(!d){toast('Type the folder to save into.',true);return}pcWrite('export',d,$('cvPcLog'))};
+
+/* ---------- Replace save ---------- */
+let TRSRC=[];
+function renderTransfer(){const g=INFO&&INFO.graft;$('trLog').textContent=g?'This save now holds the game data of “'+g.title+'” ('+g.platform.toUpperCase()+' '+g.slot+'). Save and send it in step 4, or revert everything to undo.':''}
+async function loadTransfer(){renderTransfer();$('trNotPs5').hidden=INFO.platform==='ps5';$('trBody').hidden=INFO.platform!=='ps5';const S=$('trSrc');S.innerHTML='';try{TRSRC=await api('/api/transfer/sources')}catch(e){TRSRC=[]}
+  S.append(el('option','','Choose the other save…'));S.firstChild.value='';
+  for(const [label,plat] of [['PS5 saves on this PC','ps5'],['PC port saves','pc'],['Xbox downloads','xbox']]){const L=TRSRC.filter(x=>x.platform===plat);if(!L.length)continue;const g=el('optgroup');g.label=label;
+    L.forEach(x=>{const o=el('option','',x.title+(x.slot?' · '+x.slot:'')+' · saved '+x.saved);o.value=TRSRC.indexOf(x);g.append(o)});S.append(g)}
+  const o=el('option','','Another file…');o.value='other';S.append(o);S.onchange=()=>{$('trOther').hidden=S.value!=='other';$('trPreview').innerHTML=''}}
+function trPick(){const v=$('trSrc').value;if(v==='other')return {path:$('trPath').value.trim(),slot:$('trSlot').value.trim()};const x=TRSRC[Number(v)];return x?{path:x.path,slot:x.slot||''}:{path:'',slot:''}}
+$('trCheck').onclick=async()=>{const B=$('trPreview');B.innerHTML='';const {path,slot}=trPick();if(!path){toast('Choose the other save first.',true);return}
+  try{const p=await api('/api/transfer/preview',{path,slot});const t=el('table','cmp');const hd=el('tr');for(const x of ['','Your save','Other save'])hd.append(el('th','',x));t.append(hd);
+    const row=(k,a,b)=>{const tr=el('tr');tr.append(el('td','',k),el('td','',a==null?'—':String(a)),el('td','',b==null?'—':String(b)));t.append(tr)};
+    const R=p.receiver,D=p.donor,pct=x=>x==null?null:x+'%';
+    row('Name',R.title,D.title);row('Platform','PS5',p.donorPlatform.toUpperCase()+(p.donorSlot?' · '+p.donorSlot:''));row('Complete',pct(R.completion),pct(D.completion));row('Story',pct(R.story),pct(D.story));
+    row('Time played',R.playHours!=null?R.playHours+' h':null,D.playHours!=null?D.playHours+' h':null);row('BuckMe',R.money?usd(R.money.checking||0):null,D.money?usd(D.money.checking||0):null);row('Saved',R.savedAt,D.savedAt);B.append(t);
+    if(p.warnings.length){const w=el('ul','warns');for(const x of p.warnings)w.append(el('li','',x));B.append(w)}
+    const b=el('button','btn primary','Replace with the other save');b.style.marginTop='14px';
+    b.onclick=async()=>{if(!confirm('Replace the game data of the open save with the other save? Nothing is written until you save in step 4.'))return;
+      try{const r=await api('/api/transfer/apply',{path});INFO=null;await loadEditor();$('trLog').textContent=r.log.join('\n');B.innerHTML='';toast('Replaced. Save and send it in step 4.')}catch(e){toast(e.message,true)}};B.append(b)}catch(e){toast(e.message,true)}};
+
+/* ---------- Xbox ---------- */
+let xsign=false;
+function renderXConnect(){const x=APP.xbox,B=$('xAcct');$('xPill').textContent=x.signedIn?'Signed in':'Not signed in';$('xPill').className='pill'+(x.signedIn?' ok':'');if(xsign)return;B.innerHTML='';
+  if(x.signedIn){const r=el('div','row');r.append(el('span','',`Signed in as ${x.gamertag||'your Xbox profile'}.`),el('span','spacer'));const o=el('button','btn ghost','Sign out');o.onclick=async()=>{await api('/api/xbox/signout',{});refresh()};r.append(o);B.append(r)}
+  else{const r=el('div','row');const s=el('button','btn primary','Sign in with Microsoft');s.onclick=xsignin;r.append(s);B.append(el('p','','Use the account your Xbox gamertag belongs to.'),r)}}
+async function xsignin(){try{xsign=true;const r=await api('/api/xbox/signin',{});const wait=1000*(r.interval||5);const B=$('xAcct');B.innerHTML='';B.append(el('p','','We opened microsoft.com/link in your browser. Enter this code there and approve:'),el('div','code',r.user_code));
+  const poll=async()=>{try{const s=await api('/api/xbox/poll',{});if(s.status==='authorized'){xsign=false;toast('Signed in as '+s.gamertag);refresh();return}setTimeout(poll,wait)}catch(e){xsign=false;toast(e.message,true);refresh()}};setTimeout(poll,wait)}catch(e){xsign=false;toast(e.message,true)}}
+$('xCheckBtn').onclick=()=>{if(!APP.xbox.signedIn){toast('Sign in first.',true);return}runJob('/api/xbox/check',{},'Checking your Xbox cloud saves (read-only)…',ok=>{if(ok){$('dlog').open=true;toast('Check finished. See Details.')}})};
+$('xDownloadBtn').onclick=()=>{if(!APP.xbox.signedIn){toast('Sign in to Xbox first.',true);go('connect');return}runJob('/api/xbox/download',{},'Downloading your GTA VI cloud saves…',ok=>{if(ok)renderXLib()})};
+function renderXLib(){const L=$('xLib');if(!APP)return;L.innerHTML='';const lib=APP.xbox.library||[];if(!lib.length){L.append(el('p','muted','Nothing downloaded yet.'));renderBatch();return}
+  lib.slice(0,3).forEach((d,i)=>{L.append(el('div','muted small',(i?'Earlier download · ':'Latest download · ')+d.when+' · '+d.account));const list=el('div','list');list.style.marginBottom='14px';
+    for(const s of d.slots){const it=el('div','item');const t=el('div');t.append(el('div','t',(s.autosave?'Autosave':s.slot)+' · '+s.title.replace(/^\(Autosave\)\s*/,'')),el('div','s','Saved '+s.saved));it.append(t,el('span','spacer'));
+      if(s.uploaded)it.append(el('span','pill ok','Uploaded'));else if(s.edited)it.append(el('span','pill warn','Edited, ready to upload'));
+      if(APP.src&&APP.src.folder===d.folder&&APP.loadedSlot===s.slot)it.append(el('span','pill accent','Open now'));
+      const o=el('button','btn'+(i?'':' primary'),'Open');o.onclick=async()=>{try{await api('/api/xbox/open',{folder:d.folder,slot:s.slot});INFO=null;await loadEditor();await refresh();go('edit');subview('money')}catch(e){toast(e.message,true)}};it.append(o);if(s.edited){const dz=el('button','btn ghost','Discard edit');dz.onclick=async()=>{if(!confirm('Discard the edited copy of '+s.slot+'? It is moved to Backups.'))return;try{await api('/api/xbox/discard',{folder:d.folder,slot:s.slot});await refresh();renderXLib();toast('Edit discarded. Open the slot again to start from the download.')}catch(e){toast(e.message,true)}};it.append(dz)}list.append(it)}L.append(list)});renderBatch()}
+$('xZipBtn').onclick=()=>openAny($('xZipIn').value);
+function renderXSend(){const B=$('xSaveBox'),U=$('xUpBox');B.innerHTML='';U.innerHTML='';
+  if(!APP.loaded||APP.loadedPlatform!=='xbox'){B.append(el('p','muted','Open an Xbox save and edit it first.'))}
+  else{const r=el('div','row');r.append(el('span','',`Open now: ${APP.loadedSlot}`),el('span','spacer'));const b=el('button','btn primary','Save changes');b.onclick=async()=>{try{const x=await api('/api/xbox/save',{});toast('Saved '+x.slot+'. A copy is in '+x.zip);await refresh();renderXSend()}catch(e){toast(e.message,true)}};r.append(b);B.append(r)}
+  const pend=[];for(const d of APP.xbox.library||[])for(const s of d.slots)if(s.edited&&!s.uploaded)pend.push([d,s]);
+  if(!pend.length){U.append(el('p','muted','Nothing saved for upload yet.'));return}
+  const list=el('div','list');for(const [d,s] of pend){const it=el('div','item');const t=el('div');t.append(el('div','t',(s.autosave?'Autosave':s.slot)+' · '+s.title),el('div','s',d.account+' · from '+d.when));it.append(t,el('span','spacer'));
+    const b=el('button','btn primary','Upload');b.disabled=!APP.xbox.signedIn;b.onclick=()=>{if(!confirm(`Replace ${s.slot} in your Xbox cloud saves with your edited copy?\n\nThe current cloud copy is backed up first and the upload is verified. Make sure GTA VI is closed everywhere.`))return;
+      runJob('/api/xbox/upload',{folder:d.folder,slot:s.slot,force:$('xForce').checked},'Uploading to Xbox cloud…',ok=>{if(ok)toast('Uploaded! Start GTA VI and load '+s.slot+'.')})};it.append(b);list.append(it)}U.append(list);if(!APP.xbox.signedIn)U.append(el('p','small','Sign in to Xbox in step 1 to upload.'))}
+
+(async()=>{await refresh();await loadEditor();const h=location.hash.slice(1).split('/');if(h[0]){go(h[0]);if(h[1])subview(h[1])}else go(APP.signedIn&&APP.paired?(APP.loaded?'edit':'get'):'connect')})().catch(e=>toast(e.message,true));
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+[package]
+name = "vicerpf"
+version = "0.3.0"
+edition = "2021"
+description = "OpenIV-style command line tool for GTA VI RPF9 archives: list, extract, name, verify, rebuild, mount"
+repository = "https://github.com/0x000NULL/vicerpf"
+license = "MIT"
+
+[workspace]
+members = [".", "core", "py", "web"]
+exclude = ["fuzz"]
+default-members = [".", "core"]
+
+[dependencies]
+vicerpf-core = { path = "core", version = "0.3.0" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+rayon = "1.12.0"
+serde_json = "1.0.154"
+ratatui = "0.30.2"
+flate2 = "1"
+ureq = "3"
+ogg = "0.9"
+png = "0.18"
+bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "c23cf5c", default-features = false, features = ["ttpf"] }
+block_compression = { version = "0.11", default-features = false, features = ["bc15", "bc7"] }
+memmap2 = "0.9"
+roxmltree = "0.21.2"
+# `search`'s full-text index; without the default zstd compression (C code) and stemmer
+tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
+
+# the gui window: the system WebView (WebView2, WKWebView); elsewhere the gui opens in the browser
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = "0.58"
+tao = "0.38"
+
+[profile.release]
+opt-level = 3

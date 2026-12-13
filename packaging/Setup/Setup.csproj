@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The installer and, without the payload, the uninstaller. .NET Framework 4.8 is part of Windows 10 and 11. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>ViceCityStudio.Setup</RootNamespace>
+    <AssemblyName Condition="'$(Payload)' != ''">Vice City Studio Setup</AssemblyName>
+    <AssemblyName Condition="'$(Payload)' == ''">Uninstall</AssemblyName>
+    <AssemblyTitle>Vice City Studio Setup</AssemblyTitle>
+    <Product>Vice City Studio</Product>
+    <ApplicationIcon>..\..\app\GTA6TechStudio\Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DebugType>none</DebugType>
+    <GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Resource Include="..\..\app\GTA6TechStudio\Assets\logo.png" Link="logo.png" />
+    <EmbeddedResource Include="$(Payload)" LogicalName="payload.zip" Condition="'$(Payload)' != ''" />
+  </ItemGroup>
+</Project>

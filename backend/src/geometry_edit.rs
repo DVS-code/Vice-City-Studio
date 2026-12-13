@@ -1,0 +1,1060 @@
+//! Same-length geometry edits of a decoded model resource (`.zdr`, `.zdd`, `.zft`).
+//!
+//! The layouts are vicerpf's (docs/FORMAT.md, "Models"; src/model.rs; MIT, Copyright (c) 2026 Ethan Aldrich): a
+//! drawable has its high-detail model list at +0x50, a model its geometries at +0x08 (count +0x36), a geometry its
+//! vertex buffer at +0x08, whose data (+0x18, physical block) starts with a header and whose declaration (+0x40)
+//! gives each stream's offset (+0x00), size (+0xD0) and DXGI format (+0x104). Positions of size 8, format 0x10 are
+//! quantized: three fields (24, 24 and 16 bits), each `field * scale + offset`, the offsets at +0x60 of the vertex
+//! data and the scales at +0x70, the axis each field holds by +0x6C. UV set 0 is stream 28, normals stream 4.
+//! A geometry's meshlets (+0x40) reference its vertices by number; the largest number + 1 is how many vertices
+//! vicerpf's glTF has for it.
+//!
+//! Two edits keep the resource's length:
+//! - `scale`: every quantized buffer scaled, per axis, about a pivot. No vertex is rewritten: scale' = scale * k and
+//!   offset' = c + (offset - c) * k give `c + k * (v - c)` for every vertex.
+//! - `import`: the vertex positions (and normals) of an edited glTF, as `vicerpf convert` writes it from this
+//!   very entry, written back into the entry's own vertex buffers, quantized again over their new range. The
+//!   triangles, UVs, skin and every count stay as they are, so the edit must keep the mesh's vertices (move
+//!   them; don't add or delete any). Vertices are matched to the glTF's by order where a primitive has the
+//!   geometry's vertices and UVs in order, else by UV and nearness; a vertex left unmatched (lower detail
+//!   levels, which the glTF lacks) moves as its nearest matched vertex moved.
+//!
+//! The bounds follow (read here, from ped clothing; not in vicerpf's notes): a drawable's +0x20 is a sphere
+//! (centre, radius), +0x30 and +0x40 its box (min, max; w 0); a model's +0x18 points to boxes of 32 bytes
+//! (min x y z w, max x y z w), one when the model has one geometry, else one a geometry and one for all. Left at
+//! their old size, the game drew grown clothing with blocks of wrong lighting and shadow on screen.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+
+use crate::mesh_store;
+
+struct R<'a> {
+    d: &'a [u8],
+    virt: usize,
+}
+
+impl R<'_> {
+    fn u16(&self, o: usize) -> Option<u16> {
+        Some(u16::from_le_bytes(self.d.get(o..o + 2)?.try_into().ok()?))
+    }
+    fn u32(&self, o: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(self.d.get(o..o + 4)?.try_into().ok()?))
+    }
+    fn u64(&self, o: usize) -> Option<u64> {
+        Some(u64::from_le_bytes(self.d.get(o..o + 8)?.try_into().ok()?))
+    }
+    fn v(&self, o: usize) -> Option<usize> {
+        let p = self.u64(o)?;
+        (0x5000_0000..0x5000_0000 + self.virt as u64).contains(&p).then(|| (p - 0x5000_0000) as usize)
+    }
+    fn p(&self, o: usize) -> Option<usize> {
+        let p = self.u64(o)?;
+        (0x6000_0000..0x6000_0000 + (self.d.len() - self.virt) as u64).contains(&p).then(|| self.virt + (p - 0x6000_0000) as usize)
+    }
+    fn geometry_like(&self, g: usize) -> bool {
+        (|| Some(self.p(self.v(g + 8)? + 0x18)? > 0 && self.v(self.v(g + 8)? + 0x40).is_some()))().unwrap_or(false)
+    }
+    /// The models of the model list at `l`, when it is one (vicerpf's `models`, its checks).
+    fn models(&self, l: usize) -> Option<Vec<usize>> {
+        let (a, n) = (self.v(l)?, self.u16(l + 8)? as usize);
+        if n == 0 || n > 64 {
+            return None;
+        }
+        let mut out = Vec::new();
+        for i in 0..n {
+            let m = self.v(a + 8 * i)?;
+            let (ga, gn) = (self.v(m + 8)?, self.u16(m + 0x36)? as usize);
+            if gn == 0 || gn > 1024 {
+                return None;
+            }
+            for k in 0..gn {
+                if !self.geometry_like(self.v(ga + 8 * k)?) {
+                    return None;
+                }
+            }
+            out.push(m);
+        }
+        Some(out)
+    }
+}
+
+fn f32_at(d: &[u8], o: usize) -> f32 {
+    f32::from_le_bytes(d[o..o + 4].try_into().unwrap())
+}
+fn put_f32(d: &mut [u8], o: usize, v: f32) {
+    d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Which field holds each axis (x, y, z; z up), by the header's +0x6C (vicerpf's `positions`).
+fn axis_fields(order: u32) -> Option<[usize; 3]> {
+    match order {
+        0 => Some([2, 1, 0]),
+        1 => Some([1, 2, 0]),
+        2 => Some([0, 1, 2]),
+        _ => None,
+    }
+}
+
+const FIELD_BITS: [u32; 3] = [24, 24, 16];
+
+fn unpack(q: u64) -> [u64; 3] {
+    [(q >> 8) & 0xFF_FFFF, ((q >> 32) & 0xFFFF) << 8 | (q & 0xFF), q >> 48]
+}
+fn pack(f: [u64; 3]) -> u64 {
+    (f[0] & 0xFF_FFFF) << 8 | (f[1] & 0xFF) | ((f[1] >> 8) & 0xFFFF) << 32 | (f[2] & 0xFFFF) << 48
+}
+
+/// A geometry's vertex buffer with quantized positions.
+pub(crate) struct Buffer {
+    /// the geometry (virtual block)
+    pub(crate) g: usize,
+    vd: usize,
+    decl: usize,
+    /// vertices the buffer holds (to its next stream)
+    pub(crate) n: usize,
+    /// vertices the meshlets reference (vicerpf's glTF count); 0 when not read
+    pub(crate) used: usize,
+    axes: [usize; 3],
+}
+
+pub(crate) struct Model {
+    boxes: Option<usize>,
+    /// index into `Layout::drawables`
+    pub(crate) drawable: usize,
+    /// indices into `Layout::buffers`, one a geometry
+    pub(crate) geoms: Vec<usize>,
+    /// per geometry, its shader's place in the drawable's shader group
+    pub(crate) shaders: Vec<usize>,
+}
+
+pub(crate) struct Layout {
+    pub(crate) drawables: Vec<usize>,
+    /// models of every detail level, with the list (0 = high) they came from
+    pub(crate) models: Vec<(usize, Model)>,
+    pub(crate) buffers: Vec<Buffer>,
+    /// per buffer: its geometry's meshlet buffer (virtual) and the meshlets' data (physical)
+    meshlets: Vec<Option<(usize, usize)>>,
+    /// vertex buffers with another position form (three floats), left alone
+    skipped: usize,
+}
+
+/// How many vertices a geometry's meshlets reference (their largest number + 1).
+fn used_vertices(r: &R, g: usize) -> Option<usize> {
+    let ml = r.v(r.v(g + 0x40)?)?;
+    let md = r.p(ml + 0x18)?;
+    let md_len = r.u32(ml + 8)? as usize * (r.u16(ml + 0xC)? & 0xFFF) as usize;
+    let (cnt, ntri, nref) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
+    let refs = md + 12 + 16 * cnt + 4 * ntri;
+    let wide = 12 + 16 * cnt + 4 * ntri + 2 * nref > md_len.max(1) && md_len > 0;
+    let mut max = None;
+    for i in 0..nref {
+        let v = if wide { r.u32(refs + 4 * i)? } else { r.u16(refs + 2 * i)? as u32 };
+        max = max.max(Some(v));
+    }
+    max.map(|m| m as usize + 1)
+}
+
+pub(crate) fn layout(d: &[u8], virt: usize) -> Result<Layout> {
+    ensure!(virt <= d.len() && virt % 16 == 0, "virtual block of {virt} bytes in a resource of {}", d.len());
+    let r = R { d, virt };
+    let mut out = Layout { drawables: Vec::new(), models: Vec::new(), buffers: Vec::new(), meshlets: Vec::new(), skipped: 0 };
+    let mut seen_models: Vec<usize> = Vec::new();
+    let mut by_vd: HashMap<usize, usize> = HashMap::new();
+    // drawables first (a model list at +0x50, as vicerpf finds them), then their lists high detail first: scanned
+    // in one go, a drawable's +0x50 would also be read as the +0x60 of the place 16 bytes before it
+    for o in (0..virt.saturating_sub(0x70)).step_by(16) {
+        if r.v(o + 0x50).and_then(|l| r.models(l)).is_some() {
+            out.drawables.push(o);
+        }
+    }
+    for (lod, list) in [0x50, 0x58, 0x60, 0x68].into_iter().enumerate() {
+        for (di, &o) in out.drawables.clone().iter().enumerate() {
+            let Some(models) = r.v(o + list).and_then(|l| r.models(l)) else { continue };
+            for m in models {
+                if seen_models.contains(&m) {
+                    continue;
+                }
+                seen_models.push(m);
+                let (ga, gn) = (r.v(m + 8).context("geometries")?, r.u16(m + 0x36).unwrap_or(0) as usize);
+                let mut model = Model { drawable: di, boxes: r.v(m + 0x18).filter(|b| b + 32 * if gn == 1 { 1 } else { gn + 1 } <= virt), geoms: Vec::new(), shaders: Vec::new() };
+                for k in 0..gn {
+                    let shader = r.v(m + 0x20).and_then(|s| r.u16(s + 2 * k)).unwrap_or(0) as usize;
+                    let g = r.v(ga + 8 * k).context("geometry")?;
+                    let vb = r.v(g + 8).context("vertex buffer")?;
+                    let vd = r.p(vb + 0x18).context("vertex data")?;
+                    let decl = r.v(vb + 0x40).context("declaration")?;
+                    ensure!(decl + 0x138 <= virt, "declaration past the virtual block");
+                    if let Some(&i) = by_vd.get(&vd) {
+                        model.geoms.push(i);
+                        model.shaders.push(shader);
+                        continue;
+                    }
+                    let axes = axis_fields(r.u32(vd + 0x6C).unwrap_or(9));
+                    if (d[decl + 0xD0], d[decl + 0x104]) != (8, 0x10) || axes.is_none() {
+                        out.skipped += 1;
+                        continue;
+                    }
+                    // how many vertices: up to the next stream (as vicerpf's vertex_sets)
+                    let start = r.u32(decl).context("position offset")? as usize;
+                    let next = (1..52)
+                        .filter(|&s| d[decl + 0xD0 + s] != 0)
+                        .filter_map(|s| r.u32(decl + 4 * s))
+                        .map(|o| o as usize)
+                        .filter(|&o| o > start)
+                        .min()
+                        .context("no stream after the positions")?;
+                    let n = (next - start) / 8;
+                    let used = used_vertices(&r, g).unwrap_or(0).min(n);
+                    by_vd.insert(vd, out.buffers.len());
+                    model.geoms.push(out.buffers.len());
+                    model.shaders.push(shader);
+                    out.buffers.push(Buffer { g, vd, decl, n, used, axes: axes.unwrap() });
+                    out.meshlets.push((|| {
+                        let ml = r.v(r.v(g + 0x40)?)?;
+                        Some((ml, r.p(ml + 0x18)?))
+                    })());
+                }
+                out.models.push((lod, model));
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl Buffer {
+    fn pos_at(&self, d: &[u8]) -> usize {
+        self.vd + u32::from_le_bytes(d[self.decl..self.decl + 4].try_into().unwrap()) as usize
+    }
+    /// The positions (x, y, z) of the first `n` vertices.
+    pub(crate) fn positions(&self, d: &[u8], n: usize) -> Vec<[f32; 3]> {
+        let pos = self.pos_at(d);
+        let off = [f32_at(d, self.vd + 0x60), f32_at(d, self.vd + 0x64), f32_at(d, self.vd + 0x68)];
+        let sc = [f32_at(d, self.vd + 0x70), f32_at(d, self.vd + 0x74), f32_at(d, self.vd + 0x78)];
+        (0..n)
+            .map(|i| {
+                let f = unpack(u64::from_le_bytes(d[pos + 8 * i..pos + 8 * i + 8].try_into().unwrap()));
+                let v: [f32; 3] = std::array::from_fn(|k| f[k] as f32 * sc[k] + off[k]);
+                [v[self.axes[0]], v[self.axes[1]], v[self.axes[2]]]
+            })
+            .collect()
+    }
+    /// Writes `p` (one position a vertex, `p.len() <= n`) quantized over its own range; the vertices after it keep
+    /// their place under the new offset and scale (they are taken into the range).
+    pub(crate) fn write_positions(&self, d: &mut [u8], p: &[[f32; 3]]) {
+        let mut all = self.positions(d, self.n);
+        all[..p.len()].copy_from_slice(p);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for v in &all {
+            for a in 0..3 {
+                lo[a] = lo[a].min(v[a]);
+                hi[a] = hi[a].max(v[a]);
+            }
+        }
+        let mut off = [0f32; 3];
+        let mut sc = [0f32; 3];
+        for a in 0..3 {
+            let f = self.axes[a];
+            let max = ((1u64 << FIELD_BITS[f]) - 1) as f32;
+            off[f] = lo[a];
+            sc[f] = if hi[a] > lo[a] { (hi[a] - lo[a]) / max } else { 1.0 / max };
+        }
+        let pos = self.pos_at(d);
+        for (i, v) in all.iter().enumerate() {
+            let mut f = [0u64; 3];
+            for a in 0..3 {
+                let k = self.axes[a];
+                let max = (1u64 << FIELD_BITS[k]) - 1;
+                f[k] = (((v[a] - off[k]) / sc[k]).round().max(0.0) as u64).min(max);
+            }
+            d[pos + 8 * i..pos + 8 * i + 8].copy_from_slice(&pack(f).to_le_bytes());
+        }
+        for k in 0..3 {
+            put_f32(d, self.vd + 0x60 + 4 * k, off[k]);
+            put_f32(d, self.vd + 0x70 + 4 * k, sc[k]);
+        }
+    }
+    fn uvs(&self, d: &[u8], n: usize) -> Option<Vec<[f32; 2]>> {
+        let (size, ty) = (d[self.decl + 0xD0 + 28], d[self.decl + 0x104 + 28]);
+        let at = self.vd + u32::from_le_bytes(d[self.decl + 4 * 28..self.decl + 4 * 28 + 4].try_into().unwrap()) as usize;
+        let i16_at = |o: usize| i16::from_le_bytes(d[o..o + 2].try_into().unwrap()) as f32 / 8192.0;
+        match (size, ty) {
+            (4, 0x26) => Some((0..n).map(|i| [i16_at(at + 4 * i), i16_at(at + 4 * i + 2)]).collect()),
+            (8, 0x10) => Some((0..n).map(|i| [f32_at(d, at + 8 * i), f32_at(d, at + 8 * i + 4)]).collect()),
+            _ => None,
+        }
+    }
+    /// Writes unit normals into a 10-bit octahedral normal stream (format 0x29, bit 31 set; the bits above the two
+    /// fields are kept). Returns false when the stream has another form.
+    pub(crate) fn write_normals(&self, d: &mut [u8], normals: &[Option<[f32; 3]>]) -> bool {
+        let (size, ty) = (d[self.decl + 0xD0 + 4], d[self.decl + 0x104 + 4]);
+        if (size, ty) != (4, 0x29) {
+            return false;
+        }
+        let at = self.vd + u32::from_le_bytes(d[self.decl + 16..self.decl + 20].try_into().unwrap()) as usize;
+        for (i, n) in normals.iter().enumerate() {
+            let Some(n) = n else { continue };
+            let w = u32::from_le_bytes(d[at + 4 * i..at + 4 * i + 4].try_into().unwrap());
+            if w >> 31 != 1 {
+                continue;
+            }
+            let s = n[0].abs() + n[1].abs() + n[2].abs();
+            if !(s > 0.0) {
+                continue;
+            }
+            let (px, py, pz) = (n[0] / s, n[1] / s, n[2] / s);
+            let (x, y) = if pz >= 0.0 { (px, py) } else { ((1.0 - py.abs()).copysign(px), (1.0 - px.abs()).copysign(py)) };
+            let q = |v: f32| (((v.clamp(-1.0, 1.0) + 1.0) / 2.0 * 1023.0).round() as u32).min(1023);
+            let w2 = (w & !0xF_FFFF) | q(x) | q(y) << 10;
+            d[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w2.to_le_bytes());
+        }
+        true
+    }
+}
+
+/// The box (min, max) of `ps`.
+pub(crate) fn extent(ps: &[[f32; 3]]) -> Option<([f32; 3], [f32; 3])> {
+    if ps.is_empty() {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in ps {
+        for a in 0..3 {
+            lo[a] = lo[a].min(v[a]);
+            hi[a] = hi[a].max(v[a]);
+        }
+    }
+    Some((lo, hi))
+}
+
+fn union(a: Option<([f32; 3], [f32; 3])>, b: Option<([f32; 3], [f32; 3])>) -> Option<([f32; 3], [f32; 3])> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((std::array::from_fn(|k| a.0[k].min(b.0[k])), std::array::from_fn(|k| a.1[k].max(b.1[k])))),
+        (a, b) => a.or(b),
+    }
+}
+
+fn read_box(d: &[u8], o: usize) -> ([f32; 3], [f32; 3]) {
+    (std::array::from_fn(|k| f32_at(d, o + 4 * k)), std::array::from_fn(|k| f32_at(d, o + 16 + 4 * k)))
+}
+fn write_box(d: &mut [u8], o: usize, b: ([f32; 3], [f32; 3])) {
+    for k in 0..3 {
+        put_f32(d, o + 4 * k, b.0[k]);
+        put_f32(d, o + 16 + 4 * k, b.1[k]);
+    }
+}
+
+/// Where `scale` scales about.
+#[derive(Clone, Copy, Debug)]
+pub enum Pivot {
+    /// each vertex buffer about the centre of its own vertices (fine for one-piece clothing)
+    Own,
+    /// the model's origin
+    Origin,
+    /// the centre of the first drawable's box at its bottom: the model grows up from where it stands (vehicles)
+    Base,
+}
+
+impl std::str::FromStr for Pivot {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "own" => Pivot::Own,
+            "origin" => Pivot::Origin,
+            "base" => Pivot::Base,
+            _ => bail!("--about is own, origin or base"),
+        })
+    }
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleReport {
+    /// Vertex buffers whose quantized positions were rescaled.
+    pub scaled: usize,
+    /// Vertex buffers with another position form (three floats), left alone.
+    pub skipped: usize,
+    pub vertices: usize,
+    /// Drawables and model boxes whose bounds were scaled.
+    pub drawables: usize,
+    pub model_boxes: usize,
+    pub pivot: Option<[f32; 3]>,
+}
+
+/// Scales every quantized vertex buffer of the drawables in `d` (virtual block `virt` bytes) by `k` (per axis:
+/// x, y, z) about `pivot`. Every model list of a drawable (the detail levels at +0x50 to +0x68) is taken, so
+/// the lower detail levels change too.
+pub fn scale(d: &mut [u8], virt: usize, k: [f32; 3], pivot: Pivot) -> Result<ScaleReport> {
+    let l = layout(d, virt)?;
+    let mut report = ScaleReport { skipped: l.skipped, ..Default::default() };
+    let centre: Option<[f32; 3]> = match pivot {
+        Pivot::Own => None,
+        Pivot::Origin => Some([0.0; 3]),
+        Pivot::Base => {
+            let &o = l.drawables.first().context("no drawable")?;
+            let (lo, hi) = read_box(d, o + 0x30);
+            Some([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]])
+        }
+    };
+    report.pivot = centre;
+    for b in &l.buffers {
+        let c = match centre {
+            Some(c) => c,
+            None => match extent(&b.positions(d, b.n)) {
+                Some((lo, hi)) => std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0),
+                None => continue,
+            },
+        };
+        for a in 0..3 {
+            let f = b.axes[a];
+            let (o, s) = (f32_at(d, b.vd + 0x60 + 4 * f), f32_at(d, b.vd + 0x70 + 4 * f));
+            put_f32(d, b.vd + 0x60 + 4 * f, c[a] + (o - c[a]) * k[a]);
+            put_f32(d, b.vd + 0x70 + 4 * f, s * k[a]);
+        }
+        report.scaled += 1;
+        report.vertices += b.n;
+    }
+    let grow = |d: &mut [u8], o: usize, c: Option<[f32; 3]>| {
+        let (lo, hi) = read_box(d, o);
+        let c = c.unwrap_or(std::array::from_fn(|a| (lo[a] + hi[a]) / 2.0));
+        let (a, b): ([f32; 3], [f32; 3]) = (std::array::from_fn(|i| c[i] + (lo[i] - c[i]) * k[i]), std::array::from_fn(|i| c[i] + (hi[i] - c[i]) * k[i]));
+        write_box(d, o, (std::array::from_fn(|i| a[i].min(b[i])), std::array::from_fn(|i| a[i].max(b[i]))));
+    };
+    let kmax = k.iter().fold(0f32, |m, v| m.max(v.abs()));
+    for &o in &l.drawables {
+        let sphere: [f32; 3] = std::array::from_fn(|i| f32_at(d, o + 0x20 + 4 * i));
+        let c = centre.unwrap_or(sphere);
+        for i in 0..3 {
+            put_f32(d, o + 0x20 + 4 * i, c[i] + (sphere[i] - c[i]) * k[i]);
+        }
+        let radius = f32_at(d, o + 0x2C);
+        put_f32(d, o + 0x2C, radius * kmax);
+        grow(d, o + 0x30, centre);
+        report.drawables += 1;
+    }
+    for (_, m) in &l.models {
+        let Some(b) = m.boxes else { continue };
+        for i in 0..if m.geoms.len() <= 1 { 1 } else { m.geoms.len() + 1 } {
+            grow(d, b + 32 * i, centre);
+            report.model_boxes += 1;
+        }
+    }
+    Ok(report)
+}
+
+// ---- glTF in ----
+
+/// A primitive of a glTF: positions and normals in the game's axes (z up), UVs, triangles.
+struct Prim {
+    positions: Vec<[f32; 3]>,
+    normals: Option<Vec<[f32; 3]>>,
+    uvs: Option<Vec<[f32; 2]>>,
+    indices: Vec<u32>,
+}
+
+/// The primitives of a glTF binary (`.glb`). Float accessors only, as vicerpf and Blender write them.
+fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
+    ensure!(bytes.len() >= 20 && &bytes[0..4] == b"glTF", "not a glTF binary (.glb)");
+    let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+    let json_len = u32_at(12);
+    ensure!(&bytes[16..20] == b"JSON", "glb: no JSON chunk first");
+    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + json_len]).context("glb: JSON")?;
+    let bin_at = 20 + json_len;
+    let bin: &[u8] = if bin_at + 8 <= bytes.len() && &bytes[bin_at + 4..bin_at + 8] == b"BIN\0" { &bytes[bin_at + 8..bin_at + 8 + u32_at(bin_at)] } else { &[] };
+    let accessor = |i: u64, width: usize| -> Result<Vec<Vec<f32>>> {
+        let a = &json["accessors"][i as usize];
+        ensure!(a["componentType"] == 5126, "accessor {i}: only float accessors are read");
+        ensure!(a.get("sparse").is_none(), "accessor {i}: sparse accessors are not read");
+        let count = a["count"].as_u64().context("accessor count")? as usize;
+        let v = &json["bufferViews"][a["bufferView"].as_u64().context("accessor without a buffer view")? as usize];
+        ensure!(v["buffer"].as_u64().unwrap_or(0) == 0, "only the glb's own buffer is read");
+        let start = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = v["byteStride"].as_u64().map_or(4 * width, |s| s as usize);
+        (0..count)
+            .map(|k| {
+                let at = start + stride * k;
+                ensure!(at + 4 * width <= bin.len(), "accessor {i} past the end of the buffer");
+                Ok((0..width).map(|c| f32::from_le_bytes(bin[at + 4 * c..at + 4 * c + 4].try_into().unwrap())).collect())
+            })
+            .collect()
+    };
+    let indices = |i: u64| -> Result<Vec<u32>> {
+        let a = &json["accessors"][i as usize];
+        let width = match a["componentType"].as_u64() {
+            Some(5121) => 1,
+            Some(5123) => 2,
+            Some(5125) => 4,
+            t => bail!("accessor {i}: indices of component type {t:?}"),
+        };
+        let count = a["count"].as_u64().context("accessor count")? as usize;
+        let v = &json["bufferViews"][a["bufferView"].as_u64().context("accessor without a buffer view")? as usize];
+        let start = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        ensure!(start + width * count <= bin.len(), "accessor {i} past the end of the buffer");
+        Ok((0..count)
+            .map(|k| {
+                let at = start + width * k;
+                match width {
+                    1 => bin[at] as u32,
+                    2 => u16::from_le_bytes([bin[at], bin[at + 1]]) as u32,
+                    _ => u32::from_le_bytes(bin[at..at + 4].try_into().unwrap()),
+                }
+            })
+            .collect())
+    };
+    // glTF's y up to the game's z up: vicerpf writes (x, z, -y)
+    let game = |v: &Vec<f32>| [v[0], -v[2], v[1]];
+    let mut out = Vec::new();
+    for mesh in json["meshes"].as_array().into_iter().flatten() {
+        for p in mesh["primitives"].as_array().into_iter().flatten() {
+            let attrs = &p["attributes"];
+            let Some(pi) = attrs["POSITION"].as_u64() else { continue };
+            if p["mode"].as_u64().is_some_and(|m| m != 4) {
+                continue;
+            }
+            let positions: Vec<[f32; 3]> = accessor(pi, 3)?.iter().map(game).collect();
+            let indices = match p["indices"].as_u64() {
+                Some(i) => indices(i)?,
+                None => (0..positions.len() as u32).collect(),
+            };
+            out.push(Prim {
+                positions,
+                indices,
+                normals: attrs["NORMAL"].as_u64().map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
+                uvs: attrs["TEXCOORD_0"].as_u64().map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub primitives: usize,
+    /// high-detail geometries whose vertices were matched to a primitive in order
+    pub by_order: usize,
+    /// high-detail geometries matched vertex by vertex (UV and nearness)
+    pub by_uv: usize,
+    pub vertices: usize,
+    pub matched: usize,
+    /// vertices that moved as their nearest matched vertex moved (lower detail levels, unmatched ones)
+    pub followed: usize,
+    pub moved: usize,
+    pub max_move: f32,
+    pub normals: usize,
+    pub buffers: usize,
+    pub skipped: usize,
+}
+
+/// Cell size of the grid for nearest-vertex searches.
+const CELL: f32 = 0.02;
+
+pub(crate) struct Grid {
+    cells: HashMap<[i32; 3], Vec<usize>>,
+}
+
+impl Grid {
+    pub(crate) fn new(ps: &[[f32; 3]]) -> Self {
+        let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+        for (i, p) in ps.iter().enumerate() {
+            cells.entry(Self::key(p)).or_default().push(i);
+        }
+        Self { cells }
+    }
+    fn key(p: &[f32; 3]) -> [i32; 3] {
+        std::array::from_fn(|a| (p[a] / CELL).floor() as i32)
+    }
+    /// The nearest of `ps` to `q`, looking out to `rings` cells.
+    pub(crate) fn nearest(&self, ps: &[[f32; 3]], q: &[f32; 3], rings: i32) -> Option<usize> {
+        let k = Self::key(q);
+        let mut best: Option<(f32, usize)> = None;
+        for r in 0..=rings {
+            for dx in -r..=r {
+                for dy in -r..=r {
+                    for dz in -r..=r {
+                        if dx.abs().max(dy.abs()).max(dz.abs()) != r {
+                            continue;
+                        }
+                        let Some(c) = self.cells.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) else { continue };
+                        for &i in c {
+                            let d2: f32 = (0..3).map(|a| (ps[i][a] - q[a]).powi(2)).sum();
+                            if best.is_none_or(|b| d2 < b.0) {
+                                best = Some((d2, i));
+                            }
+                        }
+                    }
+                }
+            }
+            // anything in a further ring is at least r cells away
+            if let Some((d2, _)) = best {
+                if d2.sqrt() <= r as f32 * CELL {
+                    break;
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+fn uv_key(uv: [f32; 2]) -> (i32, i32) {
+    ((uv[0] * 8192.0).round() as i32, (uv[1] * 8192.0).round() as i32)
+}
+
+/// Writes the vertex positions of `glb` (vicerpf's glTF of this entry, edited) into the entry `d`.
+pub fn import(d: &mut [u8], virt: usize, glb: &[u8]) -> Result<ImportReport> {
+    let prims = read_glb(glb)?;
+    let l = layout(d, virt)?;
+    let mut report = ImportReport { primitives: prims.len(), skipped: l.skipped, buffers: l.buffers.len(), ..Default::default() };
+    ensure!(!prims.is_empty(), "the glTF has no triangle primitives");
+
+    // per buffer: the new position of each vertex where it was matched, and its normal
+    let mut new_pos: Vec<Vec<Option<[f32; 3]>>> = l.buffers.iter().map(|b| vec![None; b.n]).collect();
+    let mut new_nrm: Vec<Vec<Option<[f32; 3]>>> = l.buffers.iter().map(|b| vec![None; b.n]).collect();
+    let high: Vec<usize> = {
+        let mut v: Vec<usize> = l.models.iter().filter(|(lod, _)| *lod == 0).flat_map(|(_, m)| m.geoms.iter().copied()).collect();
+        v.dedup();
+        v
+    };
+
+    if std::env::var_os("GTS_DEBUG").is_some() {
+        for (bi, b) in l.buffers.iter().enumerate() {
+            let uv = (d[b.decl + 0xD0 + 28], d[b.decl + 0x104 + 28]);
+            eprintln!("buffer {bi}: n {} used {} uv {uv:?} high {}", b.n, b.used, high.contains(&bi));
+        }
+        for p in &prims {
+            eprintln!("prim: {} vertices, uvs {}", p.positions.len(), p.uvs.is_some());
+        }
+    }
+    // 1. by order: a primitive with exactly the geometry's used vertices and their UVs, in order
+    let mut taken = vec![false; prims.len()];
+    let mut unmatched_high = Vec::new();
+    for &bi in &high {
+        let b = &l.buffers[bi];
+        let uvs = b.uvs(d, b.used);
+        let hit = prims.iter().enumerate().position(|(pi, p)| {
+            !taken[pi]
+                && b.used > 0
+                && p.positions.len() == b.used
+                && match (&uvs, &p.uvs) {
+                    (Some(a), Some(c)) => a.iter().zip(c).all(|(x, y)| uv_key(*x) == uv_key(*y)),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        match hit {
+            Some(pi) => {
+                taken[pi] = true;
+                let p = &prims[pi];
+                for i in 0..b.used {
+                    new_pos[bi][i] = Some(p.positions[i]);
+                    new_nrm[bi][i] = p.normals.as_ref().map(|n| n[i]);
+                }
+                report.by_order += 1;
+            }
+            None => unmatched_high.push(bi),
+        }
+    }
+
+    // 2. by UV and nearness, for the rest of the high-detail geometries, from the primitives not taken in order
+    if !unmatched_high.is_empty() {
+        let mut by_uv: HashMap<(i32, i32), Vec<(usize, usize)>> = HashMap::new();
+        for (pi, p) in prims.iter().enumerate().filter(|(pi, _)| !taken[*pi]) {
+            if let Some(uvs) = &p.uvs {
+                for (i, uv) in uvs.iter().enumerate() {
+                    by_uv.entry(uv_key(*uv)).or_default().push((pi, i));
+                }
+            }
+        }
+        for bi in unmatched_high {
+            let b = &l.buffers[bi];
+            let n = if b.used > 0 { b.used } else { b.n };
+            let (Some(uvs), old) = (b.uvs(d, n), b.positions(d, n)) else { continue };
+            let mut any = false;
+            for i in 0..n {
+                let Some(c) = by_uv.get(&uv_key(uvs[i])) else { continue };
+                let best = c
+                    .iter()
+                    .min_by(|x, y| {
+                        let dist = |&(pi, k): &(usize, usize)| (0..3).map(|a| (prims[pi].positions[k][a] - old[i][a]).powi(2)).sum::<f32>();
+                        dist(x).total_cmp(&dist(y))
+                    })
+                    .copied();
+                if let Some((pi, k)) = best {
+                    new_pos[bi][i] = Some(prims[pi].positions[k]);
+                    new_nrm[bi][i] = prims[pi].normals.as_ref().map(|nr| nr[k]);
+                    any = true;
+                }
+            }
+            if any {
+                report.by_uv += 1;
+            }
+        }
+    }
+
+    // 3. every vertex left: moves as the nearest matched vertex (by its old place) moved
+    let mut anchors_old: Vec<[f32; 3]> = Vec::new();
+    let mut anchors_move: Vec<[f32; 3]> = Vec::new();
+    let olds: Vec<Vec<[f32; 3]>> = l.buffers.iter().map(|b| b.positions(d, b.n)).collect();
+    for (bi, np) in new_pos.iter().enumerate() {
+        for (i, p) in np.iter().enumerate() {
+            if let Some(p) = p {
+                anchors_old.push(olds[bi][i]);
+                anchors_move.push(std::array::from_fn(|a| p[a] - olds[bi][i][a]));
+            }
+        }
+    }
+    ensure!(!anchors_old.is_empty(), "no vertex of the glTF matched the entry: was it converted from this entry?");
+    let grid = Grid::new(&anchors_old);
+    for (bi, b) in l.buffers.iter().enumerate() {
+        let mut out: Vec<[f32; 3]> = Vec::with_capacity(b.n);
+        let mut changed = false;
+        for i in 0..b.n {
+            report.vertices += 1;
+            let p = match new_pos[bi][i] {
+                Some(p) => {
+                    report.matched += 1;
+                    p
+                }
+                None => {
+                    let q = olds[bi][i];
+                    let near = grid.nearest(&anchors_old, &q, 8).or_else(|| {
+                        (0..anchors_old.len()).min_by(|&x, &y| {
+                            let dist = |i: usize| (0..3).map(|a| (anchors_old[i][a] - q[a]).powi(2)).sum::<f32>();
+                            dist(x).total_cmp(&dist(y))
+                        })
+                    });
+                    match near {
+                        Some(a) => {
+                            report.followed += 1;
+                            std::array::from_fn(|k| q[k] + anchors_move[a][k])
+                        }
+                        None => q,
+                    }
+                }
+            };
+            let m = (0..3).map(|a| (p[a] - olds[bi][i][a]).powi(2)).sum::<f32>().sqrt();
+            if m > 1e-4 {
+                report.moved += 1;
+                changed = true;
+            }
+            report.max_move = report.max_move.max(m);
+            out.push(p);
+        }
+        if changed {
+            b.write_positions(d, &out);
+            if new_nrm[bi].iter().any(Option::is_some) && b.write_normals(d, &new_nrm[bi]) {
+                report.normals += new_nrm[bi].iter().filter(|n| n.is_some()).count();
+            }
+        }
+    }
+
+    // bounds: every model box and drawable grown to hold the new vertices (never shrunk)
+    if report.moved == 0 {
+        return Ok(report);
+    }
+    let mut all: Option<([f32; 3], [f32; 3])> = None;
+    for (_, m) in &l.models {
+        let ext: Vec<_> = m.geoms.iter().map(|&g| extent(&l.buffers[g].positions(d, l.buffers[g].n))).collect();
+        let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
+        all = union(all, whole);
+        let Some(b) = m.boxes else { continue };
+        if m.geoms.len() <= 1 {
+            write_box(d, b, union(Some(read_box(d, b)), whole).unwrap());
+        } else {
+            for (i, e) in ext.iter().enumerate() {
+                write_box(d, b + 32 * i, union(Some(read_box(d, b + 32 * i)), *e).unwrap());
+            }
+            let wb = b + 32 * m.geoms.len();
+            write_box(d, wb, union(Some(read_box(d, wb)), whole).unwrap());
+        }
+    }
+    if let Some(all) = all {
+        for &o in &l.drawables {
+            let bx = union(Some(read_box(d, o + 0x30)), Some(all)).unwrap();
+            write_box(d, o + 0x30, bx);
+            let c: [f32; 3] = std::array::from_fn(|a| f32_at(d, o + 0x20 + 4 * a));
+            let need = (0..3).map(|a| (c[a] - bx.0[a]).abs().max((bx.1[a] - c[a]).abs()).powi(2)).sum::<f32>().sqrt();
+            if need > f32_at(d, o + 0x2C) {
+                put_f32(d, o + 0x2C, need);
+            }
+        }
+    }
+    Ok(report)
+}
+
+// ---- new topology ----
+//
+// Meshlets (read here from 4,108 meshlets of cars and ped clothing; vicerpf's notes give the layout, not these
+// fields): the buffer starts { u16 count, u16 flags, u32 triangles, u32 references }, then 16 bytes a meshlet:
+// u16 (triangles - 1) << 7 | (vertices - 1); u16 the radius of its bounding sphere as a half float; u16 its first
+// reference and u16 its first triangle (both wrap at 65,536); u32 the sphere's centre x | y << 12 and u16 its z in
+// the low 12 bits (each 12-bit value `metres * 16 + 2047`); the 4 bits above that z and the u16 after it a normal
+// cone, all 0 when there is none (2,079 of the 2,120 meshlets whose faces span more than ~107 degrees). Then the
+// triangles, u32 each: three 7-bit local indices and the meshlet's number from bit 21. Then the references, u16 each:
+// the meshlet's vertices in the buffer. Up to 128 vertices and 128 triangles a meshlet. The geometry itself keeps
+// no counts of these (its +0x58 is the vertex buffer's size), so a new mesh can take the place of the old one inside
+// the buffers' room.
+
+/// f32 to IEEE half, rounded up (a radius that must not shrink).
+fn half_ceil(x: f32) -> u16 {
+    let x = x.max(0.0);
+    if x >= 65504.0 {
+        return 0x7BFF;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xFF) as i32 - 127;
+    let man = bits & 0x7F_FFFF;
+    let (mut h, lost) = if exp < -14 {
+        // subnormal half: units of 2^-24
+        let v = x * 16_777_216.0;
+        (v.floor() as u32, v.fract() > 0.0)
+    } else {
+        (((exp + 15) as u32) << 10 | man >> 13, man & 0x1FFF != 0)
+    };
+    if lost {
+        h += 1;
+    }
+    h.min(0x7BFF) as u16
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceReport {
+    pub primitives: usize,
+    /// high-detail geometries given a new mesh
+    pub replaced: usize,
+    pub vertices: usize,
+    pub triangles: usize,
+    pub meshlets: usize,
+    /// high-detail geometries no primitive went to, left as they were
+    pub kept: usize,
+    /// geometries of other detail levels, left as they were
+    pub lower_lods: usize,
+    /// geometries of this level no primitive went to, left drawing nothing (`--clear`)
+    pub cleared: usize,
+    /// why a geometry could not take its mesh
+    pub refused: Vec<String>,
+}
+
+/// One geometry's new mesh: positions in the game's axes, a normal and UV a vertex where known, triangles.
+#[derive(Default, Clone)]
+pub(crate) struct GeomMesh {
+    pub(crate) pos: Vec<[f32; 3]>,
+    pub(crate) nrm: Vec<Option<[f32; 3]>>,
+    pub(crate) uv: Vec<Option<[f32; 2]>>,
+    pub(crate) idx: Vec<u32>,
+}
+
+impl Layout {
+    /// Reads geometry `bi` again after `mesh_store::write` moved or resized its buffers.
+    fn refresh(&mut self, d: &[u8], virt: usize, bi: usize) {
+        let r = R { d, virt };
+        let b = &mut self.buffers[bi];
+        let Some(vd) = r.v(b.g + 8).and_then(|vb| r.p(vb + 0x18)) else { return };
+        b.vd = vd;
+        let at = |s: usize| r.u32(b.decl + 4 * s).unwrap_or(0) as usize;
+        if let Some(next) = (1..52).filter(|&s| d[b.decl + 0xD0 + s] != 0).map(at).filter(|&o| o > at(0)).min() {
+            b.n = (next - at(0)) / 8;
+        }
+        b.used = used_vertices(&r, b.g).unwrap_or(0).min(b.n);
+        self.meshlets[bi] = (|| {
+            let ml = r.v(r.v(b.g + 0x40)?)?;
+            Some((ml, r.p(ml + 0x18)?))
+        })();
+    }
+
+}
+
+/// A meshlet's centre (three 12-bit `metres * 16 + 2047`) and a radius about that centre that holds all of `vs`
+/// (half float, rounded up).
+pub(crate) fn meshlet_sphere(vs: &[[f32; 3]]) -> ([u32; 3], u16) {
+    let (lo, hi) = extent(vs).unwrap();
+    let q: [u32; 3] = std::array::from_fn(|a| (((lo[a] + hi[a]) / 2.0 * 16.0).round() + 2047.0).clamp(0.0, 4095.0) as u32);
+    let c: [f32; 3] = std::array::from_fn(|a| (q[a] as f32 - 2047.0) / 16.0);
+    let radius = vs.iter().map(|v| (0..3).map(|a| (v[a] - c[a]).powi(2)).sum::<f32>().sqrt()).fold(0f32, f32::max) * 1.01 + 0.001;
+    (q, half_ceil(radius))
+}
+
+/// Puts `m` into geometry `bi` (an index into `l.buffers`), whatever its size (mesh_store.rs: `d` grows when it has
+/// to, and `l` follows). Each new vertex starts as a copy of the nearest old vertex of the geometry, every stream
+/// (skin, tangents, colours, ...), then gets its own position, and its normal and UV where `m` has them. Returns the
+/// number of meshlets, or why it can't be. Bounds are not touched (`grow_bounds`).
+pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize, m: &GeomMesh) -> std::result::Result<usize, String> {
+    if m.idx.iter().any(|&i| i as usize >= m.pos.len()) {
+        return Err("a triangle's indices go past its vertices".into());
+    }
+    let g = l.buffers[bi].g;
+    let mut new = mesh_store::read(d, virt, g).map_err(|e| format!("{e:#}"))?;
+    let old = new.pos.len();
+    let og = Grid::new(&new.pos);
+    for (i, q) in m.pos.iter().enumerate() {
+        let near = og.nearest(&new.pos[..old], q, 8).or_else(|| {
+            (0..old).min_by(|&x, &y| {
+                let dist = |i: usize| (0..3).map(|a| (new.pos[i][a] - q[a]).powi(2)).sum::<f32>();
+                dist(x).total_cmp(&dist(y))
+            })
+        });
+        let v = new.push_copy(near.unwrap_or(0), *q) as usize;
+        if let Some(Some(n)) = m.nrm.get(i) {
+            new.set_normal(v, *n);
+        }
+        if let Some(Some(t)) = m.uv.get(i) {
+            new.set_uv(v, *t, 28..=28);
+        }
+    }
+    new.idx = m.idx.iter().map(|i| i + old as u32).collect();
+    new.compact();
+    let w = mesh_store::write(d, virt, g, &new).map_err(|e| format!("{e:#}"))?;
+    l.refresh(d, virt, bi);
+    Ok(w.meshlets)
+}
+
+/// Leaves geometry `bi` drawing nothing: one meshlet holding one degenerate triangle on its first vertex (which
+/// keeps its place and streams).
+pub(crate) fn clear_geometry(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize) -> std::result::Result<(), String> {
+    let g = l.buffers[bi].g;
+    let mut m = mesh_store::read(d, virt, g).map_err(|e| format!("{e:#}"))?;
+    m.idx = vec![0, 0, 0];
+    m.compact();
+    mesh_store::write(d, virt, g, &m).map_err(|e| format!("{e:#}"))?;
+    l.refresh(d, virt, bi);
+    Ok(())
+}
+
+/// Every model box and drawable grown to hold the vertices the buffers have now (never shrunk).
+pub(crate) fn grow_bounds(d: &mut [u8], l: &Layout) {
+    let mut all: Option<([f32; 3], [f32; 3])> = None;
+    for (_, m) in &l.models {
+        let ext: Vec<_> = m.geoms.iter().map(|&g| extent(&l.buffers[g].positions(d, l.buffers[g].n))).collect();
+        let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
+        all = union(all, whole);
+        let Some(b) = m.boxes else { continue };
+        if m.geoms.len() <= 1 {
+            write_box(d, b, union(Some(read_box(d, b)), whole).unwrap());
+        } else {
+            for (i, e) in ext.iter().enumerate() {
+                write_box(d, b + 32 * i, union(Some(read_box(d, b + 32 * i)), *e).unwrap());
+            }
+            let wb = b + 32 * m.geoms.len();
+            write_box(d, wb, union(Some(read_box(d, wb)), whole).unwrap());
+        }
+    }
+    if let Some(all) = all {
+        for &o in &l.drawables {
+            let bx = union(Some(read_box(d, o + 0x30)), Some(all)).unwrap();
+            write_box(d, o + 0x30, bx);
+            let c: [f32; 3] = std::array::from_fn(|a| f32_at(d, o + 0x20 + 4 * a));
+            let need = (0..3).map(|a| (c[a] - bx.0[a]).abs().max((bx.1[a] - c[a]).abs()).powi(2)).sum::<f32>().sqrt();
+            if need > f32_at(d, o + 0x2C) {
+                put_f32(d, o + 0x2C, need);
+            }
+        }
+    }
+}
+
+/// The box (min, max) a drawable says it has (+0x30, +0x40).
+pub(crate) fn drawable_box(d: &[u8], l: &Layout, di: usize) -> ([f32; 3], [f32; 3]) {
+    read_box(d, l.drawables[di] + 0x30)
+}
+
+/// Puts the meshes of `glb` (any topology, in the entry's own place: vicerpf's glTF of the entry, remodelled) into
+/// the entry's geometries of detail level `lod` (0 = high, the list at +0x50; 1 to 3 the lists at +0x58 to +0x68).
+/// Each primitive goes to the geometry whose vertices are nearest to its own; a geometry takes the vertices and
+/// triangles of its primitives, however many (`write_mesh`). With `clear`, the
+/// geometries of that level no primitive went to draw nothing. The bounds grow to fit.
+pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool) -> Result<ReplaceReport> {
+    let prims = read_glb(glb)?;
+    let mut l = layout(d, virt)?;
+    let mut report = ReplaceReport { primitives: prims.len(), ..Default::default() };
+    ensure!(!prims.is_empty(), "the glTF has no triangle primitives");
+    let level: Vec<usize> = {
+        let mut v: Vec<usize> = l.models.iter().filter(|(lv, _)| *lv == lod).flat_map(|(_, m)| m.geoms.iter().copied()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    report.lower_lods = l.buffers.len() - level.len();
+
+    // the old vertices of the level's geometries, and which geometry each is
+    let olds: Vec<Vec<[f32; 3]>> = level.iter().map(|&b| l.buffers[b].positions(d, if l.buffers[b].used > 0 { l.buffers[b].used } else { l.buffers[b].n })).collect();
+    let all: Vec<[f32; 3]> = olds.iter().flatten().copied().collect();
+    let owner: Vec<usize> = olds.iter().enumerate().flat_map(|(k, o)| std::iter::repeat_n(k, o.len())).collect();
+    ensure!(!all.is_empty(), "the entry has no geometry with quantized positions at detail level {lod}");
+    let grid = Grid::new(&all);
+
+    // each primitive to the geometry most of its vertices are nearest to
+    let mut given: Vec<Vec<usize>> = vec![Vec::new(); level.len()];
+    for (pi, p) in prims.iter().enumerate() {
+        let mut votes = vec![0usize; level.len()];
+        for q in &p.positions {
+            let near = grid.nearest(&all, q, 8).or_else(|| {
+                (0..all.len()).min_by(|&x, &y| {
+                    let dist = |i: usize| (0..3).map(|a| (all[i][a] - q[a]).powi(2)).sum::<f32>();
+                    dist(x).total_cmp(&dist(y))
+                })
+            });
+            if let Some(i) = near {
+                votes[owner[i]] += 1;
+            }
+        }
+        let (k, _) = votes.iter().enumerate().max_by_key(|(_, v)| **v).unwrap();
+        given[k].push(pi);
+    }
+
+    for (k, &bi) in level.iter().enumerate() {
+        if given[k].is_empty() {
+            if clear && clear_geometry(d, virt, &mut l, bi).is_ok() {
+                report.cleared += 1;
+            } else {
+                report.kept += 1;
+            }
+            continue;
+        }
+        // the mesh: the primitives one after another
+        let mut m = GeomMesh::default();
+        for &pi in &given[k] {
+            let p = &prims[pi];
+            let base = m.pos.len() as u32;
+            m.pos.extend_from_slice(&p.positions);
+            m.nrm.extend((0..p.positions.len()).map(|i| p.normals.as_ref().map(|n| n[i])));
+            m.uv.extend((0..p.positions.len()).map(|i| p.uvs.as_ref().map(|u| u[i])));
+            m.idx.extend(p.indices.iter().map(|i| i + base));
+        }
+        match write_mesh(d, virt, &mut l, bi, &m) {
+            Ok(meshlets) => {
+                report.replaced += 1;
+                report.vertices += m.pos.len();
+                report.triangles += m.idx.len() / 3;
+                report.meshlets += meshlets;
+            }
+            Err(why) => report.refused.push(format!("geometry {k}: {why}")),
+        }
+    }
+    if report.replaced > 0 {
+        grow_bounds(d, &l);
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_round_up() {
+        for x in [0.0f32, 0.001, 0.29, 0.5, 1.0, 3.3, 100.7] {
+            let h = half_ceil(x);
+            let back = f32::from_bits(((h as u32 >> 10) + 112) << 23 | (h as u32 & 0x3FF) << 13);
+            assert!(h == 0 || back >= x, "{x} -> {h:#x} = {back}");
+        }
+    }
+
+    #[test]
+    fn fields_pack_back() {
+        for q in [0u64, u64::MAX, 0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210] {
+            assert_eq!(pack(unpack(q)), q);
+        }
+    }
+}

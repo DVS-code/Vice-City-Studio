@@ -1,0 +1,175 @@
+using Microsoft.UI.Dispatching;
+#if DEBUG
+// Drives the page without a mouse, for tests on a desktop nobody sees: VCS_TEST names a file of commands, one a line.
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using GTA6TechStudio.Services;
+
+namespace GTA6TechStudio.Views;
+
+public sealed partial class PartsPage
+{
+    public static async Task RunTestAsync(string file)
+    {
+        var log = file + ".log";
+        void Say(string t) => File.AppendAllText(log, t + "\n");
+        File.WriteAllText(log, "");
+        ShellPage.Current.Navigate(typeof(PartsPage));
+        await Task.Delay(1500);
+        var page = (PartsPage)ShellPage.Current.TestPage;
+        foreach (var line in File.ReadAllLines(file))
+        {
+            var a = line.Split('|', StringSplitOptions.TrimEntries);
+            if (a[0].Length == 0) continue;
+            try { Say($"{line}: {await page.TestStepAsync(a, Path.GetDirectoryName(file)!)}"); }
+            catch (Exception ex) { Say($"{line}: FAILED {ex}"); }
+            await Task.Delay(300);
+        }
+        Say("END");
+    }
+
+    private static FileEditorPage Files => (FileEditorPage)ShellPage.Current.TestPage;
+
+    private static float F(string s) => float.Parse(s, CultureInfo.InvariantCulture);
+
+    private async Task<string> TestStepAsync(string[] a, string folder)
+    {
+        PartState Part(string n) => _project!.Parts.Last(p => p.Bone == n || p.Label == n);
+        switch (a[0])
+        {
+            case "open":
+                await OpenAsync((await Vehicles.AllAsync()).First(v => v.Name == a[1]), null);
+                return $"{_project!.Parts.Length} parts, {_rows.Count} listed";
+            case "select": Select(Part(a[1]).Id, a.Length > 2); break;
+            case "mode": SetMode(Enum.Parse<GizmoMode>(a[1])); break;
+            case "frame": FrameSelected(); break;
+            case "project":
+            {
+                // our projection against Helix's own
+                var worst = 0f;
+                foreach (var p in _project!.Parts.Take(60))
+                {
+                    var c = Pivot(p);
+                    if (_orbit.Project(c) is not { } ours) continue;
+                    var rc = _viewport!.RenderHost.RenderContext;
+                    var t = SharpDX.Vector4.Transform(new SharpDX.Vector4(c.X, c.Y, c.Z, 1), rc.ViewMatrix * rc.ProjectionMatrix);
+                    var vp = new Vector2((t.X / t.W + 1) / 2 * (float)_viewport.ActualWidth, (1 - t.Y / t.W) / 2 * (float)_viewport.ActualHeight);
+                    worst = MathF.Max(worst, Vector2.Distance(ours, vp));
+                }
+                return $"worst difference {worst} px, viewport {_viewport!.ActualWidth}x{_viewport.ActualHeight}";
+            }
+            case "click":
+            {
+                // at a part's centre on the screen
+                var at = _orbit.Project(Pivot(Part(a[1])) + Part(a[1]).Pose.Move)!.Value;
+                Viewport_Clicked(at, a.Length > 2);
+                return $"at {at}: selected {string.Join(", ", Selected.Select(p => p.Bone))}";
+            }
+            case "drag":
+            {
+                // a handle of the gizmo, by pixels
+                var p = Primary!;
+                var pivot = Pivot(p) + p.Pose.Move;
+                float scale = Vector3.Distance(_orbit.Position, pivot) * 0.24f;
+                var h = Enum.Parse<GizmoHandle>(a[1]);
+                Vector2? from = null;
+                for (int i = 0; i < 200 && from == null; i++)
+                {
+                    var axis = h switch { GizmoHandle.X => Vector3.UnitX, GizmoHandle.Y => Vector3.UnitY, _ => Vector3.UnitZ };
+                    Vector3 q = _gizmo.Mode == GizmoMode.Turn
+                        ? pivot + scale * 0.7f * Vector3.Transform(h == GizmoHandle.Y ? Vector3.UnitX : h == GizmoHandle.X ? Vector3.UnitZ : Vector3.UnitY, Quaternion.CreateFromAxisAngle(axis, i * 0.0314f))
+                        : h == GizmoHandle.All ? pivot : pivot + axis * scale * (0.5f + i * 0.001f);
+                    if (_orbit.Project(q) is { } s && _gizmo.HandleAt(s, _orbit) == h) from = s;
+                }
+                if (from == null) return "no handle found";
+                if (!BeginDrag(from.Value)) return "not grabbed";
+                var to = from.Value + new Vector2(F(a[2]), F(a[3]));
+                for (int i = 1; i <= 10; i++) Drag(Vector2.Lerp(from.Value, to, i / 10f), a.Length > 4);
+                EndDrag();
+                p = Primary!;
+                return $"{from} to {to}: move {p.Pose.Move * 100} turn {p.Pose.Degrees} size {p.Pose.Size}";
+            }
+            case "field":
+                Fields[int.Parse(a[1])].Value = F(a[2]);
+                await Task.Delay(100);
+                return $"move {Primary!.Pose.Move} turn {Primary.Pose.Degrees} size {Primary.Pose.Size}";
+            case "file": await AddFileAsync(a[1], a.Length > 2); return State();
+            case "part":
+            {
+                var v = (await Vehicles.AllAsync()).First(x => x.Name == a[1]);
+                var entry = v.Parts.FirstOrDefault(x => Path.GetFileNameWithoutExtension(x) == a[2]);
+                await AddPickedAsync(new PickedPart { Vehicle = v, Entry = entry, Name = entry == null ? a[2] : Models.VehiclePart.Stem(entry), Title = a[2] }, a.Length > 3);
+                return State();
+            }
+            case "finish": FinishBox.SelectedIndex = int.Parse(a[1]); return Primary!.Finish ?? "auto";
+            case "copy": Duplicate_Click(this, null!); return State();
+            case "other": OtherSide_Click(this, null!); return State();
+            case "flip": Flip_Click(this, null!); break;
+            case "remove": RemoveSelected(); return State();
+            case "undo": Undo_Click(this, null!); return State();
+            case "redo": Redo_Click(this, null!); return State();
+            case "box":
+                var (lo, hi) = BoxOf(Selected);
+                return $"{lo} .. {hi}";
+            case "save":
+                NameBox.Text = a[1];
+                return $"{await SaveAsync()} {ResultBar.Title} {ResultBar.Message}";
+            case "reopen": await OpenProjectAsync(ModInstaller.FolderOf(a[1])); return State();
+            case "plan": return _project!.Plan(Pivot).ToJsonString();
+            case "car":
+            {
+                var v = (await Vehicles.AllAsync()).First(x => x.Name == a[2]);
+                var near = await Vehicles.DonorsAsync(a[1]);
+                _pendingCar = (await Vehicles.SplitAsync(a[1], v, "wheels", 0, "test"), "test-car");
+                _pending = v;
+                await OpenPendingAsync();
+                return $"nearest {near[0]}; {string.Join(", ", _project!.Parts.Where(p => !p.IsStock).Select(p => $"{p.Label}:{p.Bone}:{p.Finish}"))}; kept {string.Join(",", _project.Parts.Where(p => p.IsStock && !p.Hidden).Select(p => p.Bone))}";
+            }
+            case "model": ((CarConverterPage)ShellPage.Current.TestPage).TestModel(a[1]); await Task.Delay(9000); break;
+            case "convert": await ((CarConverterPage)ShellPage.Current.TestPage).TestConvert(); await Task.Delay(8000); break;
+            case "page": ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1])!); await Task.Delay(1500); break;
+            case "picker":
+                _ = new PartPickerDialog(a.Length > 1, a.Length > 1 ? a[1] : null, _vehicle).PickAsync();
+                await Task.Delay(int.Parse(a.Length > 2 ? a[2] : "4000"));
+                break;
+            case "fopen":
+            {
+                FileEditorPage.Open(a[1]);
+                for (int i = 0; i < 300; i++) { await Task.Delay(100); if (Files.Last is { } v && v.File.Entry == a[1]) break; }
+                await Task.Delay(800);
+                return Files.Last is { } w ? $"{w.GetType().Name} {w.File.Form} changed {w.Changed}" : "not open";
+            }
+            case "freplace": return $"{((CodeFileView)Files.Last!).ReplaceAll(a[1], a[2])} replaced, changed {Files.Last!.Changed}";
+            case "tset": return $"{((TableFileView)Files.Last!).Set(a[1], a[2])}";
+            case "tput":
+            {
+                var t = (TextureFileView)Files.Last!;
+                if (await t.OpenTextureAsync(a[1]) is not { } tile) return "no such texture";
+                await t.PutAsync(tile, a[2]);
+                return $"{tile.Size} {tile.Edit}";
+            }
+            case "fundo": Files.Last!.Undo(); return $"changed {Files.Last.Changed}, undo {Files.Last.CanUndo}, redo {Files.Last.CanRedo}";
+            case "fredo": Files.Last!.Redo(); return $"changed {Files.Last.Changed}";
+            case "fsave": EditMod.Name = a[1]; return $"{await Files.TestSave()}: {string.Join(", ", EditMod.Files())}";
+            case "fdialog": {
+                var d = new GameFileDialog();
+                _ = d.PickAsync();
+                await Task.Delay(int.Parse(a[1]));
+                DispatcherQueue.GetForCurrentThread().TryEnqueue(async () => { await Task.Delay(2500); d.Hide(); });
+                break;
+            }
+            case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "wait": await Task.Delay(int.Parse(a[1])); break;
+            case "shot":
+                File.WriteAllText(Path.Combine(folder, a[1] + ".req"), "");
+                for (int i = 0; i < 100 && File.Exists(Path.Combine(folder, a[1] + ".req")); i++) await Task.Delay(100);
+                break;
+        }
+        return "ok";
+    }
+
+    private string State() => string.Join("; ", _project!.Parts.Where(p => p.IsChanged).Select(p =>
+        $"{p.Label}[{p.Bone}]{(p.Hidden ? " hidden" : "")} move {p.Pose.Move * 100} size {p.Pose.Size} {(p.IsStock ? "" : $"box {BoxOf(new[] { p })}")}"));
+}
+#endif

@@ -1,0 +1,76 @@
+<ContentDialog
+    x:Class="GTA6TechStudio.Views.PartPickerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:GTA6TechStudio.Models"
+    xmlns:local="using:GTA6TechStudio.Views"
+    Style="{StaticResource DefaultContentDialogStyle}"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="False">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">900</x:Double>
+    </ContentDialog.Resources>
+
+    <Grid ColumnSpacing="16" Height="480">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="340"/>
+            <ColumnDefinition x:Name="PartColumn" Width="380"/>
+        </Grid.ColumnDefinitions>
+
+        <Grid RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <AutoSuggestBox x:Name="VehicleSearch" PlaceholderText="Search vehicles" QueryIcon="Find" TextChanged="VehicleSearch_TextChanged"/>
+            <ListView x:Name="VehicleList" Grid.Row="1" SelectionMode="Single" SelectionChanged="VehicleList_SelectionChanged" DoubleTapped="List_DoubleTapped">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="models:VehicleInfo">
+                        <Grid Padding="0,5" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="16" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{x:Bind Subtitle}" FontSize="12" Opacity="0.6"/>
+                            </StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <ProgressRing x:Name="VehicleBusy" Grid.Row="1" IsActive="False"/>
+        </Grid>
+
+        <Grid x:Name="PartPane" Grid.Column="1" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <AutoSuggestBox x:Name="PartSearch" PlaceholderText="Search parts" QueryIcon="Find" TextChanged="PartSearch_TextChanged"/>
+                <ComboBox x:Name="PartGroup" Grid.Column="1" MinWidth="150" SelectionChanged="PartGroup_SelectionChanged"/>
+            </Grid>
+            <ListView x:Name="PartList" Grid.Row="1" SelectionMode="Single" SelectionChanged="PartList_SelectionChanged" DoubleTapped="List_DoubleTapped">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="local:PickedPart">
+                        <StackPanel Padding="0,5">
+                            <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{x:Bind Detail}" FontSize="12" Opacity="0.6"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+                <ProgressRing x:Name="PartBusy" IsActive="False" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="PartHint" Text="Pick a vehicle" Opacity="0.6" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</ContentDialog>

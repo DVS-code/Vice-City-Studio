@@ -1,0 +1,159 @@
+<Page
+    x:Class="GTA6TechStudio.Views.SaveEditorPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Page.Resources>
+        <!-- A row of the Items and Stats lists: the value is edited in place (Enter or leaving the box applies it). -->
+        <DataTemplate x:Key="ValueRowTemplate" x:DataType="local:ValueRow">
+            <Grid ColumnSpacing="12" Padding="4,3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="80"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="170"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{x:Bind Detail}" Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="{x:Bind DetailVisibility}"/>
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{x:Bind Slot}" Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="2" Text="{x:Bind Who}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="3" Text="●" VerticalAlignment="Center" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Visibility="{x:Bind ChangedVisibility, Mode=OneWay}"/>
+                <TextBox Grid.Column="4" Text="{x:Bind Value, Mode=OneWay}" IsReadOnly="{x:Bind Locked}" Tag="{x:Bind}" TextAlignment="Right"
+                         ToolTipService.ToolTip="{x:Bind Tip}" KeyDown="RowValue_KeyDown" LostFocus="RowValue_LostFocus"/>
+            </Grid>
+        </DataTemplate>
+
+        <!-- A node of the All data tree. -->
+        <DataTemplate x:Key="DataNodeTemplate" x:DataType="TreeViewNode">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="{x:Bind ((local:DataNode)Content).Key}" VerticalAlignment="Center"/>
+                <TextBlock Text="{x:Bind ((local:DataNode)Content).Value, Mode=OneWay}" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center"
+                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                <TextBlock Text="{x:Bind ((local:DataNode)Content).Note}" Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" VerticalAlignment="Center"/>
+            </StackPanel>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid Padding="16,8,16,8" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Save Editor" Topic="saves"/>
+            <ComboBox x:Name="PlatformBox" Grid.Column="1" VerticalAlignment="Center" MinWidth="170" SelectionChanged="Platform_Changed"
+                      AutomationProperties.Name="Platform">
+                <ComboBoxItem Content="PC port (Darner)" Tag="pc"/>
+                <ComboBoxItem Content="PlayStation 5" Tag="ps5"/>
+                <ComboBoxItem Content="Xbox (beta)" Tag="xbox"/>
+            </ComboBox>
+            <TextBlock x:Name="AccountText" Grid.Column="2" Style="{StaticResource MutedTextStyle}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+                <Button Style="{StaticResource GhostAccentButtonStyle}" Content="Help &amp; credits" Click="Help_Click"/>
+                <Button Style="{StaticResource GhostAccentButtonStyle}" Content="Restart engine" Click="Restart_Click"
+                        ToolTipService.ToolTip="Stop the save engine and start it again. Edits that are not saved are lost."/>
+            </StackPanel>
+        </Grid>
+
+        <SelectorBar x:Name="StepBar" Grid.Row="1" SelectionChanged="Step_Changed">
+            <SelectorBarItem x:Name="ConnectStep" Text="1 · Connect" Tag="connect"/>
+            <SelectorBarItem x:Name="GetStep" Text="2 · Get your save" Tag="get"/>
+            <SelectorBarItem x:Name="EditStep" Text="3 · Edit" Tag="edit"/>
+            <SelectorBarItem x:Name="SendStep" Text="4 · Save" Tag="send"/>
+        </SelectorBar>
+
+        <!-- Steps 1, 2, 4 and help -->
+        <ScrollViewer x:Name="StepScroll" Grid.Row="2">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MaxWidth="1000"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel x:Name="StepBody" Spacing="12" Margin="0,0,16,0"/>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- Step 3 -->
+        <Grid x:Name="EditView" Grid.Row="2" Visibility="Collapsed" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="170"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <ListView x:Name="TabList" SelectionMode="Single" SelectionChanged="Tab_Changed">
+                <ListViewItem Content="Summary" Tag="summary"/>
+                <ListViewItem Content="Money" Tag="money"/>
+                <ListViewItem Content="Player" Tag="player"/>
+                <ListViewItem Content="Items &amp; ammo" Tag="items"/>
+                <ListViewItem Content="Unlocks" Tag="unlocks"/>
+                <ListViewItem Content="Progress" Tag="progress"/>
+                <ListViewItem Content="Vehicles" Tag="vehicles"/>
+                <ListViewItem Content="Replace save" Tag="transfer"/>
+                <ListViewItem Content="Convert" Tag="convert"/>
+                <ListViewItem Content="Stats" Tag="stats"/>
+                <ListViewItem Content="All data" Tag="data"/>
+            </ListView>
+            <Grid Grid.Column="1" RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock x:Name="SaveTitle" Text="No save open" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="SaveSub" Style="{StaticResource MutedTextStyle}" Text="Open a save in step 2 first."/>
+                    </StackPanel>
+                    <ContentPresenter x:Name="SaveBadge" Grid.Column="1" VerticalAlignment="Center"/>
+                    <Button x:Name="ChangesButton" Grid.Column="2" Content="Changes (0)" Click="Changes_Click" IsEnabled="False" Margin="0,0,16,0"/>
+                </Grid>
+                <StackPanel x:Name="SlotBar" Grid.Row="1" Orientation="Horizontal" Spacing="8"/>
+                <ContentControl x:Name="TabHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
+            </Grid>
+        </Grid>
+
+        <!-- A running job -->
+        <Border x:Name="JobBar" Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="12,8" Visibility="Collapsed">
+            <StackPanel Spacing="8">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <ProgressRing x:Name="JobRing" Width="20" Height="20"/>
+                    <TextBlock x:Name="JobText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <ToggleButton x:Name="JobDetails" Grid.Column="2" Content="Details" Click="JobDetails_Click"/>
+                    <Button x:Name="JobCancel" Grid.Column="3" Content="Cancel" Click="JobCancel_Click"/>
+                </Grid>
+                <ScrollViewer x:Name="JobLogScroll" MaxHeight="180" Visibility="Collapsed">
+                    <TextBlock x:Name="JobLog" Style="{StaticResource LogTextStyle}"/>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+
+        <!-- Save Garage's licence asks for this line, as it stands and visible (savetool\SAVE-GARAGE-NOTICE.txt). -->
+        <TextBlock Grid.Row="4" Style="{StaticResource MutedTextStyle}" FontSize="11"><Run Text="Based on Save Garage by NotHGM ("/><Hyperlink NavigateUri="https://github.com/NotHGM/save-garage"><Run Text="https://github.com/NotHGM/save-garage"/></Hyperlink><Run Text="). This is a modified version, not the official Save Garage."/></TextBlock>
+
+        <InfoBar x:Name="Toast" Grid.Row="2" IsOpen="False" VerticalAlignment="Bottom" HorizontalAlignment="Right" MaxWidth="560" Margin="0,0,16,8"/>
+    </Grid>
+</Page>

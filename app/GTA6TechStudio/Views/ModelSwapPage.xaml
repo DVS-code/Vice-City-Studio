@@ -1,0 +1,107 @@
+<Page
+    x:Class="GTA6TechStudio.Views.ModelSwapPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <ScrollViewer Padding="32,16,32,32">
+        <Grid>
+        <StackPanel MaxWidth="980" Spacing="16">
+            <local:PageTitle Text="Model Swap" Topic="model-swap"/>
+
+            <!-- 1. Target -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource StepNumberStyle}">
+                        <TextBlock Text="1" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" FontWeight="SemiBold"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="8">
+                        <TextBlock Text="Entry to replace" Style="{StaticResource SectionHeaderStyle}"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="TargetBox" PlaceholderText="packs.rpf/…/cs_billy_head_000.zdd" TextChanged="Inputs_Changed"/>
+                            <Button x:Name="ExportButton" Grid.Column="1" Content="Export glTF to edit…" Click="ExportGltf_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 2. Replacement -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource StepNumberStyle}">
+                        <TextBlock Text="2" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" FontWeight="SemiBold"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="8">
+                        <TextBlock Text="Replacement" Style="{StaticResource SectionHeaderStyle}"/>
+                        <RadioButtons x:Name="SourceKind" SelectedIndex="0" MaxColumns="3" SelectionChanged="SourceKind_SelectionChanged">
+                            <x:String>Another entry of the game</x:String>
+                            <x:String>A file on disk</x:String>
+                            <x:String>This model, edited as glTF</x:String>
+                        </RadioButtons>
+                        <TextBox x:Name="SourceEntryBox" PlaceholderText="packs.rpf/…/cs_lucia_head_000.zdd" TextChanged="Inputs_Changed"/>
+                        <Grid x:Name="SourceFileRow" ColumnSpacing="8" Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="SourceFileBox" PlaceholderText="A file of the same kind" TextChanged="Inputs_Changed"/>
+                            <Button Grid.Column="1" Content="Browse…" Click="BrowseSource_Click"/>
+                        </Grid>
+                        <CheckBox x:Name="RebuiltBox" Visibility="Collapsed" Content="The mesh was rebuilt"
+                                  ToolTipService.ToolTip="Points were added or removed"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 3. Mod -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource StepNumberStyle}">
+                        <TextBlock Text="3" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" FontWeight="SemiBold"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="8">
+                        <TextBlock Text="Mod" Style="{StaticResource SectionHeaderStyle}"/>
+                        <TextBox x:Name="ModNameBox" Header="Name" PlaceholderText="my-swap" TextChanged="Inputs_Changed"/>
+                        <TextBlock x:Name="ModFolderText" FontSize="12" Opacity="0.7" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="BuildButton" Style="{StaticResource AccentButtonStyle}" Click="Build_Click" IsEnabled="False">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8F4;" FontSize="14"/>
+                                    <TextBlock Text="Build and check"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="InstallButton" Click="Install_Click" IsEnabled="False">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE896;" FontSize="14"/>
+                                    <TextBlock Text="Install"/>
+                                </StackPanel>
+                            </Button>
+                            <Button Content="Open mod folder" Click="OpenFolder_Click"/>
+                            <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20"/>
+                        </StackPanel>
+                        <InfoBar x:Name="ResultBar" IsOpen="False" IsClosable="True"/>
+                        <TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" MinHeight="120" MaxHeight="320"
+                                 PlaceholderText="vicerpf's output shows here."/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

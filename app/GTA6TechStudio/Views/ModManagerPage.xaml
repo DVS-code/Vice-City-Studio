@@ -1,0 +1,89 @@
+<Page
+    x:Class="GTA6TechStudio.Views.ModManagerPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Grid Padding="16,8,16,12" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Mod Manager" Topic="mods"/>
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton Icon="Add" Label="Install mod folder…" Click="InstallFolder_Click"/>
+                <AppBarButton Icon="Refresh" Label="Refresh" Click="Refresh_Click"/>
+                <AppBarButton Label="Redeploy" Click="Redeploy_Click" ToolTipService.ToolTip="Build all mods again, after a game update">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE895;"/></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton Label="Last run" Click="Reads_Click" ToolTipService.ToolTip="What the game read in its last run">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE9D9;"/></AppBarButton.Icon>
+                </AppBarButton>
+            </CommandBar>
+        </Grid>
+
+        <InfoBar x:Name="LoaderBar" Grid.Row="1" IsOpen="True" IsClosable="False">
+            <InfoBar.ActionButton>
+                <Button x:Name="LoaderButton" Content="Install mod loader" Click="InstallLoader_Click"/>
+            </InfoBar.ActionButton>
+        </InfoBar>
+
+        <Grid Grid.Row="2" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource CardBorderStyle}" Padding="0">
+                <Grid>
+                    <ListView x:Name="ModList" SelectionMode="Single">
+                        <ListView.Header>
+                            <TextBlock Text="Installed mods" FontWeight="SemiBold" Margin="14,10,0,6"/>
+                        </ListView.Header>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:ModRow">
+                                <Grid Padding="2,6" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="28"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind Order}" Opacity="0.6" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{x:Bind Detail}" FontSize="12" Opacity="0.65" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Content="Uninstall" Tag="{x:Bind Name}" Click="Uninstall_Click"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="EmptyText" Margin="16,48,16,16" Opacity="0.7" TextWrapping="Wrap" Text="No mods installed."/>
+                </Grid>
+            </Border>
+
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <TextBlock Text="Output" FontWeight="SemiBold"/>
+                <TextBox x:Name="LogBox" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+            </Grid>
+        </Grid>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="10">
+            <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20"/>
+            <TextBlock x:Name="StatusText" Opacity="0.75" VerticalAlignment="Center" IsTextSelectionEnabled="True"/>
+        </StackPanel>
+    </Grid>
+</Page>

@@ -1,0 +1,16 @@
+# Getting started
+
+1. Open **Game Setup**. The game folder is found by itself; if not, choose the folder that holds `game_scarlett_master.exe`.
+2. Press **Set up**. It installs the mod loader. Mods need it; looking at models and saves doesn't.
+
+Then pick a tool on the left. The round **?** beside a page's title opens its documentation.
+
+## How a mod is made
+
+Every editor works the same way: change something, give the mod a name, press **Save**, then **Install in game**. Start the game to see it.
+
+- A mod is a folder in `Documents\Vice City Studio\Mods`. It holds only what you changed.
+- The game's own files are never changed. Removing a mod in the **Mod Manager** puts everything back.
+- Several editors can save into the same mod: give it the same name.
+
+Mods are for the offline story mode. Don't use them online.

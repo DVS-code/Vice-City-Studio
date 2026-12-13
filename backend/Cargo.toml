@@ -1,0 +1,36 @@
+[package]
+name = "gta6ts-core"
+version = "0.1.0"
+description = "Vice City Studio backend: reads RPF9 archives of your own GTA VI install and answers the WinUI app as JSON"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "gta6ts-core"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# OpenVI's formats adapter (GPL-3.0-only), which links SixNG's decoders.
+openvi-formats = { git = "https://github.com/TheoBIET/OpenVI", rev = "015394dd6b3264337bd38309b1f2b24510648945" }
+# vicerpf's archive reader (MIT, Ethan Aldrich): the real, decrypted tables of contents (src/toc.rs).
+vicerpf-core = { path = "../third_party/vicerpf/core" }
+gltf = { version = "1", features = ["import", "names", "extras", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform"] }
+tobj = "4"
+meshopt = "0.7.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+
+# SixNG relies on wrapping arithmetic in places (see OpenVI's Cargo.toml).
+[profile.release.package.sixng-core]
+overflow-checks = false
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.sixng-core]
+overflow-checks = false

@@ -1,0 +1,166 @@
+using System.Numerics;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Navigation;
+
+namespace GTA6TechStudio.Views;
+
+public sealed partial class ShellPage : Page
+{
+    public static ShellPage Current { get; private set; } = null!;
+
+    internal static readonly Dictionary<string, Type> Pages = new()
+    {
+        ["Home"] = typeof(HomePage),
+        ["Viewer"] = typeof(ViewportPage),
+        ["Archives"] = typeof(ArchiveBrowserPage),
+        ["Vehicles"] = typeof(VehiclesPage),
+        ["Parts"] = typeof(PartsPage),
+        ["Characters"] = typeof(CharactersPage),
+        ["Converter"] = typeof(ConverterPage),
+        ["ModelSwap"] = typeof(ModelSwapPage),
+        ["Cars"] = typeof(CarConverterPage),
+        ["Files"] = typeof(FileEditorPage),
+        ["Menus"] = typeof(MenuEditorPage),
+        ["Mods"] = typeof(ModManagerPage),
+        ["Saves"] = typeof(SaveEditorPage),
+        ["Docs"] = typeof(DocsPage),
+        ["Settings"] = typeof(SetupPage)
+    };
+
+    private bool _syncing;
+
+    public ShellPage()
+    {
+        InitializeComponent();
+        Current = this;
+        NavigationCacheMode = NavigationCacheMode.Required;
+        ContentFrame.Navigated += ContentFrame_Navigated;
+        Loaded += ShellPage_Loaded;
+    }
+
+    private void ShellPage_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (NavView.SettingsItem is NavigationViewItem settings)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(new TextBlock { Text = "Game Setup", VerticalAlignment = VerticalAlignment.Center });
+            var version = new TextBlock
+            {
+                Text = $"v{typeof(App).Assembly.GetName().Version?.ToString(3)}",
+                Opacity = 0.7,
+                FontSize = 10,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(version, 1);
+            grid.Children.Add(version);
+            settings.Content = grid;
+            settings.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        }
+
+        AttachIconAnimations(NavView.MenuItems);
+        AttachIconAnimations(NavView.FooterMenuItems);
+        if (ContentFrame.Content == null)
+        {
+            // Model files given on the command line ("Open with") go straight to the viewer.
+            var files = Environment.GetCommandLineArgs().Skip(1)
+                .Where(a => Path.GetExtension(a).ToLowerInvariant() is ".glb" or ".gltf" or ".zip" && File.Exists(a))
+                .ToList();
+            App.Log($"start: args=[{string.Join(" | ", Environment.GetCommandLineArgs())}] models={files.Count}");
+            if (files.Count > 0)
+            {
+                foreach (var f in files) ViewportPage.Queue(f, Path.GetFileNameWithoutExtension(f));
+                Navigate(typeof(ViewportPage));
+            }
+            else
+            {
+                NavView.SelectedItem = NavView.MenuItems[0];
+                ContentFrame.Navigate(typeof(HomePage));
+            }
+        }
+        RefreshSetupBanner();
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 } test) _ = PartsPage.RunTestAsync(test);
+#endif
+    }
+
+#if DEBUG
+    public object TestPage => ContentFrame.Content;
+#endif
+
+    public void RefreshSetupBanner() => SetupInfoBar.IsOpen = !App.Settings.GameFolderValid;
+
+    /// <summary>Navigates to <paramref name="page"/> (with an optional parameter) and selects its menu item.</summary>
+    public void Navigate(Type page, object? parameter = null)
+    {
+        ContentFrame.Navigate(page, parameter);
+    }
+
+    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (_syncing) return;
+        string? tag = args.IsSettingsSelected ? "Settings" : (args.SelectedItem as NavigationViewItem)?.Tag as string;
+        if (tag != null && Pages.TryGetValue(tag, out var page) && ContentFrame.CurrentSourcePageType != page)
+            ContentFrame.Navigate(page);
+    }
+
+    private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
+    {
+        NavView.IsBackEnabled = ContentFrame.CanGoBack;
+        var tag = Pages.FirstOrDefault(p => p.Value == e.SourcePageType).Key;
+        _syncing = true;
+        try
+        {
+            if (tag == "Settings") NavView.SelectedItem = NavView.SettingsItem;
+            else if (tag != null) NavView.SelectedItem = FindItem(NavView.MenuItems, tag) ?? FindItem(NavView.FooterMenuItems, tag);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+        RefreshSetupBanner();
+    }
+
+    private void NavView_BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args)
+    {
+        if (ContentFrame.CanGoBack) ContentFrame.GoBack();
+    }
+
+    private void OpenSetup_Click(object sender, RoutedEventArgs e) => Navigate(typeof(SetupPage));
+
+    private static NavigationViewItem? FindItem(IList<object> items, string tag)
+    {
+        foreach (var item in items.OfType<NavigationViewItem>())
+        {
+            if (item.Tag as string == tag) return item;
+            if (FindItem(item.MenuItems, tag) is { } child) return child;
+        }
+        return null;
+    }
+
+    // The icon grows a little on hover, as in ForzaTech Studio.
+    private void AttachIconAnimations(IList<object> items)
+    {
+        foreach (var item in items.OfType<NavigationViewItem>())
+        {
+            item.PointerEntered += (_, _) => AnimateIcon(item.Icon, 1.2f);
+            item.PointerExited += (_, _) => AnimateIcon(item.Icon, 1.0f);
+            AttachIconAnimations(item.MenuItems);
+        }
+    }
+
+    private static void AnimateIcon(IconElement? icon, float scale)
+    {
+        if (icon == null) return;
+        var visual = ElementCompositionPreview.GetElementVisual(icon);
+        var compositor = visual.Compositor;
+        visual.CenterPoint = new Vector3((float)icon.ActualWidth / 2, (float)icon.ActualHeight / 2, 0);
+        var animation = compositor.CreateVector3KeyFrameAnimation();
+        animation.InsertKeyFrame(1f, new Vector3(scale, scale, 1));
+        animation.Duration = TimeSpan.FromMilliseconds(150);
+        visual.StartAnimation("Scale", animation);
+    }
+}

@@ -1,0 +1,622 @@
+//! gta6ts-core: the backend of Vice City Studio.
+//!
+//! One process per request. Every command prints one JSON document on stdout; progress goes to stderr as
+//! `{"progress":{"phase":..,"done":..,"total":..}}` lines, and a failure prints `{"error":"..."}` on stdout and
+//! exits with 1. Nothing is ever written into the game folder: scans, exports and previews go to `--work`.
+//!
+//! Commands (all paths absolute; `<archive>` is the archive's path relative to the game folder, e.g. `packs.rpf`;
+//! `<offset>` is a resource's offset from `scan`, or its entry path from `toc`, e.g. `data.rpf/data/x.ztd`):
+//!   archives        --game G
+//!   toc             --game G <archive> [--out file.json] [--names names.txt] [--match-scan --work W]
+//!   toc-read        --game G <archive> <entry path> --out file [--names names.txt]
+//!   scan            --game G --work W <archive> [--out file.json]
+//!   details         --game G --work W <archive> <offset>
+//!   texture-png     --game G --work W <archive> <offset> <index> --out file.png [--max 2048] [--mip N]
+//!   save-textures   --game G --work W <archive> <offset> --out folder
+//!   model-glb       --game G --work W <archive> <offset>
+//!   save-model      --game G --work W <archive> <offset> --out folder --name N
+//!   raw             --game G --work W <archive> <offset> --out file
+//!   text            --game G --work W <archive> <offset>
+//!   materials       <file.glb>
+//!   model-scale     <in> --virt N --scale K|x,y,z [--about own|origin|base] --out <file>   (a decoded .zdr/.zdd/.zft;
+//!                   same length out)
+//!   model-import    <in> --virt N --gltf edited.glb --out <file>   (vertex positions of vicerpf's glTF of <in>, edited)
+//!   model-replace   <in> --virt N --gltf remodelled.glb --out <file> [--lod 0..3] [--clear]   (a new mesh, any
+//!                   topology, within <in>'s room)
+//!   car-split       --game G <car.glb|.gltf|.obj> --entry levels.rpf/.../<donor>_hi.zft --donor-glb <vicerpf's glTF of it>
+//!                   [--fit wheels|uniform|bounds|none] [--yaw 0..3] --out <folder>
+//!                   (a car from outside the game fitted onto a donor, a glTF for each finish and door)
+//!   car-donors      --game G <car.glb|.gltf|.obj>               (the game's cars, most alike first)
+//!   vehicles        --game G                                   (every vehicle, its models and add-on parts)
+//!   vehicle-paints  --game G <name>                            (the paints of its recipes)
+//!   vehicle-finish  --game G <vicerpf's .glb> --entry levels.rpf/.../<name>_hi.zft --out file.glb [--paint RRGGBB]
+//!                   (made fit to look at: paint, rims and tyres, no wiper sweep)
+//!   part-scene      --game G <finished .glb> --entry levels.rpf/.../<name>_hi.zft [--vehicle <name>] --out file.glb
+//!                   (the vehicle with a node a piece; the pieces, and where each add-on part hangs)
+//!   part-source     --game G <model file | entry> [--bones a,b] --out file.glb   (a part to look at)
+//!   part-build      --game G --plan plan.json --out <mod folder>   (parts moved, taken off, replaced: parts.rs, Plan)
+//!   name-hash       <name>..                                   (name64, as part-scene names the add-on models)
+//!   characters      --game G --work W
+//!   character-parts --game G --work W <name>
+//!   character-glb   --game G --work W <name> [--parts off,off,..] [--skeleton]
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use serde_json::json;
+
+use openvi_formats as ovf;
+
+mod car_convert;
+mod geometry_edit;
+mod mesh_store;
+mod parts;
+mod toc;
+mod vehicle;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(value) => {
+            println!("{value}");
+        }
+        Err(error) => {
+            println!("{}", json!({ "error": format!("{error:#}") }));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Parsed command line: positional words, `--key value` options, and bare `--flag`s.
+struct Args {
+    words: Vec<String>,
+    opts: HashMap<String, String>,
+    flags: Vec<String>,
+}
+
+const FLAGS: &[&str] = &["skeleton", "match-scan", "clear", "keep-unmatched", "own-uv"];
+
+impl Args {
+    fn parse(raw: &[String]) -> Result<Self> {
+        let mut words = Vec::new();
+        let mut opts = HashMap::new();
+        let mut flags = Vec::new();
+        let mut it = raw.iter();
+        while let Some(arg) = it.next() {
+            if let Some(key) = arg.strip_prefix("--") {
+                if FLAGS.contains(&key) {
+                    flags.push(key.to_string());
+                } else {
+                    let value = it.next().with_context(|| format!("--{key} needs a value"))?;
+                    opts.insert(key.to_string(), value.clone());
+                }
+            } else {
+                words.push(arg.clone());
+            }
+        }
+        Ok(Self { words, opts, flags })
+    }
+
+    fn opt(&self, key: &str) -> Result<&str> {
+        self.opts
+            .get(key)
+            .map(String::as_str)
+            .with_context(|| format!("missing --{key}"))
+    }
+
+    fn path(&self, key: &str) -> Result<PathBuf> {
+        Ok(PathBuf::from(self.opt(key)?))
+    }
+
+    fn word(&self, at: usize, what: &str) -> Result<&str> {
+        self.words
+            .get(at)
+            .map(String::as_str)
+            .with_context(|| format!("missing <{what}>"))
+    }
+
+    /// The resource offset at word `at`: a number, or an entry path from `toc` (resolved through the real TOC).
+    fn offset(&self, at: usize) -> Result<u64> {
+        let word = self.word(at, "offset")?;
+        if let Ok(offset) = parse_u64(word) {
+            return Ok(offset);
+        }
+        let game = self.path("game")?;
+        let id = self.word(0, "archive")?.replace('\\', "/");
+        let inner = word.replace('\\', "/");
+        let inner = inner.strip_prefix(&format!("{id}/")).unwrap_or(&inner);
+        let reader = toc::Reader::new(&game, self.opts.get("names").map(PathBuf::from))?;
+        toc::stream_offset(&reader, &game.join(id.split('/').collect::<PathBuf>()), inner)
+    }
+
+    /// A comma-separated option; empty when it isn't given.
+    fn list(&self, key: &str) -> Vec<String> {
+        self.opts.get(key).map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        self.flags.iter().any(|flag| flag == key)
+    }
+}
+
+fn write_out(out: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(out, bytes).with_context(|| format!("writing {}", out.display()))
+}
+
+fn parse_u64(text: &str) -> Result<u64> {
+    let value = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => text.parse(),
+    };
+    value.with_context(|| format!("not a number: {text}"))
+}
+
+/// The game folder, the work folder, and the archive's full path and id (forward slashes, relative to the game).
+struct Ctx {
+    game: PathBuf,
+    work: PathBuf,
+}
+
+impl Ctx {
+    fn from(args: &Args) -> Result<Self> {
+        let game = args.path("game")?;
+        if !game.is_dir() {
+            bail!("the game folder {} does not exist", game.display());
+        }
+        let work = args.path("work")?;
+        std::fs::create_dir_all(&work).with_context(|| format!("cannot create {}", work.display()))?;
+        Ok(Self { game, work })
+    }
+
+    fn index_dir(&self) -> PathBuf {
+        self.work.join("index")
+    }
+
+    fn archive(&self, id: &str) -> Result<(PathBuf, String)> {
+        let id = id.replace('\\', "/");
+        let path = self.game.join(id.split('/').collect::<PathBuf>());
+        if !path.is_file() {
+            bail!("no archive {id} in {}", self.game.display());
+        }
+        Ok((path, id))
+    }
+
+    /// Scans the archive if it has no current scan (cached afterwards), reporting progress on stderr.
+    fn ensure_scanned(&self, id: &str) -> Result<ovf::ArchiveScan> {
+        let (path, id) = self.archive(id)?;
+        ovf::scan_archive(&path, &id, &self.index_dir(), progress)
+    }
+}
+
+fn progress(phase: ovf::ScanPhase, done: u64, total: u64) {
+    let phase = match phase {
+        ovf::ScanPhase::Carving => "carving",
+        ovf::ScanPhase::Naming => "naming",
+    };
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "{}", json!({ "progress": { "phase": phase, "done": done, "total": total } }));
+    let _ = err.flush();
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveFile {
+    /// Relative to the game folder, forward slashes.
+    id: String,
+    size: u64,
+    header: Option<ovf::ArchiveHeader>,
+    header_error: Option<String>,
+}
+
+/// Every `.rpf` under the game folder (the folder itself, then `pack/...`), with its plain header.
+fn list_archives(game: &Path) -> Result<Vec<ArchiveFile>> {
+    let mut found = Vec::new();
+    let mut stack = vec![game.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)?.filter_map(|entry| entry.ok()).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rpf")) {
+                let id = path
+                    .strip_prefix(game)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let (header, header_error) = match ovf::read_header(&path) {
+                    Ok(header) => (Some(header), None),
+                    Err(error) => (None, Some(format!("{error:#}"))),
+                };
+                found.push(ArchiveFile {
+                    id,
+                    size: meta.len(),
+                    header,
+                    header_error,
+                });
+            }
+        }
+    }
+    found.sort_by(|a, b| (a.id.contains('/'), &a.id).cmp(&(b.id.contains('/'), &b.id)));
+    Ok(found)
+}
+
+/// One row of the archive explorer: the scan entry plus its display type.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Row<'a> {
+    #[serde(flatten)]
+    entry: &'a ovf::ArchiveEntry,
+    type_name: &'static str,
+}
+
+fn run(raw: &[String]) -> Result<serde_json::Value> {
+    let Some((command, rest)) = raw.split_first() else {
+        bail!("usage: gta6ts-core <command> [args]; see the source header for the list");
+    };
+    let args = Args::parse(rest)?;
+    Ok(match command.as_str() {
+        "version" => json!({ "version": env!("CARGO_PKG_VERSION") }),
+
+        "archives" => {
+            let game = args.path("game")?;
+            json!({ "archives": list_archives(&game)? })
+        }
+
+        // The real table of contents (vicerpf-core), in place of carving: every entry, exactly.
+        "toc" => {
+            let game = args.path("game")?;
+            let id = args.word(0, "archive")?.replace('\\', "/");
+            let path = game.join(id.split('/').collect::<PathBuf>());
+            if !path.is_file() {
+                bail!("no archive {id} in {}", game.display());
+            }
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let mut rows = toc::list(&reader, &path, &id)?;
+            let mut summary = toc::summarize(&rows);
+            if args.flag("match-scan") {
+                let ctx = Ctx::from(&args)?;
+                let carved: Vec<u64> = ctx.ensure_scanned(&id)?.entries.iter().map(|e| e.offset).collect();
+                toc::match_scan(&mut rows, &carved, &mut summary);
+            }
+            let entries: Vec<&toc::TocEntry> = rows.iter().map(|(entry, _)| entry).collect();
+            match args.opts.get("out") {
+                Some(out) => {
+                    let out = PathBuf::from(out);
+                    if let Some(parent) = out.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&out, serde_json::to_vec(&json!({ "archive": id, "summary": summary, "entries": entries }))?)?;
+                    json!({ "archive": id, "summary": summary, "out": out })
+                }
+                None => json!({ "archive": id, "summary": summary, "entries": entries }),
+            }
+        }
+
+        "toc-read" => {
+            let game = args.path("game")?;
+            let id = args.word(0, "archive")?.replace('\\', "/");
+            let path = game.join(id.split('/').collect::<PathBuf>());
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let bytes = toc::read(&reader, &path, args.word(1, "entry path")?)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len() })
+        }
+
+        "scan" => {
+            let ctx = Ctx::from(&args)?;
+            let id = args.word(0, "archive")?;
+            let scan = ctx.ensure_scanned(id)?;
+            let rows: Vec<Row> = scan
+                .entries
+                .iter()
+                .map(|entry| Row {
+                    entry,
+                    type_name: entry.type_name(),
+                })
+                .collect();
+            let body = json!({ "archive": id, "coverage": scan.coverage, "entries": rows });
+            match args.opts.get("out") {
+                // Archives hold up to hundreds of thousands of resources: the app reads them from a file.
+                Some(out) => {
+                    let out = PathBuf::from(out);
+                    if let Some(parent) = out.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&out, serde_json::to_vec(&body)?)?;
+                    json!({ "archive": id, "coverage": scan.coverage, "count": scan.entries.len(), "out": out })
+                }
+                None => body,
+            }
+        }
+
+        "details" => {
+            let ctx = Ctx::from(&args)?;
+            let (path, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            serde_json::to_value(ovf::resource_details(&path, &id, &ctx.index_dir(), args.offset(1)?)?)?
+        }
+
+        "texture-png" => {
+            let ctx = Ctx::from(&args)?;
+            let (path, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            let index: usize = args.word(2, "index")?.parse().context("<index> is not a number")?;
+            let max: u32 = args.opts.get("max").map_or(Ok(2048), |v| v.parse()).context("--max")?;
+            let mip = args.opts.get("mip").map(|v| v.parse::<u32>()).transpose().context("--mip")?;
+            let png = ovf::texture_png(&path, &id, &ctx.index_dir(), args.offset(1)?, index, max, mip)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &png)?;
+            json!({ "out": out, "bytes": png.len() })
+        }
+
+        "save-textures" => {
+            let ctx = Ctx::from(&args)?;
+            let (path, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            let offset = args.offset(1)?;
+            let out = args.path("out")?;
+            std::fs::create_dir_all(&out)?;
+            let details = ovf::resource_details(&path, &id, &ctx.index_dir(), offset)?;
+            let mut files = Vec::new();
+            let mut failed = Vec::new();
+            for texture in &details.textures {
+                match ovf::texture_png(&path, &id, &ctx.index_dir(), offset, texture.index, u32::MAX, None) {
+                    Ok(png) => {
+                        let file = out.join(format!("{}.png", ovf::export::file_name(&texture.name)));
+                        std::fs::write(&file, png)?;
+                        files.push(file);
+                    }
+                    Err(error) => failed.push(json!({ "name": texture.name, "error": format!("{error:#}") })),
+                }
+            }
+            json!({ "files": files, "failed": failed })
+        }
+
+        "model-glb" => {
+            let ctx = Ctx::from(&args)?;
+            let (_, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            let glb = ovf::model::model_glb(&ctx.game, &ctx.work, &id, args.offset(1)?)?;
+            json!({ "glb": glb })
+        }
+
+        "save-model" => {
+            let ctx = Ctx::from(&args)?;
+            let (_, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            let glb = ovf::model::model_glb(&ctx.game, &ctx.work, &id, args.offset(1)?)?;
+            let out = args.path("out")?;
+            let name = args.opt("name")?;
+            std::fs::create_dir_all(&out)?;
+            let saved = ovf::outfits::copy_glb(&glb, &out, name)?;
+            json!({ "out": saved })
+        }
+
+        "raw" => {
+            let ctx = Ctx::from(&args)?;
+            let (path, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            let bytes = ovf::resource_bytes(&path, &id, &ctx.index_dir(), args.offset(1)?)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len() })
+        }
+
+        "text" => {
+            let ctx = Ctx::from(&args)?;
+            let (path, id) = ctx.archive(args.word(0, "archive")?)?;
+            ctx.ensure_scanned(&id)?;
+            serde_json::to_value(ovf::resource_text(&path, &id, &ctx.index_dir(), args.offset(1)?, 4 << 20)?)?
+        }
+
+        // A same-length geometry edit: every quantized vertex buffer scaled about its own centre.
+        "model-scale" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let mut bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let k: Vec<f32> = args.opt("scale")?.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>().context("--scale")?;
+            let k = match k[..] {
+                [k] => [k; 3],
+                [x, y, z] => [x, y, z],
+                _ => bail!("--scale is one factor or three (x,y,z)"),
+            };
+            let pivot: geometry_edit::Pivot = args.opts.get("about").map_or(Ok(geometry_edit::Pivot::Own), |s| s.parse())?;
+            let report = geometry_edit::scale(&mut bytes, virt, k, pivot)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len(), "report": report })
+        }
+
+        // An edited glTF (as vicerpf converts this entry) written back into the entry: same length out.
+        "model-import" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let mut bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let gltf = args.path("gltf")?;
+            let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
+            let before = bytes.len();
+            let report = geometry_edit::import(&mut bytes, virt, &glb)?;
+            ensure!(bytes.len() == before, "the entry changed length");
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len(), "report": report })
+        }
+
+        // A glTF of any topology (vicerpf's glTF of this entry, remodelled) put into the entry's own buffers.
+        "model-replace" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let mut bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let gltf = args.path("gltf")?;
+            let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
+            let before = bytes.len();
+            let lod: usize = args.opts.get("lod").map_or(Ok(0), |v| v.parse()).context("--lod")?;
+            ensure!(lod < 4, "--lod is 0 (high) to 3");
+            let report = geometry_edit::replace(&mut bytes, virt, &glb, lod, args.flag("clear"))?;
+            let bytes = mesh_store::finish(bytes, virt, before);
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len(), "report": report })
+        }
+
+        // Every geometry read, written back and read again, in place and grown: what comes back must be what went in.
+        "mesh-check" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let (bytes, tag) = mesh_store::open(std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?);
+            let virt: usize = args.opts.get("virt").map(|v| v.parse()).transpose().context("--virt")?.or(tag).context("missing --virt")?;
+            mesh_store::check(&bytes, virt)?
+        }
+
+        // A car model from outside the game put onto a donor car's entries (car_convert.rs).
+        // A car model from outside the game, fitted onto a donor and sorted into parts for part-build.
+        "car-split" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let opt = car_convert::Options {
+                fit: args.opts.get("fit").map(|s| s.parse()).transpose()?,
+                yaw: args.opts.get("yaw").map(|s| s.parse()).transpose().context("--yaw (quarter turns, 0 to 3)")?,
+            };
+            parts::split_car(&reader, &game, Path::new(args.word(0, "car model")?), args.opt("entry")?, &args.path("donor-glb")?, &opt, &args.path("out")?)?
+        }
+
+        // The game's cars, the ones shaped most like a model first.
+        "car-donors" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            json!({ "donors": parts::donors(&reader, &game, Path::new(args.word(0, "car model")?))? })
+        }
+
+        "materials" => {
+            let glb = PathBuf::from(args.word(0, "file.glb")?);
+            json!({ "materials": ovf::model::material_report(&glb)? })
+        }
+
+        "vehicles" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            json!({ "vehicles": vehicle::list(&reader, &game)? })
+        }
+
+        "vehicle-paints" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            vehicle::paints(&reader, &game, args.word(0, "name")?)?
+        }
+
+        "vehicle-finish" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let input = args.word(0, "file.glb")?;
+            let glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
+            let entry = args.opt("entry")?.replace('\\', "/");
+            let (id, inner) = entry.split_once('/').context("--entry: <archive>/<entry path>")?;
+            let (bytes, virt) = toc::read_resource(&reader, &game.join(id), inner)?;
+            let paint = match args.opts.get("paint") {
+                Some(hex) => {
+                    ensure!(hex.len() == 6 && hex.is_ascii(), "--paint: RRGGBB");
+                    let n = u32::from_str_radix(hex, 16).context("--paint: RRGGBB")?;
+                    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+                }
+                None => None,
+            };
+            let (done, report) = vehicle::finish(&glb, &bytes, virt, paint)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, done)?;
+            json!({ "out": out, "report": report })
+        }
+
+        // A vehicle in pieces (parts.rs), from its finished glTF.
+        "part-scene" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let input = args.word(0, "file.glb")?;
+            let glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
+            let (done, report) = parts::scene(&reader, &game, args.opt("entry")?, &glb, args.opts.get("vehicle").map(String::as_str))?;
+            write_out(&args.path("out")?, &done)?;
+            report
+        }
+
+        // A part from a file or from another vehicle, as a glTF to look at.
+        "part-source" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let (done, report) = parts::source_glb(&reader, &game, args.word(0, "file or entry")?, &args.list("bones"))?;
+            write_out(&args.path("out")?, &done)?;
+            report
+        }
+
+        // The edits of a plan made in the game's models, written to a mod's folder.
+        "part-build" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let plan = args.path("plan")?;
+            let plan: parts::Plan = serde_json::from_slice(&std::fs::read(&plan).with_context(|| format!("reading {}", plan.display()))?).context("--plan")?;
+            parts::build(&reader, &game, &plan, &args.path("out")?)?
+        }
+
+        "name-hash" => json!({ "hashes": args.words.iter().map(|w| parts::name_hash(w)).collect::<Vec<_>>() }),
+
+        "characters" => {
+            let ctx = Ctx::from(&args)?;
+            json!({ "characters": ovf::characters::character_list(&ctx.game, &ctx.work, progress)? })
+        }
+
+        "character-parts" => {
+            let ctx = Ctx::from(&args)?;
+            serde_json::to_value(ovf::characters::character_parts(&ctx.game, &ctx.work, args.word(0, "name")?)?)?
+        }
+
+        "character-glb" => {
+            let ctx = Ctx::from(&args)?;
+            let parts: Option<Vec<u64>> = args
+                .opts
+                .get("parts")
+                .map(|list| list.split(',').filter(|s| !s.is_empty()).map(parse_u64).collect())
+                .transpose()?;
+            let glb = ovf::characters::character_glb(
+                &ctx.game,
+                &ctx.work,
+                args.word(0, "name")?,
+                parts.as_deref(),
+                None,
+                args.flag("skeleton"),
+            )?;
+            json!({ "glb": glb })
+        }
+
+        other => bail!("unknown command {other}"),
+    })
+}

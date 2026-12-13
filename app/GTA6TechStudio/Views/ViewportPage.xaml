@@ -1,0 +1,123 @@
+<Page
+    x:Class="GTA6TechStudio.Views.ViewportPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Grid Padding="16,8,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header: title + toolbar -->
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="3D Viewer" Topic="viewer"/>
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton Icon="OpenFile" Label="Open" Click="Open_Click"/>
+                <AppBarButton Label="Export GLB" Click="Export_Click" x:Name="ExportButton" IsEnabled="False">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xEDE1;"/></AppBarButton.Icon>
+                </AppBarButton>
+                <AppBarButton Icon="Cancel" Label="Close Selected" Click="CloseSelected_Click"/>
+                <AppBarButton Icon="Delete" Label="Close All" Click="CloseAll_Click"/>
+                <AppBarSeparator/>
+                <AppBarToggleButton x:Name="TexturesToggle" Label="Textures" IsChecked="True" Click="ViewToggle_Click">
+                    <AppBarToggleButton.Icon><FontIcon Glyph="&#xEB9F;"/></AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarToggleButton x:Name="BonesToggle" Label="Bones" Click="ViewToggle_Click">
+                    <AppBarToggleButton.Icon><FontIcon Glyph="&#xE805;"/></AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarToggleButton x:Name="WireToggle" Label="Wireframe" Click="ViewToggle_Click">
+                    <AppBarToggleButton.Icon><FontIcon Glyph="&#xE81E;"/></AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarToggleButton x:Name="GridToggle" Label="Grid" IsChecked="True" Click="ViewToggle_Click">
+                    <AppBarToggleButton.Icon><FontIcon Glyph="&#xE80A;"/></AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarButton Label="Frame" Click="Frame_Click">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE71E;"/></AppBarButton.Icon>
+                </AppBarButton>
+            </CommandBar>
+        </Grid>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="400" MinWidth="260"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Left: loaded models and their meshes, then details -->
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TreeView x:Name="ModelTree" SelectionMode="Single" ItemInvoked="ModelTree_ItemInvoked" CanDragItems="False" CanReorderItems="False">
+                    <TreeView.ItemTemplate>
+                        <DataTemplate x:DataType="local:SceneNodeItem">
+                            <TreeViewItem ItemsSource="{x:Bind Children}" IsExpanded="{x:Bind Expanded}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <CheckBox IsChecked="{x:Bind Visible, Mode=TwoWay}" MinWidth="0" Padding="0" Click="NodeVisibility_Click" Tag="{x:Bind}"/>
+                                    <FontIcon Glyph="{x:Bind Glyph}" FontSize="14"/>
+                                    <TextBlock Text="{x:Bind Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="280"/>
+                                    <TextBlock Text="{x:Bind Detail}" VerticalAlignment="Center" Opacity="0.55" FontSize="12"/>
+                                </StackPanel>
+                            </TreeViewItem>
+                        </DataTemplate>
+                    </TreeView.ItemTemplate>
+                </TreeView>
+
+                <TextBlock x:Name="EmptyHint" Margin="12,8" Opacity="0.7" TextWrapping="Wrap"
+                           Text="Open a model to view it"/>
+
+                <Expander Grid.Row="1" Header="Model Properties" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,8,0,0">
+                    <ScrollViewer MaxHeight="320">
+                        <StackPanel Spacing="6">
+                            <TextBlock x:Name="PropTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="PropSource" Opacity="0.7" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                            <TextBlock x:Name="PropStats" FontSize="12"/>
+                            <TextBlock Text="Materials" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                            <ItemsControl x:Name="MaterialList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="local:MaterialRow">
+                                        <Grid Margin="0,2" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border Width="36" Height="36" CornerRadius="4" Background="{x:Bind Swatch}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                                <Image Source="{x:Bind Thumbnail}" Stretch="UniformToFill"/>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{x:Bind Detail}" FontSize="11" Opacity="0.6"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Expander>
+            </Grid>
+
+            <!-- Right: viewport -->
+            <Grid Grid.Column="2" CornerRadius="8" x:Name="ViewportHost" Background="#2E3136">
+                <!-- Takes the mouse for the orbit camera; the viewport is put in beneath it. -->
+                <Border x:Name="InputSurface" Background="Transparent"/>
+                <ProgressRing x:Name="Busy" IsActive="False" Width="48" Height="48"/>
+                <TextBlock x:Name="BusyText" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,90,0,0" Opacity="0.8"/>
+                <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="10" Padding="10,4" CornerRadius="4" Background="#AA000000">
+                    <TextBlock x:Name="StatsText" FontFamily="Consolas" FontSize="12" Foreground="White" Text="Meshes: 0  |  Verts: 0  |  Tris: 0"/>
+                </Border>
+                <TextBlock VerticalAlignment="Top" HorizontalAlignment="Left" Margin="14,10" FontSize="12" Opacity="0.55" Foreground="White" IsHitTestVisible="False"
+                           Text="Drag: rotate  ·  Shift or middle drag: pan  ·  Wheel: zoom  ·  Double-click: frame"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

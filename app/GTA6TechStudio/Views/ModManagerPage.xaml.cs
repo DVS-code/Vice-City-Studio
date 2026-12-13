@@ -1,0 +1,170 @@
+using System.Text.Json.Nodes;
+using GTA6TechStudio.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+
+namespace GTA6TechStudio.Views;
+
+public sealed class ModRow
+{
+    public string Order { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Detail { get; init; } = "";
+}
+
+public sealed partial class ModManagerPage : Page
+{
+    public ModManagerPage()
+    {
+        InitializeComponent();
+    }
+
+    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        await RefreshAsync();
+    }
+
+    private void Log(string line) => DispatcherQueue.TryEnqueue(() =>
+    {
+        LogBox.Text += line + "\n";
+        LogBox.SelectionStart = LogBox.Text.Length;
+    });
+
+    private void SetBusy(bool busy, string text = "")
+    {
+        Busy.IsActive = busy;
+        StatusText.Text = text;
+    }
+
+    private async Task RefreshAsync()
+    {
+        var s = App.Settings;
+        if (Vicerpf.LoaderInstalled)
+        {
+            LoaderBar.Severity = InfoBarSeverity.Success;
+            LoaderBar.Title = "Mod loader installed";
+            LoaderBar.Message = $"{s.ModsFolder}  ·  host: {s.Host}";
+            LoaderButton.Content = "Update mod loader";
+        }
+        else
+        {
+            LoaderBar.Severity = InfoBarSeverity.Warning;
+            LoaderBar.Title = "Mod loader not installed";
+            LoaderBar.Message = $"Rebuilt archives only load with vicerpf_mods.dll in {s.ModsFolder}.";
+            LoaderButton.Content = "Install mod loader";
+        }
+
+        if (!s.GameFolderValid)
+        {
+            StatusText.Text = "Set up the game first (Game Setup).";
+            return;
+        }
+
+        SetBusy(true, "Reading the installed mods…");
+        var result = await Vicerpf.ModListAsync();
+        SetBusy(false, s.ModsFolder);
+
+        var rows = new List<ModRow>();
+        int order = 1;
+        foreach (var obj in ToolRunner.ParseJsonLines(result.StdOut))
+        {
+            // One object per mod; conflicts and notes come as other objects.
+            var name = obj["name"]?.GetValue<string>();
+            if (name == null) continue;
+            var version = obj["version"]?.ToString();
+            // vicerpf gives counts as numbers; older builds gave lists.
+            static string? Count(JsonNode? node, string noun) => node switch
+            {
+                JsonArray list => $"{list.Count} {noun}",
+                JsonValue value when value.TryGetValue<int>(out var n) => $"{n} {noun}",
+                _ => null
+            };
+            var files = Count(obj["files"], "files");
+            var archives = Count(obj["archives"], "archives");
+            var build = obj["build"]?.ToString();
+            var detail = string.Join("  ·  ", new[] { version != null ? $"v{version}" : null, files, archives,
+                build != null ? $"for {build}" : null }.Where(x => x != null));
+            rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail });
+            order++;
+        }
+        ModList.ItemsSource = rows;
+        EmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Count == 0 && !string.IsNullOrWhiteSpace(result.Combined) && !result.StdOut.TrimStart().StartsWith('{'))
+            Log(result.Combined);
+    }
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private async void InstallLoader_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = Vicerpf.InstallLoader();
+            Log($"Mod loader copied to {path}");
+        }
+        catch (Exception ex)
+        {
+            Log(ex.Message);
+        }
+        await RefreshAsync();
+    }
+
+    private async void InstallFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = await SetupPage.PickFolderAsync();
+        if (folder == null) return;
+        if (!File.Exists(Path.Combine(folder, "vicerpf-mod.json")))
+        {
+            var name = new DirectoryInfo(folder).Name;
+            if (!await App.ConfirmAsync("No manifest", $"{folder} has no vicerpf-mod.json. Write one now, naming the mod \"{name}\"?", "Write manifest"))
+                return;
+            var init = await Vicerpf.ModInitAsync(folder, name, Log);
+            if (!init.Ok) return;
+        }
+        SetBusy(true, "Checking…");
+        var check = await Vicerpf.ModCheckAsync(folder, Log);
+        if (!check.Ok)
+        {
+            SetBusy(false, "The mod does not pass the check: see the output.");
+            return;
+        }
+        SetBusy(true, "Installing (rebuilding archives)…");
+        var result = await Vicerpf.ModInstallAsync(folder, Log);
+        SetBusy(false, result.Ok ? "Installed." : "Install failed: nothing was changed.");
+        await RefreshAsync();
+    }
+
+    private async void Uninstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string name }) return;
+        if (!await App.ConfirmAsync("Uninstall", $"Remove {name} and rebuild the archives of the other mods?", "Uninstall")) return;
+        SetBusy(true, $"Uninstalling {name}…");
+        var result = await Vicerpf.ModUninstallAsync(name, Log);
+        SetBusy(false, result.Ok ? $"{name} removed." : "Uninstall failed: nothing was changed.");
+        await RefreshAsync();
+    }
+
+    private async void Redeploy_Click(object sender, RoutedEventArgs e)
+    {
+        SetBusy(true, "Rebuilding every installed mod…");
+        var result = await Vicerpf.ModRedeployAsync(Log);
+        SetBusy(false, result.Ok ? "Redeployed." : "Redeploy failed.");
+        await RefreshAsync();
+    }
+
+    private async void Reads_Click(object sender, RoutedEventArgs e)
+    {
+        if (!File.Exists(Vicerpf.LoaderLog))
+        {
+            Log($"No loader log yet ({Vicerpf.LoaderLog}). Install the mod loader, start the game through " +
+                $"{App.Settings.Host}, then come back: the log lists what the game read from your mods.");
+            return;
+        }
+        SetBusy(true, "Reading the loader's log…");
+        var result = await Vicerpf.ModReadsAsync();
+        SetBusy(false);
+        Log(string.IsNullOrWhiteSpace(result.Combined) ? "No reads recorded yet: start the game with the loader installed." : result.Combined);
+    }
+}

@@ -1,0 +1,223 @@
+<Page
+    x:Class="GTA6TechStudio.Views.HomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Page.Resources>
+        <Style x:Key="StaticTileStyle" TargetType="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="20,12"/>
+            <Setter Property="MinHeight" Value="92"/>
+            <Setter Property="MinWidth" Value="300"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="VerticalAlignment" Value="Stretch"/>
+            <Setter Property="Margin" Value="8"/>
+        </Style>
+        <Style x:Key="FooterButtonStyle" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+            <Setter Property="Padding" Value="16,8"/>
+            <Setter Property="CornerRadius" Value="8"/>
+        </Style>
+    </Page.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Hero header -->
+        <Border Grid.Row="0" Background="{ThemeResource SystemControlBackgroundAccentBrush}" Padding="48,40">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="24">
+                <Image Source="/Assets/logo.png" Width="80" Height="80" VerticalAlignment="Center"/>
+                <StackPanel VerticalAlignment="Center" Spacing="4">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="Vice City" FontSize="36" FontWeight="Bold" Foreground="White"/>
+                        <TextBlock Text="Studio" FontSize="36" FontWeight="Light" Foreground="White"/>
+                    </StackPanel>
+                    <TextBlock Text="Modding tools for GTA VI" FontSize="16" Foreground="#DDFFFFFF"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Tiles -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <Grid MaxWidth="1100" HorizontalAlignment="Center" Margin="32,32">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Button Grid.Row="0" Grid.Column="0" Tag="Vehicles" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE721;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Vehicle Browser" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="View any vehicle" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="0" Grid.Column="1" Tag="Parts" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE70F;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Part Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Move, swap and add parts" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="0" Grid.Column="2" Tag="Cars" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE804;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Car Converter" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Bring your own car" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="0" Tag="Characters" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE716;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Character Browser" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="View any character" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="1" Tag="Converter" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE8AB;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Character Converter" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Bring your own character" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="2" Tag="Viewer" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xF158;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="3D Viewer" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Open any 3D model" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="2" Grid.Column="0" Tag="Menus" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE7F4;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Menu Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Change menus and HUD" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="2" Grid.Column="1" Tag="Files" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE943;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="File Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Data, texts and textures" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="2" Grid.Column="2" Tag="Archives" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xF012;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Archive Browser" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="All files of the game" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="0" Tag="ModelSwap" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE8EE;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Model Swap" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Replace one model" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="1" Tag="Saves" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE74E;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Save Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="PC, PS5 and Xbox saves" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="2" Tag="Mods" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE74C;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Mod Manager" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Install and remove mods" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- Bottom bar -->
+        <Border Grid.Row="2"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="24,16">
+            <Grid MaxWidth="1100">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <Button Click="Setup_Click" Style="{StaticResource FooterButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE713;" FontSize="16"/>
+                            <TextBlock Text="Game Setup" FontWeight="SemiBold" FontSize="14"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="WorkFolder_Click" Style="{StaticResource FooterButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE838;" FontSize="16"/>
+                            <TextBlock Text="Open Work Folder" FontWeight="SemiBold" FontSize="14"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Docs_Click" Style="{StaticResource FooterButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE736;" FontSize="16"/>
+                            <TextBlock Text="Documentation" FontWeight="SemiBold" FontSize="14"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <FontIcon x:Name="StatusIcon" Glyph="&#xE946;" FontSize="14"/>
+                    <TextBlock x:Name="StatusText" FontSize="13" Opacity="0.8" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Page>

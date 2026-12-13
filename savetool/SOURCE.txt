@@ -1,0 +1,5 @@
+The GTA VI Save Tool's own source, copied on 2026-12-11 16:38 by tools/sync_savetool.py.
+Edit the save tool in its own project and copy it again; don't edit this copy.
+
+README.md and README-FIRST.txt describe the save tool's own app. Its licence key, launcher and build steps don't
+apply here: in Vice City Studio the Save Editor needs no key.

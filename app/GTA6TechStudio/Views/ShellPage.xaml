@@ -1,0 +1,127 @@
+<Page
+    x:Class="GTA6TechStudio.Views.ShellPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Page.Resources>
+        <Thickness x:Key="NavigationViewContentMargin">0</Thickness>
+        <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
+    </Page.Resources>
+
+    <Grid>
+        <Border>
+            <Border.Background>
+                <SolidColorBrush Color="{ThemeResource LayerFillColorDefault}"/>
+            </Border.Background>
+        </Border>
+
+        <NavigationView x:Name="NavView"
+                        PaneDisplayMode="Left"
+                        IsPaneOpen="True"
+                        OpenPaneLength="270"
+                        IsSettingsVisible="True"
+                        IsBackButtonVisible="Auto"
+                        SelectionChanged="NavView_SelectionChanged"
+                        BackRequested="NavView_BackRequested"
+                        Background="{x:Null}">
+
+            <NavigationView.PaneHeader>
+                <StackPanel Orientation="Horizontal" Spacing="3" Margin="4,4,0,0" VerticalAlignment="Center">
+                    <Image Source="/Assets/logo.png" Width="28" Height="28" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="Vice City" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="14"/>
+                    <TextBlock Text="Studio" VerticalAlignment="Center" FontWeight="Light" FontSize="14"/>
+                </StackPanel>
+            </NavigationView.PaneHeader>
+
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="Home" Tag="Home">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE80F;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="3D Viewer" Tag="Viewer">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xF158;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="Archive Browser" Tag="Archives">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xF012;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="Vehicle Tools" SelectsOnInvoked="False" IsExpanded="True">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xEC47;"/></NavigationViewItem.Icon>
+                    <NavigationViewItem.MenuItems>
+                        <NavigationViewItem Content="Vehicle Browser" Tag="Vehicles">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE721;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Part Editor" Tag="Parts">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE70F;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Car Converter" Tag="Cars">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE804;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                    </NavigationViewItem.MenuItems>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="Character Tools" SelectsOnInvoked="False" IsExpanded="True">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE77B;"/></NavigationViewItem.Icon>
+                    <NavigationViewItem.MenuItems>
+                        <NavigationViewItem Content="Character Browser" Tag="Characters">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE716;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Character Converter" Tag="Converter">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE8AB;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                    </NavigationViewItem.MenuItems>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="Mod Tools" SelectsOnInvoked="False" IsExpanded="True">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE90F;"/></NavigationViewItem.Icon>
+                    <NavigationViewItem.MenuItems>
+                        <NavigationViewItem Content="File Editor" Tag="Files">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE943;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Menu Editor" Tag="Menus">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Model Swap" Tag="ModelSwap">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE8EE;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Mod Manager" Tag="Mods">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE74C;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                    </NavigationViewItem.MenuItems>
+                </NavigationViewItem>
+
+                <NavigationViewItem Content="Save Editor" Tag="Saves">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE74E;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="Documentation" Tag="Docs">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE82D;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <InfoBar x:Name="SetupInfoBar"
+                         Grid.Row="0"
+                         IsOpen="False"
+                         IsClosable="True"
+                         Severity="Warning"
+                         Title="Game not set up"
+                         Message="Choose your game folder.">
+                    <InfoBar.ActionButton>
+                        <Button Content="Game Setup" Click="OpenSetup_Click"/>
+                    </InfoBar.ActionButton>
+                </InfoBar>
+
+                <Frame x:Name="ContentFrame" Grid.Row="1"/>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Page>

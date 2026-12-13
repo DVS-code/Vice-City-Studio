@@ -1,0 +1,112 @@
+using System.Runtime.InteropServices;
+using GTA6TechStudio.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace GTA6TechStudio;
+
+public partial class App : Application
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr hWnd, string text, string caption, int options);
+
+    public static MainWindow MainWindow { get; private set; } = null!;
+    public static IntPtr MainWindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(MainWindow);
+    public static AppSettings Settings { get; private set; } = new();
+
+    public App()
+    {
+        InitializeComponent();
+        UnhandledException += (_, e) =>
+        {
+            Log($"UI error: {e.Exception}");
+            MessageBox(IntPtr.Zero, $"{e.Message}\n\n{e.Exception?.StackTrace}", "Vice City Studio: UI error", 0x10);
+            e.Handled = true;
+            if (MainWindow == null) Environment.Exit(1);   // without a window nobody could close it
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            var ex = e.ExceptionObject as Exception;
+            Log($"error: {ex}");
+            MessageBox(IntPtr.Zero, $"{ex?.Message}\n\n{ex?.StackTrace}", "Vice City Studio: error", 0x10);
+        };
+    }
+
+    /// <summary>Path of the diagnostic log, beside settings.json.</summary>
+    public static string LogPath => Path.Combine(AppSettings.DataFolder, "app.log");
+
+    /// <summary>Appends a time-stamped line to the diagnostic log; never throws.</summary>
+    public static void Log(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        Settings = AppSettings.Load();
+        Services.Vicerpf.BringNames();
+        if (string.IsNullOrEmpty(Settings.GameFolder))
+        {
+            var found = GameDetection.FindInstall();
+            if (found != null)
+            {
+                Settings.GameFolder = found;
+                Settings.Save();
+            }
+        }
+        MainWindow = new MainWindow();
+        MainWindow.Closed += (_, _) => SaveTool.Stop();
+        MainWindow.Activate();
+    }
+
+    public static async Task ShowMessageAsync(string title, string message)
+    {
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 })
+        {
+            Log($"dialog: {title}: {message}");   // nobody is there to close it
+            return;
+        }
+#endif
+        if (MainWindow?.Content?.XamlRoot == null) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = MainWindow.Content.XamlRoot,
+            Title = title,
+            Content = new ScrollViewer
+            {
+                MaxHeight = 420,
+                Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+            },
+            CloseButtonText = "OK"
+        };
+        try { await dialog.ShowAsync(); } catch { }
+    }
+
+    public static async Task<bool> ConfirmAsync(string title, string message, string primary)
+    {
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 })
+        {
+            Log($"dialog: {title}: {message}");   // nobody is there to close it
+            return true;
+        }
+#endif
+        if (MainWindow?.Content?.XamlRoot == null) return false;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = MainWindow.Content.XamlRoot,
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = primary,
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; } catch { return false; }
+    }
+}

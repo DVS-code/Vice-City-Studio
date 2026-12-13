@@ -1,0 +1,256 @@
+using System.ComponentModel;
+using GTA6TechStudio.Models;
+using GTA6TechStudio.Services;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.Storage.Pickers;
+
+namespace GTA6TechStudio.Views;
+
+/// <summary>One choice in a part slot: a part, or nothing.</summary>
+public sealed class PartChoice
+{
+    public CharacterPart? Part { get; init; }
+    public string Label => Part == null ? "(none)" : string.IsNullOrWhiteSpace(Part.Label) ? Part.Name : $"{Part.Label}  ·  {Part.Name}";
+}
+
+/// <summary>A slot (head, hair, top, ...): one of its parts is worn, or none.</summary>
+public sealed class PartGroup : INotifyPropertyChanged
+{
+    public string Title { get; init; } = "";
+    public List<PartChoice> Choices { get; init; } = new();
+
+    private PartChoice? _selected;
+    public PartChoice? Selected
+    {
+        get => _selected;
+        set
+        {
+            // Bound two-way to a ComboBox: announcing an unchanged value makes the two set each other until the stack
+            // overflows. The ComboBox also pushes null while its list is torn down; "(none)" is a choice, never null.
+            if (value == null || ReferenceEquals(_selected, value)) return;
+            _selected = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed partial class CharactersPage : Page
+{
+    private static List<CharacterInfo>? _all;
+    private CharacterInfo? _current;
+    private CharacterParts? _parts;
+    private List<PartGroup> _groups = new();
+
+    public CharactersPage()
+    {
+        InitializeComponent();
+        NavigationCacheMode = NavigationCacheMode.Enabled;
+    }
+
+    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (_all == null) await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!App.Settings.GameFolderValid)
+        {
+            CountText.Text = "Set up the game first";
+            return;
+        }
+        LoadingPanel.Visibility = Visibility.Visible;
+        LoadText.Text = "Reading the characters… The first time takes about a minute.";
+        LoadProgress.IsIndeterminate = true;
+        var progress = new Progress<ScanProgress>(p =>
+        {
+            LoadProgress.IsIndeterminate = false;
+            LoadProgress.Value = p.Percent;
+            LoadText.Text = $"{p.Label} of packs.rpf… {p.Percent:0}%";
+        });
+        try
+        {
+            _all = await Backend.CharactersAsync(progress);
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            await App.ShowMessageAsync("Could not list the characters", ex.Message);
+        }
+        finally
+        {
+            LoadingPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ApplyFilter()
+    {
+        if (_all == null) return;
+        var text = SearchBox.Text?.Trim() ?? "";
+        string? kind = KindFilter.SelectedIndex switch { 0 => "character", 1 => "model", 2 => "animal", _ => null };
+        var list = _all
+            .Where(c => kind == null || c.Kind == kind)
+            .Where(c => text.Length == 0 || c.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ||
+                        (c.Display?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false))
+            .ToList();
+        CharacterList.ItemsSource = list;
+        CountText.Text = $"{list.Count:N0} of {_all.Count:N0}";
+    }
+
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => ApplyFilter();
+
+    private void KindFilter_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyFilter();
+
+    private async void Reload_Click(object sender, RoutedEventArgs e)
+    {
+        _all = null;
+        await LoadAsync();
+    }
+
+    private async void CharacterList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CharacterList.SelectedItem is not CharacterInfo character) return;
+        _current = character;
+        DetailTitle.Text = character.Title;
+        DetailSubtitle.Text = character.Subtitle;
+        GroupList.ItemsSource = null;
+        OutfitBox.ItemsSource = null;
+        PartsNote.Text = "";
+        PartsBusy.IsActive = true;
+        SetActionsEnabled(false);
+        try
+        {
+            var parts = await Backend.CharacterPartsAsync(character.Name);
+            if (_current != character) return;
+            _parts = parts;
+            BuildGroups(parts);
+            var outfits = new List<string> { "Own parts only (often just the head)" };
+            outfits.AddRange(parts.Outfits.Select((o, i) => $"{i + 1}. {o.Label}"));
+            OutfitBox.ItemsSource = outfits;
+            // The first outfit is a whole look; the parts named after a character are often just its head.
+            OutfitBox.SelectedIndex = outfits.Count > 1 ? 1 : 0;
+            PartsNote.Text = parts.OutfitsNote ?? "";
+            SetActionsEnabled(true);
+        }
+        catch (Exception ex)
+        {
+            PartsNote.Text = ex.Message;
+            // A character whose parts do not list can still be assembled in its default look.
+            SetActionsEnabled(true);
+        }
+        finally
+        {
+            PartsBusy.IsActive = false;
+        }
+    }
+
+    private void BuildGroups(CharacterParts parts)
+    {
+        _groups = parts.Parts
+            .GroupBy(p => p.Group)
+            .Select(g =>
+            {
+                var choices = new List<PartChoice> { new() };
+                choices.AddRange(g.Select(p => new PartChoice { Part = p }));
+                return new PartGroup
+                {
+                    Title = Capitalize(g.Key),
+                    Choices = choices,
+                    Selected = choices.FirstOrDefault(c => c.Part?.Default == true) ?? choices[0]
+                };
+            })
+            .ToList();
+        GroupList.ItemsSource = _groups;
+    }
+
+    private static string Capitalize(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    private void OutfitBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_parts == null || OutfitBox.SelectedIndex < 0) return;
+        if (OutfitBox.SelectedIndex == 0)
+        {
+            foreach (var g in _groups) g.Selected = g.Choices.FirstOrDefault(c => c.Part?.Default == true) ?? g.Choices[0];
+            return;
+        }
+        var look = _parts.Outfits[OutfitBox.SelectedIndex - 1];
+        var worn = look.Parts.ToHashSet();
+        foreach (var g in _groups)
+            g.Selected = g.Choices.FirstOrDefault(c => c.Part != null && worn.Contains(c.Part.Offset))
+                // Outfits name no hair or beard: the character keeps its own.
+                ?? (g.Title is "Hair" or "Beard" ? g.Choices.FirstOrDefault(c => c.Part?.Default == true) : null)
+                ?? g.Choices[0];
+    }
+
+    private IEnumerable<ulong>? SelectedParts()
+    {
+        if (_groups.Count == 0) return null;
+        return _groups.Select(g => g.Selected?.Part?.Offset).Where(o => o.HasValue).Select(o => o!.Value).ToList();
+    }
+
+    private void SetActionsEnabled(bool on) => ViewButton.IsEnabled = ExportButton.IsEnabled = TargetButton.IsEnabled = on;
+
+    private async Task<string?> AssembleAsync()
+    {
+        if (_current == null) return null;
+        ActionBusy.IsActive = true;
+        ActionText.Text = $"Assembling {_current.Name}…";
+        SetActionsEnabled(false);
+        try
+        {
+            return await Backend.CharacterGlbAsync(_current.Name, SelectedParts());
+        }
+        catch (Exception ex)
+        {
+            await App.ShowMessageAsync("Could not assemble the character", ex.Message);
+            return null;
+        }
+        finally
+        {
+            ActionBusy.IsActive = false;
+            ActionText.Text = "";
+            SetActionsEnabled(true);
+        }
+    }
+
+    private async void View_Click(object sender, RoutedEventArgs e)
+    {
+        var glb = await AssembleAsync();
+        if (glb != null && _current != null) ViewportPage.Open(glb, _current.Title, ViewportPage.GameSlot);
+    }
+
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_current == null) return;
+        var picker = new FileSavePicker { SuggestedFileName = _current.Name };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
+        var file = await picker.PickSaveFileAsync();
+        if (file == null) return;
+        var glb = await AssembleAsync();
+        if (glb == null) return;
+        try
+        {
+            await Task.Run(() => GltfDocument.Load(glb).SaveGlb(file.Path));
+            await App.ShowMessageAsync("Exported", $"Saved {file.Path} (rigged, textures embedded).");
+        }
+        catch (Exception ex)
+        {
+            await App.ShowMessageAsync("Export failed", ex.Message);
+        }
+    }
+
+    private async void Target_Click(object sender, RoutedEventArgs e)
+    {
+        if (_current == null) return;
+        var glb = await AssembleAsync();
+        if (glb == null) return;
+        ConverterPage.SetTarget(_current.Name, glb);
+        ShellPage.Current.Navigate(typeof(ConverterPage));
+    }
+}

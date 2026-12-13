@@ -1,0 +1,124 @@
+<Page
+    x:Class="GTA6TechStudio.Views.SetupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <ScrollViewer Padding="32,16,32,32">
+        <Grid>
+        <StackPanel MaxWidth="980" Spacing="16" HorizontalAlignment="Stretch">
+            <local:PageTitle Text="Game Setup" Topic="setup"/>
+
+            <Border x:Name="QuickCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Set everything up" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Text="Finds the game and installs the mod loader" Style="{StaticResource MutedTextStyle}"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="Set up" MinWidth="120" Style="{StaticResource AccentButtonStyle}" Click="Quick_Click"/>
+                </Grid>
+            </Border>
+
+            <!-- Game folder -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Game installation" Style="{StaticResource SectionHeaderStyle}"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="GameFolderBox" PlaceholderText="Folder with game_scarlett_master.exe and packs.rpf" TextChanged="GameFolderBox_TextChanged"/>
+                        <Button Grid.Column="1" Content="Browse…" Click="BrowseGame_Click"/>
+                        <Button Grid.Column="2" Content="Detect" Click="Detect_Click"/>
+                    </Grid>
+                    <InfoBar x:Name="GameStatus" IsOpen="True" IsClosable="False"/>
+                    <TextBlock x:Name="ArchiveSummary" FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Runtime -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Compatibility layer and mods folder" Style="{StaticResource SectionHeaderStyle}"/>
+                    <RadioButtons x:Name="HostChoice" SelectionChanged="HostChoice_SelectionChanged" MaxColumns="3">
+                        <x:String>Darner</x:String>
+                        <x:String>VIctory</x:String>
+                        <x:String>Custom folder</x:String>
+                    </RadioButtons>
+                    <Grid ColumnSpacing="8" x:Name="CustomModsRow">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="CustomModsBox" PlaceholderText="Mods folder the layer loads DLLs from" TextChanged="CustomModsBox_TextChanged"/>
+                        <Button Grid.Column="1" Content="Browse…" Click="BrowseMods_Click"/>
+                    </Grid>
+                    <TextBlock x:Name="ModsFolderText" FontSize="12" Opacity="0.8" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Style="{StaticResource AccentButtonStyle}" Click="InstallLoader_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE896;" FontSize="14"/>
+                                <TextBlock Text="Install mod loader"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Content="Open mods folder" Click="OpenMods_Click"/>
+                        <Button Content="Open loader log" Click="OpenLog_Click"/>
+                    </StackPanel>
+                    <InfoBar x:Name="LoaderStatus" IsOpen="True" IsClosable="False"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Names -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="File names" Style="{StaticResource SectionHeaderStyle}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="NamesButton" Content="Update name list" Click="BuildNames_Click"/>
+                        <ProgressRing x:Name="NamesBusy" IsActive="False" Width="20" Height="20"/>
+                    </StackPanel>
+                    <TextBox x:Name="NamesLog" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" FontFamily="Consolas" FontSize="12" MaxHeight="160" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Work folder -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Folders" Style="{StaticResource SectionHeaderStyle}"/>
+                    <TextBlock Text="Work folder" FontSize="12" Opacity="0.75"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="WorkFolderBox" TextChanged="WorkFolderBox_TextChanged"/>
+                        <Button Grid.Column="1" Content="Browse…" Click="BrowseWork_Click"/>
+                    </Grid>
+                    <TextBlock Text="Mod projects folder" FontSize="12" Opacity="0.75"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="ProjectsFolderBox" TextChanged="ProjectsFolderBox_TextChanged"/>
+                        <Button Grid.Column="1" Content="Browse…" Click="BrowseProjects_Click"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Tools -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Bundled tools" Style="{StaticResource SectionHeaderStyle}"/>
+                    <TextBlock x:Name="ToolsText" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

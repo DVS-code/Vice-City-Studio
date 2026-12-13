@@ -1,0 +1,822 @@
+{
+ "sections": {
+  "MasterVersion": {
+   "group": "About this save",
+   "title": "Game version",
+   "what": "The version of GTA VI that wrote this save. It changes when the game updates.",
+   "edit": null,
+   "careful": [
+    "Don't change it. The game uses it to read the rest of the save."
+   ],
+   "links": []
+  },
+  "SimpleVariables": {
+   "group": "About this save",
+   "title": "Clock, weather and save ID",
+   "what": "The in-game date and time, the weather, and this playthrough's ID. Every save from the same new game shares that ID.",
+   "edit": null,
+   "careful": [
+    "Leave \"moneyCheated\" and \"PlayerFlags\" at 0. They record cheating."
+   ],
+   "links": []
+  },
+  "ScriptInitialSpawn": {
+   "group": "About this save",
+   "title": "Where you load in",
+   "what": "Where you'll be standing, as which character, and the time of day when you load this save. Also the real-world date the save was made.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "PlayerPed": {
+   "group": "Lucia and Jason",
+   "title": "Current character",
+   "what": "Who you're playing as, where you are and your current health.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "PlayerCharacter": {
+   "group": "Lucia and Jason",
+   "title": "Skills and relationship",
+   "what": "Strength, cardio, focus and the other skill levels for each character, and how Jason and Lucia get on.",
+   "edit": "Player",
+   "careful": [],
+   "links": []
+  },
+  "ScriptCharacterPhysique": {
+   "group": "Lucia and Jason",
+   "title": "Fitness history",
+   "what": "Each character's fitness state, and a dated history the game keeps for it.",
+   "edit": "Player",
+   "careful": [],
+   "links": []
+  },
+  "ScriptTemperament": {
+   "group": "Lucia and Jason",
+   "title": "Relationship counters",
+   "what": "Counters the game keeps for Jason and Lucia's relationship.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "PlayerAppearance": {
+   "group": "Lucia and Jason",
+   "title": "Outfits and looks",
+   "what": "Saved outfits, what each character is wearing, armour, tattoos and how dirty or wet they are.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptAppearanceDirector": {
+   "group": "Lucia and Jason",
+   "title": "Outfit in use",
+   "what": "Which saved outfit each character has on.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptOutfits": {
+   "group": "Lucia and Jason",
+   "title": "Outfit history",
+   "what": "Outfits used recently, so story scenes don't repeat them too soon.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "PersChars": {
+   "group": "Lucia and Jason",
+   "title": "Tattoos, scars and story deaths",
+   "what": "Where tattoos, scars and dirt sit on each character, and which story characters have died.",
+   "edit": null,
+   "careful": [
+    "The list of deaths contains story spoilers."
+   ],
+   "links": []
+  },
+  "0xd3f59a5e": {
+   "group": "Inventory and money",
+   "title": "Inventory",
+   "what": "Everything Lucia and Jason own: money, clothes, weapons, ammo, vehicles and items. Lucia's inventory also holds the shared BuckMe account. The 16 small inventories are vehicle trunk stashes.",
+   "edit": "Money, Items & ammo, Unlocks",
+   "careful": [
+    "Items here are linked to each other. Editing by hand is the easiest way to break a save."
+   ],
+   "links": [
+    {
+     "value": "each car's save ID",
+     "with": [
+      "Vehicles",
+      "ScriptFence"
+     ]
+    },
+    {
+     "value": "each car's serial number",
+     "with": [
+      "ScriptVehicleTracking"
+     ]
+    },
+    {
+     "value": "which character owns what",
+     "with": [
+      "ScriptBankLedger",
+      "ScriptOutfits"
+     ]
+    }
+   ]
+  },
+  "ScriptBankLedger": {
+   "group": "Inventory and money",
+   "title": "BuckMe history",
+   "what": "Your checking and Family Savings history as BuckMe shows it, plus money waiting to be paid in.",
+   "edit": "Money",
+   "careful": [
+    "Money waiting to be paid in clears by itself when checking has room. Leave it alone."
+   ],
+   "links": []
+  },
+  "ScriptFence": {
+   "group": "Inventory and money",
+   "title": "Fences",
+   "what": "What you've sold to fences, cars waiting at a fence, and every car you've sold.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the cars you've parked at a fence",
+     "with": [
+      "Vehicles"
+     ]
+    }
+   ]
+  },
+  "ScriptPartnerFencing": {
+   "group": "Inventory and money",
+   "title": "Partner's fencing job",
+   "what": "A fencing job your partner is running.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0x6df5d2cf": {
+   "group": "Unlocks and progress",
+   "title": "Unlocks (part 1)",
+   "what": "What you've unlocked and what shops sell you: clothes, weapons, cheats, upgrades. Also a few story switches, including the one that freezes BuckMe.",
+   "edit": "Unlocks",
+   "careful": [
+    "Don't switch on entries you don't recognise. Some are story switches, not items."
+   ],
+   "links": [
+    {
+     "value": "weapons you own and have seen",
+     "with": [
+      "0xd3f59a5e",
+      "0xdbf71c51"
+     ]
+    }
+   ]
+  },
+  "0x7f587594": {
+   "group": "Unlocks and progress",
+   "title": "Unlocks (part 2)",
+   "what": "The second half of the unlock list.",
+   "edit": "Unlocks",
+   "careful": [
+    "Don't switch on entries you don't recognise. Some are story switches, not items."
+   ],
+   "links": []
+  },
+  "0x038b7dfc": {
+   "group": "Unlocks and progress",
+   "title": "Unlocks (part 3)",
+   "what": "Space for more unlocks. Empty in a normal save.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0x84ca8078": {
+   "group": "Unlocks and progress",
+   "title": "Unlocks (part 4)",
+   "what": "Space for more unlocks. Empty in a normal save.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0x148e710f": {
+   "group": "Unlocks and progress",
+   "title": "New unlocks",
+   "what": "Items the menus still mark as new.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Challenges": {
+   "group": "Unlocks and progress",
+   "title": "Challenges",
+   "what": "The challenge lists and which ones you've completed.",
+   "edit": "Unlocks",
+   "careful": [],
+   "links": []
+  },
+  "ScriptMissionChallenges": {
+   "group": "Unlocks and progress",
+   "title": "Mission challenges",
+   "what": "Challenges inside the mission you're on.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptGameCompletion": {
+   "group": "Unlocks and progress",
+   "title": "100% checklist",
+   "what": "Everything that counts towards 100% completion, and how far you've got with each.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptFlow": {
+   "group": "Unlocks and progress",
+   "title": "Story progress",
+   "what": "Where you are in the story: missions done, what's unlocked next, and story events waiting to happen.",
+   "edit": null,
+   "careful": [
+    "Don't edit by hand. A wrong value here can stop the story from moving on."
+   ],
+   "links": [
+    {
+     "value": "timers for story events",
+     "with": [
+      "ScriptCachedTimer"
+     ]
+    }
+   ]
+  },
+  "ScriptCachedTimer": {
+   "group": "Unlocks and progress",
+   "title": "Story timers",
+   "what": "Countdowns for things the story will do later.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the story event each timer belongs to",
+     "with": [
+      "ScriptFlow"
+     ]
+    }
+   ]
+  },
+  "0xbb410330": {
+   "group": "Unlocks and progress",
+   "title": "Objectives done",
+   "what": "Objectives the story has marked as complete.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptTutorials": {
+   "group": "Unlocks and progress",
+   "title": "Tips seen",
+   "what": "The help tips you've unlocked and seen.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptContentPersistent": {
+   "group": "Unlocks and progress",
+   "title": "Story switches",
+   "what": "Switches and counters the missions keep between sessions.",
+   "edit": null,
+   "careful": [
+    "Don't edit by hand."
+   ],
+   "links": []
+  },
+  "Factions": {
+   "group": "Unlocks and progress",
+   "title": "Factions",
+   "what": "Faction data. Empty in most saves.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ContentPools": {
+   "group": "Unlocks and progress",
+   "title": "World content",
+   "what": "Which sets of world content are active.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ContentTags": {
+   "group": "Unlocks and progress",
+   "title": "World content switches",
+   "what": "Switches that turn parts of the world on or off as the story goes on.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xc99f0815": {
+   "group": "Unlocks and progress",
+   "title": "Content swap",
+   "what": "A slot the game uses to swap one piece of content for another. Usually empty.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "FogOfWar": {
+   "group": "The world",
+   "title": "Map revealed",
+   "what": "The parts of the map you've uncovered.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Discovery": {
+   "group": "The world",
+   "title": "Places found",
+   "what": "Shops, businesses and locations you've found, in the order you found them.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the same places",
+     "with": [
+      "ScriptGameCompletion",
+      "Enterprises"
+     ]
+    }
+   ]
+  },
+  "0xdbf71c51": {
+   "group": "The world",
+   "title": "Things you've seen",
+   "what": "Weapons and other things your characters have come across.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xe4fcc5fa": {
+   "group": "The world",
+   "title": "Collectibles",
+   "what": "Collectibles you've found, and when.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Enterprises": {
+   "group": "The world",
+   "title": "Criminal compounds and gangs",
+   "what": "Each compound's state (when it was last attacked, robbed or restocked) and which gangs you know.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the same places",
+     "with": [
+      "Discovery"
+     ]
+    }
+   ]
+  },
+  "Robbery": {
+   "group": "The world",
+   "title": "Robberies",
+   "what": "Every robbery: who took part, the safes and cameras, the places hit, and the codes you've learned.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0x749dffa7": {
+   "group": "The world",
+   "title": "Random-event cooldowns",
+   "what": "How recently each kind of random event happened, so the same ones don't repeat too soon.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xf3401149": {
+   "group": "The world",
+   "title": "Background-event cooldowns",
+   "what": "Cooldowns for events in the background of the world.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Persistence": {
+   "group": "The world",
+   "title": "Changes to the world",
+   "what": "Things you've changed in the world (broken, moved or looted), and when they reset.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xbc20f32c": {
+   "group": "The world",
+   "title": "Moving locations",
+   "what": "Locations the story moves around. Usually empty.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptPersistentProps": {
+   "group": "The world",
+   "title": "Placed objects",
+   "what": "Objects the story has placed in the world. Usually empty.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "StuntJumps": {
+   "group": "The world",
+   "title": "Stunt jumps",
+   "what": "Whether stunt jumps are on.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Camera": {
+   "group": "The world",
+   "title": "Camera",
+   "what": "Your camera view settings.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Audio": {
+   "group": "The world",
+   "title": "Ambient sound",
+   "what": "Background sound settings for areas of the map.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "MiniMap": {
+   "group": "The world",
+   "title": "Minimap",
+   "what": "Minimap settings.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Garages": {
+   "group": "The world",
+   "title": "Garages",
+   "what": "Garage data.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "PersistentDataStore": {
+   "group": "The world",
+   "title": "Extra data",
+   "what": "A small store of extra game data.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Vehicles": {
+   "group": "Vehicles",
+   "title": "Your cars",
+   "what": "Each of your vehicles, stored in the game's own compact form.",
+   "edit": null,
+   "careful": [
+    "Don't edit by hand. Each car carries a check value, and a car that fails the check may not load."
+   ],
+   "links": [
+    {
+     "value": "each car's save ID",
+     "with": [
+      "0xd3f59a5e",
+      "ScriptFence"
+     ]
+    }
+   ]
+  },
+  "ScriptVehicleTracking": {
+   "group": "Vehicles",
+   "title": "Where your cars are",
+   "what": "Where each of your cars was left, whether it's impounded, and the car each character drove last.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "each car's serial number",
+     "with": [
+      "0xd3f59a5e"
+     ]
+    }
+   ]
+  },
+  "ScriptVehicleSummoner": {
+   "group": "Vehicles",
+   "title": "Vehicle delivery",
+   "what": "The paid vehicle delivery service: when you bought it and how often you've used it today.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptCellphoneSim": {
+   "group": "Phone, media and social",
+   "title": "Phone and contacts",
+   "what": "Your SIM cards, ringtones, themes and contacts.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "your message threads",
+     "with": [
+      "ScriptTextMessage"
+     ]
+    }
+   ]
+  },
+  "ScriptTextMessage": {
+   "group": "Phone, media and social",
+   "title": "Text messages",
+   "what": "Your messages and threads, and which ones you've read.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptSocialMedia": {
+   "group": "Phone, media and social",
+   "title": "Social media",
+   "what": "The accounts and posts on in-game social media, and what you've seen.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptNewsApp": {
+   "group": "Phone, media and social",
+   "title": "News",
+   "what": "News articles you've read.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptCellphoneGallery": {
+   "group": "Phone, media and social",
+   "title": "Photo albums",
+   "what": "Your phone's photo albums.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "Photos": {
+   "group": "Phone, media and social",
+   "title": "Photos",
+   "what": "The photos you've taken.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the same photos",
+     "with": [
+      "ScriptUGCPhotos"
+     ]
+    }
+   ]
+  },
+  "ScriptUGCPhotos": {
+   "group": "Phone, media and social",
+   "title": "Your photos",
+   "what": "The photos you've taken, as the phone stores them.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the same photos",
+     "with": [
+      "Photos"
+     ]
+    }
+   ]
+  },
+  "RadioStations": {
+   "group": "Phone, media and social",
+   "title": "Radio",
+   "what": "What each station is playing and has played.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the station each car was last tuned to",
+     "with": [
+      "0xd3f59a5e"
+     ]
+    }
+   ]
+  },
+  "ScriptRadioFlow": {
+   "group": "Phone, media and social",
+   "title": "Radio unlocks",
+   "what": "Songs and track lists you've unlocked.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptPodcastEpisode": {
+   "group": "Phone, media and social",
+   "title": "Podcasts",
+   "what": "Podcast episodes and how far you've listened.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "InGameMedia": {
+   "group": "Phone, media and social",
+   "title": "Videos seen",
+   "what": "Videos the game has already shown you.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptMediaDisplay": {
+   "group": "Phone, media and social",
+   "title": "TVs",
+   "what": "The TVs in your properties: on or off, channel and volume.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptChitChat": {
+   "group": "Phone, media and social",
+   "title": "Conversations heard",
+   "what": "Chats you've already heard, so they don't repeat.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "AIDialogue": {
+   "group": "Phone, media and social",
+   "title": "Mission dialogue",
+   "what": "Dialogue counters for side missions.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptShops": {
+   "group": "Activities and shops",
+   "title": "Shops",
+   "what": "Shop changes, closed shops and shop tips you've seen.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptSportsActivities": {
+   "group": "Activities and shops",
+   "title": "Activities",
+   "what": "Activities you've unlocked, such as the gym and fishing.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptArcadeGames": {
+   "group": "Activities and shops",
+   "title": "Arcade games",
+   "what": "Your progress and high scores on arcade cabinets.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptHeist": {
+   "group": "Activities and shops",
+   "title": "Heists",
+   "what": "Heists you've unlocked and the one in progress.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptLaw": {
+   "group": "Activities and shops",
+   "title": "Police",
+   "what": "Police and heat state from scripts. Usually empty.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptAmbientObjective": {
+   "group": "Activities and shops",
+   "title": "Side activities",
+   "what": "Side activities and how far you've got with each.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptAmbientInteraction": {
+   "group": "Activities and shops",
+   "title": "Random encounters",
+   "what": "Random encounters you've had or unlocked.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptEntityInteraction": {
+   "group": "Activities and shops",
+   "title": "Interactions",
+   "what": "Things you've interacted with, and ones that are blocked.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptPartnerSwitcher": {
+   "group": "Activities and shops",
+   "title": "Switching characters",
+   "what": "Data for switching between Jason and Lucia.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptPlayerCharacterSchedule": {
+   "group": "Activities and shops",
+   "title": "Daily routines",
+   "what": "What each character does when you're not playing them.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xe576e2f2": {
+   "group": "Activities and shops",
+   "title": "People you know",
+   "what": "The characters you've met, and which of Jason and Lucia knows them.",
+   "edit": null,
+   "careful": [],
+   "links": [
+    {
+     "value": "the same people",
+     "with": [
+      "ScriptCellphoneSim",
+      "ScriptBankLedger",
+      "Robbery"
+     ]
+    }
+   ]
+  },
+  "ScriptTimeOfDayCheckpoint": {
+   "group": "Activities and shops",
+   "title": "Time checkpoint",
+   "what": "A time-of-day checkpoint for missions.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "ScriptItemEffect": {
+   "group": "Activities and shops",
+   "title": "Item effects",
+   "what": "Effects from items you've used.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xa9bfefa7": {
+   "group": "Activities and shops",
+   "title": "Script data",
+   "what": "A small piece of mission data.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0xc2789fda": {
+   "group": "Activities and shops",
+   "title": "Script data",
+   "what": "A small piece of mission data.",
+   "edit": null,
+   "careful": [],
+   "links": []
+  },
+  "0x0635cbd9": {
+   "group": "Stats",
+   "title": "Stats",
+   "what": "Every stat the game keeps: kills, distances, money earned and spent, and thousands more.",
+   "edit": "Stats",
+   "careful": [],
+   "links": []
+  }
+ },
+ "fields": {
+  "35fbea7b": "Freezes BuckMe when it isn't 0. The story uses it from Starting From Zero until Operation Savage Glory. Use Money > Fix BuckMe to clear it after the story",
+  "72151ac3": "BuckMe money waiting to be paid into checking. Clears by itself",
+  "92a8e532": "Payments waiting to clear into checking. Leave alone",
+  "c0000002": "Lucia's inventory. Also holds the shared BuckMe account",
+  "c0000003": "Jason's inventory",
+  "c0000004": "Spare character inventory (empty)",
+  "c0000006": "Spare character inventory (empty)",
+  "c0000007": "Spare character inventory (empty)",
+  "0cce030c": "This playthrough's ID (first half). Shared by every save from the same new game",
+  "dda9b934": "This playthrough's ID (second half)",
+  "ebeb1c7f": "When the save was made, in real-world time",
+  "98775f68": "In-game date and time. The game's calendar is set in 2019",
+  "2d2c7d8c": "Game version that wrote the save",
+  "a3808255": "Records money cheats. Leave at 0",
+  "e8471315": "Records cheat use. Leave at 0",
+  "5405a4f4": "Check value for this car's data. Don't change the car without updating it",
+  "1f408c3a": "A random number the game uses for robberies in this playthrough",
+  "0834e1d0": "Current health",
+  "d65b1f97": "Each car's save ID, also used in Vehicles",
+  "851442d9": "Each car's serial number, also used in Where your cars are",
+  "62edb0ef": "Every kind of weapon this character has owned",
+  "d681b464": "Unlock state: 0 locked, 15 available",
+  "24447d1b": "Story characters who have died (spoilers)"
+ }
+}

@@ -1,0 +1,49 @@
+<ContentDialog
+    x:Class="GTA6TechStudio.Views.GameFileDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:services="using:GTA6TechStudio.Services"
+    Title="Open a game file"
+    PrimaryButtonText="Open"
+    Style="{StaticResource DefaultContentDialogStyle}"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="False">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">960</x:Double>
+    </ContentDialog.Resources>
+    <Grid Width="820" Height="500" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="230"/>
+            </Grid.ColumnDefinitions>
+            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search files" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
+            <ComboBox x:Name="GroupBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="GroupBox_SelectionChanged"/>
+        </Grid>
+        <ListView x:Name="FileList" Grid.Row="1" SelectionMode="Single" SelectionChanged="FileList_SelectionChanged" DoubleTapped="FileList_DoubleTapped">
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="services:GameFileRow">
+                    <Grid Padding="0,5" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="{x:Bind Glyph}" FontSize="16" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{x:Bind Folder}" FontSize="12" Opacity="0.6" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <ProgressRing x:Name="Busy" Grid.Row="1" IsActive="True"/>
+        <TextBlock x:Name="CountText" Grid.Row="2" Style="{StaticResource MutedTextStyle}"/>
+    </Grid>
+</ContentDialog>

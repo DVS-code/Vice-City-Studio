@@ -1,0 +1,84 @@
+<div align="center">
+  <img src="app/GTA6TechStudio/Assets/logo.png" width="96" alt="Vice City Studio logo">
+
+  # Vice City Studio
+
+  **Modding tools for GTA VI in one Windows app**: vehicles, parts, characters, menus, game files and saves.
+
+  [**Download**](https://github.com/DVS-code/Vice-City-Studio/releases/latest) · [Documentation](docs/01-start.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/DVS-code/Vice-City-Studio/issues)
+</div>
+
+![The Part Editor with a door pulled off a Vitello](docs/images/part-editor.png)
+
+## What it does
+
+| Page | What it does |
+|---|---|
+| **Vehicle Browser** | Shows every vehicle whole in 3D, in any paint, and exports it |
+| **Part Editor** | Moves, turns, resizes, hides, replaces and adds parts, from other vehicles or your own 3D models |
+| **Car Converter** | Puts a car model of your own onto a car of the game |
+| **Character Browser** | Shows every character and animal, with outfits, and exports them |
+| **Character Converter** | Puts your own rigged character on a skeleton of the game |
+| **Menu Editor** | Changes menus and HUD on a picture of the screen: words, pictures, colours, places, sizes |
+| **File Editor** | Edits data (XML), texts and textures |
+| **Archive Browser** | Browses, converts and extracts the game's files |
+| **3D Viewer** | Opens `.glb`, `.gltf` and zipped models |
+| **Model Swap** | Replaces one model with another, or with your edited glTF |
+| **Mod Manager** | Installs and removes mods |
+| **Save Editor** | Edits saves of the PC port, PS5 and Xbox (beta) |
+
+| Menu Editor | File Editor |
+|---|---|
+| ![The Menu Editor with a changed pause menu](docs/images/menu-editor.png) | ![The File Editor with the pause menu's icons](docs/images/file-editor.png) |
+
+## Install
+
+You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series build), run on the PC through Darner or VIctory.
+
+1. Download **Vice City Studio Setup.exe** from [Releases](https://github.com/DVS-code/Vice-City-Studio/releases/latest) and run it. Everything is included, and no administrator rights are needed.
+2. Windows may say it doesn't know the app, because it isn't signed: **More info**, then **Run anyway**. To check your download first, compare its SHA-256 with the one on the release page.
+3. Open the app, go to **Game Setup** and press **Set up**.
+
+To remove it, use Windows' list of apps. Your mods and settings stay.
+
+## Good to know
+
+- **Story mode only.** The mod loader turns off the game's check of archive signatures, in memory and only while the game runs. Don't take mods online.
+- **The game's archives are never changed.** Mods lie in a folder of their own and can be removed in the Mod Manager. The loader adds one file, `winmm.dll`, to the game folder.
+- **Keep copies of your saves.** The Save Editor makes a backup before each change, but editing saves is at your own risk.
+- **PS5 saves go to an online service.** Only GarlicSaves can unlock them, so your save file and PSN account ID are sent there when you use that page.
+- Textures of imported 3D models aren't carried over yet; the parts take a material of the game. Collision and ray-traced reflections keep a vehicle's old shape.
+
+This is an early version. Please [report](https://github.com/DVS-code/Vice-City-Studio/issues) what doesn't work.
+
+## Build it yourself
+
+Needs the .NET 8 SDK, Rust (stable), CMake with the MSVC build tools, and Python 3.11.
+
+```
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+This builds the tools, the mod loader, the app and the installer, `dist\Vice City Studio Setup.exe`. For work on the app alone, run it once, then use `dotnet build` in `app\GTA6TechStudio`.
+
+| Folder | What is in it |
+|---|---|
+| `app` | The Windows app (C#, WinUI 3) |
+| `backend` | `gta6ts-core`: reads and writes models (Rust) |
+| `modloader` | The mod loader, and its starter for Darner (C++) |
+| `savetool` | The engine of the Save Editor (Python) |
+| `third_party/vicerpf` | vicerpf with one change: archives, conversion and building mods (Rust) |
+| `data` | The list of the game's file names |
+| `docs` | The documentation, also shown in the app |
+| `packaging` | The installer and the script that builds everything |
+| `tools` | Scripts for development |
+
+## Licence and credits
+
+[GPL-3.0](LICENSE). Vice City Studio stands on the work of many others: see [Credits](docs/15-credits.md) and [Third-party notices](THIRD_PARTY_NOTICES.md).
+
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+
+That is for the Save Editor. It is a modified version of parts of Save Garage, not the official one, and NotHGM doesn't make, check or support it. You can support the original at https://savegarage.dev/support.
+
+A fan project, not affiliated with Rockstar Games, Take-Two Interactive, Sony or Microsoft. It contains no files or keys of the game.

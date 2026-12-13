@@ -1,0 +1,33 @@
+name: build
+
+# Builds everything from a fresh checkout, the way a release is built. The installer is kept for a week.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/images/**", ".github/ISSUE_TEMPLATE/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Test the backend
+        run: cargo test --release --locked
+        working-directory: backend
+      - name: Build the installer
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/Vice City Studio Setup.exe
+          retention-days: 7

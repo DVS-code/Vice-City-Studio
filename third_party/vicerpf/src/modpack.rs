@@ -1,0 +1,803 @@
+//! `vicerpf mod pack`: loose files laid out like the package (`common.rpf/data/version.txt`,
+//! `data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt`) into rebuilt archives, for the mod
+//! loader (tools/modloader) to give the game in place of its own. Each archive is rebuilt once, with
+//! every file meant for it and for the archives nested in it. `vicerpf mod check` does the same work
+//! without writing the archives (the writer's own checks run, `write::check`), and lists every problem
+//! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
+//! again the same way, from `<store>.ttpf/<texture>.png` or `.dds` (src/ttpf.rs).
+
+use crate::{texttable, ttpf, unconvert, Ctx};
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use vicerpf_core::{platform::Platform, rpf::Archive, write};
+
+/// The files under `dir`, by their path relative to it (with '/').
+pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+            let f = f?;
+            let p = f.path();
+            // a junction or link in a mod or work folder would bring in files from outside it
+            if f.file_type()?.is_symlink() {
+                eprintln!("warning: {}: a link, not followed, so it is left out", p.display());
+            } else if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push((p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"), p));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The files of the mod folder `src` that `mod check`, `pack` and `install` take: the ones its manifest
+/// lists when it has one (a file there that the manifest does not name is left out, said in a warning),
+/// else every file but the manifest.
+pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, PathBuf)>> {
+    let all: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
+    let path = src.join(crate::mods::MANIFEST);
+    let Ok(m) = std::fs::read(&path) else { return Ok(all) };
+    let m: serde_json::Value = serde_json::from_slice(&m).with_context(|| format!("{} is not JSON", path.display()))?;
+    let listed: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
+    let (kept, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| listed.iter().any(|l| l.eq_ignore_ascii_case(&f.0)));
+    warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.1.display(), crate::mods::MANIFEST)));
+    Ok(kept)
+}
+
+/// A file's bytes read from the file each time, not from a memory map: `Archive::open` maps a file once
+/// for the life of the process, and an archive this process writes again (`mod live`, the window, a
+/// second build of one path) must be read as it is now.
+pub struct Unmapped(pub PathBuf);
+
+impl vicerpf_core::rpf::Source for Unmapped {
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut f = std::fs::File::open(&self.0).with_context(|| format!("opening {}", self.0.display()))?;
+        f.seek(std::io::SeekFrom::Start(off))?;
+        let mut b = vec![0; len];
+        f.read_exact(&mut b).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", self.0.display()))?;
+        Ok(b)
+    }
+}
+
+/// The archive at `path` as it is on disk now (`Unmapped`).
+pub fn open_unmapped(ctx: &Ctx, path: &Path) -> Result<Archive> {
+    let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
+    let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Archive::open_source(&ctx.exe, std::sync::Arc::new(Unmapped(path.to_path_buf())), path, 0, len, label)
+}
+
+/// What a pack or a check found: errors stop a pack, warnings do not.
+#[derive(Default)]
+pub struct Report {
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    /// store new contents in stored (codec 0) chunks, a resource after its 16 zero bytes (`mod live`: an
+    /// edit of the same size can then be written in place)
+    pub stored: bool,
+}
+
+/// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
+fn kind(d: &[u8]) -> Option<&'static str> {
+    Some(match () {
+        _ if d.starts_with(b"PSIN") => "a PSIN file",
+        _ if d.starts_with(crate::rbf::MAGIC) => "an RBF0 file",
+        _ if d.starts_with(b"ADAT") => "an AWC file",
+        _ if d.starts_with(b"9FPR") => "an RPF9 archive",
+        _ if crate::convert::pso_resource(d) => "a PSO resource",
+        _ if texttable::is_table(d) => "a text table",
+        _ => return None,
+    })
+}
+
+/// What the readers of `convert` find in `d` (the entry `name`, `virt` bytes of virtual block): its
+/// format, what it holds, and how many of them, or why it does not read. `0DRP` at +0x10 is read as a
+/// text table when `table`, else as a PSO resource of another kind (the entry's kind decides).
+fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool) -> Option<(&'static str, &'static str, Result<usize>)> {
+    let v = virt as usize;
+    Some(match () {
+        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::convert::psin_xml(d, &crate::psin::Dict(&|_| None)).map(|_| 1)),
+        _ if d.starts_with(crate::rbf::MAGIC) => ("an RBF0 file", "documents", crate::rbf::to_xml(d).map(|_| 1)),
+        _ if texttable::is_table(d) && !table => ("a PSO resource", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
+        _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
+        _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),
+        _ if name.ends_with(&pf.ext("vert")) && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
+        _ if ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
+        _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
+        _ => return None,
+    })
+}
+
+/// The converted form `convert` writes for the entry `name` (`d`, `virt` bytes of virtual block), for a
+/// message that refuses another.
+fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
+    match () {
+        _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
+        _ if texttable::is_table(d) => format!("{name}.json"),
+        _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
+        _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
+        _ => "no converted form: a whole file of its own kind replaces it".into(),
+    }
+}
+
+/// Why `d` (the entry `name`, `virt` bytes of virtual block) does not read as what it is, as `convert`
+/// reads it; None when it reads, or is of a kind vicerpf does not read. `verify --deep` asks it of every
+/// entry, `mod check` and `mod pack` of every entry they write.
+pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
+    match contents(pf, d, name, virt, !crate::convert::pso_resource(d)) {
+        Some((k, _, Err(err))) => Some(format!("{k} that does not read: {err:#}")),
+        _ => None,
+    }
+}
+
+/// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
+/// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
+/// would not keep its size.
+/// `virt`: where its virtual block ends, when the file says it (`write::virtual_tag`): its physical
+/// block may then have another size.
+pub(crate) fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], virt: Option<u64>, path: &str, r: &mut Report) {
+    let Ok(old) = a.read(&ctx.exe, e) else { return };
+    let name = ctx.name(e);
+    // a text table's header with a body that does not read is told by contents() below
+    let other = kind(&old).filter(|&k| kind(bytes) != Some(k) && !(k == "a text table" && texttable::is_table(bytes)));
+    let table = !crate::convert::pso_resource(&old);
+    if let Some(k) = other {
+        r.errors.push(format!("{path}: the entry is {k}, the file is not"));
+    } else if a.is_archive(e) {
+        let src = std::sync::Arc::new(Bytes(bytes.to_vec()));
+        check_archive(ctx, Archive::open_source(&ctx.exe, src, Path::new(""), 0, bytes.len() as u64, name.clone()), path, r);
+    }
+    // a body of garbage behind the right header, or of the right size, is not the entry's format
+    if let (None, Some((k, what, Ok(n)))) = (other, contents(ctx.exe.platform, &old, &name, e.virt, table).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
+        let virt = if e.virt > 0 { virt.unwrap_or((bytes.len() as u64).saturating_sub(e.size - e.virt)) } else { 0 };
+        match contents(ctx.exe.platform, bytes, &name, virt, table) {
+            Some((_, _, Ok(m))) if m > 0 => {}
+            Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
+            _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
+        }
+    }
+    if e.virt > 0 {
+        let phys = e.size - e.virt;
+        if virt.is_none() && ((bytes.len() as u64) < phys + 16 || (bytes.len() as u64 - phys) % 16 != 0) {
+            r.errors.push(format!("{path}: a resource whose physical block is {phys} bytes; this file ({} bytes) does not keep it", bytes.len()));
+        }
+        if path.ends_with(&ctx.exe.platform.ext("td")) {
+            r.warnings.push(format!("{path}: a whole texture dictionary replaced; PNG or DDS files in {path}/ replace single textures, in the game's own format"));
+        }
+    }
+}
+
+/// A file's bytes as an archive's source. Not `Archive::open`: it maps the file for the life of the
+/// process, and `mod live` and the window go on while the author changes the files checked.
+struct Bytes(Vec<u8>);
+
+impl vicerpf_core::rpf::Source for Bytes {
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        let at = usize::try_from(off)?;
+        Ok(self.0.get(at..at.checked_add(len).context("range overflow")?).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of the file"))?.to_vec())
+    }
+}
+
+/// The problems `verify` finds in the table of contents of `a` (a file given for a nested archive,
+/// shown as `path`) and of the archives nested in it. The signature is left aside: a rebuilt
+/// archive's never matches, and the mod loader switches the check off.
+fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
+    let a = match a {
+        Ok(a) => a,
+        Err(err) => return r.errors.push(format!("{path}: {err:#}")),
+    };
+    // a file cut short leaves every entry after the cut past its end: one line says so
+    let (past, other): (Vec<String>, Vec<String>) = vicerpf_core::verify::toc(&ctx.names, &a).into_iter().partition(|p| p.contains("past the archive"));
+    match &past[..] {
+        [one] => r.errors.push(format!("{path}: {one}")),
+        [first, ..] => r.errors.push(format!("{path}: the file is cut short: {} of its entries end past its end (the first: {first})", past.len())),
+        [] => {}
+    }
+    r.errors.extend(other.into_iter().map(|p| format!("{path}: {p}")));
+    for e in a.entries.iter().filter(|e| a.is_archive(e)) {
+        let name = ctx.name(e);
+        check_archive(ctx, a.nested(&ctx.exe, e, &name), &format!("{path}/{name}"), r);
+    }
+}
+
+/// What the writer refuses in `a` with `changes` (`paths`: the file each came from), as errors against
+/// the files that cause them; the whole archive when it refuses with no change at all.
+fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String], r: &mut Report) {
+    let dup = |c: &write::Change| write::Change { virt: c.virt, name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
+    let Err(e) = write::check(&ctx.exe, a, changes.iter().map(dup).collect()) else { return };
+    if let Err(e) = write::check(&ctx.exe, a, Vec::new()) {
+        r.errors.push(format!("{}: {e:#}", a.label));
+        return;
+    }
+    let n = r.errors.len();
+    for (p, c) in paths.iter().zip(changes) {
+        if let Err(e) = write::check(&ctx.exe, a, vec![dup(c)]) {
+            r.errors.push(format!("{p}: {e:#}"));
+        }
+    }
+    if r.errors.len() == n {
+        r.errors.push(format!("{}: {e:#}", a.label)); // refused only with several changes together
+    }
+}
+
+/// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
+/// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
+/// applied to it, a raw file after edits replaces them.
+fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Option<&mut dyn std::io::Write>, r: &mut Report) -> Result<usize> {
+    // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
+    let mut changes: Vec<(String, write::Change)> = Vec::new();
+    // whole-file replacements by entry, with the file's path; kept until the edits are known
+    let mut raws: BTreeMap<usize, (String, Vec<u8>, Option<u64>)> = BTreeMap::new();
+    let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
+    // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
+    let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let find = |s: &str| a.entries.iter().position(|e| ctx.names_entry(s, e));
+    let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
+    for (parts, file) in files {
+        let found = (1..=parts.len()).rev().find_map(|j| find(&parts[..j].join("/")).map(|i| (j, i)));
+        let path = format!("{}/{}", a.label, parts.join("/"));
+        match found {
+            Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
+            Some((j, i)) if j == parts.len() => {
+                let e = &a.entries[i];
+                let (bytes, virt) = if e.virt > 0 { write::virtual_tag(read(&file)?) } else { (read(&file)?, None) };
+                check_raw(ctx, a, e, &bytes, virt, &path, r);
+                converted.remove(&i);
+                raws.insert(i, (path, bytes, virt));
+            }
+            Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
+            None => {
+                let plugin_ext = |x: &str| ctx.plugins.iter().any(|p| vicerpf_core::plugin::Converter::ext(p) == x);
+                // `<entry>.png` too: a converted form, of another kind than the entry's, is refused as one, not added
+                let form = |x: &str| unconvert::WHOLE.contains(&x.to_ascii_lowercase().as_str()) || ["png", "dds"].contains(&x.to_ascii_lowercase().as_str()) || plugin_ext(x);
+                let whole = path.rsplit_once('.').filter(|(_, ext)| form(ext)).and_then(|_| {
+                    let rel = parts.join("/");
+                    let (stem, ext) = rel.rsplit_once('.')?;
+                    Some((find(stem)?, ext.to_string()))
+                });
+                if let Some((i, ext)) = whole {
+                    converted.entry(i).or_default().push((format!(".{ext}"), file));
+                    continue;
+                }
+                r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
+                let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
+                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
+            }
+        }
+    }
+    for (i, files) in converted {
+        let e = &a.entries[i];
+        let name = ctx.name(e);
+        // a raw file that says where its virtual block ends has its own physical block
+        let (base, virt_end) = match raws.remove(&i) {
+            Some((_, bytes, virt)) => (bytes, virt.unwrap_or(e.virt)),
+            None => (a.read(&ctx.exe, e)?, e.virt),
+        };
+        let phys = if e.virt > 0 { (base.len() as u64).saturating_sub(virt_end) } else { 0 };
+        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_end, &files) {
+            // what is written must read as what it is (verify --deep's reading)
+            Ok(bytes) => {
+                // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
+                let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(phys));
+                match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
+                    Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
+                    None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+                }
+            }
+            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
+            Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
+        }
+    }
+    for (i, (path, bytes, virt)) in raws {
+        let e = &a.entries[i];
+        // the nested rebuild below is built from the game's archive and would win over this file whatever the mod order
+        if nested.contains_key(&i) {
+            r.errors.push(format!("{path}: a whole file for an archive that other files go into: give the archive or the files inside it, not both"));
+            continue;
+        }
+        changes.push((path, write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
+    }
+    let mut n = changes.len();
+    for (i, files) in nested {
+        let e = &a.entries[i];
+        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+        let mut bytes = Vec::new();
+        n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
+        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
+    }
+    let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    match out {
+        Some(out) if r.errors.is_empty() => write::rebuild(&ctx.exe, a, changes, out)?,
+        Some(_) => {}
+        None => refusals(ctx, a, &changes, &paths, r),
+    }
+    Ok(n)
+}
+
+/// Whether a file of the package that mod files go into is a texture store (`.ttpf`), not an archive.
+fn is_store(rel: &str) -> bool {
+    rel.to_ascii_lowercase().ends_with(".ttpf")
+}
+
+/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png` or `.dds`) put in, written to
+/// `dest` (none: only checked), then read back: every problem goes into `r`, and stops a write.
+fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, r: &mut Report) -> Result<()> {
+    let st = ttpf::Store::open(src).with_context(|| format!("reading {}", src.display()))?;
+    let mut members = Vec::new();
+    for (parts, file) in files {
+        match &parts[..] {
+            [m] => members.push((m.clone(), file)),
+            _ => r.errors.push(format!("{rel}/{}: a texture store holds textures only (<store>.ttpf/<texture>.png or .dds)", parts.join("/"))),
+        }
+    }
+    let (edits, errors) = ttpf::edits(&st, &members, r.stored);
+    r.errors.extend(errors.into_iter().map(|e| format!("{rel}/{e}")));
+    let Some(dest) = dest else { return Ok(()) };
+    print_warnings(r);
+    if !r.errors.is_empty() {
+        bail!("{}", r.errors.join("\n"));
+    }
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?);
+    ttpf::write(&st, &edits, &mut f)?;
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    ttpf::read_back(dest, &edits).context("reading back the store written")
+}
+
+pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
+    let mut w = Vec::new();
+    let list = mod_files(src, &mut w)?;
+    print_warnings(&Report { warnings: w, ..Report::default() });
+    if list.is_empty() {
+        bail!("{} holds no files", src.display());
+    }
+    pack_files(ctx, game, list, out).map(|_| ())
+}
+
+/// The files by the archive on disk they go into (the longest leading path that is a file of the
+/// package), the archive's path in the package without case (`COMMON.RPF` is `common.rpf`, as for the
+/// game and the loader) -> (the archive, its path in the package as first spelled, [(path inside it, file)]).
+type Plan = BTreeMap<String, (PathBuf, String, Vec<(Vec<String>, PathBuf)>)>;
+
+/// The plan of `files`, and a warning for each file left out: one under no folder named as an archive
+/// or store of the game (a readme.txt or Thumbs.db at the top of the mod folder).
+fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> (Plan, Vec<String>) {
+    let mut by = Plan::new();
+    let mut left = Vec::new();
+    for (rel, file) in files {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let Some(k) = archive_parts(game, &rel) else {
+            left.push(format!("{}: not in a folder named as an archive or texture store of {}, so it is left out", file.display(), game.display()));
+            continue;
+        };
+        let at = parts[..k].join("/");
+        let slot = by.entry(at.to_ascii_lowercase()).or_insert_with(|| (game.join(&at), at, Vec::new()));
+        slot.2.push((parts[k..].iter().map(|s| s.to_string()).collect(), file));
+    }
+    (by, left)
+}
+
+/// How many leading parts of `rel` (a path in the package, '/' between parts) name the archive or texture
+/// store of the game it goes into; none for a file in no folder named as one (a readme.txt).
+pub fn archive_parts(game: &Path, rel: &str) -> Option<usize> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    (1..parts.len()).rev().find(|&k| game.join(parts[..k].join("/")).is_file())
+}
+
+/// Nothing to pack: no file goes into an archive or texture store of the game.
+const NOTHING: &str = "none of the files is in a folder named as an archive or texture store of the game, so there is nothing to pack";
+
+fn print_warnings(r: &Report) {
+    for w in &r.warnings {
+        eprintln!("warning: {w}");
+    }
+}
+
+/// Rebuilds the archives `files` (path in the package, file) go into, under `out`; returns the paths
+/// of the archives written, relative to `out`. Files of the same path are all used, in order: a later
+/// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs). Of a raw file
+/// and converted edits of one entry, the later wins: edits after the raw file go on top of it, a raw
+/// file after the edits replaces them.
+pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
+    pack_files_with(ctx, game, files, out, false)
+}
+
+/// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
+pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
+    let written = commit(ctx, build(ctx, game, files, out, stored)?)?;
+    for w in &written {
+        let _ = std::fs::remove_file(aside(&out.join(w)));
+    }
+    Ok(written)
+}
+
+/// An archive or texture store written beside its place, `<dest>.partial`, and read back.
+pub struct Built {
+    /// its path in the package (and under the output folder)
+    pub rel: String,
+    tmp: PathBuf,
+    dest: PathBuf,
+    files: usize,
+}
+
+/// Every archive and store `files` go into, written beside its place under `out` and read back; on any
+/// error none of them is left, and nothing in `out` has changed (`commit` puts them in place).
+pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
+    let (plan, left) = plan(game, files);
+    print_warnings(&Report { warnings: left, ..Report::default() });
+    ensure!(!plan.is_empty(), NOTHING);
+    let mut built: Vec<Built> = Vec::new();
+    let r = (|| -> Result<()> {
+        for (_, (archive, rel, files)) in plan {
+            let dest = out.join(&rel);
+            ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
+            std::fs::create_dir_all(dest.parent().unwrap())?;
+            let mut r = Report { stored, ..Report::default() };
+            let n = files.len();
+            let tmp = PathBuf::from(format!("{}.partial", dest.display()));
+            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n });
+            if is_store(&rel) {
+                store(&archive, &rel, files, Some(&tmp), &mut r)?;
+                continue;
+            }
+            let a = Archive::open(&ctx.exe, &archive)?;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+            let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
+            print_warnings(&r);
+            if n.is_ok() && !r.errors.is_empty() {
+                bail!("{}", r.errors.join("\n"));
+            }
+            built.last_mut().unwrap().files = n?;
+            f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            // as it is on disk: a map of an earlier file of this path would be read otherwise
+            open_unmapped(ctx, &tmp).context("reading back the archive written")?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = r {
+        for b in &built {
+            let _ = std::fs::remove_file(&b.tmp);
+            // and the folders made for it, when empty (`out` too)
+            let mut d = b.tmp.parent();
+            while let Some(dir) = d.filter(|d| d.starts_with(out) && std::fs::remove_dir(d).is_ok()) {
+                d = dir.parent();
+            }
+        }
+        return Err(e);
+    }
+    Ok(built)
+}
+
+/// Where `commit` keeps the file `p` it replaces or removes until the change is kept.
+pub fn aside(p: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.old", p.display()))
+}
+
+/// Undoes `commit` for `dest`: the file kept aside goes back, and a file that was not there before (`had`
+/// false) is removed.
+pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
+    let a = aside(dest);
+    if a.is_file() {
+        crate::mods::patiently(|| std::fs::rename(&a, dest))
+    } else if !had && dest.is_file() {
+        crate::mods::patiently(|| std::fs::remove_file(dest))
+    } else {
+        Ok(())
+    }
+}
+
+/// Puts what `build` wrote in place, all or none (the mod loader never sees half an archive, nor half a
+/// change): a file it replaces is moved aside first (`aside`), and when one cannot be put in place those
+/// before it are put back. Returns their paths relative to the output folder; the files kept aside are
+/// left for the caller to delete once the change is kept.
+pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
+    let mut written = Vec::new();
+    let mut done: Vec<(&Path, bool)> = Vec::new();
+    for b in &built {
+        let had = b.dest.is_file();
+        let r = (|| {
+            if had {
+                crate::mods::patiently(|| std::fs::rename(&b.dest, aside(&b.dest)))?;
+            }
+            crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest))
+        })();
+        if let Err(e) = r {
+            // this one only when it was moved aside
+            for (d, had) in done.iter().copied().chain([(b.dest.as_path(), true)]) {
+                let _ = put_back(d, had);
+            }
+            for rest in &built {
+                let _ = std::fs::remove_file(&rest.tmp);
+            }
+            return Err(e).with_context(|| format!("replacing {}", b.dest.display()));
+        }
+        done.push((&b.dest, had));
+        if ctx.json {
+            println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files }));
+        } else {
+            println!("{}: {} files -> {}", b.rel, b.files, b.dest.display());
+        }
+        written.push(b.rel.clone());
+    }
+    Ok(written)
+}
+
+/// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
+/// `mods`, the mods folder it is for, when given). Fails when there are errors.
+pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<()> {
+    let mut r = Report::default();
+    let list = mod_files(src, &mut r.warnings)?;
+    if list.is_empty() {
+        bail!("{} holds no files", src.display());
+    }
+    if let Ok(m) = std::fs::read(src.join(crate::mods::MANIFEST)) {
+        let m: serde_json::Value = serde_json::from_slice(&m).unwrap_or_default();
+        let (want, have) = (m["build"].as_str().unwrap_or_default().to_string(), crate::mods::game_build(game)?);
+        if want != have {
+            r.warnings.push(format!("the manifest says game version {want:?}, the game is {have}"));
+        }
+    }
+    if let Some(w) = mods.and_then(crate::mods::loader_missing) {
+        r.warnings.push(w);
+    }
+    let n = list.len();
+    let (p, left) = plan(game, list);
+    r.warnings.extend(left);
+    if p.is_empty() {
+        r.errors.push(NOTHING.into());
+    }
+    for (_, (archive, rel, files)) in p {
+        if is_store(&rel) {
+            store(&archive, &rel, files, None, &mut r)?;
+            continue;
+        }
+        let a = Archive::open(&ctx.exe, &archive)?;
+        rebuild(ctx, &a, files, None, &mut r)?;
+    }
+    if ctx.json {
+        println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));
+    } else {
+        print_warnings(&r);
+        for e in &r.errors {
+            eprintln!("error: {e}");
+        }
+        println!("{n} files: {} errors, {} warnings", r.errors.len(), r.warnings.len());
+    }
+    if !r.errors.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::texttable::{self, tests::table};
+    use std::sync::atomic::AtomicUsize;
+    use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_LOC, COL_LOC_RSC, COL_NAME}};
+
+    pub(crate) fn ctx() -> Ctx {
+        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
+    }
+
+    /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.
+    pub(crate) fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
+        let start = path.with_extension("start");
+        write::empty_archive(&start, cols);
+        let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { virt: None, name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
+        write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), changes, &mut std::fs::File::create(path).unwrap()).unwrap();
+    }
+
+    /// The errors `rebuild` finds in `bytes` given as the whole file for `entry` of `a`.
+    fn raw_errors(ctx: &Ctx, a: &Archive, entry: &str, bytes: &[u8], dir: &Path) -> Vec<String> {
+        let file = dir.join("given");
+        std::fs::write(&file, bytes).unwrap();
+        let mut r = Report::default();
+        rebuild(ctx, a, vec![(vec![entry.to_string()], file)], None, &mut r).unwrap();
+        r.errors
+    }
+
+    /// A file for a nested archive must be an archive whose table of contents holds, as `verify`
+    /// checks it: a cut-off one is refused, the archive as it was is not.
+    #[test]
+    fn a_cut_off_archive_for_a_nested_one_is_refused() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        archive(&ctx, &dir.join("inner.rpf"), &cols, vec![("hello.txt", None, vec![7; 0x3000])]);
+        let inner = std::fs::read(dir.join("inner.rpf")).unwrap();
+        archive(&ctx, &dir.join("outer.rpf"), &cols, vec![("inner.rpf", Some(0), inner.clone())]);
+        let a = Archive::open(&ctx.exe, &dir.join("outer.rpf")).unwrap();
+        assert_eq!(raw_errors(&ctx, &a, "inner.rpf", &inner, &dir), Vec::<String>::new());
+        let cut = raw_errors(&ctx, &a, "inner.rpf", &inner[..inner.len() - 16], &dir);
+        assert!(cut.len() == 1 && cut[0].starts_with("outer.rpf/inner.rpf: ") && cut[0].contains("past the archive"), "{cut:?}");
+        let toc = raw_errors(&ctx, &a, "inner.rpf", &inner[..0x40], &dir);
+        assert!(toc.len() == 1 && toc[0].contains("reading the TOC"), "{toc:?}");
+        // cut through several entries: one line says so, not one per entry
+        archive(&ctx, &dir.join("inner3.rpf"), &cols, (0..3).map(|i| (["a", "b", "c"][i], None, vec![i as u8; 0x3000])).collect());
+        let inner3 = std::fs::read(dir.join("inner3.rpf")).unwrap();
+        archive(&ctx, &dir.join("outer3.rpf"), &cols, vec![("inner.rpf", Some(0), inner3.clone())]);
+        let a3 = Archive::open(&ctx.exe, &dir.join("outer3.rpf")).unwrap();
+        let cut = raw_errors(&ctx, &a3, "inner.rpf", &inner3[..inner3.len() - 0x5000], &dir);
+        assert!(cut.len() == 1 && cut[0].contains("the file is cut short: 2 of its entries end past its end"), "{cut:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A link in a mod folder is not followed: the files of the folder it names are not the mod's.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_mod_folder_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-link-{}", std::process::id()));
+        let (src, outside) = (dir.join("src"), dir.join("outside"));
+        std::fs::create_dir_all(src.join("common.rpf")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(src.join("common.rpf/a.txt"), b"a").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("common.rpf/linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), src.join("common.rpf/b.txt")).unwrap();
+        assert_eq!(files(&src).unwrap().into_iter().map(|f| f.0).collect::<Vec<_>>(), ["common.rpf/a.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file at the top of the mod folder (readme.txt) is left out with a warning, not a failure; a file
+    /// the manifest does not list is left out with a warning too; a converted form of another kind than
+    /// the entry's (a .png for a text table) is refused, naming the form the entry takes.
+    #[test]
+    fn loose_files_are_left_out_and_wrong_forms_named() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-loose-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        std::fs::write(src.join("readme.txt"), b"hi").unwrap();
+        std::fs::write(src.join("x.rpf").join("lang.json"), br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let (p, left) = plan(&game, files(&src).unwrap());
+        assert_eq!(p.keys().collect::<Vec<_>>(), ["x.rpf"]);
+        assert!(left.len() == 1 && left[0].contains("readme.txt") && left[0].contains("left out"), "{left:?}");
+        pack(&ctx, &game, &src, &dir.join("out")).unwrap();
+        // the manifest's list is the mod's
+        std::fs::write(src.join(crate::mods::MANIFEST), br#"{"name": "m", "files": ["x.rpf/lang.json"]}"#).unwrap();
+        let mut w = Vec::new();
+        assert_eq!(mod_files(&src, &mut w).unwrap().len(), 1);
+        assert!(w.len() == 1 && w[0].contains("readme.txt") && w[0].contains("not in the files of"), "{w:?}");
+        // a .png for a text table
+        let png = dir.join("lang.png");
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        let a = Archive::open(&ctx.exe, &game.join("x.rpf")).unwrap();
+        let mut r = Report::default();
+        rebuild(&ctx, &a, vec![(vec!["lang.png".into()], png)], None, &mut r).unwrap();
+        let lang = format!("{:016x}", vicerpf_core::hash::name64("lang"));
+        assert!(r.errors.len() == 1 && r.errors[0].ends_with(&format!("{lang} takes {lang}.json")), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A raw replacement is checked as what the entry is: a PSO resource that is not a text table is
+    /// "a PSO resource" whose data must read, not "a text table" of no texts, and a text table given
+    /// for it is another kind.
+    #[test]
+    fn a_pso_resource_is_checked_as_one() {
+        let pf = Exe::empty().platform;
+        let (d, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
+        assert_eq!((kind(&d), kind(&table())), (Some("a PSO resource"), Some("a text table")));
+        let c = contents(pf, &d, "x.zmt", virt, false).unwrap();
+        assert_eq!((c.0, c.1, c.2.unwrap()), ("a PSO resource", "documents", 1));
+        assert_eq!((taken(pf, &d, "x.zmt", virt), taken(pf, &table(), "t", 0)), ("x.zmt.xml".to_string(), "t.json".to_string()));
+        let mut bad = d.clone();
+        bad[0x40..].fill(0xFF);
+        assert_eq!(kind(&bad), Some("a PSO resource"));
+        assert!(contents(pf, &bad, "x.zmt", virt, false).unwrap().2.is_err());
+        // what verify --deep says of an entry: nothing when it reads, why when it does not
+        assert_eq!((unreadable(pf, &d, "x.zmt", virt), unreadable(pf, &table(), "t", 0), unreadable(pf, b"text", "x.txt", 0)), (None, None, None));
+        assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
+        assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
+    }
+
+    /// A whole file for an entry that `convert` reads must read as the same format: a text table's
+    /// header with garbage or zeros behind it is refused, the table itself is not.
+    #[test]
+    fn a_whole_file_must_read_as_the_entrys_format() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-garbage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        assert_eq!(raw_errors(&ctx, &a, "lang", &table(), &dir), Vec::<String>::new());
+        for fill in [0xFF, 0] {
+            let mut bad = table();
+            bad[0x60..].fill(fill);
+            let errors = raw_errors(&ctx, &a, "lang", &bad, &dir);
+            assert!(errors.len() == 1 && errors[0].contains("the entry is a text table (texts: 1); the file does not read as one"), "{errors:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A raw file and converted edits of one entry follow the mod order: edits after the raw file go on
+    /// top of it, a raw file after the edits replaces them.
+    #[test]
+    fn a_raw_file_and_edits_of_one_entry_follow_the_mod_order() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-order-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut raw = table();
+        raw[0xF0] = 0xAA; // a byte of the raw file that the game's table does not have
+        let (raw_f, edit_f) = (dir.join("lang"), dir.join("lang.json"));
+        std::fs::write(&raw_f, &raw).unwrap();
+        std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let packed = |files: Vec<(String, PathBuf)>, name: &str| {
+            let out = dir.join(name);
+            pack_files(&ctx, &game, files, &out).unwrap();
+            let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+            a.read(&ctx.exe, &a.entries[0]).unwrap()
+        };
+        let (r, e) = (("x.rpf/lang".to_string(), raw_f), ("x.rpf/lang.json".to_string(), edit_f));
+        let text = |d: &[u8]| texttable::entries(d).unwrap().unwrap()[0].1.clone();
+        let on_top = packed(vec![r.clone(), e.clone()], "a");
+        assert_eq!((on_top[0xF0], text(&on_top)), (0xAA, "Edit".to_string()));
+        let replaced = packed(vec![e, r], "b");
+        assert_eq!((replaced, text(&raw)), (raw, "Cash".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A whole file for an archive and files inside that archive cannot be put together: the second would
+    /// silently replace the first.
+    #[test]
+    fn a_whole_archive_and_files_inside_it_are_refused() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rawnest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (inner, file) = (dir.join("inner.rpf"), dir.join("hello.txt"));
+        write::empty_archive(&inner, &[(COL_LOC, 24), (COL_NAME, 8)]);
+        std::fs::write(&file, b"hi").unwrap();
+        let bytes = std::fs::read(&inner).unwrap();
+        archive(&ctx, &dir.join("outer.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("inner.rpf", Some(0), bytes)]);
+        let a = Archive::open(&ctx.exe, &dir.join("outer.rpf")).unwrap();
+        let files = vec![(vec!["inner.rpf".to_string()], inner), (vec!["inner.rpf".to_string(), "hello.txt".to_string()], file)];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("outer.rpf/inner.rpf: a whole file for an archive"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `check` reports what the writer refuses, in a nested archive too, against the file that causes it.
+    #[test]
+    fn check_reports_what_the_writer_refuses_in_nested_archives() {
+        let mut ctx = ctx();
+        ctx.names.add("inner.rpf");
+        let dir = std::env::temp_dir().join(format!("vicerpf-nested-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        // an archive with only resource locations takes no added file
+        write::empty_archive(&dir.join("inner.rpf"), &[(COL_NAME, 8), (COL_LOC_RSC, 20)]);
+        let inner = std::fs::read(dir.join("inner.rpf")).unwrap();
+        archive(&ctx, &game.join("outer.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("inner.rpf", Some(0), inner)]);
+        let file = dir.join("hello.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let a = Archive::open(&ctx.exe, &game.join("outer.rpf")).unwrap();
+        let files = vec![(vec!["inner.rpf".to_string(), "hello.txt".to_string()], file.clone())];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("outer.rpf/inner.rpf/hello.txt: ") && r.errors[0].contains("only resource locations"), "{:?}", r.errors);
+        // and pack refuses it the same way
+        let err = pack_files(&ctx, &game, vec![("outer.rpf/inner.rpf/hello.txt".into(), file.clone())], &dir.join("out")).unwrap_err();
+        assert!(format!("{err:#}").contains("only resource locations"), "{err:#}");
+        // an archive the writer refuses whatever the change is is named itself, once
+        write::empty_archive(&dir.join("noname.rpf"), &[(COL_LOC, 24)]);
+        let a = Archive::open(&ctx.exe, &dir.join("noname.rpf")).unwrap();
+        let files = vec![(vec!["a".to_string()], file.clone()), (vec!["b".to_string()], file)];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("noname.rpf: ") && r.errors[0].contains("no name column"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

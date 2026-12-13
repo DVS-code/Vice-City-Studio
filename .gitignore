@@ -1,0 +1,18 @@
+# what is built
+bin/
+obj/
+target/
+build/
+!savetool/**/build/
+dist/
+packaging/cache/
+packaging/out/
+__pycache__/
+
+# kept on the developer's PC only
+/references/
+/IMPORTANT ARTIFACTS - KEEP/
+.vs/
+.vscode/
+*.user
+*.log

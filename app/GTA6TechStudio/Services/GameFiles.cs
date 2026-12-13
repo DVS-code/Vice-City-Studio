@@ -1,0 +1,270 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace GTA6TechStudio.Services;
+
+public enum FileKind
+{
+    /// <summary>XML (menu layouts, metadata) or plain text.</summary>
+    Code,
+    /// <summary>A text table: labels and the words the game shows for them.</summary>
+    Table,
+    /// <summary>A texture dictionary or store: pictures.</summary>
+    Textures
+}
+
+/// <summary>A file of the game that can be opened in the File Editor.</summary>
+public sealed class GameFileRow
+{
+    public string Path { get; init; } = "";
+    public string Name => Path[(Path.LastIndexOf('/') + 1)..];
+    public string Folder => Path.LastIndexOf('/') is var i and > 0 ? Path[..i] : "";
+    public string Glyph => GameFiles.KindOf(Path) switch { FileKind.Table => "", FileKind.Textures => "", _ => "" };
+}
+
+/// <summary>An opened game file: the form it is edited in, and where that form lies in a mod's folder.</summary>
+/// <param name="Entry">its path in the game, archives included</param>
+/// <param name="Stock">the game's own version in that form: a file, or a folder of pictures</param>
+/// <param name="Form">what a mod's file is called after the entry: ".xml", ".json", "" (the file itself) or "/" (pictures)</param>
+public sealed record GameFile(string Entry, FileKind Kind, string Stock, string Form)
+{
+    public string Name => Entry[(Entry.LastIndexOf('/') + 1)..];
+
+    /// <summary>The edited version in a mod's folder; a folder for pictures.</summary>
+    public string In(string modFolder) => Path.Combine(modFolder, Entry.Replace('/', Path.DirectorySeparatorChar)) + (Form == "/" ? "" : Form);
+}
+
+/// <summary>
+/// The game's files in forms people can edit. vicerpf converts an entry (XML, JSON, PNG), and takes the edited form back
+/// when a mod is installed (third_party/vicerpf, src/unconvert.rs).
+/// </summary>
+public static class GameFiles
+{
+    private static AppSettings S => App.Settings;
+    private static List<GameFileRow>? _all;
+
+    private static readonly HashSet<string> Tables = new() { "zldbmt", "pldbmt", "yldbmt" };
+    private static readonly HashSet<string> Pictures = new() { "ztd", "ptd", "ytd", "ttpf" };
+    private static readonly HashSet<string> Texts = new()
+    {
+        "zmt", "zmap", "ztyp", "pmt", "pmap", "ptyp", "ymt", "ymap", "ytyp", "meta", "xml", "txt", "dat", "json", "list", "ini", "csv", "zpm", "zkit"
+    };
+
+    private static string Extension(string path) => System.IO.Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+
+    public static FileKind KindOf(string path) => Extension(path) is var e && Tables.Contains(e) ? FileKind.Table : Pictures.Contains(e) ? FileKind.Textures : FileKind.Code;
+
+    public static bool CanEdit(string path) => Extension(path) is var e && (Tables.Contains(e) || Pictures.Contains(e) || Texts.Contains(e));
+
+    /// <summary>The groups of the open dialog.</summary>
+    public static readonly (string Name, Func<string, bool> Has)[] Groups =
+    {
+        ("All files", _ => true),
+        ("Menus and HUD", p => p.Contains("/data/ui/")),
+        ("Game text (English)", p => p.Contains("/lang/american")),
+        ("Game text (all languages)", p => Tables.Contains(Extension(p))),
+        ("Textures", p => Pictures.Contains(Extension(p))),
+        ("Vehicles", p => p.Contains("vehicle") && !Pictures.Contains(Extension(p))),
+        ("Weapons", p => p.Contains("weapon") && !Pictures.Contains(Extension(p))),
+        ("Weather and light", p => p.Contains("timecycle") || p.Contains("weather")),
+        ("Maps", p => Extension(p) is "zmap" or "ztyp" or "pmap" or "ptyp" or "ymap" or "ytyp"),
+    };
+
+    /// <summary>Every file that can be edited. The list is kept in the work folder until an archive changes.</summary>
+    public static async Task<List<GameFileRow>> AllAsync()
+    {
+        if (_all != null) return _all;
+        var keep = Path.Combine(S.WorkFolder, "files", "list.txt");
+        var newest = await Task.Run(() => Directory.EnumerateFiles(S.GameFolder, "*.rpf", SearchOption.AllDirectories).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty().Max());
+        if (!File.Exists(keep) || File.GetLastWriteTimeUtc(keep) < newest)
+        {
+            var found = await ToolRunner.RunAsync(Vicerpf.Exe, new[] { "--exe", S.GameExe, "find", S.GameFolder, "*" }, S.GameFolder);
+            if (!found.Ok && found.StdOut.Length == 0) throw new ToolException(found.Combined);
+            await Task.Run(() =>
+            {
+                var stores = Directory.EnumerateFiles(S.GameFolder, "*.ttpf", SearchOption.AllDirectories)
+                    .Select(f => Path.GetRelativePath(S.GameFolder, f).Replace('\\', '/'));
+                Directory.CreateDirectory(Path.GetDirectoryName(keep)!);
+                File.WriteAllLines(keep, found.StdOut.Split('\n').Select(l => l.Trim()).Where(CanEdit).Concat(stores).Order(StringComparer.Ordinal));
+            });
+        }
+        return _all = (await File.ReadAllLinesAsync(keep)).Select(l => new GameFileRow { Path = l }).ToList();
+    }
+
+    /// <summary>Opens a file of the game in the form it is edited in.</summary>
+    public static async Task<GameFile> OpenAsync(string entry)
+    {
+        var root = Path.Combine(S.WorkFolder, "files", "stock");
+        var at = Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar));
+        var archive = Path.Combine(S.GameFolder, entry[..(entry.IndexOf(".rpf", StringComparison.OrdinalIgnoreCase) is var i and >= 0 ? i + 4 : entry.Length)].Replace('/', Path.DirectorySeparatorChar));
+        var newest = new[] { archive, ToolRunner.ToolPath(Vicerpf.Exe) }.Max(File.GetLastWriteTimeUtc);
+        bool Fresh(string path) => File.Exists(path) && File.GetLastWriteTimeUtc(path) > newest;
+
+        GameFile? Have()
+        {
+            if (Fresh(at + ".json")) return new(entry, FileKind.Table, at + ".json", ".json");
+            if (Fresh(at + ".xml")) return new(entry, FileKind.Code, at + ".xml", ".xml");
+            if (KindOf(entry) == FileKind.Textures && Directory.Exists(at) && Directory.GetLastWriteTimeUtc(at) > newest) return new(entry, FileKind.Textures, at, "/");
+            return Fresh(at) ? new(entry, FileKind.Code, at, "") : null;
+        }
+
+        if (entry.EndsWith(".ttpf", StringComparison.OrdinalIgnoreCase)) return new(entry, FileKind.Textures, at, "/");
+        if (Have() is { } kept) return kept;
+        var full = Path.Combine(S.GameFolder, entry.Replace('/', Path.DirectorySeparatorChar));
+        var begun = DateTime.UtcNow;
+        var converted = await Vicerpf.ConvertAsync(full, root);
+        // a folder keeps its old time when the pictures in it are written again
+        if (KindOf(entry) == FileKind.Textures && Directory.Exists(at) && Directory.EnumerateFiles(at).Any(f => File.GetLastWriteTimeUtc(f) >= begun.AddSeconds(-2)))
+            Directory.SetLastWriteTimeUtc(at, DateTime.UtcNow);
+        if (Have() is { } file) return file;
+
+        // a text file of the game's own has no other form
+        var own = Path.Combine(S.WorkFolder, "files", "raw", Guid.NewGuid().ToString("N"));
+        var raw = await Vicerpf.ExtractAsync(full, own);
+        if (Directory.Exists(own))
+        {
+            if (Directory.EnumerateFiles(own, "*", SearchOption.AllDirectories).FirstOrDefault() is { } one)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(at)!);
+                File.Move(one, at, true);
+            }
+            Directory.Delete(own, true);
+        }
+        if (!File.Exists(at)) throw new ToolException(Reason(converted.Combined + "\n" + raw.Combined, entry));
+        if (!await Task.Run(() => IsText(at)))
+        {
+            File.Delete(at);
+            throw new ToolException(Reason(converted.Combined, entry));
+        }
+        File.SetLastWriteTimeUtc(at, DateTime.UtcNow);
+        return new(entry, FileKind.Code, at, "");
+    }
+
+    /// <summary>One texture of a texture store (data/ttdb/...ttpf) as a PNG, by its name. Null when the store has none of that name.</summary>
+    public static async Task<string?> StoreTextureAsync(string store, string name)
+    {
+        if (name.AsSpan().IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+        var root = Path.Combine(S.WorkFolder, "files", "textures");
+        var png = Path.Combine(root, Path.GetFileName(store), name + ".png");
+        var full = Path.Combine(S.GameFolder, store.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(png) || File.GetLastWriteTimeUtc(png) < File.GetLastWriteTimeUtc(full)) await Vicerpf.ConvertAsync(full + "/" + name, root);
+        return File.Exists(png) ? png : null;
+    }
+
+    private static string Reason(string said, string entry) =>
+        said.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains("not converted:") || l.StartsWith("error")) ?? $"{entry[(entry.LastIndexOf('/') + 1)..]} is in a format that can't be edited yet.";
+
+    private static bool IsText(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Contains((byte)0)) return false;
+        try { new UTF8Encoding(false, true).GetString(bytes); return true; }
+        catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>The words of a text table, by label (or by 0x and the label's hash when its name isn't known).</summary>
+    public static async Task<Dictionary<string, string>> ReadTableAsync(string json)
+    {
+        await using var s = File.OpenRead(json);
+        return await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(s) ?? new();
+    }
+
+    /// <summary>Writes changed words. Labels that are left out keep the game's own words.</summary>
+    public static async Task WriteTableAsync(string json, IEnumerable<KeyValuePair<string, string>> changed)
+    {
+        var o = new JsonObject();
+        foreach (var (k, v) in changed) o[k] = v;
+        Directory.CreateDirectory(Path.GetDirectoryName(json)!);
+        await File.WriteAllTextAsync(json, o.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        }));
+    }
+}
+
+/// <summary>The mod the File Editor and the Menu Editor save into.</summary>
+public static class EditMod
+{
+    public static event Action? Changed;
+
+    public static string Name
+    {
+        get => ModInstaller.IsValidName(App.Settings.EditMod) ? App.Settings.EditMod : "my-mod";
+        set
+        {
+            if (value == App.Settings.EditMod || !ModInstaller.IsValidName(value)) return;
+            App.Settings.EditMod = value;
+            App.Settings.Save();
+            Changed?.Invoke();
+        }
+    }
+
+    public static string Folder => ModInstaller.FolderOf(Name);
+
+    /// <summary>The game files the mod changes, by their paths in the game.</summary>
+    public static List<string> Files()
+    {
+        if (!Directory.Exists(Folder)) return new();
+        var list = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories))
+        {
+            var path = Path.GetRelativePath(Folder, f).Replace('\\', '/');
+            if (!path.Contains('/')) continue; // the manifest and the like
+            if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
+            else if ((path.EndsWith(".xml") || path.EndsWith(".json")) && GameFiles.CanEdit(path[..path.LastIndexOf('.')])) path = path[..path.LastIndexOf('.')];
+            list.Add(path);
+        }
+        return list.ToList();
+    }
+
+    public static void Raise() => Changed?.Invoke();
+
+    /// <summary>What the pages do when another mod is opened: save into the old one, then read what they show from the new one.</summary>
+    public static List<(Func<Task> Save, Func<Task> Reload)> Pages { get; } = new();
+
+    public static bool Exists(string name) => Directory.Exists(ModInstaller.FolderOf(name));
+
+    /// <summary>Goes on under a new name, with everything the mod holds. False when there was nothing to take along.</summary>
+    public static bool CopyTo(string name)
+    {
+        var from = Folder;
+        bool some = Files().Count > 0;
+        if (some)
+            foreach (var f in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            {
+                var path = Path.GetRelativePath(from, f);
+                if (!path.Contains(Path.DirectorySeparatorChar)) continue; // the manifest holds the old name; saving writes a new one
+                var to = Path.Combine(ModInstaller.FolderOf(name), path);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(f, to);
+            }
+        Name = name;
+        return some;
+    }
+
+    /// <summary>Opens another mod, or starts an empty one.</summary>
+    public static async Task OpenAsync(string name)
+    {
+        foreach (var p in Pages) await p.Save();
+        if (Files().Count > 0) await ModInstaller.PackageAsync(Folder, Name);
+        Name = name;
+        foreach (var p in Pages) await p.Reload();
+    }
+
+    /// <summary>A name no mod has yet.</summary>
+    public static string FreeName()
+    {
+        for (int i = 1; ; i++)
+            if ((i == 1 ? "my-mod" : $"my-mod-{i}") is var name && name != Name && !Exists(name)) return name;
+    }
+
+    /// <summary>Takes a file's edits out of the mod.</summary>
+    public static void Revert(GameFile file)
+    {
+        var at = file.In(Folder);
+        if (file.Form == "/") { if (Directory.Exists(at)) Directory.Delete(at, true); }
+        else if (File.Exists(at)) File.Delete(at);
+        Changed?.Invoke();
+    }
+}

@@ -1,0 +1,28 @@
+name: Something doesn't work
+description: A crash, an error, or a mod that doesn't show in the game
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. A screenshot helps.
+    validations: { required: true }
+  - type: dropdown
+    id: page
+    attributes:
+      label: On which page?
+      options: [Home or Game Setup, Vehicle Browser, Part Editor, Car Converter, Character Browser, Character Converter, 3D Viewer, Menu Editor, File Editor, Archive Browser, Model Swap, Mod Manager, Save Editor, Installer, In the game]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version of Vice City Studio
+      description: At the bottom left of the app.
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of `%LOCALAPPDATA%\Vice City Studio\app.log`. Take out your Windows user name if it shows. Never post save files, keys or sign-ins.
+      render: text
