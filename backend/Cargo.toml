@@ -21,6 +21,7 @@ vicerpf-core = { path = "../third_party/vicerpf/core" }
 gltf = { version = "1", features = ["import", "names", "extras", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform"] }
 tobj = "4"
 meshopt = "0.7.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]

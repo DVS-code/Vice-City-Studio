@@ -234,6 +234,23 @@ public sealed class MenuDocument
         else Child(n.Xml, name).Value = value;
     }
 
+    /// <summary>Lets an element be larger than the space it has, over its right and lower edge.</summary>
+    public static void MakeRoom(MenuNode n, MenuLayout? style, float across, float down)
+    {
+        if (across > 0) SetLayout(n, "rightMargin", Less(n.Number("LayoutParams/rightMargin") ?? style?.Right ?? 0, across));
+        if (down > 0) SetLayout(n, "bottomMargin", Less(n.Number("LayoutParams/bottomMargin") ?? style?.Bottom ?? 0, down));
+        static float Less(float margin, float by) => MathF.Floor((margin - by) * 10) / 10;
+    }
+
+    /// <summary>How a picture fills its box: FILL, UNIFORM, UNIFORM_TO_FILL or NONE.</summary>
+    public static void SetStretch(MenuNode n, string stretch)
+    {
+        var p = Child(n.Xml, "SpecializedLayoutParams");
+        p.SetAttributeValue("type", "rage__fwuiStretchParams");
+        if (p.Element("Stretch") is { } s) s.Value = stretch;
+        else p.AddFirst(new XElement("Stretch", stretch));
+    }
+
     /// <summary>Moves an element. Both margins change, so neither its size nor what lies beside it does.</summary>
     public static void Move(MenuNode n, MenuLayout? style, float dx, float dy)
     {

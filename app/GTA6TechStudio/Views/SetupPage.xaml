@@ -74,6 +74,33 @@
                 </StackPanel>
             </Border>
 
+            <!-- App -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Vice City Studio" Style="{StaticResource SectionHeaderStyle}"/>
+                    <TextBlock Text="Accent colour" FontSize="12" Opacity="0.75"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <StackPanel x:Name="Swatches" Orientation="Horizontal" Spacing="8"/>
+                        <Button Content="Custom…">
+                            <Button.Flyout>
+                                <Flyout Opening="Custom_Opening">
+                                    <StackPanel Spacing="12">
+                                        <ColorPicker x:Name="Picker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorSpectrumShape="Box"/>
+                                        <Button Content="Use this colour" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="Custom_Click"/>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="WindowsButton" Content="Windows colour" Click="Windows_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
+                        <Button Content="Check for updates" Click="Update_Click"/>
+                        <Button Content="Join Discord" Click="Discord_Click"/>
+                        <TextBlock x:Name="VersionText" Opacity="0.75" FontSize="12" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- Names -->
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel Spacing="10">

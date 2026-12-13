@@ -4,6 +4,7 @@ using GTA6TechStudio.Models;
 using GTA6TechStudio.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Pickers;
 
@@ -29,6 +30,8 @@ public sealed partial class SetupPage : Page
         ProjectsFolderBox.Text = s.ProjectsFolder;
         HostChoice.SelectedIndex = (int)s.Host;
         _loading = false;
+        VersionText.Text = $"Version {Updates.Current}";
+        ShowSwatches();
         Refresh();
         _ = RefreshArchivesAsync();
     }
@@ -188,6 +191,56 @@ public sealed partial class SetupPage : Page
         if (File.Exists(Vicerpf.LoaderLog)) Process.Start(new ProcessStartInfo(Vicerpf.LoaderLog) { UseShellExecute = true });
         else await App.ShowMessageAsync("No log yet", "The loader writes vicerpf_mods.log beside itself when the game starts.");
     }
+
+    // ---------- the app ----------
+
+    private static readonly (string Name, string Color)[] Colors =
+    {
+        ("Vice pink", "#FF4F9A"), ("Red", "#E5484D"), ("Orange", "#F76B15"), ("Yellow", "#F5C518"), ("Green", "#30A46C"),
+        ("Teal", "#12A594"), ("Blue", "#0090FF"), ("Purple", "#8E4EC6"), ("Grey", "#8B8D98")
+    };
+
+    private void ShowSwatches()
+    {
+        Swatches.Children.Clear();
+        foreach (var (name, color) in Colors.Append(("Your colour", App.Settings.AccentColor)).DistinctBy(c => c.Item2))
+        {
+            if (Accent.Parse(color) is not { } c) continue;
+            bool on = color == App.Settings.AccentColor;
+            var b = new Button
+            {
+                Width = 32, Height = 32, Padding = new Thickness(0), CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(0), Background = new SolidColorBrush(c),
+                Content = on ? new FontIcon { Glyph = "\uE73E", FontSize = 14, Foreground = new SolidColorBrush(Accent.Over(c)) } : null
+            };
+            // the pointer over it doesn't take its colour away
+            foreach (var k in new[] { "ButtonBackgroundPointerOver", "ButtonBackgroundPressed" }) b.Resources[k] = new SolidColorBrush(c) { Opacity = 0.8 };
+            ToolTipService.SetToolTip(b, name);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
+            b.Click += (_, _) => Use(c);
+            Swatches.Children.Add(b);
+        }
+        WindowsButton.IsEnabled = App.Settings.AccentColor.Length > 0;
+    }
+
+    private void Use(Windows.UI.Color? c)
+    {
+        Accent.Set(c);
+        ShowSwatches();
+    }
+
+    private void Custom_Opening(object sender, object e) => Picker.Color = Accent.Now;
+
+    private void Custom_Click(object sender, RoutedEventArgs e) => Use(Picker.Color);
+
+    private void Windows_Click(object sender, RoutedEventArgs e) => Use(null);
+
+    private async void Update_Click(object sender, RoutedEventArgs e) => await UpdateDialog.CheckAsync(XamlRoot);
+
+    private void Discord_Click(object sender, RoutedEventArgs e) => Updates.Open(Updates.DiscordPage);
+
+#if DEBUG
+    public void TestAccent(string color) => Use(Accent.Parse(color));
+#endif
 
     // ---------- names ----------
 

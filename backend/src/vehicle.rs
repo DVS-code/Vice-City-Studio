@@ -108,6 +108,12 @@ pub fn list(reader: &Reader, game: &Path) -> Result<Vec<Vehicle>> {
     Ok(out.into_values().collect())
 }
 
+/// The models an add-on's one stands for: the same part at every distance, the most detailed first.
+pub fn details(path: &str) -> [String; 3] {
+    let stem = split_detail(path.strip_suffix(".zft").unwrap_or(path)).0;
+    ["_hi", "_mid", ""].map(|d| format!("{stem}{d}.zft"))
+}
+
 fn split_detail(name: &str) -> (&str, u8) {
     if let Some(s) = name.strip_suffix("_hi") {
         (s, 2)

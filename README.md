@@ -16,7 +16,7 @@
 |---|---|
 | **Vehicle Browser** | Shows every vehicle whole in 3D, in any paint, and exports it |
 | **Part Editor** | Moves, turns, resizes, hides, replaces and adds parts, from other vehicles or your own 3D models |
-| **Car Converter** | Puts a car model of your own onto a car of the game |
+| **Car Converter** | Puts a car model of your own, or a car from your copy of Forza Horizon 6, onto a car of the game |
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen: words, pictures, colours, places, sizes |

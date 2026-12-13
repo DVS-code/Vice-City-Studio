@@ -2,6 +2,7 @@ using System.Diagnostics;
 using GTA6TechStudio.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace GTA6TechStudio.Views;
@@ -16,6 +17,7 @@ public sealed partial class HomePage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        Hero.Foreground = new SolidColorBrush(Accent.Over(((SolidColorBrush)HeroBack.Background).Color));
         var s = App.Settings;
         if (s.GameFolderValid)
         {
@@ -42,6 +44,10 @@ public sealed partial class HomePage : Page
         Directory.CreateDirectory(App.Settings.WorkFolder);
         Process.Start(new ProcessStartInfo("explorer.exe", App.Settings.WorkFolder) { UseShellExecute = true });
     }
+
+    private void Discord_Click(object sender, RoutedEventArgs e) => Updates.Open(Updates.DiscordPage);
+
+    private async void Update_Click(object sender, RoutedEventArgs e) => await UpdateDialog.CheckAsync(XamlRoot);
 
     private void Docs_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(DocsPage));
 }

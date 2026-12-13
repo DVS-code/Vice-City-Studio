@@ -477,6 +477,9 @@ pub fn source_glb(reader: &Reader, game: &Path, from: &str, bones: &[String]) ->
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub models: Vec<ModelPlan>,
+    /// models with nothing left in them, at every distance: the add-ons of a vehicle that has a whole new body
+    #[serde(default)]
+    pub empty: Vec<String>,
 }
 
 /// The edits of one model, made in each of its detail models.
@@ -488,7 +491,7 @@ pub struct ModelPlan {
     pub edits: Vec<Edit>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
     /// the pieces it is about, by bone; none: the whole model
@@ -549,6 +552,10 @@ struct Look {
     vertex: usize,
 }
 
+/// The shaders of a vehicle's body, up close and from far away. Their UV sets 30 and 31 lie on the car's pattern
+/// (stripes, a second colour); what has no pattern is at (0, 1) in all of the game's cars.
+const BODY: [u32; 2] = [0x4aa3_8282, 0x476a_c73a];
+
 type Sources = HashMap<(String, Vec<String>), Vec<Piece>>;
 
 /// Makes the plan's edits and writes every model it changes to `out`, at the model's entry path.
@@ -562,11 +569,18 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             sources.insert(key, s);
         }
     }
-    for m in &plan.models {
+    let mut empty = Vec::new();
+    for path in &plan.empty {
+        let there: Vec<String> = crate::vehicle::details(path).into_iter().filter(|e| toc::has(reader, game, e)).collect();
+        ensure!(!there.is_empty(), "no entry {path}");
+        empty.push(ModelPlan { entries: there, edits: vec![Edit { remove: true, ..Default::default() }] });
+    }
+    for m in plan.models.iter().chain(&empty) {
         // how many triangles the pieces an edit is about have in the most detailed model: the farther models' share of
         // them is the share a new part gets there
         let mut near: Vec<usize> = Vec::new();
         let mut near_all = 1;
+        let mut near_used: HashSet<String> = HashSet::new();
         for (ei, entry) in m.entries.iter().enumerate() {
             let mut x = Model::open(reader, game, entry)?;
             let before = x.d.len();
@@ -584,7 +598,11 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 if ei == 0 && level == 0 {
                     near_all = all.max(1);
                 }
-                let mut work = Level { left: (all as f32 / near_all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, level, nearest: ei == 0 && level == 0 };
+                let used: HashSet<String> = geoms.iter().flat_map(|g| meshes[&g.0].idx.chunks_exact(3).map(|t| meshes[&g.0].triangle_bone(t))).collect::<HashSet<_>>().into_iter().map(|b| x.bone_name(b)).collect();
+                if ei == 0 && level == 0 {
+                    near_used = used.clone();
+                }
+                let mut work = Level { idle: near_used.difference(&used).cloned().collect(), only: used.difference(&near_used).cloned().collect(), left: (all as f32 / near_all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, level, nearest: ei == 0 && level == 0 };
                 // the finishes and the pieces' sizes, read before any edit takes a piece away
                 let known: Vec<(Vec<Option<Look>>, usize)> = m.edits.iter().map(|e| work.known(e)).collect();
                 if ei == 0 && level == 0 {
@@ -633,13 +651,25 @@ struct Level<'a> {
     nearest: bool,
     /// how much of the nearest level's triangles the vehicle has here
     left: f32,
+    /// the bones that carry something up close but nothing here: the game doesn't draw what is on them
+    idle: HashSet<String>,
+    /// the bones that carry something here but nothing up close
+    only: HashSet<String>,
 }
 
 impl Level<'_> {
+    /// The numbers of an edit's bones. Up close the bonnet is on `bonnet_mesh`; in many vehicles' farthest model it is
+    /// on `bonnet`, and so it is with the boot.
+    fn pieces(&self, names: &[String]) -> HashSet<u16> {
+        let far = |n: &String| n.strip_suffix("_mesh").and_then(|n| self.only.iter().find(|o| o.eq_ignore_ascii_case(n)).cloned());
+        let all: Vec<String> = names.iter().cloned().chain(names.iter().filter_map(far)).collect();
+        self.x.numbers(&all)
+    }
+
     /// The finish each new part of an edit takes, and how many triangles the edit's pieces have here.
     fn known(&self, e: &Edit) -> (Vec<Option<Look>>, usize) {
         let x = self.x;
-        let mine = x.numbers(&e.bones);
+        let mine = self.pieces(&e.bones);
         let is_mine = |b: Option<u16>| x.bones.is_empty() || e.bones.is_empty() || b.map_or_else(|| e.bones.iter().any(|n| n == "body"), |b| mine.contains(&b));
         let mut count = 0;
         for (b, _) in self.geoms {
@@ -655,10 +685,12 @@ impl Level<'_> {
                     return self.surface(id).or_else(|| self.look(is_mine));
                 }
                 let look = a.look.as_ref().map(|n| x.numbers(std::slice::from_ref(n)));
-                self.look(|b| match &look {
+                let is = |b: Option<u16>| match &look {
                     Some(l) => x.bones.is_empty() || b.is_some_and(|b| l.contains(&b)),
                     None => is_mine(b),
-                })
+                };
+                let glass = a.look.as_ref().is_some_and(|n| n.starts_with("wind"));
+                self.look(is).map(|l| if glass { self.pane(l, is) } else { l })
             })
             .collect();
         (looks, count)
@@ -667,7 +699,7 @@ impl Level<'_> {
     /// Makes one edit. `near`: how many triangles its pieces have in the nearest level; `count`: how many here.
     fn edit(&mut self, e: &Edit, looks: Vec<Option<Look>>, count: usize, sources: &Sources, near: Option<usize>, r: &mut EntryDone) -> Result<()> {
         let x = self.x;
-        let mine = x.numbers(&e.bones);
+        let mine = self.pieces(&e.bones);
         // a model without a skeleton is one piece
         let is_mine = |b: Option<u16>| x.bones.is_empty() || e.bones.is_empty() || b.map_or_else(|| e.bones.iter().any(|n| n == "body"), |b| mine.contains(&b));
 
@@ -695,6 +727,9 @@ impl Level<'_> {
                         m.set_normal(v, ms::unit(std::array::from_fn(|r| ms::dot(nm[r], n))));
                     }
                     m.turn_tangent(v, &rows, det < 0.0);
+                    if let Some(b) = m.bound(v) {
+                        m.bind(v, b);
+                    }
                 }
                 r.moved += vs.len();
                 self.changed.insert(*b);
@@ -737,6 +772,8 @@ impl Level<'_> {
         let Some(look) = look.or_else(|| self.look(|_| true)) else { return Ok(()) };
         let name = a.bone.as_ref().or(e.bones.first());
         let bone = name.and_then(|n| (0..x.bones.len() as u16).find(|&i| x.bone_name(Some(i)).eq_ignore_ascii_case(n)));
+        // the farthest model has its body on the chassis, not on the body shell
+        let bone = bone.map(|b| std::iter::successors(Some(b as usize), |&b| x.bones[b].parent).take(x.bones.len()).map(|b| b as u16).find(|&b| !self.idle.contains(&x.bone_name(Some(b)))).unwrap_or(b));
         let t = to_model(&matrix(&a.matrix)?);
         let (nm, det) = cc::normal_matrix(&t);
         ensure!(det.abs() > 1e-18, "a part can't be scaled to nothing");
@@ -785,6 +822,7 @@ impl Level<'_> {
                     to = Look { geometry: g.0, vertex: 0 };
                 }
             }
+            let body = self.geoms.iter().any(|g| g.0 == to.geometry && BODY.contains(&g.1));
             let m = self.meshes.get_mut(&to.geometry).unwrap();
             let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
             let room = ms::MAX_VERTICES.saturating_sub(m.pos.len()).min(60_000);
@@ -807,6 +845,9 @@ impl Level<'_> {
                 if let (Some(uv), Some(_)) = (&p.uv, &p.colours) {
                     m.set_uv(at, uv[v], 28..=29);
                 }
+                if body {
+                    m.set_uv(at, [0.0, 1.0], 30..=31);
+                }
                 if let (true, Some(c)) = (own.is_some(), &p.colours) {
                     for (slot, c) in [(24, &c[v][..4]), (25, &c[v][4..])] {
                         if let Some(s) = m.streams.iter_mut().find(|s| s.slot == slot && s.size == 4) {
@@ -816,6 +857,9 @@ impl Level<'_> {
                 }
                 if let (Some(b), None) = (bone, m.follows) {
                     ensure!(m.tie(at, b), "bone {b} is past what the mesh can name");
+                }
+                if let Some(b) = bone.or_else(|| m.bone(at)) {
+                    m.bind(at, b);
                 }
             }
             for t in idx.chunks_exact(3) {
@@ -862,6 +906,18 @@ impl Level<'_> {
             }
         }
         best.map(|x| x.1)
+    }
+
+    /// The finish of the middle of a window: towards its edges the glass is printed black or with dots, and a new
+    /// window would be all of that.
+    fn pane(&self, look: Look, is: impl Fn(Option<u16>) -> bool) -> Look {
+        let m = &self.meshes[&look.geometry];
+        let vs: Vec<usize> = m.idx.chunks_exact(3).filter(|t| is(m.triangle_bone(t))).flatten().map(|&v| v as usize).collect();
+        let edge = |pick: fn(f32, f32) -> f32, from: f32| -> [f32; 3] { std::array::from_fn(|k| vs.iter().fold(from, |a, &v| pick(a, m.pos[v][k]))) };
+        let (lo, hi) = (edge(f32::min, f32::MAX), edge(f32::max, f32::MIN));
+        // as a share of the window's size each way, so that a wide one counts its height as much
+        let off = |v: usize| (0..3).map(|k| ((2.0 * m.pos[v][k] - lo[k] - hi[k]) / (hi[k] - lo[k]).max(0.15)).powi(2)).sum::<f32>();
+        Look { vertex: vs.iter().copied().min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(look.vertex), ..look }
     }
 }
 

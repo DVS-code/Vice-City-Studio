@@ -8,14 +8,16 @@
 //! Layout, beyond vicerpf's docs/FORMAT.md ("Models"), read from the 273 geometries of the Vitello, the Tempesta and
 //! their exhausts; every rule below holds for all of them:
 //! - geometry +0x08 vertex buffer (inside the geometry, at +0x50), +0x40 meshlet object `{ u64 meshlet buffer, u16
-//!   meshlets, u16 triangles, u32 vertex references << 8 | flag bits 0 to 7 and 31 }`: the same counts as the
+//!   meshlets, u16 triangles, u32 vertex references << 8 | triangles' 17th bit | flag bits 1 to 7 and 31 }`: the same counts as the
 //!   meshlet data's header;
 //! - a buffer's length (+0x08) counts 4-byte units: streams in the declaration's order of offsets, each starting on 4
 //!   bytes, after a header of 128 bytes;
 //! - that header starts with 23 u32, `format | (stream's declaration offset / 2) << 8`, 0 for none;
 //! - the meshlet data's u16 at +2: bit 13: the geometry has no bone numbers and follows the bone in bits 1 to 12; bit 14:
 //!   after the references comes a u16 a meshlet, the bone all its vertices follow, 0xFFFF when they follow several;
-//!   neither for 16-bit bone lists with weights of clothes. The game culls by it.
+//!   neither for 16-bit bone lists with weights of clothes. The game culls by it;
+//! - a meshlet's first u16: vertices - 1 in bits 0 to 6, triangles - 1 in bits 7 to 13; bits 14 and 15 are the 17th bits
+//!   of the offsets of its references and of its triangles, whose other 16 follow (blast_hi, mambagt_hi).
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -26,6 +28,9 @@ const HEADER: usize = 128;
 pub(crate) const MAX_MESHLETS: usize = 2048;
 pub(crate) const MAX_VERTICES: usize = 65_535;
 pub(crate) const MAX_TRIANGLES: usize = 65_535;
+/// The counts and offsets of references and triangles have 17 bits. Only the game's largest pieces need the last one,
+/// so new parts are kept to `MAX_TRIANGLES`.
+const COUNTED: usize = (1 << 17) - 1;
 
 #[derive(Clone)]
 pub(crate) struct Stream {
@@ -155,7 +160,7 @@ pub(crate) fn read(d: &[u8], virt: usize, g: usize) -> Result<Mesh> {
     let (mut r0, mut t0) = (0, 0);
     for m in 0..count {
         let f = u16_at(d, p.md + 12 + 16 * m)? as usize;
-        let (nv, nt) = ((f & 0x7F) + 1, (f >> 7) + 1);
+        let (nv, nt) = ((f & 0x7F) + 1, ((f >> 7) & 0x7F) + 1);
         ensure!(r0 + nv <= refs && t0 + nt <= triangles, "meshlet {m} goes past the geometry");
         for t in 0..nt {
             let w = u32_at(d, tri_at + 4 * (t0 + t))?;
@@ -260,6 +265,30 @@ impl Mesh {
             }
         }
         true
+    }
+
+    /// Makes vertex `v` go with `bone` when the vehicle moves or bends.
+    ///
+    /// Stream 33 of a vehicle says what a vertex follows once a door opens or the body is dented, whatever its bone
+    /// numbers say: either a cell of the cage the body bends with and the place in it, or, with bit 15 set, a bone's
+    /// number and the vertex's own place, in 1/8192 m from -4 m on. In the game's vehicles the second kind always
+    /// names the vertex's bone and its place.
+    pub(crate) fn bind(&mut self, v: usize, bone: u16) {
+        let pos = self.pos[v];
+        if let Some(s) = self.streams.iter_mut().find(|s| s.slot == 33 && s.size == 8) {
+            put(&mut s.data, 8 * v, &(bone | 0x8000).to_le_bytes());
+            for (k, x) in pos.iter().enumerate() {
+                let q = (x * 8192.0 + 32768.0).round().clamp(0.0, 65535.0) as u16;
+                put(&mut s.data, 8 * v + 2 + 2 * k, &q.to_le_bytes());
+            }
+        }
+    }
+
+    /// The bone that stream 33 ties vertex `v` to (see `bind`).
+    pub(crate) fn bound(&self, v: usize) -> Option<u16> {
+        let s = self.stream(33).filter(|s| s.size == 8)?;
+        let w = u16::from_le_bytes([s.data[8 * v], s.data[8 * v + 1]]);
+        (w & 0x8000 != 0).then_some(w & 0x7FFF)
     }
 
     pub(crate) fn uvs(&self) -> Option<Vec<[f32; 2]>> {
@@ -494,7 +523,7 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
     ensure!(decl.len() == m.streams.len() + 1 && decl[1..].iter().zip(&m.streams).all(|(a, s)| (a.1, a.2, a.3) == (s.slot, s.size, s.format)), "the mesh has other streams than the geometry");
     let n = m.pos.len();
     ensure!(n > 0 && n <= MAX_VERTICES, "{n} vertices; a piece of one material holds up to {MAX_VERTICES}");
-    ensure!(m.idx.len() / 3 <= MAX_TRIANGLES, "{} triangles; a piece of one material holds up to {MAX_TRIANGLES}", m.idx.len() / 3);
+    ensure!(m.idx.len() / 3 <= COUNTED, "{} triangles; a piece of one material holds up to {COUNTED}", m.idx.len() / 3);
     ensure!(m.idx.iter().all(|&i| (i as usize) < n), "a triangle's corner is no vertex");
     ensure!(m.streams.iter().all(|s| s.data.len() == s.size * n), "a stream of another length than the positions");
     let mut lets = meshlets(m);
@@ -555,7 +584,7 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
     // ---- meshlets ----
     let triangles: usize = lets.iter().map(|m| m.tris.len()).sum();
     let refs: usize = lets.iter().map(|m| m.verts.len()).sum();
-    ensure!(refs < 1 << 22, "{refs} vertex references");
+    ensure!(refs <= COUNTED, "{refs} vertex references; a piece of one material holds up to {COUNTED}");
     let mut flags = u16_at(d, p.md + 2)?;
     let listed = flags & 0x4000 != 0 && flags & 0x2000 == 0;
     if flags & 0x2000 == 0 {
@@ -570,7 +599,9 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
     for l in &lets {
         let vs: Vec<[f32; 3]> = l.verts.iter().map(|&v| m.pos[v as usize]).collect();
         let (c, radius) = crate::geometry_edit::meshlet_sphere(&vs);
-        b.extend((((l.tris.len() - 1) << 7 | (l.verts.len() - 1)) as u16).to_le_bytes());
+        // what its offsets have beyond 16 bits
+        let over = ((r0 >> 16) << 14 | (t0 >> 16) << 15) as u16;
+        b.extend((((l.tris.len() - 1) << 7 | (l.verts.len() - 1)) as u16 | over).to_le_bytes());
         b.extend(radius.to_le_bytes());
         b.extend((r0 as u16).to_le_bytes());
         b.extend((t0 as u16).to_le_bytes());
@@ -622,7 +653,7 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
     put(d, p.object + 8, &(lets.len() as u16).to_le_bytes());
     put(d, p.object + 10, &(triangles as u16).to_le_bytes());
     let w = u32_at(d, p.object + 12)?;
-    put(d, p.object + 12, &((w & 0x8000_00FF) | (refs as u32) << 8).to_le_bytes());
+    put(d, p.object + 12, &((w & 0x8000_00FE) | (triangles >> 16) as u32 | (refs as u32) << 8).to_le_bytes());
     Ok(Written { meshlets: lets.len(), moved })
 }
 
@@ -703,4 +734,23 @@ pub(crate) fn check(d: &[u8], virt: usize) -> Result<serde_json::Value> {
         }
     }
     Ok(serde_json::json!({ "geometries": l.buffers.len(), "same": same, "bad": bad, "meshlets": meshlets, "stockMeshlets": stock_meshlets, "bytes": d.len(), "grownBytes": grown.len() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binds_as_the_game_does() {
+        // a vertex of comet7_hi's left window, as the game has it
+        let stock = [0x5a, 0x80, 0x2f, 0x6d, 0x21, 0x79, 0xb3, 0x98];
+        let pos: [f32; 3] = std::array::from_fn(|k| (u16::from_le_bytes([stock[2 + 2 * k], stock[3 + 2 * k]]) as f32 - 32768.0) / 8192.0);
+        assert!((pos[0] + 0.588).abs() < 1e-3 && (pos[1] + 0.215).abs() < 1e-3 && (pos[2] - 0.772).abs() < 1e-3);
+        // bound to a cell of the cage before
+        let mut m = Mesh { pos: vec![pos], streams: vec![Stream { slot: 33, size: 8, format: 0x10, data: vec![0x17, 0, 1, 2, 3, 4, 5, 6] }], idx: vec![0, 0, 0], follows: None };
+        assert_eq!(m.bound(0), None);
+        m.bind(0, 0x5a);
+        assert_eq!(m.streams[0].data, stock);
+        assert_eq!(m.bound(0), Some(0x5a));
+    }
 }

@@ -116,7 +116,7 @@ public sealed partial class PartsPage
                 NameBox.Text = a[1];
                 return $"{await SaveAsync()} {ResultBar.Title} {ResultBar.Message}";
             case "reopen": await OpenProjectAsync(ModInstaller.FolderOf(a[1])); return State();
-            case "plan": return _project!.Plan(Pivot).ToJsonString();
+            case "plan": return _project!.Plan(Pivot, _vehicle!.Parts).ToJsonString();
             case "car":
             {
                 var v = (await Vehicles.AllAsync()).First(x => x.Name == a[2]);
@@ -126,6 +126,7 @@ public sealed partial class PartsPage
                 await OpenPendingAsync();
                 return $"nearest {near[0]}; {string.Join(", ", _project!.Parts.Where(p => !p.IsStock).Select(p => $"{p.Label}:{p.Bone}:{p.Finish}"))}; kept {string.Join(",", _project.Parts.Where(p => p.IsStock && !p.Hidden).Select(p => p.Bone))}";
             }
+            case "forza": _ = new ForzaCarDialog().PickAsync(); await Task.Delay(1500); break;
             case "model": ((CarConverterPage)ShellPage.Current.TestPage).TestModel(a[1]); await Task.Delay(9000); break;
             case "convert": await ((CarConverterPage)ShellPage.Current.TestPage).TestConvert(); await Task.Delay(8000); break;
             case "page": ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1])!); await Task.Delay(1500); break;
@@ -157,6 +158,15 @@ public sealed partial class PartsPage
                 _ = d.PickAsync();
                 await Task.Delay(int.Parse(a[1]));
                 DispatcherQueue.GetForCurrentThread().TryEnqueue(async () => { await Task.Delay(2500); d.Hide(); });
+                break;
+            }
+            case "accent": ((SetupPage)ShellPage.Current.TestPage).TestAccent(a[1]); await Task.Delay(500); break;
+            case "update":
+            {
+                var d = new UpdateDialog(App.MainWindow.Content.XamlRoot);
+                _ = d.ShowAsync();
+                await Task.Delay(int.Parse(a[1]));
+                if (a.Length > 2) _ = d.TestInstall();
                 break;
             }
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);

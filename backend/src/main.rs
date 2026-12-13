@@ -52,6 +52,7 @@ use serde_json::json;
 use openvi_formats as ovf;
 
 mod car_convert;
+mod forza;
 mod geometry_edit;
 mod mesh_store;
 mod parts;
@@ -530,7 +531,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             mesh_store::check(&bytes, virt)?
         }
 
-        // A car model from outside the game put onto a donor car's entries (car_convert.rs).
+        // A Forza Horizon car's zip as a glTF (forza.rs).
+        "forza-car" => forza::car(Path::new(args.word(0, "car.zip")?), &args.path("out")?)?,
+
         // A car model from outside the game, fitted onto a donor and sorted into parts for part-build.
         "car-split" => {
             let game = args.path("game")?;

@@ -7,6 +7,19 @@ Puts a car model of your own, or one from the internet, onto a car of the game.
 3. Press **Convert and open in the Part Editor**. In the [Part Editor](06-parts.md) you can still move or remove parts.
 4. Save and install it like any other mod.
 
+## Cars from Forza Horizon 6
+
+If you have Forza Horizon 6 on this PC, its cars can be put into GTA VI directly: press **Forza Horizon 6…**, pick a car and go on with step 2. Nothing has to be unpacked or prepared. If the game isn't found by itself, choose its folder at the bottom of the list.
+
+- You get the car as it is sold, without body kits, with its interior.
+- Doors, bonnet and boot open if they do in Forza.
+- Badges, stickers and stitching are pictures in Forza, so they are left out.
+- Forza keeps the size of the tyres elsewhere. It is worked out from the wheel arches; if a car stands too high or too low, choose **To the wheels, same proportions**.
+- Many Japanese and British cars have the steering wheel on the right. The driver still sits where the donor's does.
+- Forza's files are only read. The cars belong to its makers: use them for yourself and don't share the converted mods.
+
+A car's `.zip` from `media\Cars` can also be opened in the [3D Viewer](03-viewer.md), or added as a part in the [Part Editor](06-parts.md).
+
 To change a car of the game instead, see [Cars in Blender](07-editing-cars.md).
 
 ## Preparing the model
@@ -28,5 +41,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 - the rims and tyres
 - handling, seats, sound and number plate
 - what you bump into, and the shape in ray-traced reflections
+
+The donor's own spoilers, skirts, splitters and other add-ons are hidden, because they would stick out of the new body. Fitting one in a tuning shop therefore shows nothing.
 
 The textures of the model aren't carried over.

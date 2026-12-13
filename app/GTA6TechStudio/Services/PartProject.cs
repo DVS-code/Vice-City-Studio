@@ -213,7 +213,9 @@ public sealed class PartProject
     // ---------- for the backend ----------
 
     /// <summary>The plan of gta6ts-core part-build (backend/src/parts.rs). <paramref name="pivot"/>: a part's centre at rest.</summary>
-    public JsonObject Plan(Func<PartState, Vector3> pivot)
+    /// <param name="addOns">The vehicle's add-on models (spoilers, skirts…): a whole new body goes without them,
+    /// as the game would put them where its own body had them.</param>
+    public JsonObject Plan(Func<PartState, Vector3> pivot, IEnumerable<string> addOns)
     {
         var edits = new Dictionary<string, JsonObject>();
         JsonObject Edit(string bone) => edits.TryGetValue(bone, out var e) ? e : edits[bone] = new JsonObject { ["bones"] = new JsonArray(bone) };
@@ -248,7 +250,8 @@ public sealed class PartProject
             {
                 ["entries"] = new JsonArray(Entries.Select(x => (JsonNode)x).ToArray()),
                 ["edits"] = new JsonArray(edits.Values.ToArray<JsonNode?>())
-            })
+            }),
+            ["empty"] = new JsonArray(Parts.Any(p => p.Whole && !p.Hidden) ? addOns.Select(x => (JsonNode)x).ToArray() : Array.Empty<JsonNode>())
         };
     }
 

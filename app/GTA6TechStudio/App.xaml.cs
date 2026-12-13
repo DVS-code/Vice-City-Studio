@@ -49,6 +49,7 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Settings = AppSettings.Load();
+        Accent.Apply();
         Services.Vicerpf.BringNames();
         if (string.IsNullOrEmpty(Settings.GameFolder))
         {

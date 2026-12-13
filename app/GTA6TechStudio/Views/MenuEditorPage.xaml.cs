@@ -435,7 +435,8 @@ public sealed partial class MenuEditorPage : Page
         else
         {
             double w = Math.Max(4, _was.Width + dx * _edge.X), h = Math.Max(4, _was.Height + dy * _edge.Y);
-            if (straight && _edge is not (0, _) and not (_, 0)) h = w * _was.Height / Math.Max(1, _was.Width);
+            // a picture keeps its proportions, unless Shift is held
+            if (straight != _node.IsPicture && _edge is not (0, _) and not (_, 0)) h = w * _was.Height / Math.Max(1, _was.Width);
             if (_node.IsText)
             {
                 // words are sized by their letters
@@ -455,18 +456,28 @@ public sealed partial class MenuEditorPage : Page
     {
         if (_node is not { } n || _drawn?.Drawn.TryGetValue(n, out var e) != true || BoxOf(n) is not { } now) return;
         var style = n.String("Style") is { } s ? _theme!.StyleOf(s) : null;
+        var slot = _drawn.Slots[n];
         // an element in a view box is drawn at another scale than its layout has
         double sx = now.Width / e!.ActualWidth, sy = now.Height / e.ActualHeight;
         if (size)
         {
             if (Math.Abs(want.Width - now.Width) > 0.01) MenuDocument.SetLayout(n, "width", (float)Math.Round(want.Width / sx, 1));
             if (Math.Abs(want.Height - now.Height) > 0.01) MenuDocument.SetLayout(n, "height", (float)Math.Round(want.Height / sy, 1));
-            MenuRenderer.Place(n, style, e);
+            // the game fits a picture into its box; one of other proportions fills it only when it says so
+            if (n.IsPicture && Math.Abs(want.Width / want.Height - now.Width / now.Height) > 0.005 * want.Width / want.Height) MenuDocument.SetStretch(n, "FILL");
+            MenuRenderer.Place(n, style, slot);
             Screen.UpdateLayout();
+            // the game makes an element as small as the space between its margins: the margins make room for it
+            if (slot.Missing is { Width: > 0 } or { Height: > 0 })
+            {
+                MenuDocument.MakeRoom(n, style?.Layout, (float)slot.Missing.Width, (float)slot.Missing.Height);
+                MenuRenderer.Place(n, style, slot);
+                Screen.UpdateLayout();
+            }
             now = BoxOf(n) ?? now;
         }
         MenuDocument.Move(n, style?.Layout, (float)Math.Round((want.X - now.X) / sx, 1), (float)Math.Round((want.Y - now.Y) / sy, 1));
-        MenuRenderer.Place(n, style, e);
+        MenuRenderer.Place(n, style, slot);
         Screen.UpdateLayout();
     }
 

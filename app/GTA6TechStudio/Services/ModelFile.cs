@@ -5,8 +5,8 @@ namespace GTA6TechStudio.Services;
 /// <summary>Model files as they are downloaded.</summary>
 public static class ModelFile
 {
-    /// <summary>A model file to read: the file itself, or the one in a zip.</summary>
-    public static string Open(string path) => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) ? Unpack(path) : path;
+    /// <summary>A model file to read: the file itself, or the one in a zip; a Forza car as a glTF.</summary>
+    public static string Open(string path) => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) ? (Forza.IsCar(path) ? Forza.ToGlb(path) : Unpack(path)) : path;
 
     /// <summary>Unpacks a zip's largest model with its folder into the work folder.</summary>
     private static string Unpack(string zip)

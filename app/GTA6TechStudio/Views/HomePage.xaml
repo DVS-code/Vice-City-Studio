@@ -32,18 +32,20 @@
         </Grid.RowDefinitions>
 
         <!-- Hero header -->
-        <Border Grid.Row="0" Background="{ThemeResource SystemControlBackgroundAccentBrush}" Padding="48,40">
+        <ContentControl Grid.Row="0" x:Name="Hero" IsTabStop="False" HorizontalContentAlignment="Stretch">
+        <Border x:Name="HeroBack" Background="{ThemeResource AccentFillColorDefaultBrush}" Padding="48,40">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="24">
                 <Image Source="/Assets/logo.png" Width="80" Height="80" VerticalAlignment="Center"/>
                 <StackPanel VerticalAlignment="Center" Spacing="4">
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="Vice City" FontSize="36" FontWeight="Bold" Foreground="White"/>
-                        <TextBlock Text="Studio" FontSize="36" FontWeight="Light" Foreground="White"/>
+                        <TextBlock Text="Vice City" FontSize="36" FontWeight="Bold"/>
+                        <TextBlock Text="Studio" FontSize="36" FontWeight="Light"/>
                     </StackPanel>
-                    <TextBlock Text="Modding tools for GTA VI" FontSize="16" Foreground="#DDFFFFFF"/>
+                    <TextBlock Text="Modding tools for GTA VI" FontSize="16" Opacity="0.87"/>
                 </StackPanel>
             </StackPanel>
         </Border>
+        </ContentControl>
 
         <!-- Tiles -->
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
@@ -188,12 +190,8 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="24,16">
-            <Grid MaxWidth="1100">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="16">
+            <StackPanel Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
                     <Button Click="Setup_Click" Style="{StaticResource FooterButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE713;" FontSize="16"/>
@@ -212,12 +210,24 @@
                             <TextBlock Text="Documentation" FontWeight="SemiBold" FontSize="14"/>
                         </StackPanel>
                     </Button>
+                    <Button Click="Discord_Click" Style="{StaticResource FooterButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE8F2;" FontSize="16"/>
+                            <TextBlock Text="Join Discord" FontWeight="SemiBold" FontSize="14"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Update_Click" Style="{StaticResource FooterButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE895;" FontSize="16"/>
+                            <TextBlock Text="Check for updates" FontWeight="SemiBold" FontSize="14"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                     <FontIcon x:Name="StatusIcon" Glyph="&#xE946;" FontSize="14"/>
                     <TextBlock x:Name="StatusText" FontSize="13" Opacity="0.8" VerticalAlignment="Center"/>
                 </StackPanel>
-            </Grid>
+            </StackPanel>
         </Border>
     </Grid>
 </Page>

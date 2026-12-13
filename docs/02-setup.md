@@ -1,5 +1,11 @@
 # Game Setup
 
+## Vice City Studio
+
+- **Accent colour**: the colour of buttons, marks and the picture on the Home page. **Windows colour** goes back to the one Windows uses.
+- **Check for updates** looks for a newer version on GitHub. If there is one, the app can download and install it, and opens again afterwards. It only looks when you press the button.
+- **Join Discord** opens the invitation in your browser.
+
 ## Game installation
 
 The folder with `game_scarlett_master.exe` and the `.rpf` archives. Vice City Studio reads your own copy of the game and never writes to its archives.

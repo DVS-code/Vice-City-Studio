@@ -51,6 +51,12 @@ public sealed class AppSettings
 
     public bool ShowGrid { get; set; } = true;
 
+    /// <summary>The accent colour as #RRGGBB; empty for Windows' own.</summary>
+    public string AccentColor { get; set; } = "";
+
+    /// <summary>The cars folder of Forza Horizon 6, when it was picked by hand.</summary>
+    public string ForzaFolder { get; set; } = "";
+
     /// <summary>The Save Editor's platform: pc, ps5 or xbox; empty until one was picked.</summary>
     public string SavePlatform { get; set; } = "";
 

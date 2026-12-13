@@ -27,10 +27,12 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBox x:Name="ModelBox" PlaceholderText=".glb, .gltf, .obj or .zip" TextChanged="ModelBox_TextChanged" AutomationProperties.Name="Car model"/>
                                 <Button Grid.Column="1" Content="Browse…" Click="Browse_Click"/>
-                                <Button x:Name="ViewButton" Grid.Column="2" Content="View" Click="View_Click" IsEnabled="False"/>
+                                <Button Grid.Column="2" Content="Forza Horizon 6…" Click="Forza_Click" ToolTipService.ToolTip="A car of your own Forza Horizon 6"/>
+                                <Button x:Name="ViewButton" Grid.Column="3" Content="View" Click="View_Click" IsEnabled="False"/>
                             </Grid>
                         </StackPanel>
                     </Grid>

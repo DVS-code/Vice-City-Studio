@@ -53,6 +53,12 @@ public static class Installer
         return null;
     }
 
+    /// <summary>Waits until the program in a folder is closed, for half a minute at most.</summary>
+    public static void WaitForExit(string folder)
+    {
+        for (int i = 0; i < 60 && Running(folder); i++) System.Threading.Thread.Sleep(500);
+    }
+
     private static bool Running(string folder) => Process.GetProcessesByName(AppName).Any(p =>
     {
         try { return Path.GetDirectoryName(p.MainModule!.FileName)!.Equals(folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }

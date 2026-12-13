@@ -15,11 +15,14 @@ public partial class MainWindow : Window
     private readonly bool _install = Installer.HasPayload;
     private string _folder;
 
-    public MainWindow(string folder)
+    private readonly bool _update;
+
+    public MainWindow(string folder, bool update)
     {
-        _folder = folder;
+        (_folder, _update) = (folder, update);
         InitializeComponent();
         FolderBox.Text = folder;
+        if (update) Loaded += (_, _) => Go_Click(this, new RoutedEventArgs());
         if (_install) return;
         Title = "Remove Vice City Studio";
         AskPane.Visibility = Visibility.Collapsed;
@@ -57,24 +60,31 @@ public partial class MainWindow : Window
         if (_install)
         {
             _folder = FolderBox.Text.Trim();
-            if (Installer.Problem(_folder) is { } problem) { ProblemText.Text = problem; return; }
+            if (!_update && Installer.Problem(_folder) is { } problem) { ProblemText.Text = problem; return; }
         }
         _stage = Stage.Work;
         ProblemText.Text = "";
         AskPane.Visibility = RemoveText.Visibility = Visibility.Collapsed;
         WorkPane.Visibility = Visibility.Visible;
-        WorkText.Text = _install ? "Installing…" : "Removing…";
+        WorkText.Text = _update ? "Updating…" : _install ? "Installing…" : "Removing…";
         GoButton.IsEnabled = CancelButton.IsEnabled = false;
-        bool desktop = DesktopBox.IsChecked == true;
+        bool desktop = !_update && DesktopBox.IsChecked == true;
         void Say(double part, string what) => Dispatcher.BeginInvoke(new Action(() => { Bar.Value = part; FileText.Text = what; }));
         try
         {
             await Task.Run(() =>
             {
+                if (_update) Installer.WaitForExit(_folder);
                 if (_install) Installer.Install(_folder, desktop, Say);
                 else Installer.Uninstall(_folder, Say);
             });
             _stage = Stage.Done;
+            if (_update)
+            {
+                Installer.Start(_folder);
+                Close();
+                return;
+            }
             WorkText.Text = _install ? "Installed" : "Removed";
             Bar.Visibility = FileText.Visibility = Visibility.Collapsed;
             GoButton.Content = _install ? "Open Vice City Studio" : "Close";

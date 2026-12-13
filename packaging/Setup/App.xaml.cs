@@ -9,6 +9,7 @@ namespace ViceCityStudio.Setup;
 
 /// <summary>
 /// "Vice City Studio Setup.exe" installs; "Uninstall.exe", the same program without the payload, removes.
+/// /update [/dir=folder]: waits until the program is closed, installs and opens it again, without asking.
 /// Without a window: /quiet [/dir=folder] [/desktop] [/filesonly]; the exit code is 0 when it worked.
 /// </summary>
 public partial class App : Application
@@ -56,6 +57,6 @@ public partial class App : Application
             Shutdown(code);
             return;
         }
-        new MainWindow(folder).Show();
+        new MainWindow(folder, Installer.HasPayload && Has("/update")).Show();
     }
 }

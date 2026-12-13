@@ -208,6 +208,11 @@ fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Archive, Entry)>
     bail!("{inner} names an archive, not an entry in it")
 }
 
+/// Is there an entry at this path (`levels.rpf/levels/...`)?
+pub fn has(reader: &Reader, game: &Path, entry: &str) -> bool {
+    entry.split_once('/').is_some_and(|(id, inner)| locate(reader, &game.join(id), inner).is_ok())
+}
+
 /// The decoded bytes of the entry at `inner` (see `locate`).
 pub fn read(reader: &Reader, path: &Path, inner: &str) -> Result<Vec<u8>> {
     let (archive, e) = locate(reader, path, inner)?;

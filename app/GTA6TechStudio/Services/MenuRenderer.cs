@@ -11,8 +11,8 @@ using Windows.UI;
 namespace GTA6TechStudio.Services;
 
 /// <summary>
-/// Draws a menu layout with WinUI's own elements: the game's grids, stacks and view boxes measure and place their
-/// children by the same rules. The screen is 3840 × 2160.
+/// Draws a menu layout with WinUI's elements, each in a <see cref="MenuSlot"/> that gives it the place and size the game does.
+/// The screen is 3840 × 2160.
 /// </summary>
 public sealed class MenuRenderer
 {
@@ -25,8 +25,10 @@ public sealed class MenuRenderer
 
     /// <summary>What each element of the menu is drawn as.</summary>
     public Dictionary<MenuNode, FrameworkElement> Drawn { get; } = new();
+    /// <summary>The place each has.</summary>
+    public Dictionary<MenuNode, MenuSlot> Slots { get; } = new();
     /// <summary>Pictures still to be loaded.</summary>
-    private readonly List<(MenuNode Node, Image Image, Color Tint)> _pictures = new();
+    private readonly List<(MenuNode Node, ImageBrush Image, Color Tint)> _pictures = new();
 
     /// <param name="hidden">draws what is hidden when the menu opens, too</param>
     /// <param name="show">a hidden element to draw all the same, with all it lies in</param>
@@ -43,7 +45,7 @@ public sealed class MenuRenderer
     public FrameworkElement Draw()
     {
         // what a mod's colours change is seen at once
-        return Make(_doc.Root) ?? new Grid();
+        return (FrameworkElement?)Make(_doc.Root) ?? new Grid();
     }
 
     private Color ColorOf(string name) => _doc.NewColor(name) ?? _theme.Resolve(name);
@@ -76,17 +78,19 @@ public sealed class MenuRenderer
         return b;
     }
 
-    private FrameworkElement? Make(MenuNode n)
+    private MenuSlot? Make(MenuNode n)
     {
         if (_skipped.Contains(n)) return null;
         bool inside = _shown.Contains(n);
         if (!inside && !_hidden && (!n.Visible || n.Alpha == 0)) return null;
         var style = n.String("Style") is { Length: > 0 } s ? _theme.StyleOf(s) : null;
         var e = Body(n, style);
-        Place(n, style, e);
+        var slot = new MenuSlot(e, e is IMenuGroup);
+        Place(n, style, slot);
+        Slots[n] = slot;
         if (n.Alpha is { } alpha) e.Opacity = alpha == 0 && (inside || _hidden) ? 0.5 : alpha;
         Drawn[n] = e;
-        return e;
+        return slot;
     }
 
     private FrameworkElement Body(MenuNode n, MenuStyle? style)
@@ -139,25 +143,25 @@ public sealed class MenuRenderer
         var p = n.Xml.Element("SpecializedLayoutParams");
         if (n.Type == "rage__fwuiViewbox")
         {
-            var inner = new Grid();
+            var inner = new MenuGrid();
             Fill(inner, n);
-            return new Viewbox
+            return new MenuScaler
             {
-                Child = inner,
+                Children = { inner },
                 Stretch = p?.Element("stretchType")?.Value switch { "STRETCH_TYPE_FILL" => Stretch.Fill, "STRETCH_TYPE_UNIFORM_TO_FILL" => Stretch.UniformToFill, _ => Stretch.Uniform }
             };
         }
         if (n.Type is "rage__fwuiStackPanel" or "rage__fwuiVirtualizingStackPanel" or "rage__fwuiWrapPanel" or "rage__fwuiVirtualizingWrapPanel")
         {
-            var stack = new StackPanel
+            var stack = new MenuStackPanel
             {
-                Orientation = p?.Element("orientation")?.Value == "PANEL_ORIENT_HORIZONTAL" || style?.Stack?.Across == true ? Orientation.Horizontal : Orientation.Vertical,
+                Horizontal = p?.Element("orientation")?.Value == "PANEL_ORIENT_HORIZONTAL" || style?.Stack?.Across == true,
                 Spacing = MenuNode.Number(p, "padding") ?? style?.Stack?.Padding ?? 0
             };
             Fill(stack, n, style?.Stack?.Reversed == true || p?.Element("reverseContentOrder")?.Attribute("value")?.Value.EndsWith("true") == true);
             return stack;
         }
-        var grid = new Grid();
+        var grid = new MenuGrid();
         if (n.Type == "rage__fwuiGrid")
         {
             foreach (var t in Tracks(p?.Element("columns")) ?? style?.Columns ?? new())
@@ -187,27 +191,34 @@ public sealed class MenuRenderer
             if (Make(c) is { } e) panel.Children.Add(e);
     }
 
-    public static void Place(MenuNode n, MenuStyle? style, FrameworkElement e)
+    /// <summary>Gives a drawn element the place its layout says.</summary>
+    public static void Place(MenuNode n, MenuStyle? style, MenuSlot slot)
     {
+        var e = slot.Content;
         var s = style?.Layout;
         double At(string name, float? own) => n.Number("LayoutParams/" + name) ?? own ?? 0;
-        e.Margin = new Thickness(At("leftMargin", s?.Left), At("topMargin", s?.Top), At("rightMargin", s?.Right), At("bottomMargin", s?.Bottom));
+        slot.Space = new Thickness(At("leftMargin", s?.Left), At("topMargin", s?.Top), At("rightMargin", s?.Right), At("bottomMargin", s?.Bottom));
         float? Size(string name, float? own) => n.Number("LayoutParams/" + name) is { } v and > 0 ? v : own is > 0 ? own : null;
-        if (Size("width", s?.Width) is { } w) e.Width = w;
-        if (Size("height", s?.Height) is { } h) e.Height = h;
-        if (Size("minWidth", s?.MinWidth) is { } a) e.MinWidth = a;
-        if (Size("minHeight", s?.MinHeight) is { } b) e.MinHeight = b;
-        if (Size("maxWidth", s?.MaxWidth) is { } c) e.MaxWidth = c;
-        if (Size("maxHeight", s?.MaxHeight) is { } d) e.MaxHeight = d;
+        slot.Wide = Size("width", s?.Width);
+        slot.High = Size("height", s?.Height);
+        slot.MinWide = Size("minWidth", s?.MinWidth) ?? 0;
+        slot.MinHigh = Size("minHeight", s?.MinHeight) ?? 0;
+        slot.MaxWide = Size("maxWidth", s?.MaxWidth) ?? double.PositiveInfinity;
+        slot.MaxHigh = Size("maxHeight", s?.MaxHeight) ?? double.PositiveInfinity;
+        if ((e as Border)?.Background is ImageBrush image)
+        {
+            slot.Stretch = n.Xml.Element("SpecializedLayoutParams")?.Element("Stretch")?.Value switch { "FILL" => Stretch.Fill, "UNIFORM_TO_FILL" => Stretch.UniformToFill, "NONE" => Stretch.None, _ => Stretch.Uniform };
+            image.Stretch = slot.Stretch == Stretch.None ? Stretch.None : Stretch.Fill;
+        }
 
         var lp = n.Xml.Element("LayoutParams");
-        e.HorizontalAlignment = lp?.Element("horizontalAlignment")?.Value switch
+        slot.Across = lp?.Element("horizontalAlignment")?.Value switch
         {
             "HALIGN_LEFT" => HorizontalAlignment.Left, "HALIGN_CENTER" => HorizontalAlignment.Center, "HALIGN_RIGHT" => HorizontalAlignment.Right,
             "HALIGN_STRETCH" when s?.Across is null => HorizontalAlignment.Stretch,
             _ => s?.Across switch { 0 => HorizontalAlignment.Left, 1 => HorizontalAlignment.Center, 2 => HorizontalAlignment.Right, _ => HorizontalAlignment.Stretch }
         };
-        e.VerticalAlignment = lp?.Element("verticalAlignment")?.Value switch
+        slot.Down = lp?.Element("verticalAlignment")?.Value switch
         {
             "VALIGN_TOP" => VerticalAlignment.Top, "VALIGN_CENTER" => VerticalAlignment.Center, "VALIGN_BOTTOM" => VerticalAlignment.Bottom,
             "VALIGN_STRETCH" when s?.Down is null => VerticalAlignment.Stretch,
@@ -217,11 +228,13 @@ public sealed class MenuRenderer
         if (n.Xml.Element("DependencyLayoutParams") is { } g)
         {
             int Cell(string name, int none) => (int)(MenuNode.Number(g, name) ?? none);
-            Grid.SetRow(e, Math.Max(0, Cell("row", 0)));
-            Grid.SetColumn(e, Math.Max(0, Cell("column", 0)));
-            Grid.SetRowSpan(e, Math.Max(1, Cell("rowSpan", 1)));
-            Grid.SetColumnSpan(e, Math.Max(1, Cell("columnSpan", 1)));
+            Grid.SetRow(slot, Math.Max(0, Cell("row", 0)));
+            Grid.SetColumn(slot, Math.Max(0, Cell("column", 0)));
+            Grid.SetRowSpan(slot, Math.Max(1, Cell("rowSpan", 1)));
+            Grid.SetColumnSpan(slot, Math.Max(1, Cell("columnSpan", 1)));
         }
+
+        slot.Changed();
 
         bool fx = n.Flag("FlipHorizontal") == true, fy = n.Flag("FlipVertical") == true;
         if (fx || fy || n.Number("Rotation") is not null)
@@ -268,15 +281,12 @@ public sealed class MenuRenderer
     private FrameworkElement Picture(MenuNode n, MenuStyle? style)
     {
         var fill = FillOf(n, style);
-        var image = new Image
-        {
-            Stretch = n.Xml.Element("SpecializedLayoutParams")?.Element("Stretch")?.Value switch { "FILL" => Stretch.Fill, "UNIFORM_TO_FILL" => Stretch.UniformToFill, "NONE" => Stretch.None, _ => Stretch.Uniform }
-        };
+        var image = new ImageBrush();
         var tint = fill is { Stops: null } ? Faded(ColorOf(fill.Color), fill.Alpha) : Microsoft.UI.Colors.White;
         if (MenuDocument.TextureOf(n) is { } t && _doc.PictureAtOnce(t) is { } png && Loaded.TryGetValue(png, out var have) && have.Written == File.GetLastWriteTimeUtc(png))
-            image.Source = Tinted(png, (have.Pixels, have.Width, have.Height), tint);
+            image.ImageSource = Tinted(png, (have.Pixels, have.Width, have.Height), tint);
         else _pictures.Add((n, image, tint));
-        return image;
+        return new Border { Background = image };
     }
 
     /// <summary>Loads the menu's pictures; each is shown as soon as it is there.</summary>
@@ -291,7 +301,11 @@ public sealed class MenuRenderer
             catch (Exception ex) { App.Log($"picture {group.Key}: {ex.Message}"); }   // the others still show
             if (!still()) return;
             var px = png == null ? ((byte[], int, int)?)null : await PixelsAsync(png);
-            foreach (var p in group) p.Image.Source = px is { } x ? Tinted(png!, x, p.Tint) : _missing ??= Missing();
+            foreach (var p in group)
+            {
+                p.Image.ImageSource = px is { } x ? Tinted(png!, x, p.Tint) : _missing ??= Missing();
+                Slots[p.Node].Changed();
+            }
         }
     }
 

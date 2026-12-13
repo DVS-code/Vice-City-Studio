@@ -9,6 +9,7 @@ Vice City Studio is under the [GPL-3.0](LICENSE). It is built on the work of oth
 | `third_party/vicerpf`, and `modloader`, which started from its loader | [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich, [with one change](third_party/vicerpf/VCS-CHANGES.md) | MIT; its own notices are in its folder |
 | `savetool` | The GTA VI Save Tool, with parts of Save Garage, GarlicTransfer, XBsync and others | GPL-3.0, with additional terms for Save Garage's parts; see below |
 | `app/GTA6TechStudio` | Design and some controls after ForzaTech Studio and the FH6 Character Converter | MIT |
+| `backend/src/forza.rs` | How the car files of Forza are read, after ForzaTools and ForzaTechStudio (Copyright 2023 Nenkai) | MIT |
 
 ### Save Garage
 

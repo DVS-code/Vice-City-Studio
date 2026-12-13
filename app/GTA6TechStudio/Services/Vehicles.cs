@@ -47,7 +47,7 @@ public sealed record SplitPart(string Name, string File, string Finish, string? 
 /// </summary>
 public static class Vehicles
 {
-    private const string Core = "gta6ts-core.exe";
+    internal const string Core = "gta6ts-core.exe";
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     private static AppSettings S => App.Settings;
 

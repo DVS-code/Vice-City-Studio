@@ -30,6 +30,8 @@ public sealed partial class CarConverterPage : Page
     public static string? PendingModel { get; set; }
 
     private VehicleInfo? _donor;
+    /// <summary>The donor was asked for by name: the next model goes on it too. Otherwise each model gets its best match.</summary>
+    private bool _asksFor;
     private bool _busy;
     private int _asked;
 
@@ -46,6 +48,7 @@ public sealed partial class CarConverterPage : Page
         {
             PendingDonor = null;
             Choose(donor);
+            _asksFor = true;
         }
         if (PendingModel is { } model)
         {
@@ -94,6 +97,11 @@ public sealed partial class CarConverterPage : Page
         if (await picker.PickSingleFileAsync() is { } file) ModelBox.Text = file.Path;
     }
 
+    private async void Forza_Click(object sender, RoutedEventArgs e)
+    {
+        if (await new ForzaCarDialog().PickAsync() is { } car) ModelBox.Text = car.Path;
+    }
+
     private void View_Click(object sender, RoutedEventArgs e) => ViewportPage.Open(ModelPath, Path.GetFileName(ModelPath));
 
     private async void ModelBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -102,8 +110,10 @@ public sealed partial class CarConverterPage : Page
         ResultBar.IsOpen = false;
         if (!File.Exists(ModelPath) || !App.Settings.GameFolderValid) return;
         int asked = ++_asked;
+        if (!_asksFor) _donor = null;
         DonorList.ItemsSource = null;
         DonorText.Text = "Looking for the best matches…";
+        UpdateButtons();
         try
         {
             var path = ModelPath;
@@ -134,7 +144,11 @@ public sealed partial class CarConverterPage : Page
     private async void Other_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new PartPickerDialog(withPart: false, first: _donor);
-        if (await dialog.PickAsync() && dialog.Vehicle is { } v) Choose(v);
+        if (await dialog.PickAsync() && dialog.Vehicle is { } v)
+        {
+            Choose(v);
+            _asksFor = true;
+        }
     }
 
     private void Choose(VehicleInfo vehicle)
@@ -159,6 +173,7 @@ public sealed partial class CarConverterPage : Page
             var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 TurnBox.SelectedIndex, name);
+            _asksFor = false;
             PartsPage.Open(donor, car, $"{name}-on-{donor.Name}");
         }
         catch (Exception ex)

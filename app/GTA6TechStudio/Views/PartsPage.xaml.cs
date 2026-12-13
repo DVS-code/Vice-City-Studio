@@ -153,11 +153,20 @@ public sealed partial class PartsPage : Page
         {
             var project = _project!;
             string? Surface(params string[] ids) => ids.FirstOrDefault(_scene!.Surfaces.ContainsKey) is { } id ? "#" + id : null;
-            string? Like(params string[] pieces) => pieces.Select(n => project.Parts.FirstOrDefault(p => p.IsStock && p.Bone.StartsWith(n))?.Bone).FirstOrDefault(n => n != null);
-            string? Look(string finish) => finish switch
+            string? Like(params string[] pieces) => pieces.Select(n => project.Parts.Where(p => p.IsStock && p.Bone.StartsWith(n)).MinBy(p => p.Bone.Length)?.Bone).FirstOrDefault(n => n != null);
+            // a door's glass is its own window's: that is the one that breaks with it
+            string Window(string? on) => on?.Split('_') switch
+            {
+                ["door", "dside", "f", ..] => "window_lf",
+                ["door", "dside", "r", ..] => "window_lr",
+                ["door", "pside", "f", ..] => "window_rf",
+                ["door", "pside", "r", ..] => "window_rr",
+                _ => "windscreen"
+            };
+            string? Look(string finish, string? on) => finish switch
             {
                 "paint" => PaintFinish,
-                "glass" => Like("windscreen", "window"),
+                "glass" => Like(Window(on), "windscreen", "window"),
                 "headlight" => Like("headlight", "drlight"),
                 "taillight" => Like("taillight", "brakelight"),
                 _ => Surface(Finishes.First(f => f.Name.EndsWith(finish, StringComparison.OrdinalIgnoreCase)).Ids)
@@ -167,7 +176,7 @@ public sealed partial class PartsPage : Page
             {
                 var source = new PartSource { From = part.File, Label = PartNames.Friendly(part.Name.Replace('-', '_')) };
                 await ShapeAsync(source);
-                added.Add(new PartState { Bone = part.On ?? BodyBone(), Label = source.Label, Source = source, Finish = Look(part.Finish), Whole = true });
+                added.Add(new PartState { Bone = part.On ?? BodyBone(), Label = source.Label, Source = source, Finish = Look(part.Finish, part.On), Whole = true });
             }
             project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner"));
             Sync();
@@ -384,6 +393,9 @@ public sealed partial class PartsPage : Page
         var finish = p.Finish ?? p.Replaces.FirstOrDefault() ?? p.Bone;
         if (finish.StartsWith('#') && finish != PaintFinish)
             return Finishes.First(f => f.Ids.Contains(finish[1..])).Colour;
+        if (PartNames.Group(finish) == "Glass") return new SDX.Color4(0.08f, 0.1f, 0.12f, 0.5f);
+        if (PartNames.Group(finish) == "Lights")
+            return finish.StartsWith("tail") || finish.StartsWith("brake") ? new SDX.Color4(0.45f, 0.03f, 0.03f, 1) : new SDX.Color4(0.7f, 0.72f, 0.75f, 1);
         // the most common material of the piece it looks like; the body for paint
         var shape = finish == PaintFinish
             ? new[] { "bonnet", "bodyshell", "boot" }.Select(n => _shapes.GetValueOrDefault(StockKey(n))).FirstOrDefault(s => s != null) ?? _shapes.Values.First()
@@ -421,6 +433,7 @@ public sealed partial class PartsPage : Page
                 if (d.Place != place) view.HxTransform3D = X(place);
                 view.Visibility = p.Hidden ? Visibility.Collapsed : Visibility.Visible;
                 if (d.Skin == skin) continue;
+                view.IsTransparent = colour == null ? shape.Meshes[i].Transparent : colour.Value.Alpha < 1;
                 view.Material = colour == null ? Material(shape.Scene, shape.Meshes[i].MaterialIndex, selected) : new PhongMaterial
                 {
                     DiffuseColor = colour.Value, AmbientColor = new SDX.Color4(0.25f, 0.25f, 0.25f, 1), SpecularColor = new SDX.Color4(0.3f, 0.3f, 0.3f, 1),
@@ -1078,7 +1091,7 @@ public sealed partial class PartsPage : Page
         try
         {
             if (Directory.Exists(build)) Directory.Delete(build, true);
-            var notes = await Vehicles.BuildPartsAsync(project.Plan(Pivot), build);
+            var notes = await Vehicles.BuildPartsAsync(project.Plan(Pivot, _vehicle!.Parts), build);
             Working("Checking…");
             if (await ModInstaller.PackageAsync(build, name, Progress) is { } wrong)
             {

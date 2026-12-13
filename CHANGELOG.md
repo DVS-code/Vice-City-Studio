@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0 - 2026-12-13
+
+**Cars from Forza Horizon 6 (Car Converter)**
+
+- Pick any car of your own copy of Forza Horizon 6 from a list and put it onto a car of the game, interior included. See [Car Converter](docs/07-cars.md)
+- Forza's car files also open in the 3D Viewer and the Part Editor
+- Fixed: spoilers, skirts and other add-ons of the donor stuck out of converted cars
+- Fixed: the windows of many converted cars were grey instead of see-through
+- Fixed: converting a second car kept the first one's donor instead of looking for the best match
+
+**Car Converter and Part Editor**
+
+- Fixed: when a door, the bonnet or the boot of a changed car opened, the wrong parts moved with it
+- Fixed: new painted parts could come out in the colour of the car's stripes instead of its paint
+- Fixed: from far away, and for a moment while loading, the body of some changed cars was missing and the old bonnet or boot showed
+- Fixed: some vehicles with a very large mesh, such as the Mamba GT, could not be read or changed
+
+**Menu Editor**
+
+- Fixed: pictures and other elements looked right in the editor but came out cut off, shrunk or moved in the game. The editor now measures them the way the game does
+- Pictures keep their proportions when resized, unless Shift is held
+
+If you made a menu with 0.2.0 that came out wrong in the game, open it again: the editor now shows it as the game does. Resize or move the element, then save and install.
+
+**App**
+
+- New: choose the accent colour in **Game Setup**. The picture on the Home page takes it too
+- New: **Check for updates** downloads and installs the newest version
+- New: **Join Discord**
+
 ## 0.2.0 - 2026-12-13
 
 **Plugins**

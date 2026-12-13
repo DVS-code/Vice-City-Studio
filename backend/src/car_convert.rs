@@ -70,7 +70,7 @@ pub(crate) fn normal_matrix(m: &Mat4) -> ([[f32; 3]; 3], f32) {
     };
     (std::array::from_fn(|r| std::array::from_fn(|c| cof(r, c))), det)
 }
-fn normalize(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn normalize(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if l > 1e-12 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 0.0, 1.0] }
 }
@@ -758,7 +758,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
     let mut groups: std::collections::BTreeMap<(Option<String>, &str), Group> = Default::default();
     for p in f.parts.iter().filter(|p| p.kind != Kind::Wheel) {
         let key = (opens_with(p, pieces), finish(p));
-        let g = groups.entry(key).or_insert_with(|| Group { name: String::new(), rgba: [0.6, 0.6, 0.6, 1.0], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new() });
+        let g = groups.entry(key).or_insert_with(|| Group { name: String::new(), material: None, rgba: [0.6, 0.6, 0.6, 1.0], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new() });
         let base = g.pos.len() as u32;
         g.pos.extend_from_slice(&p.pos);
         g.nrm.extend_from_slice(&p.nrm);
@@ -809,15 +809,17 @@ impl Measures {
 }
 
 /// One mesh of a preview glTF: positions and normals in the game's axes, triangles, a colour.
-struct Group {
-    name: String,
-    rgba: [f32; 4],
-    pos: Vec<[f32; 3]>,
-    nrm: Vec<[f32; 3]>,
-    idx: Vec<u32>,
+pub(crate) struct Group {
+    pub(crate) name: String,
+    /// its material's name, where it isn't the mesh's
+    pub(crate) material: Option<String>,
+    pub(crate) rgba: [f32; 4],
+    pub(crate) pos: Vec<[f32; 3]>,
+    pub(crate) nrm: Vec<[f32; 3]>,
+    pub(crate) idx: Vec<u32>,
 }
 
-fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Result<()> {
+pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Result<()> {
     let mut bin: Vec<u8> = Vec::new();
     let mut accessors = Vec::new();
     let mut views = Vec::new();
@@ -843,7 +845,7 @@ fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Result<()> {
         accessors.push(json!({ "bufferView": nv, "componentType": 5126, "count": nrm.len(), "type": "VEC3" }));
         accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": g.idx.len(), "type": "SCALAR" }));
         let a = accessors.len();
-        materials.push(json!({ "name": g.name, "doubleSided": true, "alphaMode": if g.rgba[3] < 1.0 { "BLEND" } else { "OPAQUE" }, "pbrMetallicRoughness": { "baseColorFactor": g.rgba, "metallicFactor": 0.1, "roughnessFactor": 0.6 } }));
+        materials.push(json!({ "name": g.material.as_ref().unwrap_or(&g.name), "doubleSided": true, "alphaMode": if g.rgba[3] < 1.0 { "BLEND" } else { "OPAQUE" }, "pbrMetallicRoughness": { "baseColorFactor": g.rgba, "metallicFactor": 0.1, "roughnessFactor": 0.6 } }));
         meshes.push(json!({ "name": g.name, "primitives": [{ "attributes": { "POSITION": a - 3, "NORMAL": a - 2 }, "indices": a - 1, "material": materials.len() - 1 }] }));
         nodes.push(json!({ "name": g.name, "mesh": meshes.len() - 1 }));
     }
