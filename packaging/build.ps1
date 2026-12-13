@@ -57,11 +57,12 @@ Invoke-Tool dotnet @('build', '-c', 'Release', '--nologo', '-v', 'q', '-o', "$ru
 Copy-Item "$run\uninstall\Uninstall.exe" $app
 
 # nothing that names the person who builds it goes out, whichever way a path is written
+# (the packages' own binaries come as they are from PyPI, and hold the paths of those who built them)
 $marks = foreach ($slash in '\', '/') {
     "$slash$env:USERNAME$slash"
     (("$slash$env:USERNAME$slash".ToCharArray() | ForEach-Object { "$_" }) -join "`0")
 }
-$mine = Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -ne 'names.txt' } | Where-Object {
+$mine = Get-ChildItem $app -Recurse -File | Where-Object { $_.Name -ne 'names.txt' -and -not ($_.Extension -eq '.pyd' -and $_.FullName -like '*\site-packages\*') } | Where-Object {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($_.FullName))
     foreach ($m in $marks) { if ($text.IndexOf($m, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $true; break } }
 }
