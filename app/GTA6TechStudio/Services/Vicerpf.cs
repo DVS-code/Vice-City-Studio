@@ -82,13 +82,20 @@ public static class Vicerpf
     // ---- mods ----
 
     public static Task<ToolResult> ModInitAsync(string modFolder, string name, Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, log, log);
+        ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, Tidy(log), Tidy(log));
 
     public static Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
 
-    public static Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
+    public static Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
+    {
+        RefreshLoader();
+        return ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+    }
+
+    /// <summary>vicerpf says of the app's own file in a mod's folder that it is left out of the mod. So it should be.</summary>
+    private static Action<string>? Tidy(Action<string>? log) =>
+        log == null ? null : line => { if (!line.Contains(PartProject.FileName, StringComparison.OrdinalIgnoreCase)) log(line); };
 
     public static Task<ToolResult> ModUninstallAsync(string name, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
@@ -104,7 +111,7 @@ public static class Vicerpf
 
     /// <summary>
     /// Copies the mod loader into the host's mods folder. The bundled DLL is the Darner-aware build of vicerpf's
-    /// loader (it also recognises Darner's title image), so it is copied by the app rather than by vicerpf.
+    /// loader (it also recognises the title image of Darner and Larp), so it is copied by the app rather than by vicerpf.
     /// Darner has no mods folder of its own: it gets <see cref="DarnerStarter"/> beside darner.exe, which loads the
     /// loader when darner.exe starts (shown working in game on 2026-12-11, FINDINGS-2026-12-11-continued.md).
     /// </summary>
@@ -135,6 +142,25 @@ public static class Vicerpf
 
     public static bool LoaderInstalled =>
         File.Exists(Path.Combine(S.ModsFolder, LoaderDll)) && (S.Host != RuntimeHost.Darner || File.Exists(DarnerStarterPath));
+
+    /// <summary>
+    /// Puts the app's loader in place of an older one of its own: an update of the app has to reach the mods folder too.
+    /// Nothing happens while the game runs, which holds the file.
+    /// </summary>
+    public static void RefreshLoader()
+    {
+        try
+        {
+            string source = ToolRunner.ToolPath(LoaderDll), target = Path.Combine(S.ModsFolder, LoaderDll);
+            if (!File.Exists(source) || !File.Exists(target)) return;
+            byte[] ours = File.ReadAllBytes(source), there = File.ReadAllBytes(target);
+            // "host open" is only in this app's builds of the loader
+            if (there.AsSpan().SequenceEqual(ours) || there.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("host open")) < 0) return;
+            File.Copy(source, target, overwrite: true);
+            App.Log($"mod loader updated: {target}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { App.Log($"mod loader not updated: {ex.Message}"); }
+    }
 
     public static string LoaderLog => Path.Combine(S.ModsFolder, "vicerpf_mods.log");
 }

@@ -51,6 +51,7 @@ public partial class App : Application
         Settings = AppSettings.Load();
         Accent.Apply();
         Services.Vicerpf.BringNames();
+        Services.Vicerpf.RefreshLoader();
         if (string.IsNullOrEmpty(Settings.GameFolder))
         {
             var found = GameDetection.FindInstall();

@@ -828,7 +828,7 @@ impl Level<'_> {
             let room = ms::MAX_VERTICES.saturating_sub(m.pos.len()).min(60_000);
             let (pos, idx) = lighten(p, want, room, ms::MAX_TRIANGLES.saturating_sub(m.idx.len() / 3));
             if idx.is_empty() {
-                r.notes.push(format!("level {}: no room left for {}", self.level, p.name));
+                r.notes.push(format!("level {}: no room left for {}", self.level, plain(&p.name)));
                 continue;
             }
             let from = m.pos.len();
@@ -921,6 +921,17 @@ impl Level<'_> {
     }
 }
 
+/// A piece's name once: a glTF's is `material | texture | node | mesh`, often the same word over and over.
+fn plain(name: &str) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    for w in name.split('|').map(str::trim).filter(|w| !w.is_empty()) {
+        if !words.contains(&w) {
+            words.push(w);
+        }
+    }
+    words.join(", ")
+}
+
 /// Whether the geometry can hold vertices that follow `bone`.
 fn holds(m: &Mesh, bone: Option<u16>) -> bool {
     match (bone, m.follows, m.stream(20)) {
@@ -942,18 +953,28 @@ fn lighten(p: &Piece, want: usize, vertices: usize, triangles: usize) -> (Vec<us
     let mut idx: Vec<u32> = p.idx.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).flatten().copied().collect();
     // from what is there: a limit far above it would never come down far enough in the rounds below
     let mut target = want.min(triangles).min(idx.len() / 3);
-    for round in 0..8 {
+    let mut gone = false;
+    for round in 0..12 {
         if idx.len() / 3 > target {
             let opt = if round < 2 { meshopt::SimplifyOptions::None } else { meshopt::SimplifyOptions::Prune | meshopt::SimplifyOptions::Permissive };
-            idx = meshopt::simplify_decoder(&idx, &p.pos, target * 3, 1.0, opt, None);
-            if idx.len() / 3 > target * 2 && round >= 2 {
-                idx = meshopt::simplify_sloppy_decoder(&idx, &p.pos, target * 3, 1.0, None);
+            let mut less = meshopt::simplify_decoder(&idx, &p.pos, target * 3, 1.0, opt, None);
+            if less.len() / 3 > target * 2 && round >= 2 {
+                less = meshopt::simplify_sloppy_decoder(&less, &p.pos, target * 3, 1.0, None);
             }
+            // a part of small loose pieces can lose them all on the way to a few triangles: then it keeps some more
+            if less.is_empty() {
+                (gone, target) = (true, target * 2);
+                continue;
+            }
+            idx = less;
         }
         let used: HashSet<u32> = idx.iter().copied().collect();
         let fits = used.len() <= vertices && idx.len() / 3 <= triangles;
         if fits && (idx.len() / 3 <= target * 2 || round >= 2) {
             break;
+        }
+        if !fits && gone {
+            return (Vec::new(), Vec::new());
         }
         if !fits {
             target = (target as f32 * (vertices as f32 / used.len().max(1) as f32).min(0.9) * 0.95) as usize;
@@ -1053,6 +1074,26 @@ impl Glb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grille or a set of bolts: loose pieces that each are less than what a simplifier may take away.
+    #[test]
+    fn a_part_of_loose_pieces_never_vanishes() {
+        for across in [4usize, 9, 20] {
+            let (mut pos, mut idx) = (Vec::new(), Vec::new());
+            for k in 0..across * across {
+                let (x, y, n) = ((k % across) as f32 * 0.05, (k / across) as f32 * 0.05, pos.len() as u32);
+                pos.extend([[x, y, 0.0], [x + 0.01, y, 0.0], [x, y + 0.01, 0.0], [x, y, 0.01]]);
+                idx.extend([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2].map(|i| i + n));
+            }
+            let p = Piece { nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, shader: None, colours: None, name: "bolts".into() };
+            for want in [12, 30, 60, 300] {
+                let (keep, idx) = lighten(&p, want, 60_000, 60_000);
+                assert!(!idx.is_empty() && idx.iter().all(|&i| (i as usize) < keep.len()), "{across} across, {want} wanted");
+            }
+            // without room nothing is left, as it should be
+            assert!(lighten(&p, 60, 0, 60_000).1.is_empty());
+        }
+    }
 
     #[test]
     fn matrices_turn_between_the_axes() {

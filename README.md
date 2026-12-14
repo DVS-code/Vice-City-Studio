@@ -37,7 +37,7 @@
 
 ## Install
 
-You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series build), run on the PC through Darner or VIctory.
+You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series build), run on the PC through Darner, VIctory or Larp.
 
 1. Download **Vice City Studio Setup.exe** from [Releases](https://github.com/DVS-code/Vice-City-Studio/releases/latest) and run it. Everything is included, and no administrator rights are needed.
 2. Windows may say it doesn't know the app, because it isn't signed: **More info**, then **Run anyway**. To check your download first, compare its SHA-256 with the one on the release page.

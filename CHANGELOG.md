@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 - 2026-12-14
+
+- Fixed: mods were installed but did nothing in the game when it was started with Larp. The app puts the fixed mod loader in place by itself
+- Fixed: small parts of converted cars went missing at a distance, with the message "no room left for ..."
+- The install no longer shows a warning about `vcs-parts.json`, the app's own file
+
 ## 0.4.0 - 2026-12-13
 
 **New editors**

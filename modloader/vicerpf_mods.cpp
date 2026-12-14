@@ -1,7 +1,8 @@
 // vicerpf_mods: the game opens the rebuilt archives of `vicerpf mod pack` in place of its own.
 //
 // Vice City Studio copy: identical to vicerpf's tools/modloader (MIT, Copyright (c) 2026 Ethan Aldrich) except that
-// it also recognises Darner's title image (darner-image-*.dll), so it works from %LOCALAPPDATA%\darner\mods too,
+// it also recognises the title image of VIctory's forks (darner-image-*.dll, larp-image-*.dll), so it works from
+// the mods folder of Darner and of Larp too,
 // and, with no .exe on the command line, reads game_scarlett_master.exe beside the host program (readLayout),
 // and also hooks the host's own file opens (kernelbase CreateFileW/CreateFile2, and ntdll NtReadFile for the read
 // log): Darner opens the title's DirectStorage files itself, by their path on the PC (hookHost).
@@ -498,10 +499,10 @@ std::atomic<bool> g_done{false};
 VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
     if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer) return;  // 1: loaded
     size_t len = d->BaseDllName->Length / sizeof(wchar_t);
-    // VIctory names its copy of the title victory-image-<hash>.dll; Darner (a VIctory fork) darner-image-<hash>.dll.
-    bool victory = len >= 14 && _wcsnicmp(d->BaseDllName->Buffer, L"victory-image-", 14) == 0;
-    bool darner = len >= 13 && _wcsnicmp(d->BaseDllName->Buffer, L"darner-image-", 13) == 0;
-    if (!(victory || darner) || d->SizeOfImage < (64u << 20)) return;
+    // VIctory names its copy of the title victory-image-<hash>.dll, its forks the same with their own name:
+    // darner-image-<hash>.dll, larp-image-<hash>.dll. The title's own DLLs get such names too, but are small.
+    std::wstring name = lower(std::wstring(d->BaseDllName->Buffer, len));
+    if (name.find(L"-image-") == std::wstring::npos || d->SizeOfImage < (64u << 20)) return;
     logf(L"title image %.*s", static_cast<int>(len), d->BaseDllName->Buffer);
     if (g_done.exchange(true)) return;
     install(static_cast<uint8_t*>(d->DllBase));
