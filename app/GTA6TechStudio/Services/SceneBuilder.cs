@@ -12,10 +12,15 @@ public sealed class ViewMesh
     public string Name { get; init; } = "";
     /// <summary>The glTF mesh it is a primitive of: a vehicle's piece.</summary>
     public string Piece { get; init; } = "";
+    /// <summary>That mesh's number in the file, and the primitive's in it.</summary>
+    public int Mesh { get; init; }
+    public int Primitive { get; init; }
     public string MaterialName { get; init; } = "";
     public MeshGeometry3D Geometry { get; init; } = null!;
     public int MaterialIndex { get; init; }
     public bool Transparent { get; init; }
+    /// <summary>It has a colour a point, which its material is multiplied with.</summary>
+    public bool Coloured => Geometry.Colors?.Count > 0;
     public int Vertices => Geometry.Positions?.Count ?? 0;
     public int Triangles => (Geometry.TriangleIndices?.Count ?? 0) / 3;
 }
@@ -25,6 +30,8 @@ public sealed class ViewMaterial
 {
     public string Name { get; init; } = "";
     public SDX.Color4 BaseColor { get; init; } = new(0.8f, 0.8f, 0.8f, 1f);
+    /// <summary>The colour as glTF has it: linear, and multiplied with the texture.</summary>
+    public SDX.Color4 Factor { get; init; } = new(1f, 1f, 1f, 1f);
     public byte[]? BaseColorImage { get; init; }
     public byte[]? NormalImage { get; init; }
     public bool DoubleSided { get; init; }
@@ -105,8 +112,9 @@ public static class SceneBuilder
                 if (attributes["POSITION"] is not JsonNode posRef) { p++; continue; }
 
                 var positions = doc.ReadFloats(posRef.GetValue<int>(), out _);
-                int vertexCount = positions.Length / 3;
+                int vertexCount = positions.Length / 3, colourWidth = 4;
                 float[]? normals = attributes["NORMAL"] is JsonNode nRef ? doc.ReadFloats(nRef.GetValue<int>(), out _) : null;
+                float[]? colours = attributes["COLOR_0"] is JsonNode cRef ? doc.ReadFloats(cRef.GetValue<int>(), out colourWidth) : null;
                 float[]? uvs = attributes["TEXCOORD_0"] is JsonNode uRef ? doc.ReadFloats(uRef.GetValue<int>(), out _) : null;
                 int[] indices = prim["indices"] is JsonNode iRef ? doc.ReadIndices(iRef.GetValue<int>()) : Enumerable.Range(0, vertexCount).ToArray();
                 if (skinMatrices != null && attributes["JOINTS_0"] is JsonNode jRef && attributes["WEIGHTS_0"] is JsonNode wRef)
@@ -143,21 +151,36 @@ public static class SceneBuilder
                     idxCol.Add(a); idxCol.Add(b); idxCol.Add(c);
                 }
 
+                int materialIndex = prim["material"]?.GetValue<int>() ?? 0;
+                if (materialIndex >= scene.Materials.Count) materialIndex = 0;
+                var material = scene.Materials[materialIndex];
+
                 var geometry = new MeshGeometry3D { Positions = posCol, TriangleIndices = idxCol, TextureCoordinates = uvCol };
                 if (normCol != null) geometry.Normals = normCol;
                 else geometry.Normals = geometry.CalculateNormals();
                 // Normal maps need tangents; without them Helix shades the surface almost black.
                 if (uvCol != null && uvCol.Count == posCol.Count)
                     ComputeTangents(geometry);
+                if (colours != null && colours.Length >= vertexCount * colourWidth)
+                {
+                    // the viewport puts these in place of the material's colour, so that goes in here
+                    var by = material.Factor;
+                    var colourCol = new Color4Collection(vertexCount);
+                    for (int v = 0; v < vertexCount; v++)
+                    {
+                        int at = v * colourWidth;
+                        colourCol.Add(new SDX.Color4(LinearToScreen(colours[at] * by.Red), LinearToScreen(colours[at + 1] * by.Green), LinearToScreen(colours[at + 2] * by.Blue), by.Alpha));
+                    }
+                    geometry.Colors = colourCol;
+                }
                 geometry.UpdateBounds();
 
-                int materialIndex = prim["material"]?.GetValue<int>() ?? 0;
-                if (materialIndex >= scene.Materials.Count) materialIndex = 0;
-                var material = scene.Materials[materialIndex];
                 scene.Meshes.Add(new ViewMesh
                 {
                     Name = primitives.Count > 1 ? $"{meshName} [{p}]" : meshName,
                     Piece = meshName,
+                    Mesh = meshRef.GetValue<int>(),
+                    Primitive = p,
                     MaterialName = material.Name,
                     MaterialIndex = materialIndex,
                     Geometry = geometry,
@@ -255,6 +278,7 @@ public static class SceneBuilder
             BaseColor = baseImage != null ? factor
                 : factor == new SDX.Color4(1f, 1f, 1f, 1f) ? new SDX.Color4(0.8f, 0.8f, 0.8f, 1f)
                 : new SDX.Color4(LinearToScreen(factor.Red), LinearToScreen(factor.Green), LinearToScreen(factor.Blue), factor.Alpha),
+            Factor = factor,
             BaseColorImage = baseImage,
             NormalImage = normalImage,
             DoubleSided = m["doubleSided"]?.GetValue<bool>() ?? false,
@@ -303,21 +327,22 @@ public static class SceneBuilder
 
     /// <summary>
     /// A Phong material for the viewport (created on the UI thread). <paramref name="reused"/>: it may leave the scene and
-    /// come back, so its pictures stay open.
+    /// come back, so its pictures stay open. <paramref name="coloured"/>: for a mesh with a colour a point.
     /// </summary>
-    public static PhongMaterial CreateMaterial(ViewMaterial m, bool textured, bool reused = false)
+    public static PhongMaterial CreateMaterial(ViewMaterial m, bool textured, bool reused = false, bool coloured = false)
     {
         var material = new PhongMaterial
         {
             DiffuseColor = m.BaseColor,
             AmbientColor = new SDX.Color4(0.25f, 0.25f, 0.25f, 1f),
             SpecularColor = new SDX.Color4(0.15f, 0.15f, 0.15f, 1f),
-            SpecularShininess = 30f
+            SpecularShininess = 30f,
+            VertexColorBlendingFactor = coloured ? 1 : 0
         };
         if (textured && m.BaseColorImage != null)
         {
             material.DiffuseMap = new TextureModel(new MemoryStream(m.BaseColorImage), autoCloseStream: !reused);
-            material.DiffuseColor = new SDX.Color4(1f, 1f, 1f, m.BaseColor.Alpha);
+            material.DiffuseColor = new SDX.Color4(LinearToScreen(m.Factor.Red), LinearToScreen(m.Factor.Green), LinearToScreen(m.Factor.Blue), m.Factor.Alpha);
         }
         if (textured && m.NormalImage != null)
             material.NormalMap = new TextureModel(new MemoryStream(m.NormalImage), autoCloseStream: !reused);

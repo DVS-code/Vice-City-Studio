@@ -164,6 +164,8 @@ struct Arr {
     stride: usize,
     refs: bool,
     deep: bool,
+    /// its elements are plain values (numbers, hashes)
+    plain: bool,
 }
 
 fn size(ty: u8) -> Option<usize> {
@@ -533,7 +535,7 @@ impl<'a> Doc<'a> {
                                     let mut last = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
                                     self.walk_value(&el, mems, base + (count - 1) * stride, stride, "", d, &mut last)?;
                                     let refs = el.ty == 7;
-                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, deep: last.links > refs as usize })
+                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, deep: last.links > refs as usize, plain: !refs && !matches!(el.ty, 82 | 92) && size(el.ty).is_some() })
                                 }
                                 _ => None,
                             };
@@ -547,7 +549,7 @@ impl<'a> Doc<'a> {
                     }
                     (_, _, _) if count == 0 => {
                         if let Some(a) = &mut out.arrays {
-                            a.push(matches!(m.ty, 82 | 92).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, deep: false }));
+                            a.push(matches!(m.ty, 82 | 92).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, deep: false, plain: false }));
                         }
                         self.empty(out, d, tag, " n=\"0\"")
                     }
@@ -736,10 +738,11 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, out: &mut Vec<(usize, usize, u32)>) -> Result<()> {
         let (gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         if let Some(&i) = index.get(&o.id()) {
-            let line = x.text_pos_at(g.range().start).row;
-            ensure!(gk.len() >= ok.len(), "<{}> (line {line}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), gk.len(), ok.len());
+            // counted from the start of the text: only for an array that changed
+            let line = || x.text_pos_at(g.range().start).row;
+            ensure!(gk.len() >= ok.len(), "<{}> (line {}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), line(), gk.len(), ok.len());
             if gk.len() > ok.len() {
-                out.push((i, gk.len() - ok.len(), line));
+                out.push((i, gk.len() - ok.len(), line()));
             }
         }
         gk.into_iter().zip(ok).try_for_each(|(g, o)| adds(x, g, o, index, out))
@@ -749,9 +752,22 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     if added.is_empty() {
         return Ok(None);
     }
+    // arrays of plain values, all at once: what has many of them (the 3,879 recipes of the vehicles) would
+    // be decoded anew for each, and its region copied
+    let (plain, mut added): (Vec<_>, Vec<_>) = added.into_iter().partition(|&(i, _, _)| arrays[i].as_ref().is_some_and(|a| a.plain && a.count > 0 && !header_in_own_region(&doc, a)));
+    let (mut cur, mut v) = (d.to_vec(), virt as usize);
+    if !plain.is_empty() {
+        let mut by_region: std::collections::BTreeMap<usize, Vec<(&Arr, usize)>> = Default::default();
+        for &(i, n, _) in &plain {
+            let a = arrays[i].as_ref().unwrap();
+            by_region.entry((a.refr & 0xF_FFFF) as usize).or_default().push((a, n));
+        }
+        for (bi, list) in by_region {
+            (cur, v) = place_plain(&Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?, &cur, v, virt as usize, bi, &list)?;
+        }
+    }
     // the last first: items added to an array come after the arrays before it in the XML's order
     added.sort_by(|a, b| b.0.cmp(&a.0));
-    let (mut cur, mut v) = (d.to_vec(), virt as usize);
     for (i, n, line) in added {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
         let arrays = own_arrays(&doc)?.1;
@@ -799,14 +815,36 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, n: usize) -> Result<(Vec<u8>,
     place(&doc2, &d2, v2, &a2, &items)
 }
 
-/// `d` with `items` as the elements of the array `a`, in a copy of its region (`append`).
-fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec<u8>, usize)> {
-    let count = items.len() / a.stride;
-    ensure!(a.ty == 92 || count <= 0xFFFF, "an array of this kind holds at most 65,535 items");
-    let bi = (a.refr & 0xF_FFFF) as usize;
-    let (mut out, nv, moved_to) = append(doc, d, virt, bi, items)?;
-    let h = if a.at >= virt { a.at - virt + nv } else { a.at };
-    let r = (a.refr & 0xFF00_0000_0000_0000) | (moved_to as u64) << 20 | bi as u64;
+/// Whether the array's count and reference lie in the region its elements are in, which moves.
+fn header_in_own_region(doc: &Doc, a: &Arr) -> bool {
+    doc.blocks.get(((a.refr & 0xF_FFFF) as usize).wrapping_sub(1)).is_none_or(|&(_, at, len)| (at..at + len).contains(&a.at))
+}
+
+/// `d` with copies of the last item added to several arrays of plain values that lie in region `bi`, which
+/// is copied once. The arrays are those of the resource when its virtual block was `was` bytes long.
+fn place_plain(doc: &Doc, d: &[u8], virt: usize, was: usize, bi: usize, list: &[(&Arr, usize)]) -> Result<(Vec<u8>, usize)> {
+    let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
+    let (mut extra, mut starts) = (Vec::new(), Vec::new());
+    for (a, n) in list {
+        let base = at + (a.refr >> 20 & 0xF_FFFF_FFFF) as usize;
+        let old = &d[base..base + a.count * a.stride];
+        ensure!(a.ty == 92 || a.count + n <= 0xFFFF, "an array of this kind holds at most 65,535 items");
+        extra.resize(extra.len().next_multiple_of(16), 0);
+        starts.push(extra.len());
+        extra.extend_from_slice(old);
+        extra.extend_from_slice(&old[old.len() - a.stride..].repeat(*n));
+    }
+    let (mut out, nv, first) = append(doc, d, virt, bi, &extra)?;
+    for ((a, n), start) in list.iter().zip(starts) {
+        let h = if a.at >= was { a.at - was + nv } else { a.at };
+        set_array(&mut out, h, a, a.count + n, first + start);
+    }
+    Ok((out, nv))
+}
+
+/// Writes the count of `a` and where its elements are in their region, at `h`.
+fn set_array(out: &mut [u8], h: usize, a: &Arr, count: usize, off: usize) {
+    let r = (a.refr & 0xFF00_0000_0000_0000) | (off as u64) << 20 | a.refr & 0xF_FFFF;
     if a.ty == 82 {
         out[h..h + 8].copy_from_slice(&r.to_le_bytes());
         out[h + 8..h + 10].copy_from_slice(&(count as u16).to_le_bytes());
@@ -816,6 +854,16 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
         out[h + 4..h + 8].copy_from_slice(&(count as u32).to_le_bytes());
         out[h + 8..h + 16].copy_from_slice(&r.to_le_bytes());
     }
+}
+
+/// `d` with `items` as the elements of the array `a`, in a copy of its region (`append`).
+fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec<u8>, usize)> {
+    let count = items.len() / a.stride;
+    ensure!(a.ty == 92 || count <= 0xFFFF, "an array of this kind holds at most 65,535 items");
+    let bi = (a.refr & 0xF_FFFF) as usize;
+    let (mut out, nv, moved_to) = append(doc, d, virt, bi, items)?;
+    let h = if a.at >= virt { a.at - virt + nv } else { a.at };
+    set_array(&mut out, h, a, count, moved_to);
     Ok((out, nv))
 }
 

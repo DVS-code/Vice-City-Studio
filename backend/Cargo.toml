@@ -16,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # OpenVI's formats adapter (GPL-3.0-only), which links SixNG's decoders.
 openvi-formats = { git = "https://github.com/TheoBIET/OpenVI", rev = "015394dd6b3264337bd38309b1f2b24510648945" }
+# the copy of SixNG that OpenVI links: what an outfit says about its colours (src/people.rs)
+sixng-core = { git = "https://github.com/holdmysocks/SixNG", rev = "e46a7f81053ced73e253cb693bde383efe86aa3f", default-features = false }
 # vicerpf's archive reader (MIT, Ethan Aldrich): the real, decrypted tables of contents (src/toc.rs).
 vicerpf-core = { path = "../third_party/vicerpf/core" }
 gltf = { version = "1", features = ["import", "names", "extras", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform"] }

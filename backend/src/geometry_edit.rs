@@ -291,6 +291,25 @@ impl Buffer {
             _ => None,
         }
     }
+    /// Writes UV set 0 of the first vertices in the stream's own form. False when that can't hold them.
+    fn write_uvs(&self, d: &mut [u8], uvs: &[[f32; 2]]) -> bool {
+        let (size, ty) = (d[self.decl + 0xD0 + 28], d[self.decl + 0x104 + 28]);
+        let at = self.vd + u32::from_le_bytes(d[self.decl + 4 * 28..self.decl + 4 * 28 + 4].try_into().unwrap()) as usize;
+        match (size, ty) {
+            (4, 0x26) => {
+                // 16 bits a number, up to 4 each way
+                if uvs.iter().flatten().any(|v| !(v * 8192.0).round().is_finite() || (v * 8192.0).round().abs() > i16::MAX as f32) {
+                    return false;
+                }
+                for (i, v) in uvs.iter().flatten().enumerate() {
+                    d[at + 2 * i..at + 2 * i + 2].copy_from_slice(&((v * 8192.0).round() as i16).to_le_bytes());
+                }
+            }
+            (8, 0x10) => uvs.iter().flatten().enumerate().for_each(|(i, v)| put_f32(d, at + 4 * i, *v)),
+            _ => return false,
+        }
+        true
+    }
     /// Writes unit normals into a 10-bit octahedral normal stream (format 0x29, bit 31 set; the bits above the two
     /// fields are kept). Returns false when the stream has another form.
     pub(crate) fn write_normals(&self, d: &mut [u8], normals: &[Option<[f32; 3]>]) -> bool {
@@ -453,12 +472,16 @@ pub fn scale(d: &mut [u8], virt: usize, k: [f32; 3], pivot: Pivot) -> Result<Sca
 
 /// A primitive of a glTF: positions and normals in the game's axes (z up), UVs, triangles.
 struct Prim {
+    /// its mesh in the file, and which primitive of it
+    from: (usize, usize),
     /// The (drawable, shader) its material is named after: `drawable0_shader3`, as vicerpf names them.
     piece: Option<(usize, usize)>,
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
     indices: Vec<u32>,
+    /// where its UVs are in the file, and how far apart
+    uvs_at: Option<(usize, usize)>,
 }
 
 /// `drawable0_shader3` and, as Blender names a second one, `drawable0_shader3.001`.
@@ -639,7 +662,7 @@ fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     let game = |v: &Vec<f32>| [v[0], -v[2], v[1]];
     let mut out = Vec::new();
     for (mesh, place) in placed_meshes(&json)? {
-        for p in json["meshes"][mesh]["primitives"].as_array().into_iter().flatten() {
+        for (number, p) in json["meshes"][mesh]["primitives"].as_array().into_iter().flatten().enumerate() {
             let attrs = &p["attributes"];
             let Some(pi) = attrs["POSITION"].as_u64() else { continue };
             if p["mode"].as_u64().is_some_and(|m| m != 4) {
@@ -652,11 +675,18 @@ fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
             };
             ensure!(indices.iter().all(|&i| (i as usize) < positions.len()), "glb: a triangle's corner is no vertex");
             let mut prim = Prim {
+                from: (mesh, number),
                 piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
                 positions,
                 indices,
                 normals: attrs["NORMAL"].as_u64().map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
                 uvs: attrs["TEXCOORD_0"].as_u64().map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
+                uvs_at: attrs["TEXCOORD_0"].as_u64().map(|i| {
+                    let a = &json["accessors"][i as usize];
+                    let v = &json["bufferViews"][a["bufferView"].as_u64().unwrap_or(0) as usize];
+                    let start = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+                    (bin_at + 8 + start, v["byteStride"].as_u64().map_or(8, |s| s as usize))
+                }),
             };
             if let Some(m) = &place {
                 prim.place(m);
@@ -928,6 +958,153 @@ pub fn import(d: &mut [u8], virt: usize, glb: &[u8]) -> Result<ImportReport> {
         }
     }
     Ok(report)
+}
+
+#[derive(Serialize, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UvReport {
+    /// vertices whose UVs are others now
+    pub changed: usize,
+    /// geometries that have the glTF's vertices in order
+    pub by_order: usize,
+    /// geometries whose vertices took what the nearest vertex of the glTF got
+    pub by_nearness: usize,
+}
+
+/// What a vertex of another detail level may be away from the glTF's vertex it follows, in metres and in UV.
+const FOLLOWS: (f32, f32) = (0.08, 0.04);
+
+/// Puts the UVs of `after` into the entry: `before` is vicerpf's glTF of this entry or of another detail level of it,
+/// `after` the same with other UVs. Nothing but UVs changes. Geometries that aren't the glTF's own (other detail
+/// levels) move each UV as that of the nearest vertex moved which had nearly the same UV.
+pub fn set_uvs(d: &mut [u8], virt: usize, before: &[u8], after: &[u8]) -> Result<UvReport> {
+    let l = layout(d, virt)?;
+    let (old, new) = (read_glb(before)?, read_glb(after)?);
+    ensure!(old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| a.positions.len() == b.positions.len()), "the two glTF files are not of the same model");
+    // every vertex with UVs: its place, its UV, and how that moved
+    let (mut at, mut uv, mut moved, mut of) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (pi, (a, b)) in old.iter().zip(&new).enumerate() {
+        let (Some(was), Some(is)) = (&a.uvs, &b.uvs) else { continue };
+        for i in 0..was.len() {
+            at.push(a.positions[i]);
+            uv.push(was[i]);
+            moved.push([is[i][0] - was[i][0], is[i][1] - was[i][1]]);
+            of.push(pi);
+        }
+    }
+    let grid = Grid::new(&at);
+    let own = own_prims(d, &l, &old, true);
+    let mut report = UvReport::default();
+    for (bi, b) in l.buffers.iter().enumerate() {
+        let Some(was) = b.uvs(d, b.n) else { continue };
+        let places = b.positions(d, b.n);
+        let mut is = was.clone();
+        let by_order = own[bi];
+        if let Some(pi) = by_order {
+            let (a, u) = (old[pi].uvs.as_ref().unwrap(), new[pi].uvs.as_ref().unwrap());
+            // what wasn't touched keeps its very bits
+            (0..b.used).filter(|&i| a[i] != u[i]).for_each(|i| is[i] = u[i]);
+        } else {
+            let nearest = |i: usize, only: Option<usize>| {
+                let k = Grid::key(&places[i]);
+                let mut best: Option<(f32, usize)> = None;
+                let rings = (FOLLOWS.0 / CELL).ceil() as i32;
+                for r in 0..=rings {
+                    // a further ring can't beat what is found nearer than it begins
+                    if best.is_some_and(|b| b.0 <= ((r - 1).max(0) as f32 * CELL / FOLLOWS.0).powi(2)) {
+                        break;
+                    }
+                    for c in ring(k, r).filter_map(|c| grid.cells.get(&c)).flatten().copied().filter(|&c| only.is_none_or(|o| of[c] == o)) {
+                        let far = (0..3).map(|a| (at[c][a] - places[i][a]).powi(2)).sum::<f32>() / FOLLOWS.0.powi(2);
+                        let off = (0..2).map(|a| (uv[c][a] - was[i][a]).powi(2)).sum::<f32>() / FOLLOWS.1.powi(2);
+                        if far <= 1.0 && off <= 1.0 && best.is_none_or(|b| far + off < b.0) {
+                            best = Some((far + off, c));
+                        }
+                    }
+                }
+                best.map(|b| b.1)
+            };
+            let all: Vec<Option<usize>> = (0..b.n).map(|i| nearest(i, None)).collect();
+            // a geometry that is one of the glTF's, simplified, follows that one alone: its neighbours touch it
+            let mut votes = vec![0usize; old.len()];
+            all.iter().flatten().for_each(|&c| votes[of[c]] += 1);
+            let (one, most) = votes.iter().copied().enumerate().max_by_key(|v| v.1).unwrap_or((0, 0));
+            let alone = most * 10 >= votes.iter().sum::<usize>() * 9;
+            for i in 0..b.n {
+                let c = match all[i] {
+                    Some(c) if alone && of[c] != one => nearest(i, Some(one)),
+                    c => c,
+                };
+                if let Some(c) = c {
+                    is[i] = [was[i][0] + moved[c][0], was[i][1] + moved[c][1]];
+                }
+            }
+        }
+        let changed = was.iter().zip(&is).filter(|(a, b)| a != b).count();
+        if changed == 0 {
+            continue;
+        }
+        ensure!(b.write_uvs(d, &is), "UVs can only go up to 4 in each direction here: move them nearer to the texture");
+        report.changed += changed;
+        if by_order.is_some() { report.by_order += 1 } else { report.by_nearness += 1 }
+    }
+    Ok(report)
+}
+
+/// Which primitive of vicerpf's glTF each high-detail geometry is: the same vertices in order, the same UVs too with
+/// `uvs`. Several can have the same places (a car's paint and the dirt over it): the one with its name first.
+fn own_prims(d: &[u8], l: &Layout, prims: &[Prim], uvs: bool) -> Vec<Option<usize>> {
+    let mut out = vec![None; l.buffers.len()];
+    let mut taken = vec![false; prims.len()];
+    for named in [true, false] {
+        for (_, m) in l.models.iter().filter(|(lod, _)| *lod == 0) {
+            for (&bi, &shader) in m.geoms.iter().zip(&m.shaders) {
+                let b = &l.buffers[bi];
+                if out[bi].is_some() || b.used == 0 {
+                    continue;
+                }
+                let name = l.numbers[m.drawable].map(|n| (n, shader));
+                let (places, was) = (b.positions(d, b.used), if uvs { b.uvs(d, b.used) } else { None });
+                out[bi] = prims.iter().enumerate().position(|(pi, p)| {
+                    !taken[pi] && p.positions.len() == b.used && (!named || (name.is_some() && p.piece == name))
+                        && p.positions.iter().zip(&places).all(|(x, y)| (0..3).all(|a| (x[a] - y[a]).abs() < 1e-3))
+                        && was.as_ref().is_none_or(|was| p.uvs.as_ref().is_some_and(|u| u.iter().zip(was).all(|(x, y)| uv_key(*x) == uv_key(*y))))
+                });
+                if let Some(pi) = out[bi] {
+                    taken[pi] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The glTF with the UVs the entry has: `glb` is vicerpf's of the same entry as the game has it. Also how many
+/// vertices have others than in it, and which primitives (mesh, number) are the entry's and have UVs.
+pub fn read_uvs(d: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, usize, Vec<(usize, usize)>)> {
+    let l = layout(d, virt)?;
+    let prims = read_glb(glb)?;
+    let (mut out, mut changed, mut pieces) = (glb.to_vec(), 0, Vec::new());
+    let own = own_prims(d, &l, &prims, false);
+    ensure!(own.iter().any(|o| o.is_some()), "the glTF is not of this model, or its shape was changed");
+    for (b, pi) in l.buffers.iter().zip(own) {
+        let (Some(pi), Some(is)) = (pi, b.uvs(d, b.used)) else { continue };
+        let (Some(was), Some((at, stride))) = (&prims[pi].uvs, prims[pi].uvs_at) else { continue };
+        pieces.push(prims[pi].from);
+        for (i, uv) in is.iter().enumerate().filter(|(i, uv)| uv_key(was[*i]) != uv_key(**uv)) {
+            changed += 1;
+            out[at + i * stride..at + i * stride + 4].copy_from_slice(&uv[0].to_le_bytes());
+            out[at + i * stride + 4..at + i * stride + 8].copy_from_slice(&uv[1].to_le_bytes());
+        }
+    }
+    Ok((out, changed, pieces))
+}
+
+/// The cells `r` away from `k`.
+fn ring(k: [i32; 3], r: i32) -> impl Iterator<Item = [i32; 3]> {
+    (-r..=r).flat_map(move |x| (-r..=r).flat_map(move |y| (-r..=r).map(move |z| [x, y, z])))
+        .filter(move |c| c.iter().map(|v| v.abs()).max() == Some(r))
+        .map(move |c| std::array::from_fn(|a| k[a] + c[a]))
 }
 
 // ---- new topology ----
@@ -1333,7 +1510,7 @@ mod tests {
             { "children": [0], "translation": [1.0, 0.0, 0.0] } ] });
         let placed = placed_meshes(&json).unwrap();
         assert_eq!(placed.len(), 1);
-        let mut p = Prim { piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, indices: vec![] };
+        let mut p = Prim { from: (0, 0), piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![] };
         p.place(&placed[0].1.unwrap());
         // the glTF's (1, 0, 0) turns to (0, 0, -1), in the game's axes (0, 1, 0)
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
@@ -1344,7 +1521,7 @@ mod tests {
     #[test]
     fn mirrored_meshes_keep_their_outside() {
         let json = serde_json::json!({ "nodes": [{ "mesh": 0, "scale": [-1.0, 1.0, 1.0] }] });
-        let mut p = Prim { piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, indices: vec![0, 1, 2] };
+        let mut p = Prim { from: (0, 0), piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![0, 1, 2] };
         p.place(&placed_meshes(&json).unwrap()[0].1.unwrap());
         assert_eq!((p.positions[0], p.normals.unwrap()[0], p.indices), ([-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], vec![0, 2, 1]));
     }
@@ -1352,7 +1529,7 @@ mod tests {
     #[test]
     fn islands_weld_seams() {
         let p = |x: f32| [x, 0.0, 0.0];
-        let p = Prim { piece: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, indices: (0..9).collect() };
+        let p = Prim { from: (0, 0), piece: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, uvs_at: None, indices: (0..9).collect() };
         assert_eq!(p.islands(), vec![vec![0, 1], vec![2]]);
     }
 

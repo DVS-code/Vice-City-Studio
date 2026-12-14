@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 - 2026-12-13
+
+**New editors**
+
+- **Lighting Editor**: change the light of every weather and part of the day, and the colour, brightness and reach of car lights. See [Lighting Editor](docs/09-lighting.md)
+- **Wheel Editor**: other rims, tyres, rim colours and finishes, sizes, camber and stance for any vehicle. See [Wheel Editor](docs/09-wheel-editor.md)
+- **UV Editor**: move, turn and resize the parts of a model on its texture, with the model beside it. See [UV Editor](docs/09-uv-editor.md)
+
+**Characters**
+
+- Fixed: many characters came out grey in the 3D Viewer and in exports. They now have the colours of their clothes, skin and hair
+
+**Mods**
+
+- Large data files with added lines are packed in seconds instead of minutes
+
 ## 0.3.0 - 2026-12-13
 
 **Cars from Forza Horizon 6 (Car Converter)**

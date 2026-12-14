@@ -62,6 +62,28 @@ public static class Pictures
         }).GetAwaiter().GetResult();
     }
 
+    /// <summary>A picture file's pixels: BGRA, straight alpha.</summary>
+    public static async Task<(int Width, int Height, byte[] Px)> PixelsAsync(byte[] file)
+    {
+        using var s = new MemoryStream(file).AsRandomAccessStream();
+        var d = await BitmapDecoder.CreateAsync(s);
+        var data = await d.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+        return ((int)d.PixelWidth, (int)d.PixelHeight, data.DetachPixelData());
+    }
+
+    /// <summary>BGRA pixels with straight alpha as a PNG.</summary>
+    public static async Task<byte[]> PngAsync(int width, int height, byte[] px)
+    {
+        using var mem = new InMemoryRandomAccessStream();
+        var e = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, mem);
+        e.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, (uint)width, (uint)height, 96, 96, px);
+        await e.FlushAsync();
+        var o = new byte[mem.Size];
+        mem.Seek(0);
+        await mem.AsStreamForRead().ReadExactlyAsync(o);
+        return o;
+    }
+
     /// <summary>Lets the user pick a picture; null when they don't.</summary>
     public static async Task<string?> PickAsync()
     {

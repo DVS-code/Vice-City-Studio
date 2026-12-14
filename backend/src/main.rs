@@ -36,10 +36,13 @@
 //!                   (the vehicle with a node a piece; the pieces, and where each add-on part hangs)
 //!   part-source     --game G <model file | entry> [--bones a,b] --out file.glb   (a part to look at)
 //!   part-build      --game G --plan plan.json --out <mod folder>   (parts moved, taken off, replaced: parts.rs, Plan)
+//!   model-uv        <in> --virt N --before <glb> --gltf <glb> --out <file>   (the model with the UVs of a changed glTF)
+//!   model-uv-read   <in> --virt N --before <glb> --out <glb>           (the UVs of a changed model, in its glTF)
 //!   name-hash       <name>..                                   (name64, as part-scene names the add-on models)
 //!   characters      --game G --work W
 //!   character-parts --game G --work W <name>
-//!   character-glb   --game G --work W <name> [--parts off,off,..] [--skeleton]
+//!   character-glb   --game G --work W <name> [--parts off,off,..] [--outfit N] [--no-hair]
+//!                   (dressed in the colours of its outfit N, with skin and hair: people.rs)
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -56,6 +59,7 @@ mod forza;
 mod geometry_edit;
 mod mesh_store;
 mod parts;
+mod people;
 mod toc;
 mod vehicle;
 
@@ -79,7 +83,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["skeleton", "match-scan", "clear", "keep-unmatched", "own-uv"];
+const FLAGS: &[&str] = &["no-hair", "match-scan", "clear", "keep-unmatched", "own-uv"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -503,6 +507,37 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "out": out, "bytes": out_bytes.len(), "rebuilt": rebuilt, "report": report })
         }
 
+        // UVs alone, in place; `--before` is the glTF the edited one was made from.
+        "model-uv" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let mut bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let read = |name: &str| args.path(name).and_then(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display())));
+            let report = geometry_edit::set_uvs(&mut bytes, virt, &read("before")?, &read("gltf")?)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &bytes)?;
+            json!({ "out": out, "bytes": bytes.len(), "report": report })
+        }
+
+        // vicerpf's glTF of an entry with the UVs an edited copy of the entry has.
+        "model-uv-read" => {
+            let input = PathBuf::from(args.word(0, "in")?);
+            let bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let before = args.path("before")?;
+            let glb = std::fs::read(&before).with_context(|| format!("reading {}", before.display()))?;
+            let (glb, changed, pieces) = geometry_edit::read_uvs(&bytes, virt, &glb)?;
+            let out = args.path("out")?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out, &glb)?;
+            json!({ "out": out, "changed": changed, "pieces": pieces })
+        }
+
         // A glTF of any topology (vicerpf's glTF of this entry, remodelled) put into the entry's own buffers.
         "model-replace" => {
             let input = PathBuf::from(args.word(0, "in")?);
@@ -632,7 +667,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
 
         "character-parts" => {
             let ctx = Ctx::from(&args)?;
-            serde_json::to_value(ovf::characters::character_parts(&ctx.game, &ctx.work, args.word(0, "name")?)?)?
+            ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
+            serde_json::to_value(people::parts(&ctx.game, &ctx.work, args.word(0, "name")?)?)?
         }
 
         "character-glb" => {
@@ -642,14 +678,15 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 .get("parts")
                 .map(|list| list.split(',').filter(|s| !s.is_empty()).map(parse_u64).collect())
                 .transpose()?;
-            let glb = ovf::characters::character_glb(
-                &ctx.game,
-                &ctx.work,
-                args.word(0, "name")?,
-                parts.as_deref(),
-                None,
-                args.flag("skeleton"),
-            )?;
+            ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
+            for archive in people::COLOURS {
+                // without it some colours are missing, no more
+                if let Err(error) = ctx.ensure_scanned(archive) {
+                    eprintln!("{archive}: {error:#}");
+                }
+            }
+            let outfit = args.opts.get("outfit").map_or(Ok(0), |v| v.parse()).context("--outfit")?;
+            let glb = people::glb(&ctx.game, &ctx.work, args.word(0, "name")?, parts.as_deref(), outfit, !args.flag("no-hair"))?;
             json!({ "glb": glb })
         }
 

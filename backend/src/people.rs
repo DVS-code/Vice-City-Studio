@@ -1,0 +1,978 @@
+//! People dressed as the game dresses them. Their models alone are grey: a garment's texture holds only its folds, and
+//! the colour comes from the outfit that wears it (a garment preset, a flat colour or a row of a tint palette); the
+//! skin of the body is made by the game as it runs; hair is strands. OpenVI's `outfits` puts a look together with its
+//! colours, and here it gets the rest, after SixNG's viewer: the body takes the colour of the face at the neck,
+//! what is worn on a limb is put there, skin right under clothes is left out, and the hair is grown and bound to the head.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use openvi_formats::characters::{self, CHARACTER_PARTS, CharacterPart, CharacterParts};
+use openvi_formats::hair;
+use openvi_formats::outfits::{self, Choice, Finish, Tint};
+use serde_json::{Value, json};
+use sixng_core::export::Workspace;
+use sixng_core::game::ArchiveInfo;
+use sixng_core::scan::ArchiveIndex;
+use sixng_core::{groom, hairlink, hairtone, outfit, partskin, pedlook, pedtint};
+
+/// Which strands a style is made of is worked out, not stored; under this it is a stab in the dark.
+const LIKELY: f32 = 0.2;
+/// Points of one style's strands: more is hardly seen, and weighs on the view.
+const HAIR_POINTS: f32 = 160_000.0;
+/// The shade of plain cloth in a dye map.
+const MID_SHADE: f32 = 120.0;
+
+/// Other archives an outfit's colours come from: the tint palettes, and the presets of garments and hair.
+pub const COLOURS: [&str; 2] = [outfits::PALETTE_ARCHIVE, hair::COLOUR_ARCHIVE];
+
+/// Changes whenever what is made here changes: an older copy isn't used then.
+const VERSION: u32 = 4;
+
+/// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
+const STAND_IN: u32 = 0xa7c8_d8e0;
+
+struct People {
+    archive: ArchiveInfo,
+    index: ArchiveIndex,
+    work: PathBuf,
+}
+
+impl People {
+    /// `packs.rpf` has been scanned by now.
+    fn open(game: &Path, work: &Path) -> Result<Self> {
+        let space = Workspace::new(game, work);
+        let archive = space.resolve(CHARACTER_PARTS)?;
+        let index = space.load_index(&archive)?;
+        Ok(Self { archive, index, work: work.to_path_buf() })
+    }
+
+    fn look(&self, game: &Path, name: &str) -> Result<pedlook::Look> {
+        characters::prepare_outfits(game, &self.work, |_, _| {})?;
+        pedlook::look(game, &self.archive, &self.index, name).map_err(|e| anyhow!(e))
+    }
+
+    /// Which strands belong to which style (made once, in a minute or so).
+    fn hair(&self) -> Result<&'static hairlink::HairLinks> {
+        hairlink::get(&self.work, &self.archive, &self.index.entries).map_err(|e| anyhow!(e))
+    }
+
+    fn name(&self, offset: u64) -> Option<String> {
+        self.index.entries.iter().find(|e| e.off == offset).and_then(|e| Some(e.name.as_ref()?.to_ascii_lowercase()))
+    }
+}
+
+/// The style a strand part of an outfit stands for, when it is known well enough.
+fn style<'a>(links: &'a hairlink::HairLinks, part: &pedlook::LookPart, fit: Option<&str>) -> Option<&'a hairlink::Link> {
+    // body hair is fine fuzz: as wide as hair it looks like fur
+    if !part.strands || part.slot == "body hair" {
+        return None;
+    }
+    let link = match part.guid.as_deref().and_then(|g| u64::from_str_radix(g, 16).ok()) {
+        Some(guid) => links.resolve(guid, fit)?,
+        None => links.by_placeholder(&part.drawable)?,
+    };
+    (link.confidence >= LIKELY && !links.uncontested(link).is_empty()).then_some(link)
+}
+
+/// What `name` can wear, with the hair and beards of its outfits.
+pub fn parts(game: &Path, work: &Path, name: &str) -> Result<CharacterParts> {
+    let mut all = characters::character_parts(game, work, name)?;
+    if all.outfits.is_empty() {
+        return Ok(all);
+    }
+    let people = People::open(game, work)?;
+    let (Ok(look), Ok(links)) = (people.look(game, &name.to_ascii_lowercase()), people.hair()) else { return Ok(all) };
+    let offsets: HashMap<String, u64> = people
+        .index
+        .entries
+        .iter()
+        .filter(|e| e.rtype.as_deref() == Some("dr"))
+        .filter_map(|e| Some((e.name.as_ref()?.to_ascii_lowercase(), e.off)))
+        .collect();
+    let own: HashMap<u64, usize> = all.parts.iter().enumerate().map(|(at, p)| (p.offset, at)).collect();
+    // the outfits listed are those with a part that was found
+    let dressed = look.outfits.iter().filter(|o| o.parts.iter().any(|p| !p.strands && offsets.contains_key(&p.drawable)));
+    let mut added: Vec<CharacterPart> = Vec::new();
+    for (worn, outfit) in all.outfits.iter_mut().zip(dressed) {
+        let mut slots = HashSet::new();
+        for part in &outfit.parts {
+            let Some(link) = style(links, part, look.fit.as_deref()) else { continue };
+            let Some(&offset) = offsets.get(&link.placeholder.to_ascii_lowercase()) else { continue };
+            if !slots.insert(part.slot.clone()) {
+                continue;
+            }
+            worn.parts.push(offset);
+            match own.get(&offset) {
+                Some(&at) => all.parts[at].group = part.slot.clone(),
+                None if added.iter().any(|p| p.offset == offset) => {}
+                None => added.push(CharacterPart {
+                    offset,
+                    name: link.placeholder.clone(),
+                    group: part.slot.clone(),
+                    label: pedlook::item_word(&link.placeholder).to_owned(),
+                    default: false,
+                }),
+            }
+        }
+    }
+    all.parts.extend(added);
+    all.parts.sort_by(|a, b| (&a.group, !a.default, &a.label, &a.name).cmp(&(&b.group, !b.default, &b.label, &b.name)));
+    Ok(all)
+}
+
+/// What an outfit says about a garment's colour: for the export, and as one colour for what has no texture at all.
+fn finish(game: &Path, part: &pedlook::LookPart) -> (Finish, Option<[u8; 3]>) {
+    let mut f = Finish { remap: part.tex_remap.clone(), ..Finish::default() };
+    if part.slot == "head" {
+        f.skins = part.skins.clone();
+    }
+    let flat = part.colour.map(|[_, r, g, b]| [r, g, b]);
+    if flat.is_none() && part.preset_colours.iter().any(Option::is_some) {
+        let first = part.preset_colours.iter().flatten().next().copied();
+        f.colours = part.preset_colours.clone();
+        return (f, first);
+    }
+    if let Some(c) = flat {
+        f.colours = vec![Some(c)];
+        return (f, Some(c));
+    }
+    if let Some(tint) = part.tint.as_ref().filter(|t| t.rows[0] != 255)
+        && let Ok(hash) = u32::from_str_radix(&tint.palette, 16)
+        && let Some(palette) = pedtint::palettes(game).ok().and_then(|all| all.get(&hash))
+    {
+        let mid = palette.sample(tint.rows[0], 128);
+        // a stand-in counts only when it is the colour the item is said to have
+        if hash != STAND_IN || part.colour_tag.is_none_or(|t| pedtint::nearest_word(mid) == t) {
+            f.tint = Some(Tint { palette: tint.palette.clone(), rows: tint.rows });
+            return (f, Some(mid));
+        }
+    }
+    let word = part.colour_tag.and_then(|t| pedtint::COLOUR_WORDS.iter().find(|w| w.0 == t)).map(|w| w.1);
+    if word.is_some() {
+        f.colours = vec![word];
+    }
+    (f, word)
+}
+
+/// `name` wearing `chosen` (offsets from [`parts`]; its first outfit when none are given) in the colours of outfit
+/// `number`, as one rigged GLB. The textures stay files beside it.
+pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number: usize, with_hair: bool) -> Result<PathBuf> {
+    let name = name.to_ascii_lowercase();
+    if outfit::is_animal(&name) {
+        return coat(game, &characters::character_glb(game, work, &name, chosen, None, false)?);
+    }
+    let people = People::open(game, work)?;
+    // no outfit: its own parts, in the colours they have
+    let look = people.look(game, &name).ok();
+    let chosen: Vec<u64> = match chosen {
+        Some(list) => list.to_vec(),
+        None => {
+            let all = parts(game, work, &name)?;
+            match all.outfits.into_iter().next() {
+                Some(first) => first.parts,
+                None => all.parts.into_iter().filter(|p| p.default).map(|p| p.offset).collect(),
+            }
+        }
+    };
+    let fit = look.as_ref().and_then(|l| l.fit.clone());
+
+    // the outfit chosen says how its parts look, then any other that wears them
+    let worn: Vec<&pedlook::LookPart> =
+        look.iter().flat_map(|look| look.outfits.get(number).into_iter().chain(&look.outfits)).flat_map(|o| &o.parts).collect();
+    let mut said: HashMap<&str, &pedlook::LookPart> = HashMap::new();
+    for part in &worn {
+        said.entry(&part.drawable).or_insert(part);
+    }
+    let mut pieces = Vec::new();
+    let mut flat: HashMap<String, [u8; 3]> = HashMap::new();
+    let mut dyes: Dyes = HashMap::new();
+    let mut strands = Vec::new();
+    for &offset in &chosen {
+        let drawable = people.name(offset).with_context(|| format!("no part at {offset:#x} in {CHARACTER_PARTS}"))?;
+        if pedlook::is_strand_word(pedlook::item_word(&drawable)) {
+            strands.push(drawable);
+            continue;
+        }
+        let (finish, colour) = said.get(drawable.as_str()).map(|p| finish(game, p)).unwrap_or_default();
+        if let Some(c) = colour {
+            flat.insert(drawable.clone(), c);
+        }
+        if let Some(t) = &finish.tint
+            && let Some(palette) = u32::from_str_radix(&t.palette, 16).ok().and_then(|hash| pedtint::palettes(game).ok()?.get(&hash))
+        {
+            dyes.insert(drawable.clone(), (palette, t.rows));
+        }
+        pieces.push(Choice { offset, finish });
+    }
+    ensure!(!pieces.is_empty(), "nothing is worn");
+    let plain = outfits::outfit_glb(game, work, &name, &pieces, &[])?;
+
+    // hair in the colour the outfits give that style
+    let mut grown = Vec::new();
+    if with_hair && !strands.is_empty() {
+        let links = people.hair()?;
+        for marker in &strands {
+            // the links know it by the name as it is written there
+            let Some(link) = links.by_placeholder(marker) else { continue };
+            let preset = worn
+                .iter()
+                .find(|p| p.hair_preset.is_some() && style(links, p, fit.as_deref()).is_some_and(|l| l.placeholder == link.placeholder))
+                .and_then(|p| p.hair_preset.clone());
+            grown.push((link, preset));
+        }
+    }
+
+    let mut key = DefaultHasher::new();
+    let mut sorted: Vec<_> = flat.iter().collect();
+    sorted.sort();
+    let styles: Vec<_> = grown.iter().map(|(link, preset)| (&link.placeholder, preset)).collect();
+    let mut dyed: Vec<_> = dyes.iter().map(|(part, rows)| (part, rows.1)).collect();
+    dyed.sort();
+    (VERSION, plain.file_name(), styles, sorted, dyed).hash(&mut key);
+    let out = plain.with_file_name(format!("look_{:016x}.glb", key.finish()));
+    if out.is_file() {
+        return Ok(out);
+    }
+    let mut model = Glb::read(&std::fs::read(&plain)?)?;
+    model.attach_worn();
+    let folder = plain.parent().context("the look has no folder")?;
+    model.dye(&dyes, &flat, folder);
+    model.colour(&flat, folder);
+    model.hide_skin();
+    for (link, preset) in &grown {
+        match grow(&people, game, link, preset.as_deref()) {
+            Ok(pieces) => {
+                for piece in pieces {
+                    model.add_hair(Glb::read(&piece)?, &link.placeholder)?;
+                }
+            }
+            Err(e) => eprintln!("{}: {e:#}", link.placeholder),
+        }
+    }
+    let aside = out.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&aside, model.write()?)?;
+    std::fs::rename(&aside, &out)?;
+    Ok(out)
+}
+
+/// The strands of a style, grown into ribbons: one GLB a piece. Far fewer than the game grows, and wider for it.
+fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str>) -> Result<Vec<Vec<u8>>> {
+    let space = Workspace::new(game, &people.work);
+    let preset = preset
+        .and_then(|hash| u32::from_str_radix(hash, 16).ok())
+        .and_then(|hash| hairtone::Table::load_or_build(&space).ok()?.get(hash).cloned())
+        .filter(|p| !p.flag);
+    let noise = preset.as_ref().filter(|p| p.texture != 0).and_then(|p| hairtone::Noise::load(game, p.texture));
+    let tiling = preset.as_ref().and_then(|p| p.values.get(hairtone::TILING).copied()).filter(|t| *t > 0.0).unwrap_or(1.0);
+    let pieces = people
+        .hair()?
+        .uncontested(link)
+        .into_iter()
+        .map(|at| groom::load(&people.archive, &people.index.entries, at))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| anyhow!("{e}"))?;
+    let all: usize = pieces.iter().map(|g| g.stored_strands() * g.points_per_strand).sum();
+    let share = (HAIR_POINTS / all.max(1) as f32).min(1.0);
+    Ok(pieces
+        .iter()
+        .map(|g| {
+            let shade = |strand: usize| {
+                let Some(p) = &preset else { return [58, 42, 34] };
+                let mix = match (&noise, g.root_uv.get(strand)) {
+                    (Some(n), Some([u, v])) => n.at([u * tiling, v * tiling]),
+                    _ => hairtone::scatter(strand),
+                };
+                hairtone::strand(p, mix)
+            };
+            let colours: Vec<[u8; 3]> = (0..g.strands).map(|i| shade(i).map(|c| (linear(c) * 255.0).round() as u8)).collect();
+            if g.stored_strands() == 0 {
+                return g.ribbon_glb_coloured(&link.placeholder, 0.0008, &colours, json!({}));
+            }
+            let width = if g.width > 0.0 { g.width } else { 0.0003 };
+            g.coat_glb(&link.placeholder, &g.coat(share), width * (1.0 / share).powf(0.75).min(7.0), &colours, json!({}))
+        })
+        .collect())
+}
+
+/// An animal in its coat. Most are painted; the coats of farm animals and some others are maps of where its colours go.
+fn coat(game: &Path, plain: &Path) -> Result<PathBuf> {
+    let mut model = Glb::read(&std::fs::read(plain)?)?;
+    let materials = model.json["materials"].as_array().cloned().unwrap_or_default();
+    let mut dyes: Dyes = HashMap::new();
+    let mut rows = None;
+    for material in &materials {
+        let part = part_of(material);
+        let map = model.picture(material).and_then(|uri| u64::from_str_radix(Path::new(&uri).file_stem()?.to_str()?, 16).ok());
+        let (Some(root), Some(map)) = (partskin::animal_root(&part), map) else { continue };
+        let Some(set) = partskin::get(game).ok().and_then(|all| all.sets.iter().find(|s| s.roots.iter().any(|r| r == root))) else { continue };
+        let fit = |p: &&partskin::Preset| p.albedo == map && !p.untinted();
+        // the head goes with the body
+        let coat = set.presets.iter().filter(fit).find(|p| Some(p.tint) == rows).or_else(|| set.presets.iter().find(fit));
+        if let Some(coat) = coat
+            && let Some(palette) = pedtint::palettes(game).ok().and_then(|all| all.get(&coat.palette))
+        {
+            rows.get_or_insert(coat.tint);
+            dyes.insert(part, (palette, coat.tint));
+        }
+    }
+    let bare = materials.iter().any(|m| model.picture(m).is_none());
+    if dyes.is_empty() && !bare {
+        return Ok(plain.to_owned());
+    }
+    let out = plain.with_file_name(format!("{}_coat{VERSION}.glb", plain.file_stem().unwrap_or_default().to_string_lossy()));
+    if !out.is_file() {
+        let folder = plain.parent().context("the animal has no folder")?;
+        let horn = materials.iter().map(part_of).filter(|p| p.contains("horn") || p.contains("antler")).map(|p| (p, [150, 125, 95])).collect();
+        model.dye(&dyes, &horn, folder);
+        model.colour(&horn, folder);
+        let aside = out.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&aside, model.write()?)?;
+        std::fs::rename(&aside, &out)?;
+    }
+    Ok(out)
+}
+
+type V3 = [f32; 3];
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn times(a: V3, k: f32) -> V3 {
+    a.map(|x| x * k)
+}
+
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn length(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+/// A colour of a picture (sRGB) as glTF's factors hold it.
+fn linear(v: u8) -> f32 {
+    let v = v as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// A turn and a move, as a matrix of glTF (columns).
+#[derive(Clone, Copy)]
+struct Rigid([f32; 16]);
+
+impl Rigid {
+    const STILL: Self = Self([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+
+    fn turn(&self, v: V3) -> V3 {
+        [0, 1, 2].map(|r| self.0[r] * v[0] + self.0[4 + r] * v[1] + self.0[8 + r] * v[2])
+    }
+
+    fn origin(&self) -> V3 {
+        [self.0[12], self.0[13], self.0[14]]
+    }
+
+    fn place(&self, v: V3) -> V3 {
+        add(self.turn(v), self.origin())
+    }
+
+    fn inverse(&self) -> Self {
+        let mut o = Self::STILL;
+        for c in 0..3 {
+            for r in 0..3 {
+                o.0[c * 4 + r] = self.0[r * 4 + c];
+            }
+        }
+        let t = times(o.turn(self.origin()), -1.0);
+        o.0[12..15].copy_from_slice(&t);
+        o
+    }
+
+    /// This one done after `first`.
+    fn after(&self, first: &Self) -> Self {
+        let mut o = Self::STILL;
+        for c in 0..4 {
+            for r in 0..4 {
+                o.0[c * 4 + r] = (0..4).map(|k| self.0[k * 4 + r] * first.0[c * 4 + k]).sum();
+            }
+        }
+        o
+    }
+}
+
+struct Joint {
+    name: String,
+    parent: Option<usize>,
+    rest: Rigid,
+}
+
+impl Joint {
+    /// The word its name starts with: `SKEL`, `BM`, or an accessory's own (`Watch`).
+    fn family(&self) -> &str {
+        self.name.split('_').next().unwrap_or("")
+    }
+}
+
+/// Bones of the body itself, by how their names start.
+const BODY: [&str; 13] = ["SKEL", "BM", "MH", "RB", "PH", "GM", "SEC", "FACIAL", "FB", "OH", "HH", "CH", "EO"];
+
+/// One primitive, and the drawable it is of (a mesh is called `<drawable>/<geometry>`).
+struct Prim {
+    part: String,
+    mesh: usize,
+    at: usize,
+    json: Value,
+}
+
+/// Where an accessor's numbers lie.
+struct Span {
+    start: usize,
+    step: usize,
+    count: usize,
+    width: usize,
+    kind: u64,
+}
+
+/// A GLB as SixNG writes them: one buffer, the textures beside it.
+struct Glb {
+    json: Value,
+    bin: Vec<u8>,
+}
+
+/// The palette and its three rows, by part.
+type Dyes = HashMap<String, (&'static pedtint::Palette, [u8; 3])>;
+
+impl Glb {
+    fn read(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() > 20 && bytes.starts_with(b"glTF"), "not a GLB");
+        let size = u32::from_le_bytes(bytes[12..16].try_into()?) as usize;
+        let json = serde_json::from_slice(bytes.get(20..20 + size).context("a GLB cut short")?)?;
+        Ok(Self { json, bin: bytes.get(28 + size..).unwrap_or(&[]).to_vec() })
+    }
+
+    fn write(mut self) -> Result<Vec<u8>> {
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        self.json["buffers"] = json!([{ "byteLength": self.bin.len() }]);
+        let mut text = serde_json::to_vec(&self.json)?;
+        text.resize(text.len().next_multiple_of(4), b' ');
+        let whole = 28 + text.len() + self.bin.len();
+        let mut out = Vec::with_capacity(whole);
+        out.extend(b"glTF");
+        for v in [2, whole as u32, text.len() as u32] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(&text);
+        out.extend((self.bin.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(&self.bin);
+        Ok(out)
+    }
+
+    /// None where it goes past the buffer.
+    fn span(&self, at: &Value) -> Option<Span> {
+        let a = &self.json["accessors"][at.as_u64()? as usize];
+        let view = &self.json["bufferViews"][a["bufferView"].as_u64()? as usize];
+        let width = match a["type"].as_str()? {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            "MAT4" => 16,
+            _ => return None,
+        };
+        let kind = a["componentType"].as_u64()?;
+        let size = match kind {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            _ => 4,
+        };
+        let start = (view["byteOffset"].as_u64().unwrap_or(0) + a["byteOffset"].as_u64().unwrap_or(0)) as usize;
+        let step = view["byteStride"].as_u64().map_or(width * size, |s| s as usize);
+        let count = a["count"].as_u64()? as usize;
+        let end = start + count.saturating_sub(1) * step + width * size;
+        (count > 0 && end <= self.bin.len()).then_some(Span { start, step, count, width, kind })
+    }
+
+    fn floats<const N: usize>(&self, at: &Value) -> Option<Vec<[f32; N]>> {
+        let s = self.span(at).filter(|s| s.width >= N && s.kind == 5126)?;
+        let one = |at: usize| f32::from_le_bytes([self.bin[at], self.bin[at + 1], self.bin[at + 2], self.bin[at + 3]]);
+        Some((0..s.count).map(|i| std::array::from_fn(|k| one(s.start + i * s.step + k * 4))).collect())
+    }
+
+    /// Whole numbers as they are stored: indices, joints, weights.
+    fn whole<const N: usize>(&self, at: &Value) -> Option<Vec<[u32; N]>> {
+        let s = self.span(at).filter(|s| s.width >= N)?;
+        let size = match s.kind {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            _ => return None,
+        };
+        let one = |at: usize| self.bin[at..at + size].iter().rev().fold(0u32, |v, b| v << 8 | *b as u32);
+        Some((0..s.count).map(|i| std::array::from_fn(|k| one(s.start + i * s.step + k * size))).collect())
+    }
+
+    /// Writes points or normals over the ones there.
+    fn put(&mut self, at: &Value, values: &[V3]) {
+        let Some(s) = self.span(at).filter(|s| s.count == values.len()) else { return };
+        for (i, v) in values.iter().enumerate() {
+            for k in 0..3 {
+                self.bin[s.start + i * s.step + k * 4..][..4].copy_from_slice(&v[k].to_le_bytes());
+            }
+        }
+    }
+
+    fn list(&mut self, key: &str) -> &mut Vec<Value> {
+        if !self.json[key].is_array() {
+            self.json[key] = json!([]);
+        }
+        self.json[key].as_array_mut().expect("just made one")
+    }
+
+    /// New numbers; the accessor for them.
+    fn push(&mut self, bytes: &[u8], mut accessor: Value) -> usize {
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        let view = json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() });
+        self.bin.extend(bytes);
+        self.list("bufferViews").push(view);
+        accessor["bufferView"] = json!(self.list("bufferViews").len() - 1);
+        self.list("accessors").push(accessor);
+        self.list("accessors").len() - 1
+    }
+
+    fn prims(&self) -> Vec<Prim> {
+        let mut out = Vec::new();
+        for (mesh, m) in self.json["meshes"].as_array().into_iter().flatten().enumerate() {
+            let part = part_of(m);
+            for (at, json) in m["primitives"].as_array().into_iter().flatten().enumerate() {
+                out.push(Prim { part: part.clone(), mesh, at, json: json.clone() });
+            }
+        }
+        out
+    }
+
+    /// The file of a material's colour texture.
+    fn picture(&self, material: &Value) -> Option<String> {
+        let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64()? as usize;
+        let image = self.json["textures"][texture]["source"].as_u64()? as usize;
+        Some(self.json["images"][image]["uri"].as_str()?.to_owned())
+    }
+
+    /// The colour of the face at the neck, linear: the mean of its texture over the head's lowest points.
+    fn neck(&self, folder: &Path) -> Option<V3> {
+        let mut points: Vec<(f32, V3)> = Vec::new();
+        let mut animal = false;
+        for prim in self.prims() {
+            if !is_head(&prim.part) {
+                continue;
+            }
+            animal = outfit::is_animal(&prim.part);
+            let Some(uri) = prim.json["material"].as_u64().and_then(|m| self.picture(&self.json["materials"][m as usize])) else { continue };
+            let Ok(picture) = image::open(folder.join(uri)) else { continue };
+            let picture = picture.to_rgb8();
+            let (w, h) = picture.dimensions();
+            let a = &prim.json["attributes"];
+            let (Some(at), Some(uv)) = (self.floats::<3>(&a["POSITION"]), self.floats::<2>(&a["TEXCOORD_0"])) else { continue };
+            for (p, t) in at.iter().zip(&uv) {
+                let of = |v: f32, size: u32| ((v.rem_euclid(1.0) * size as f32) as u32).min(size - 1);
+                points.push((p[1], picture.get_pixel(of(t[0], w), of(t[1], h)).0.map(linear)));
+            }
+        }
+        if points.len() < 50 {
+            return None;
+        }
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // an animal's throat is often white
+        let low = if animal { &points[..] } else { &points[..points.len() * 8 / 100 + 1] };
+        Some(times(low.iter().fold([0.0; 3], |sum, p| add(sum, p.1)), 1.0 / low.len() as f32))
+    }
+
+    /// Some shoes and jewels have a map of their dyed parts where others have their colours: green is the shade, red and
+    /// blue say where the second and third dye go. Paints those in the dyes the outfit gives.
+    fn dye(&mut self, dyes: &Dyes, flat: &HashMap<String, [u8; 3]>, folder: &Path) {
+        let mut done: HashMap<(String, String), usize> = HashMap::new();
+        for at in 0..self.list("materials").len() {
+            let material = self.json["materials"][at].clone();
+            let Some(uri) = self.picture(&material) else { continue };
+            let base = material["extras"]["textures"].as_array().into_iter().flatten().find(|t| t["png"] == json!(uri));
+            // colours are stored as sRGB, maps are not
+            if base.and_then(|t| t["format"].as_str()).is_none_or(|f| f.ends_with("_SRGB")) {
+                continue;
+            }
+            let part = part_of(&material);
+            let known = material["extras"]["classification"]["tint_mask"] == json!(true);
+            let texture = match done.get(&(part.clone(), uri.clone())) {
+                Some(&made) => made,
+                None => {
+                    let Some(mut picture) = image::open(folder.join(&uri)).ok().map(|p| p.to_rgba8()).filter(|p| known || is_dye_map(p)) else { continue };
+                    let dye = dyes.get(&part);
+                    let one = flat.get(&part).copied().unwrap_or([150; 3]);
+                    let ramp = |which: usize, shade: u8| match dye {
+                        Some((palette, rows)) => palette.sample(if rows[which] == 255 { rows[0] } else { rows[which] }, shade),
+                        None => one.map(|c| (f32::from(c) * f32::from(shade) / MID_SHADE).min(255.0) as u8),
+                    };
+                    paint(&mut picture, ramp);
+                    // by what it was dyed with: the folder keeps the textures of every look
+                    let mut key = DefaultHasher::new();
+                    [0, 1, 2].map(|which| ramp(which, 128)).hash(&mut key);
+                    let name = format!("{}_dyed_{:016x}.png", uri.trim_end_matches(".png"), key.finish());
+                    if picture.save(folder.join(&name)).is_err() {
+                        continue;
+                    }
+                    self.list("images").push(json!({ "uri": name }));
+                    let image = self.list("images").len() - 1;
+                    self.list("textures").push(json!({ "source": image }));
+                    let made = self.list("textures").len() - 1;
+                    done.insert((part, uri), made);
+                    made
+                }
+            };
+            self.json["materials"][at]["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(texture);
+        }
+    }
+
+    /// Gives the skin, and what else has no texture, its colour.
+    fn colour(&mut self, flat: &HashMap<String, [u8; 3]>, folder: &Path) {
+        let neck = self.neck(folder);
+        let bare: Vec<bool> = self.json["materials"].as_array().into_iter().flatten().map(|m| self.picture(m).is_none()).collect();
+        for (material, _) in self.list("materials").iter_mut().zip(bare).filter(|(_, bare)| *bare) {
+            let part = part_of(material);
+            let colour = if is_skin(&part) { neck } else { flat.get(&part).map(|c| c.map(linear)) };
+            if let Some([r, g, b]) = colour {
+                let clear = material["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64().unwrap_or(1.0);
+                material["pbrMetallicRoughness"]["baseColorFactor"] = json!([r, g, b, clear]);
+            }
+        }
+    }
+
+    fn joints(&self) -> Vec<Joint> {
+        let skin = &self.json["skins"][0];
+        let nodes: Vec<usize> = skin["joints"].as_array().into_iter().flatten().filter_map(|j| Some(j.as_u64()? as usize)).collect();
+        let place: HashMap<usize, usize> = nodes.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+        let bind = self.floats::<16>(&skin["inverseBindMatrices"]).unwrap_or_default();
+        let mut out: Vec<Joint> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Joint {
+                name: self.json["nodes"][*n]["name"].as_str().unwrap_or("").to_owned(),
+                parent: None,
+                rest: bind.get(i).map_or(Rigid::STILL, |m| Rigid(*m)).inverse(),
+            })
+            .collect();
+        for (i, n) in nodes.iter().enumerate() {
+            for child in self.json["nodes"][*n]["children"].as_array().into_iter().flatten() {
+                if let Some(&c) = child.as_u64().and_then(|c| place.get(&(c as usize))) {
+                    out[c].parent = Some(i);
+                }
+            }
+        }
+        out
+    }
+
+    /// A watch or a ring is modelled at its own root bone, under the feet, and has bones on the body that nothing
+    /// follows: the game moves it onto one of them. The left one, when there are two.
+    fn attach_worn(&mut self) {
+        let joints = self.joints();
+        let mut worn: Vec<(String, Vec<Value>)> = Vec::new();
+        for prim in self.prims() {
+            match worn.iter_mut().find(|w| w.0 == prim.part) {
+                Some(w) => w.1.push(prim.json),
+                None => worn.push((prim.part, vec![prim.json])),
+            }
+        }
+        for (_, prims) in worn {
+            let Some((at, moved)) = self.worn_place(&joints, &prims) else { continue };
+            for a in prims.iter().map(|p| &p["attributes"]) {
+                if let Some(p) = self.floats::<3>(&a["POSITION"]) {
+                    let p: Vec<V3> = p.iter().map(|v| moved.place(*v)).collect();
+                    self.put(&a["POSITION"], &p);
+                    let edge = |pick: fn(f32, f32) -> f32| -> V3 { std::array::from_fn(|k| p.iter().map(|p| p[k]).reduce(pick).unwrap_or(0.0)) };
+                    let accessor = &mut self.json["accessors"][a["POSITION"].as_u64().unwrap_or(0) as usize];
+                    (accessor["min"], accessor["max"]) = (json!(edge(f32::min)), json!(edge(f32::max)));
+                }
+                if let Some(n) = self.floats::<3>(&a["NORMAL"]) {
+                    let n: Vec<V3> = n.iter().map(|v| moved.turn(*v)).collect();
+                    self.put(&a["NORMAL"], &n);
+                }
+                self.hold(&a["JOINTS_0"], at);
+            }
+        }
+    }
+
+    /// The bone an accessory is moved onto, and the way there; none for what is modelled in its place.
+    fn worn_place(&self, joints: &[Joint], prims: &[Value]) -> Option<(usize, Rigid)> {
+        let mut used = HashSet::new();
+        let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for a in prims.iter().map(|p| &p["attributes"]) {
+            for p in self.floats::<3>(&a["POSITION"])? {
+                low = std::array::from_fn(|k| low[k].min(p[k]));
+                high = std::array::from_fn(|k| high[k].max(p[k]));
+            }
+            let (j, w) = (self.whole::<4>(&a["JOINTS_0"])?, self.whole::<4>(&a["WEIGHTS_0"])?);
+            used.extend(j.iter().zip(&w).flat_map(|(j, w)| (0..4).filter(|&k| w[k] > 0).map(|k| j[k] as usize)));
+        }
+        let first = *used.iter().min()?;
+        let family = joints.get(first)?.family();
+        if family.is_empty() || BODY.contains(&family) || used.iter().any(|j| joints.get(*j).is_none_or(|j| j.family() != family)) {
+            return None;
+        }
+        let mut root = first;
+        while let Some(p) = joints[root].parent.filter(|p| joints[*p].family() == family) {
+            root = p;
+        }
+        let below = |j: usize| std::iter::successors(Some(j), |j| joints[*j].parent).take(joints.len()).any(|j| j == root);
+        let at = (0..joints.len())
+            .filter(|j| !used.contains(j) && joints[*j].family() == family && !below(*j))
+            .min_by_key(|j| (!joints[*j].name.contains("_L_"), *j))?;
+        let (from, to) = (joints[root].rest, joints[at].rest);
+        let middle = times(add(low, high), 0.5);
+        if length(sub(middle, from.origin())) > 0.25 || length(sub(to.origin(), from.origin())) < 0.3 {
+            return None;
+        }
+        Some((at, to.after(&from.inverse())))
+    }
+
+    /// Every joint an accessor names becomes `joint`.
+    fn hold(&mut self, at: &Value, joint: usize) {
+        let Some(s) = self.span(at) else { return };
+        for i in 0..s.count {
+            for k in 0..s.width {
+                let at = s.start + i * s.step;
+                match s.kind {
+                    5123 => self.bin[at + k * 2..][..2].copy_from_slice(&(joint as u16).to_le_bytes()),
+                    5121 if joint < 256 => self.bin[at + k] = joint as u8,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Leaves out the triangles of skin right under a garment. The game has skin cut to each garment, but which cut goes
+    /// with which is not known, so the skin would show through.
+    fn hide_skin(&mut self) {
+        let prims = self.prims();
+        let mut cloth = Cloth::default();
+        for prim in &prims {
+            if matches!(pedlook::slot_of(&prim.part).as_str(), "top" | "outer" | "bottom" | "full" | "feet" | "gloves")
+                && let (Some(p), Some(t)) = (self.floats::<3>(&prim.json["attributes"]["POSITION"]), self.whole::<1>(&prim.json["indices"]))
+            {
+                for t in t.chunks_exact(3) {
+                    if let [Some(&a), Some(&b), Some(&c)] = [t[0], t[1], t[2]].map(|v| p.get(v[0] as usize)) {
+                        cloth.add(a, b, c);
+                    }
+                }
+            }
+        }
+        if cloth.0.is_empty() {
+            return;
+        }
+        for prim in prims.iter().filter(|p| is_skin(&p.part)) {
+            let a = &prim.json["attributes"];
+            let (Some(p), Some(n), Some(t)) = (self.floats::<3>(&a["POSITION"]), self.floats::<3>(&a["NORMAL"]), self.whole::<1>(&prim.json["indices"])) else { continue };
+            let t: Vec<u32> = t.into_iter().flatten().filter(|v| (*v as usize) < p.len()).collect();
+            let mut under: Vec<bool> = p.iter().zip(&n).map(|(p, n)| cloth.covers(*p, *n)).collect();
+            // it runs on a little under the hem; points doubled at a seam are one place
+            let place = |v: u32| p[v as usize].map(|v| (v * 2000.0).round() as i32);
+            for _ in 0..2 {
+                let open: HashSet<[i32; 3]> = (0..p.len() as u32).filter(|v| !under[*v as usize]).map(place).collect();
+                for t in t.chunks_exact(3).filter(|t| t.iter().any(|v| open.contains(&place(*v)))) {
+                    t.iter().for_each(|v| under[*v as usize] = false);
+                }
+            }
+            let left: Vec<u32> = t.chunks_exact(3).filter(|t| !t.iter().all(|v| under[*v as usize])).flatten().copied().collect();
+            // glTF has no primitives without triangles
+            if left.len() == t.len() || left.is_empty() {
+                continue;
+            }
+            let bytes: Vec<u8> = left.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let indices = self.push(&bytes, json!({ "componentType": 5125, "count": left.len(), "type": "SCALAR" }));
+            self.json["meshes"][prim.mesh]["primitives"][prim.at]["indices"] = json!(indices);
+        }
+    }
+
+    /// Adds strands grown as ribbons of the style `name`, held by the head.
+    fn add_hair(&mut self, other: Self, name: &str) -> Result<()> {
+        let head = self.joints().iter().position(|j| j.name == "SKEL_Head");
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        let start = self.bin.len();
+        self.bin.extend(&other.bin);
+        let [views, accessors, materials] = ["bufferViews", "accessors", "materials"].map(|k| self.list(k).len());
+        let moved = |v: &Value, by: usize| json!(v.as_u64().unwrap_or(0) as usize + by);
+        let all = |key: &str| other.json[key].as_array().cloned().unwrap_or_default();
+        for mut v in all("bufferViews") {
+            v["byteOffset"] = moved(&v["byteOffset"], start);
+            self.list("bufferViews").push(v);
+        }
+        for mut a in all("accessors") {
+            a["bufferView"] = moved(&a["bufferView"], views);
+            self.list("accessors").push(a);
+        }
+        for mut m in all("materials") {
+            m["name"] = json!(format!("{name}/hair"));
+            self.list("materials").push(m);
+        }
+        for mut mesh in all("meshes") {
+            mesh["name"] = json!(format!("{name}/strands"));
+            for prim in mesh["primitives"].as_array_mut().into_iter().flatten() {
+                for (_, a) in prim["attributes"].as_object_mut().into_iter().flatten() {
+                    *a = moved(a, accessors);
+                }
+                prim["indices"] = moved(&prim["indices"], accessors);
+                prim["material"] = moved(&prim["material"], materials);
+                let Some(head) = head else { continue };
+                let count = self.span(&prim["attributes"]["POSITION"]).context("hair without points")?.count;
+                let joints: Vec<u8> = [head as u16, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+                let joints = self.push(&joints.repeat(count), json!({ "componentType": 5123, "count": count, "type": "VEC4" }));
+                let weights = self.push(&[255, 0, 0, 0].repeat(count), json!({ "componentType": 5121, "normalized": true, "count": count, "type": "VEC4" }));
+                prim["attributes"]["JOINTS_0"] = json!(joints);
+                prim["attributes"]["WEIGHTS_0"] = json!(weights);
+            }
+            self.list("meshes").push(mesh);
+            let mut node = json!({ "name": format!("{name}/strands"), "mesh": self.list("meshes").len() - 1 });
+            if head.is_some() {
+                node["skin"] = json!(0);
+            }
+            self.list("nodes").push(node);
+            let node = self.list("nodes").len() - 1;
+            let scene = self.json["scene"].as_u64().unwrap_or(0) as usize;
+            self.json["scenes"][scene]["nodes"].as_array_mut().context("a GLB without a scene")?.push(json!(node));
+        }
+        Ok(())
+    }
+}
+
+/// Points all over some garments, 8 mm apart, by the cell of a grid they are in.
+#[derive(Default)]
+struct Cloth(HashMap<[i32; 3], Vec<V3>>);
+
+impl Cloth {
+    fn cell(p: V3) -> [i32; 3] {
+        p.map(|v| (v / 0.02).floor() as i32)
+    }
+
+    fn add(&mut self, a: V3, b: V3, c: V3) {
+        let (ab, ac) = (sub(b, a), sub(c, a));
+        let longest = length(ab).max(length(ac)).max(length(sub(c, b)));
+        let n = ((longest / 0.008).ceil() as usize).clamp(1, 40);
+        for i in 0..=n {
+            for j in 0..=(n - i) {
+                let p = add(a, add(times(ab, i as f32 / n as f32), times(ac, j as f32 / n as f32)));
+                self.0.entry(Self::cell(p)).or_default().push(p);
+            }
+        }
+    }
+
+    /// Whether there is cloth right over the skin at `p`, which faces `n`: up to 5 cm above it, or 1.5 cm below.
+    fn covers(&self, p: V3, n: V3) -> bool {
+        let k = Self::cell(p);
+        let near = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |y| (-3..=3).map(move |z| [k[0] + x, k[1] + y, k[2] + z])));
+        near.filter_map(|k| self.0.get(&k)).flatten().any(|g| {
+            let d = sub(*g, p);
+            let along = dot(d, n);
+            let off = sub(d, times(n, along));
+            (-0.015..=0.05).contains(&along) && dot(off, off) < 0.009 * 0.009
+        })
+    }
+}
+
+/// The drawable a mesh or a material is of.
+/// Nothing but shade, and next to no or nearly full red and blue.
+fn is_dye_map(picture: &image::RgbaImage) -> bool {
+    let sharp = |v: u8| !(40..=215).contains(&v);
+    let of_all = |test: &dyn Fn(&[u8; 4]) -> bool| picture.pixels().filter(|p| test(&p.0)).count() as f32 / picture.pixels().len().max(1) as f32;
+    of_all(&|p| sharp(p[0]) && sharp(p[2])) > 0.85 && of_all(&|p| p[0] > 215 && p[2] > 215 || p.iter().take(3).all(|v| *v < 25)) < 0.3
+}
+
+/// Each point in the colour its part is dyed in at its shade.
+fn paint(picture: &mut image::RgbaImage, dye: impl Fn(usize, u8) -> [u8; 3]) {
+    let ramps: [Vec<V3>; 3] = std::array::from_fn(|which| (0..=255).map(|shade| dye(which, shade).map(f32::from)).collect());
+    for p in picture.pixels_mut() {
+        let [r, g, b, _] = p.0;
+        let [first, second, third] = [0, 1, 2].map(|which| ramps[which][g as usize]);
+        let (r, b) = (f32::from(r) / 255.0, f32::from(b) / 255.0);
+        for k in 0..3 {
+            let c = first[k] + (second[k] - first[k]) * r;
+            p.0[k] = (c + (third[k] - c) * b).round() as u8;
+        }
+    }
+}
+
+fn part_of(named: &Value) -> String {
+    named["name"].as_str().unwrap_or("").split('/').next().unwrap_or("").to_ascii_lowercase()
+}
+
+/// A drawable of bare skin: the hands and upper body, the feet and lower body.
+fn is_head(part: &str) -> bool {
+    pedlook::slot_of(part) == "head" || outfit::is_animal(part) && part.contains("_head_")
+}
+
+fn is_skin(part: &str) -> bool {
+    matches!(pedlook::slot_of(part).as_str(), "body upper" | "body lower") || outfit::is_animal(part) && part.contains("_body_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GLB of one triangle of the drawable `part`.
+    fn triangle(part: &str, height: f32, material: Value) -> Glb {
+        let points: [V3; 3] = [[0.0, height, 0.0], [0.0, height, 0.01], [0.01, height, 0.0]];
+        let mut g = Glb { json: json!({ "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }], "materials": [material] }), bin: Vec::new() };
+        let bytes = |v: &[V3]| v.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        g.push(&bytes(&points), json!({ "componentType": 5126, "count": 3, "type": "VEC3" }));
+        g.push(&bytes(&[[0.0, 1.0, 0.0]; 3]), json!({ "componentType": 5126, "count": 3, "type": "VEC3" }));
+        let indices: Vec<u8> = [0u32, 1, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        g.push(&indices, json!({ "componentType": 5125, "count": 3, "type": "SCALAR" }));
+        g.json["meshes"] = json!([{ "name": format!("{part}/geom00_0"), "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1 }, "indices": 2, "material": 0 }] }]);
+        g
+    }
+
+    #[test]
+    fn what_has_no_texture_takes_the_outfits_colour() {
+        let mut g = triangle("necklace_fr1_000_full", 0.0, json!({ "name": "necklace_fr1_000_full/shader00", "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.5, 0.5, 0.25] } }));
+        g.colour(&HashMap::from([("necklace_fr1_000_full".to_owned(), [255, 0, 0])]), Path::new(""));
+        assert_eq!(g.json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 0.0, 0.0, 0.25]));
+    }
+
+    #[test]
+    fn hair_joins_a_look() {
+        let mut g = triangle("head_fr1_000_full", 1.0, json!({ "name": "head" }));
+        g.list("nodes").push(json!({ "name": "SKEL_Head" }));
+        g.json["skins"] = json!([{ "joints": [1] }]);
+        g.add_hair(triangle("hair", 2.0, json!({ "name": "fur" })), "hairbob_fr1_001").unwrap();
+        let g = Glb::read(&g.write().unwrap()).unwrap();
+        assert_eq!(g.json["scenes"][0]["nodes"], json!([0, 2]));
+        let hair = g.prims().pop().unwrap();
+        assert_eq!((hair.part.as_str(), &hair.json["material"]), ("hairbob_fr1_001", &json!(1)));
+        assert_eq!(g.floats::<3>(&hair.json["attributes"]["POSITION"]).unwrap()[1], [0.0, 2.0, 0.01]);
+        assert_eq!(g.whole::<1>(&hair.json["indices"]).unwrap(), [[0], [1], [2]]);
+        assert_eq!(g.whole::<4>(&hair.json["attributes"]["WEIGHTS_0"]).unwrap()[2], [255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn cloth_covers_the_skin_under_it() {
+        let mut cloth = Cloth::default();
+        cloth.add([-0.1, 1.02, -0.1], [0.1, 1.02, -0.1], [0.0, 1.02, 0.1]);
+        let up = [0.0, 1.0, 0.0];
+        assert!(cloth.covers([0.0, 1.0, 0.0], up));
+        // too far under it, beside it, and on the other side
+        assert!(!cloth.covers([0.0, 0.9, 0.0], up));
+        assert!(!cloth.covers([0.3, 1.0, 0.0], up));
+        assert!(!cloth.covers([0.0, 1.05, 0.0], up));
+    }
+
+    #[test]
+    fn a_rigid_place_and_its_inverse() {
+        // a quarter turn about Y, then moved
+        let m = Rigid([0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 3.0, 4.0, 5.0, 1.0]);
+        assert_eq!(m.inverse().place(m.place([1.0, 2.0, 3.0])), [1.0, 2.0, 3.0]);
+        assert_eq!(m.after(&m.inverse()).place([7.0, 8.0, 9.0]), [7.0, 8.0, 9.0]);
+    }
+}

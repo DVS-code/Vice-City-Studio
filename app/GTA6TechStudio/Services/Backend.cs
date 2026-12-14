@@ -55,8 +55,11 @@ public static class Backend
         return node.Deserialize<CharacterParts>(Json) ?? new CharacterParts();
     }
 
-    /// <summary>Character <paramref name="name"/> as one rigged GLB, wearing <paramref name="parts"/> (default look when null).</summary>
-    public static async Task<string> CharacterGlbAsync(string name, IEnumerable<ulong>? parts, bool skeletonOnly = false)
+    /// <summary>
+    /// Character <paramref name="name"/> as one rigged GLB, wearing <paramref name="parts"/> (default look when null) in the
+    /// colours of its outfit <paramref name="outfit"/>.
+    /// </summary>
+    public static async Task<string> CharacterGlbAsync(string name, IEnumerable<ulong>? parts, int outfit, bool hair, IProgress<ScanProgress>? progress = null)
     {
         var args = Common("character-glb");
         args.Add(name);
@@ -65,8 +68,9 @@ public static class Backend
             args.Add("--parts");
             args.Add(string.Join(",", parts.Select(p => p.ToString(CultureInfo.InvariantCulture))));
         }
-        if (skeletonOnly) args.Add("--skeleton");
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), $"Assembling {name}");
+        args.AddRange(new[] { "--outfit", outfit.ToString(CultureInfo.InvariantCulture) });
+        if (!hair) args.Add("--no-hair");
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args, onStdErrLine: ProgressSink(progress)), $"Assembling {name}");
         return NormalizePath(node["glb"]!.GetValue<string>());
     }
 
@@ -94,6 +98,23 @@ public static class Backend
         var args = new List<string> { "model-edit", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--gltf", glb, "--out", output };
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Writing the edited glTF");
     }
+
+    /// <summary>
+    /// Writes other UVs into a decoded model: those <paramref name="edited"/> has in place of <paramref name="stock"/>'s,
+    /// which is vicerpf's glTF of it, or of the same thing for another distance.
+    /// </summary>
+    public static async Task<JsonNode> WriteUvsAsync(string entry, ulong virt, string stock, string edited, string output) =>
+        ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[]
+        {
+            "model-uv", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--before", stock, "--gltf", edited, "--out", output
+        }), "Writing the UVs");
+
+    /// <summary>The glTF with the UVs a decoded model has, and which primitives are its own (a car's glTF has wheels too).</summary>
+    public static async Task<JsonNode> ReadUvsAsync(string entry, ulong virt, string stock, string output, bool other = false) =>
+        ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[]
+        {
+            "model-uv-read", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--before", stock, "--out", output
+        }), other ? "Reading the mod's version" : "Reading the UVs");
 
     public static async Task<JsonNode> ArchivesAsync()
     {

@@ -96,6 +96,10 @@ enum Cmd {
         /// (.zft) of metaped_fragments.rpf; a part's bones meet its bones by the hash of their name
         #[arg(long, value_name = "ENTRY", requires = "join")]
         skeleton: Option<String>,
+        /// For a vehicle's fragment: write only its wheels, as a recipe of these parts has them (the
+        /// joaats of the parts' names, 0x..., with commas between)
+        #[arg(long, value_name = "PARTS", value_delimiter = ',', conflicts_with = "join")]
+        wheels: Vec<String>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -740,7 +744,7 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, join, skeleton } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s))),
+        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s)), &wheels),
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }

@@ -49,6 +49,9 @@ pub struct Geometry {
     /// 255, as the entry has them. Both are empty when the geometry follows no bone.
     pub joints: Vec<[u16; 8]>,
     pub weights: Vec<[u8; 8]>,
+    /// What a vertex is part of for the vehicle's paints (the last byte of its first colour): a wheel's face is 0xF1,
+    /// its lip 0xEF. The recipe's respray options say which paint such a part takes. Empty when the geometry has none.
+    pub paint: Vec<u8>,
 }
 
 pub struct Bone {
@@ -390,7 +393,10 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
         eprintln!("geometry at 0x{g:x}: {e:#}");
         Default::default()
     });
-    Ok(Geometry { positions, uvs, normals, indices, shader, joints, weights })
+    // stream 24: four bytes
+    let colour = vd + r.u32(decl + 4 * 24)? as usize;
+    let paint = if (r.d[decl + 0xD0 + 24], r.d[decl + 0x104 + 24]) == (4, 0x1C) && colour + 4 * n <= r.d.len() { (0..n).map(|i| r.d[colour + 4 * i + 3]).collect() } else { Vec::new() };
+    Ok(Geometry { positions, uvs, normals, indices, shader, joints, weights, paint })
 }
 
 /// The first `n` normals of the vertex data at `vd` (stream 4 of the declaration at `decl`), as unit
@@ -521,7 +527,7 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
-        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new(), paint: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
     }
     Ok(out)
 }
@@ -1096,7 +1102,7 @@ mod tests {
             inverse_bind: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, 0.0, 0.0, 1.0],
         };
         let part = |name: &str, bones: Vec<Bone>, joints: [u16; 8]| Drawable {
-            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
+            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3], paint: Vec::new() }],
             diffuse: vec![None],
             bones,
             name: name.into(),
@@ -1151,7 +1157,7 @@ mod tests {
     /// each primitive names its own; the shaders of the group that no primitive uses get none.
     #[test]
     fn only_the_materials_a_primitive_uses_are_written() {
-        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new(), paint: Vec::new() };
         let d = Drawable { geometries: vec![tri(2), tri(0)], diffuse: vec![None, Some(NO_TEXTURE), None], bones: Vec::new(), name: "d".into() };
         let glb = glb("t", &[d], &mut |_| None).unwrap();
         let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
@@ -1175,6 +1181,7 @@ mod tests {
                 shader: 0,
                 joints: Vec::new(),
                 weights: Vec::new(),
+                paint: Vec::new(),
             }],
             diffuse: vec![None],
             bones: Vec::new(),

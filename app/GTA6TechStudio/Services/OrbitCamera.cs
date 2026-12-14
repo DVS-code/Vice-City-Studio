@@ -78,11 +78,11 @@ public sealed class OrbitCamera : IViewCamera
         Apply();
     }
 
-    /// <summary>Puts the whole of a box in view, from the front three-quarter side.</summary>
-    public void Frame(SharpDX.BoundingBox bounds)
+    /// <summary>Puts the whole of a box in view, from a little to the side: the side towards +z, or the one towards -z, which is a vehicle's front.</summary>
+    public void Frame(SharpDX.BoundingBox bounds, bool front = false)
     {
         _sceneRadius = Math.Max((bounds.Maximum - bounds.Minimum).Length() / 2f, 0.05f);
-        _yaw = 0.69f;
+        _yaw = front ? (float)Math.PI - 0.69f : 0.69f;
         _pitch = 0.28f;
         GoTo(bounds, 1.15f);
     }

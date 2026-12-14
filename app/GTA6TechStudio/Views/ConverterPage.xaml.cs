@@ -64,7 +64,7 @@ public sealed partial class ConverterPage : Page
         TargetStatus.Text = $"Assembling {name}…";
         try
         {
-            _targetGlb = await Backend.CharacterGlbAsync(name, null);
+            _targetGlb = await Backend.CharacterGlbAsync(name, null, 0, hair: false);
             _targetName = name;
             TargetStatus.Text = $"Skeleton loaded from {name}.";
         }

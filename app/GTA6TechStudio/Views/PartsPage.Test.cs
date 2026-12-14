@@ -127,6 +127,9 @@ public sealed partial class PartsPage
                 return $"nearest {near[0]}; {string.Join(", ", _project!.Parts.Where(p => !p.IsStock).Select(p => $"{p.Label}:{p.Bone}:{p.Finish}"))}; kept {string.Join(",", _project.Parts.Where(p => p.IsStock && !p.Hidden).Select(p => p.Bone))}";
             }
             case "forza": _ = new ForzaCarDialog().PickAsync(); await Task.Delay(1500); break;
+            case "glb": ViewportPage.Open(a[1], "test", ViewportPage.GameSlot); await Task.Delay(500); break;
+            case "view": return await ((ViewportPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "character": return await ((CharactersPage)ShellPage.Current.TestPage).TestAsync(a[1], int.Parse(a[2]));
             case "model": ((CarConverterPage)ShellPage.Current.TestPage).TestModel(a[1]); await Task.Delay(9000); break;
             case "convert": await ((CarConverterPage)ShellPage.Current.TestPage).TestConvert(); await Task.Delay(8000); break;
             case "page": ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1])!); await Task.Delay(1500); break;
@@ -170,6 +173,9 @@ public sealed partial class PartsPage
                 break;
             }
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "wheel": return await ((WheelEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "light": return await ((LightingPage)ShellPage.Current.TestPage).TestAsync(a);
             case "plug":
             {
                 if (a[1] == "open") { PluginPage.Open(a[2], a.Length > 3 ? a[3] : null, a.Length > 4 ? a[4] : null); await Task.Delay(800); return "ok"; }

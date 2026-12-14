@@ -82,6 +82,15 @@
                         <NavigationViewItem Content="Menu Editor" Tag="Menus">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Lighting Editor" Tag="Lighting">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE706;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Wheel Editor" Tag="Wheels">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE958;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="UV Editor" Tag="Uvs">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xF0E2;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="Model Swap" Tag="ModelSwap">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE8EE;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>

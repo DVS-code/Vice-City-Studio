@@ -208,6 +208,34 @@ pub(crate) mod tests {
         assert!(err(&fewer).contains("holds 1 items, the entry's 2: items cannot be removed"));
     }
 
+    /// Items added to several arrays of numbers of one region: the region is copied once, and all read back.
+    #[test]
+    fn items_added_to_arrays_of_numbers() {
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x63, 8, 82, 3, 0), (0x64, 24, 82, 3, 0), (0x100, 0, 21, 0, 0)];
+        let numbers: Vec<u8> = [3u32, 4, 5, 6, 7].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let mut root = [9u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        root.extend(1u64.to_le_bytes()); // region 1, offset 0: two items
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        root.extend((8u64 << 20 | 1).to_le_bytes()); // region 1, offset 8: three
+        root.extend([3, 0, 3, 0, 0, 0, 0, 0]);
+        let (d, virt) = resource(&[(0xB2, 0x28, top)], (0xE1, &[(1, 0x71)]), &[(0xC3, numbers), (0xB2, root)], 2);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        let grown = |x: &str, last: &str, new: &[&str], n: &str, m: &str| {
+            let i = x.find(last).unwrap_or_else(|| panic!("{last} in {x}"));
+            let (from, to) = (x[..i].rfind('\n').unwrap() + 1, i + x[i..].find('\n').unwrap() + 1);
+            let more: String = new.iter().map(|v| x[from..to].replace(last, v)).collect();
+            format!("{}{}{}", &x[..to], more, &x[to..]).replace(n, m)
+        };
+        let y = grown(&x, ">4<", &[">40<", ">41<"], "n=\"2\"", "n=\"4\"");
+        let y = grown(&y, ">7<", &[">70<"], "n=\"3\"", "n=\"4\"").replace(">3<", ">33<");
+        let e = apply(&d, virt, &y).unwrap();
+        let nv = e.len() - (d.len() - virt as usize);
+        assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
+        // the numbers, the two arrays again with what they got, each at a multiple of 16
+        assert!(nv - virt as usize <= 32 + 16 + 16 + 16);
+    }
+
     /// An item added to an array of references (as a map file's entities are): the struct the last
     /// item points at is copied into its region, the new item points at the copy, and the old item and
     /// its struct read as before.

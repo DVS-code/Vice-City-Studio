@@ -326,8 +326,12 @@ public sealed class TransformGizmo
 public static class Picking
 {
     /// <summary>The distance along <paramref name="ray"/> to the first triangle met, or null. Both sides of triangles count.</summary>
-    public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place)
+    public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place) => Hit(ray, mesh, place, out _);
+
+    /// <param name="triangle">the number of that triangle</param>
+    public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place, out int triangle)
     {
+        triangle = -1;
         if (!Matrix4x4.Invert(place, out var back)) return null;
         var o = Vector3.Transform(ray.Origin, back);
         var d = Vector3.TransformNormal(ray.Direction, back);   // not made a unit again: distances stay the scene's
@@ -365,7 +369,7 @@ public static class Picking
             float v = f * Vector3.Dot(d, q);
             if (v < 0 || u + v > 1) continue;
             float t = f * Vector3.Dot(e2, q);
-            if (t > 1e-4f && t < best) best = t;
+            if (t > 1e-4f && t < best) { best = t; triangle = i / 3; }
         }
         return best < float.MaxValue ? best : null;
     }

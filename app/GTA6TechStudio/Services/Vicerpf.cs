@@ -38,6 +38,10 @@ public static class Vicerpf
     public static Task<ToolResult> ConvertAsync(string entryPath, string outFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "-o", outFolder), S.GameFolder, log, log);
 
+    /// <summary>Converts only the wheels of a vehicle's model, as a recipe of these parts has them.</summary>
+    public static Task<ToolResult> WheelsAsync(string entryPath, IEnumerable<string> parts, string outFolder) =>
+        ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "--wheels", string.Join(",", parts), "-o", outFolder), S.GameFolder);
+
     /// <summary>Joins a ped's parts into one rigged glTF on the bones of <paramref name="skeleton"/>.</summary>
     public static Task<ToolResult> ConvertJoinAsync(string archive, IEnumerable<string> patterns, string skeleton, string outFolder,
         Action<string>? log = null)

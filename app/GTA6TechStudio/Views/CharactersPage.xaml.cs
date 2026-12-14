@@ -182,7 +182,7 @@ public sealed partial class CharactersPage : Page
         var worn = look.Parts.ToHashSet();
         foreach (var g in _groups)
             g.Selected = g.Choices.FirstOrDefault(c => c.Part != null && worn.Contains(c.Part.Offset))
-                // Outfits name no hair or beard: the character keeps its own.
+                // An outfit that says nothing about hair: the character keeps its own.
                 ?? (g.Title is "Hair" or "Beard" ? g.Choices.FirstOrDefault(c => c.Part?.Default == true) : null)
                 ?? g.Choices[0];
     }
@@ -195,7 +195,7 @@ public sealed partial class CharactersPage : Page
 
     private void SetActionsEnabled(bool on) => ViewButton.IsEnabled = ExportButton.IsEnabled = TargetButton.IsEnabled = on;
 
-    private async Task<string?> AssembleAsync()
+    private async Task<string?> AssembleAsync(bool hair = true)
     {
         if (_current == null) return null;
         ActionBusy.IsActive = true;
@@ -203,7 +203,9 @@ public sealed partial class CharactersPage : Page
         SetActionsEnabled(false);
         try
         {
-            return await Backend.CharacterGlbAsync(_current.Name, SelectedParts());
+            // The colours come from other archives, read the first time.
+            var progress = new Progress<ScanProgress>(p => { if (ActionBusy.IsActive) ActionText.Text = $"Reading the colours, only the first time… {p.Percent:0}%"; });
+            return await Backend.CharacterGlbAsync(_current.Name, SelectedParts(), Math.Max(0, OutfitBox.SelectedIndex - 1), hair, progress);
         }
         catch (Exception ex)
         {
@@ -248,9 +250,23 @@ public sealed partial class CharactersPage : Page
     private async void Target_Click(object sender, RoutedEventArgs e)
     {
         if (_current == null) return;
-        var glb = await AssembleAsync();
+        var glb = await AssembleAsync(hair: false);
         if (glb == null) return;
         ConverterPage.SetTarget(_current.Name, glb);
         ShellPage.Current.Navigate(typeof(ConverterPage));
     }
+
+#if DEBUG
+    internal async Task<string> TestAsync(string name, int outfit)
+    {
+        for (int i = 0; i < 900 && _all == null; i++) await Task.Delay(100);
+        KindFilter.SelectedIndex = 3;
+        CharacterList.SelectedItem = _all!.First(c => c.Name == name);
+        for (int i = 0; i < 1200 && (PartsBusy.IsActive || !ViewButton.IsEnabled); i++) await Task.Delay(100);
+        OutfitBox.SelectedIndex = outfit;
+        View_Click(this, null!);
+        for (int i = 0; i < 1800 && ActionBusy.IsActive; i++) await Task.Delay(100);
+        return string.Join("; ", _groups.Where(g => g.Selected?.Part != null).Select(g => $"{g.Title}: {g.Selected!.Label}"));
+    }
+#endif
 }

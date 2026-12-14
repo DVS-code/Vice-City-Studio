@@ -55,6 +55,7 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -152,7 +153,37 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="0" Tag="ModelSwap" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="3" Grid.Column="0" Tag="Lighting" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE706;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Lighting Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Weather light and car lights" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="1" Tag="Wheels" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE958;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Wheel Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Rims, tyres and stance" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="2" Tag="Uvs" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xF0E2;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="UV Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Move textures on models" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="4" Grid.Column="0" Tag="ModelSwap" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE8EE;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -162,7 +193,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="1" Tag="Saves" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="4" Grid.Column="1" Tag="Saves" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE74E;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -172,7 +203,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="2" Tag="Mods" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="4" Grid.Column="2" Tag="Mods" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE74C;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">

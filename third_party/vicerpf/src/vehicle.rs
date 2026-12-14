@@ -287,6 +287,11 @@ pub struct Size {
     pub wheel: f32,
     pub width: f32,
     pub add: bool,
+    /// How the wheel stands: further out from the car in metres (the wheel's own, and the suspension's),
+    /// turned about the car's length by radians, and the rim alone moved along the axle in metres.
+    pub track: [f32; 2],
+    pub camber: f32,
+    pub rim_offset: f32,
 }
 
 /// A wheel's sizes, in metres.
@@ -346,6 +351,13 @@ pub fn wheel_size(base_rim: f32, radius: f32, half_width: f32, features: &[Size]
     // 0x1405EF6F0: the rim under 0.99 of the tyre (0x14615ADA8), then the tyre between 0.05 and 5 and the
     // rim between 0.04 and 4.99 (0x14615D720, 0x14615D730)
     Some(Wheel { rim: rim.min(0.99 * tyre).clamp(0.04, 4.99), tyre: tyre.clamp(0.05, 5.0), width, rim_width })
+}
+
+/// How the wheel of an axle stands, added up over the size features for it: further out in metres, turned
+/// by radians, and the rim moved along the axle in metres.
+pub fn stance(features: &[Size], front: bool, middle: bool) -> [f32; 3] {
+    features.iter().filter(|f| f.axle == 3 || (f.axle == 0 && front) || (f.axle == 1 && middle) || (f.axle == 2 && !front && !middle))
+        .fold([0.0; 3], |s, f| [s[0] + f.track[0] + f.track[1], s[1] + f.camber, s[2] + f.rim_offset])
 }
 
 /// The radius and half width of the bound of the wheel at the bone whose name has the joaat `bone`,
@@ -415,7 +427,9 @@ pub struct Recipe {
 /// +0x304, walked in 0x145331270), and how that array is filled was not followed. The order decides
 /// only where two features for the same wheel replace the same value: in 4 of the 307 first recipes,
 /// each with two rim parts 0.01 or 0.02 apart. Follow the array's filling before trusting those.
-pub fn recipe(local: &Pso, common: &Pso, vehicle: u32) -> Result<Option<Recipe>> {
+///
+/// With `parts`, these stand in place of the parts the first recipe lists.
+pub fn recipe(local: &Pso, common: &Pso, vehicle: u32, parts: Option<&[u32]>) -> Result<Option<Recipe>> {
     let Some((&kind, _)) = local.structs.iter().find(|(_, s)| s.1.contains_key(&VEHICLE) && s.1.contains_key(&MODS)) else { return Ok(None) };
     let mut first = None;
     for o in local.objects(kind) {
@@ -432,7 +446,7 @@ pub fn recipe(local: &Pso, common: &Pso, vehicle: u32) -> Result<Option<Recipe>>
         }
     }
     let find = |h: u32| local.named.get(&h).map(|&(k, o)| (local, k, o)).or_else(|| common.named.get(&h).map(|&(k, o)| (common, k, o)));
-    let mut todo: Vec<u32> = local.list(kind, o, MODS)?;
+    let mut todo: Vec<u32> = match parts { Some(p) => p.to_vec(), None => local.list(kind, o, MODS)? };
     todo.reverse();
     let mut seen = HashSet::new();
     while let Some(h) = todo.pop() {
@@ -462,7 +476,8 @@ pub fn recipe(local: &Pso, common: &Pso, vehicle: u32) -> Result<Option<Recipe>>
             SIZE => {
                 let f = |m: u32| -> Result<f32> { p.f32(p.at(SIZE, o, m)?) };
                 out.sizes.push(Size { target: p.u32(p.at(SIZE, o, 0xBA43_4B0E)?)?, axle: p.u32(p.at(SIZE, o, 0xA12D_16C3)?)?, base: f(0xAF61_C6DA)?, rim: f(0x3D37_E0DF)?,
-                    wheel: f(0x50A7_6E0E)?, width: f(0x96BE_ECA0)?, add: p.d.get(p.at(SIZE, o, 0x0341_FF8F)?).is_some_and(|&b| b != 0) });
+                    wheel: f(0x50A7_6E0E)?, width: f(0x96BE_ECA0)?, add: p.d.get(p.at(SIZE, o, 0x0341_FF8F)?).is_some_and(|&b| b != 0),
+                    track: [f(0x161B_797E).unwrap_or(0.0), f(0x534C_819F).unwrap_or(0.0)], camber: f(0x9C11_C059).unwrap_or(0.0), rim_offset: f(0x4402_8028).unwrap_or(0.0) });
                 Vec::new()
             }
             _ => Vec::new(),
@@ -531,7 +546,7 @@ fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f
             if mirror {
                 indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2)); // a mirror turns the faces inside out; this turns them back
             }
-            geometries.push(Geometry { positions, uvs: g.uvs.clone(), normals, indices, shader: g.shader, joints: Vec::new(), weights: Vec::new() });
+            geometries.push(Geometry { positions, uvs: g.uvs.clone(), normals, indices, shader: g.shader, joints: Vec::new(), weights: Vec::new(), paint: g.paint.clone() });
         }
         out.push(Drawable { geometries, diffuse: d.diffuse.clone(), bones: Vec::new(), name: d.name.clone() });
     }
@@ -575,10 +590,64 @@ pub fn wheels(frag: &[u8], virt: usize, bones: &[Bone], r: &Recipe, rim: &[Drawa
             continue;
         }
         let (k, tk) = (w.rim / rim_radius, w.tyre / tyre_radius);
-        out.extend(placed(rim, [2.0 * w.rim_width, k, k], 1.0, !a.left && !a.turned, a.turn, &b.inverse_bind));
-        out.extend(placed(tyre, [2.0 * w.width, tk, tk], k / tk, false, t.turn, &b.inverse_bind));
+        let stance = stance(&r.sizes, front, middle);
+        let mut rim = placed(rim, [2.0 * w.rim_width, k, k], 1.0, !a.left && !a.turned, a.turn, &b.inverse_bind);
+        let mut tyre = placed(tyre, [2.0 * w.width, tk, tk], k / tk, false, t.turn, &b.inverse_bind);
+        if stance != [0.0; 3] {
+            let centre = turned_back(&b.inverse_bind);
+            stand(&mut rim, centre, [stance[0], stance[1]], stance[2]);
+            stand(&mut tyre, centre, [stance[0], stance[1]], 0.0);
+        }
+        out.append(&mut rim);
+        out.append(&mut tyre);
     }
     out
+}
+
+/// The drawable with a geometry for each part that is painted on its own (`Geometry::paint`); the part's number takes the
+/// shader's place, so that glTF names the material after it.
+pub fn by_paint(d: Drawable) -> Drawable {
+    let mut parts: std::collections::BTreeMap<u8, (Geometry, HashMap<(usize, u32), u32>)> = Default::default();
+    for (gi, g) in d.geometries.iter().enumerate() {
+        for t in g.indices.chunks_exact(3) {
+            let id = g.paint.get(t[0] as usize).copied().unwrap_or(0);
+            let (to, seen) = parts.entry(id).or_insert_with(|| {
+                (Geometry { positions: Vec::new(), uvs: None, normals: Vec::new(), indices: Vec::new(), shader: id as usize, joints: Vec::new(), weights: Vec::new(), paint: Vec::new() }, HashMap::new())
+            });
+            for &i in t {
+                let at = *seen.entry((gi, i)).or_insert_with(|| {
+                    to.positions.push(g.positions[i as usize]);
+                    to.normals.push(g.normals.get(i as usize).copied().unwrap_or([0.0, 0.0, 1.0]));
+                    to.positions.len() as u32 - 1
+                });
+                to.indices.push(at);
+            }
+        }
+    }
+    Drawable { geometries: parts.into_values().map(|p| p.0).collect(), diffuse: vec![None; 256], bones: d.bones, name: d.name }
+}
+
+/// Where the bone of the matrix from model space to its own stands in model space.
+fn turned_back(m: &[f32; 16]) -> [f32; 3] {
+    [0, 1, 2].map(|k| -(m[4 * k] * m[12] + m[4 * k + 1] * m[13] + m[4 * k + 2] * m[14]))
+}
+
+/// A wheel's drawables moved out from the car along its axle and turned about the car's length, at the wheel's
+/// `centre`: `out` metres further from the car's middle, `camber` radians, positive with the top of the wheel towards the car (so it is in the game).
+/// The turn is about the wheel's own centre, so that the metres the rim moves along the axle (`along`) turn with it.
+fn stand(ds: &mut [Drawable], centre: [f32; 3], [out, camber]: [f32; 2], along: f32) {
+    let side = if centre[0] < 0.0 { -1.0 } else { 1.0 };
+    let (s, c) = (-side * camber).sin_cos();
+    let turn = |x: f32, z: f32| (x * c + z * s, z * c - x * s);
+    for g in ds.iter_mut().flat_map(|d| &mut d.geometries) {
+        for p in &mut g.positions {
+            let (x, z) = turn(p[0] - centre[0] + side * along, p[2] - centre[2]);
+            (p[0], p[2]) = (centre[0] + x + side * out, centre[2] + z);
+        }
+        for n in &mut g.normals {
+            (n[0], n[2]) = turn(n[0], n[2]);
+        }
+    }
 }
 
 /// vehicle_metadata.rpf, opened once a process (None when the package has none).
@@ -634,13 +703,15 @@ fn wheel_models(exe: &Exe, game: &Path) -> Option<Arc<Archive>> {
 /// package's metadata names none for it. A part's element names the model of the lowest detail; the
 /// `_hi` or `_mid` one is taken for such a fragment when the name list has the model's name to build
 /// that entry's name from (the wheel models have these twins as the vehicles do).
-pub fn wheels_of(exe: &Exe, game: &Path, name: &str, frag: &[u8], virt: usize, ds: &[Drawable], names: &Names) -> Vec<Drawable> {
+/// With `parts`, the wheels are those of a recipe of these parts (joaats of their names).
+#[allow(clippy::too_many_arguments)]
+pub fn wheels_of(exe: &Exe, game: &Path, name: &str, frag: &[u8], virt: usize, ds: &[Drawable], names: &Names, parts: Option<&[u32]>) -> Vec<Drawable> {
     let Some(vehicle) = vehicle_of(exe.platform, name) else { return Vec::new() };
     let Some(bones) = ds.iter().map(|d| &d.bones).find(|b| b.iter().any(|b| WHEEL_BONES.iter().any(|w| w.0 == b.hash))) else { return Vec::new() };
     let got = (|| -> Result<Vec<Drawable>> {
         let Some(local) = metadata(exe, game, &format!("{vehicle}/vehicleinfo"))? else { return Ok(Vec::new()) };
         let (Some(common), Some(models)) = (common(exe, game), wheel_models(exe, game)) else { return Ok(Vec::new()) };
-        let Some(r) = recipe(&Pso::parse(local)?, &common, hash::joaat(vehicle))? else { return Ok(Vec::new()) };
+        let Some(r) = recipe(&Pso::parse(local)?, &common, hash::joaat(vehicle), parts)? else { return Ok(Vec::new()) };
         let (Some(rim), Some(tyre)) = (&r.rim, &r.tyre) else { return Ok(Vec::new()) };
         let level = name.strip_suffix(exe.platform.ext("ft").as_str()).and_then(|s| ["_hi", "_mid"].into_iter().find(|x| s.ends_with(x)));
         let model = |p: &Part| -> Result<Vec<Drawable>> {
@@ -747,7 +818,7 @@ mod tests {
     /// The paint goes on the materials whose shader names no texture, and the glTF binary stays whole.
     #[test]
     fn paint_colours_the_paint_shaders_without_a_texture() {
-        let geometry = |shader| crate::model::Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let geometry = |shader| crate::model::Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new(), paint: Vec::new() };
         let ds = [Drawable { geometries: vec![geometry(0), geometry(1), geometry(2), geometry(3)], diffuse: vec![Some(NO_TEXTURE), Some(5), None, Some(NO_TEXTURE), Some(NO_TEXTURE)], bones: Vec::new(), name: String::new() }];
         // shader 3 names no texture either but is not the paint shader (a lamp's); shader 4 is the paint shader's and no primitive uses it
         let names = [vec![PAINT, PAINT, PAINT, 0x4D2B_05E7, PAINT]];
@@ -889,14 +960,14 @@ mod tests {
         let common = pso(&layouts(), &[(0, arrays), (PART, parts), (SET, sets), (SIZE, sizes), (ATTACH, attaches), (ELEMENT, elements)]);
 
         let (local, common) = (Pso::parse(local).unwrap(), Pso::parse(common).unwrap());
-        let r = recipe(&local, &common, car).unwrap().unwrap();
+        let r = recipe(&local, &common, car, None).unwrap().unwrap();
         assert_eq!(r.rim, Some(Part { name: 10, model: 0x1111, at: vec![rim_lf, rim_rf] }));
         assert_eq!(r.tyre, Some(Part { name: 20, model: 0x2222, at: vec![tyre_rf] }));
         assert_eq!(r.sizes, [ratio, grow, rear]);
         assert_eq!(r.base, [0.26, 0.25, -1.0]);
-        assert_eq!(recipe(&local, &common, 7).unwrap().unwrap(), Recipe { base: [0.26, 0.25, -1.0], ..Recipe::default() });
-        assert!(recipe(&local, &common, 8).unwrap().is_none());
-        assert!(recipe(&common, &common, car).unwrap().is_none()); // a file without recipes
+        assert_eq!(recipe(&local, &common, 7, None).unwrap().unwrap(), Recipe { base: [0.26, 0.25, -1.0], ..Recipe::default() });
+        assert!(recipe(&local, &common, 8, None).unwrap().is_none());
+        assert!(recipe(&common, &common, car, None).unwrap().is_none()); // a file without recipes
         assert!(Pso::parse(vec![0; 0x60]).is_err());
         let mut cut = pso(&layouts(), &[(RECIPE, vec![0; 0x20])]);
         let end = cut.len() - 8;
@@ -978,7 +1049,7 @@ mod tests {
     #[test]
     fn wheels_are_sized_turned_and_placed() {
         let pi = std::f32::consts::PI;
-        let geometry = |positions: Vec<[f32; 3]>, joints: Vec<[u16; 8]>, weights: Vec<[u8; 8]>| Geometry { positions, uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints, weights };
+        let geometry = |positions: Vec<[f32; 3]>, joints: Vec<[u16; 8]>, weights: Vec<[u8; 8]>| Geometry { positions, uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints, weights, paint: Vec::new() };
         let bone = |hash: u32, at: [f32; 3]| {
             let mut inverse_bind = [0.0; 16];
             (inverse_bind[0], inverse_bind[5], inverse_bind[10]) = (1.0, 1.0, 1.0);
@@ -1030,11 +1101,22 @@ mod tests {
         assert!(wheels(&frag, frag.len(), &bones, &Recipe { tyre: None, ..r }, &rim, &tyre).is_empty());
     }
 
+    /// A geometry is split by the parts its vertices are of, and each part keeps its own vertices only.
+    #[test]
+    fn pieces_by_paint() {
+        let p = |i: usize| [i as f32, 0.0, 0.0];
+        let g = Geometry { positions: (0..5).map(p).collect(), uvs: None, normals: Vec::new(), indices: vec![0, 1, 2, 2, 3, 4], shader: 0, joints: Vec::new(), weights: Vec::new(), paint: vec![0xF1, 0xF1, 0xEF, 0xEF, 0xEF] };
+        let d = by_paint(Drawable { geometries: vec![g], diffuse: vec![None], bones: Vec::new(), name: String::new() });
+        let seen: Vec<_> = d.geometries.iter().map(|g| (g.shader, g.positions.clone(), g.indices.clone())).collect();
+        assert_eq!(seen, [(0xEF, vec![p(2), p(3), p(4)], vec![0, 1, 2]), (0xF1, vec![p(0), p(1), p(2)], vec![0, 1, 2])]);
+        assert!(d.geometries.iter().all(|g| g.shader < d.diffuse.len()));
+    }
+
     /// The glass shader's materials are marked to blend, the others and the binary chunk stay; and
     /// the model reader gives a drawable's shader names.
     #[test]
     fn glass_materials_blend() {
-        let geometry = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let geometry = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new(), paint: Vec::new() };
         let ds = [Drawable { geometries: vec![geometry(0), geometry(1)], diffuse: vec![Some(5), Some(5)], bones: Vec::new(), name: String::new() }];
         let glb = crate::model::glb("car", &ds, &mut |_| None).unwrap();
         let out = glaze(&glb, &[vec![3, GLASS], vec![GLASS]]).unwrap();

@@ -205,7 +205,16 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // a vehicle's rims and tyres are models of their own: they go into the same file, after its own drawables
         let own = ds.len();
         if let Some(g) = GAME.get() {
-            ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names));
+            ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names, WHEELS.get().map(Vec::as_slice)));
+        }
+        if WHEELS.get().is_some() {
+            // --wheels: them alone
+            ds.drain(..own);
+            ensure!(!ds.is_empty(), "{name} has no wheels with these parts");
+            let ds = ds.into_iter().map(crate::vehicle::by_paint).collect();
+            glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, None)?;
+            n.glb += 1;
+            return Ok(());
         }
         glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)))?;
         n.glb += 1;
@@ -369,6 +378,9 @@ fn by_archive(patterns: &[String]) -> (Vec<(usize, &str)>, Vec<(&str, Vec<(usize
 
 /// The game folder (the executable's), whose texture stores models take their textures from.
 static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// `--wheels`: the parts whose wheels are written instead of the vehicle (unset without the option).
+static WHEELS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)
@@ -416,7 +428,12 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     Ok(())
 }
 
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>, wheels: &[String]) -> Result<()> {
+    if !wheels.is_empty() {
+        let parts = wheels.iter().map(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).with_context(|| format!("{w} is no part's hash"))).collect::<Result<Vec<_>>>()?;
+        let _ = WHEELS.set(parts);
+    }
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }

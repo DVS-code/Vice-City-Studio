@@ -3,7 +3,7 @@
 
   # Vice City Studio
 
-  **Modding tools for GTA VI in one Windows app**: vehicles, parts, characters, menus, game files and saves.
+  **Modding tools for GTA VI in one Windows app**: vehicles, parts, wheels, characters, lighting, menus, game files and saves.
 
   [**Download**](https://github.com/DVS-code/Vice-City-Studio/releases/latest) · [Documentation](docs/01-start.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/DVS-code/Vice-City-Studio/issues)
 </div>
@@ -20,6 +20,9 @@
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen: words, pictures, colours, places, sizes |
+| **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
+| **Wheel Editor** | Gives vehicles other rims, tyres, rim colours, sizes, camber and stance |
+| **UV Editor** | Moves the parts of a model on its texture |
 | **File Editor** | Edits data (XML), texts and textures |
 | **Archive Browser** | Browses, converts and extracts the game's files |
 | **3D Viewer** | Opens `.glb`, `.gltf` and zipped models |
@@ -74,7 +77,7 @@ This builds the tools, the mod loader, the app and the installer, `dist\Vice Cit
 | `backend` | `gta6ts-core`: reads and writes models (Rust) |
 | `modloader` | The mod loader, and its starter for Darner (C++) |
 | `savetool` | The engine of the Save Editor (Python) |
-| `third_party/vicerpf` | vicerpf with one change: archives, conversion and building mods (Rust) |
+| `third_party/vicerpf` | vicerpf with a few changes: archives, conversion and building mods (Rust) |
 | `plugins` | The helper for plugins in Python, and the example new ones start from |
 | `data` | The list of the game's file names |
 | `docs` | The documentation, also shown in the app |

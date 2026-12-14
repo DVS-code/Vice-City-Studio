@@ -204,14 +204,14 @@ public sealed partial class ViewportPage : Page
 
     private void AddToViewport(LoadedModel model)
     {
-        var materials = model.Scene.Materials.Select(m => SceneBuilder.CreateMaterial(m, TexturesToggle.IsChecked == true)).ToList();
+        var materials = Materials(model.Scene);
         foreach (var mesh in model.Scene.Meshes)
         {
             var source = model.Scene.Materials[mesh.MaterialIndex];
             var view = new MeshGeometryModel3D
             {
                 Geometry = mesh.Geometry,
-                Material = materials[mesh.MaterialIndex],
+                Material = materials(mesh),
                 CullMode = source.DoubleSided ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back,
                 IsTransparent = mesh.Transparent,
                 RenderWireframe = WireToggle.IsChecked == true,
@@ -411,9 +411,22 @@ public sealed partial class ViewportPage : Page
 
     private void ApplyMaterials(LoadedModel model)
     {
-        var materials = model.Scene.Materials.Select(m => SceneBuilder.CreateMaterial(m, TexturesToggle.IsChecked == true)).ToList();
+        var materials = Materials(model.Scene);
         for (int i = 0; i < model.Meshes.Count; i++)
-            model.Meshes[i].Material = materials[model.Scene.Meshes[i].MaterialIndex];
+            model.Meshes[i].Material = materials(model.Scene.Meshes[i]);
+    }
+
+    /// <summary>The material of each mesh, made once for those that share it.</summary>
+    private Func<ViewMesh, PhongMaterial> Materials(ViewScene scene)
+    {
+        var made = new Dictionary<(int, bool), PhongMaterial>();
+        bool textured = TexturesToggle.IsChecked == true;
+        return mesh =>
+        {
+            var key = (mesh.MaterialIndex, mesh.Coloured);
+            if (!made.TryGetValue(key, out var m)) made[key] = m = SceneBuilder.CreateMaterial(scene.Materials[mesh.MaterialIndex], textured, coloured: mesh.Coloured);
+            return m;
+        };
     }
 
     private void Frame_Click(object sender, RoutedEventArgs e) => FrameSelected();
@@ -445,4 +458,14 @@ public sealed partial class ViewportPage : Page
         }
         UpdateStats();
     }
+
+#if DEBUG
+    internal async Task<string> TestAsync(string[] a)
+    {
+        for (int i = 0; i < 600 && (_loadingQueue || Busy.IsActive || Models.Count == 0); i++) await Task.Delay(100);
+        if (a[1] == "look") { float F(int i) => float.Parse(a[i], System.Globalization.CultureInfo.InvariantCulture); _orbit.Frame(new SDX.BoundingBox(new SDX.Vector3(F(2), F(3), F(4)), new SDX.Vector3(F(5), F(6), F(7)))); }
+        await Task.Delay(500);
+        return StatsText.Text;
+    }
+#endif
 }
