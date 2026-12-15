@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 - 2026-12-15
+
+This is a hotfix for 0.5.0.
+
+**Fixed**
+
+- Fixed: opening the Menu Editor's **When pressed** list could show **Catastrophic failure** and stop the app.
+- Fixed: new projects now use `Documents\Vice City Studio`. If an older version made `Documents\GTA6 Tech Studio`, this version moves its files into the new folder automatically without overwriting existing files.
+
 ## 0.5.0 - 2026-12-14
 
 **New editors**

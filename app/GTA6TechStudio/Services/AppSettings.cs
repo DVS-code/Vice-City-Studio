@@ -22,6 +22,13 @@ public sealed class AppSettings
     private static string OldSettingsFile { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GTA6 Tech Studio", "settings.json");
 
+    private static string DocumentsFolder { get; } = Environment.GetEnvironmentVariable("VCS_DOCUMENTS") is { Length: > 0 } own
+        ? own : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    private static string OldDocumentsFolder => Path.Combine(DocumentsFolder, "GTA6 Tech Studio");
+    private static string NewDocumentsFolder => Path.Combine(DocumentsFolder, "Vice City Studio");
+    private static string OldProjectsFolder => Path.Combine(OldDocumentsFolder, "Mods");
+    private static string NewProjectsFolder => Path.Combine(NewDocumentsFolder, "Mods");
+
     private static string SettingsFile => Path.Combine(DataFolder, "settings.json");
 
     /// <summary>The folder holding game_scarlett_master.exe and the .rpf archives.</summary>
@@ -37,7 +44,7 @@ public sealed class AppSettings
 
     /// <summary>Where new mod folders are created.</summary>
     public string ProjectsFolder { get; set; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Vice City Studio", "Mods");
+        NewProjectsFolder;
 
     public string LastExportFolder { get; set; } = "";
 
@@ -100,14 +107,20 @@ public sealed class AppSettings
     {
         try
         {
+            AppSettings? settings = null;
+            bool cameFromOldSettings = false;
             if (File.Exists(SettingsFile))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile)) ?? new AppSettings();
-            if (File.Exists(OldSettingsFile) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(OldSettingsFile)) is { } old)
+                settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile));
+            else if (File.Exists(OldSettingsFile))
             {
-                // The first start under the new name: the old cache and mods folders stay in use where they are.
-                old.Save();
-                return old;
+                settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(OldSettingsFile));
+                cameFromOldSettings = settings != null;
             }
+            if (settings == null) return new AppSettings();
+
+            bool moved = settings.MoveOldDocumentsFolder();
+            if (cameFromOldSettings || moved) settings.Save();
+            return settings;
         }
         catch
         {
@@ -115,6 +128,101 @@ public sealed class AppSettings
         }
         return new AppSettings();
     }
+
+    /// <summary>Moves the old default Documents folder into the current one without overwriting anything.</summary>
+    private bool MoveOldDocumentsFolder()
+    {
+        bool oldDefault = SamePath(ProjectsFolder, OldProjectsFolder);
+        bool oldRoot = SamePath(ProjectsFolder, OldDocumentsFolder);
+        bool newDefault = SamePath(ProjectsFolder, NewProjectsFolder);
+        if (!oldDefault && !oldRoot && !newDefault) return false;
+
+        if (!Directory.Exists(OldDocumentsFolder))
+        {
+            if (!oldDefault && !oldRoot) return false;
+            ProjectsFolder = oldRoot ? NewDocumentsFolder : NewProjectsFolder;
+            return true;
+        }
+
+        if (!TryMoveOrMerge(OldDocumentsFolder, NewDocumentsFolder)) return false;
+        ProjectsFolder = oldRoot ? NewDocumentsFolder : NewProjectsFolder;
+        return true;
+    }
+
+    private static bool TryMoveOrMerge(string source, string destination)
+    {
+        try
+        {
+            if (!Directory.Exists(destination))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                Directory.Move(source, destination);
+                return true;
+            }
+            return Merge(source, destination);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log($"folder migration: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool Merge(string source, string destination)
+    {
+        bool complete = true;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(entry));
+            try
+            {
+                if (Directory.Exists(entry))
+                {
+                    if (File.Exists(target)) { complete = false; continue; }
+                    if (!Directory.Exists(target)) Directory.Move(entry, target);
+                    else if (!Merge(entry, target)) complete = false;
+                }
+                else if (Directory.Exists(target)) complete = false;
+                else if (!File.Exists(target))
+                {
+                    Directory.CreateDirectory(destination);
+                    File.Move(entry, target);
+                }
+                else if (SameFile(entry, target)) File.Delete(entry);
+                else complete = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                App.Log($"folder migration: {ex.Message}");
+                complete = false;
+            }
+        }
+
+        if (complete && !Directory.EnumerateFileSystemEntries(source).Any()) Directory.Delete(source);
+        return complete && !Directory.Exists(source);
+    }
+
+    private static bool SameFile(string first, string second)
+    {
+        var a = new FileInfo(first);
+        var b = new FileInfo(second);
+        if (a.Length != b.Length) return false;
+        using var x = a.OpenRead();
+        using var y = b.OpenRead();
+        int left, right;
+        do
+        {
+            left = x.ReadByte();
+            right = y.ReadByte();
+            if (left != right) return false;
+        }
+        while (left >= 0);
+        return true;
+    }
+
+    private static bool SamePath(string first, string second) =>
+        string.Equals(Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
     public void Save()
     {

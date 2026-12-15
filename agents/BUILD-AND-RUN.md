@@ -58,8 +58,8 @@ For an app you can test, lay the tools out as the installer does: `<appbuild>/to
   the folder the user picks (Larp users pick Larp's own `mods` folder).
 - `Services/GameDetection.cs` guesses the host from `darner.exe`, `victory.exe` or `vodka.exe` in the game folder.
 - Environment variables for tests: `VCS_DATA` (settings and data folder in place of `%LOCALAPPDATA%`),
-  `VCS_TEST` (a file of test commands; see TESTING.md) and `VCS_UPDATES` (a URL in place of the GitHub
-  releases API).
+  `VCS_DOCUMENTS` (Documents folder in place of the user's real one), `VCS_TEST` (a file of test commands;
+  see TESTING.md) and `VCS_UPDATES` (a URL in place of the GitHub releases API).
 
 ## How a mod gets into the game
 
