@@ -577,7 +577,7 @@ public sealed partial class MenuEditorPage : Page
         ShowAct(act, act.Kind);
     }
 
-    private void ShowAct(ButtonAct act, string kind)
+    private void ShowAct(ButtonAct act, string kind, ComboBox? active = null)
     {
         bool was = _filling;
         _filling = true;
@@ -588,22 +588,31 @@ public sealed partial class MenuEditorPage : Page
         kinds.AddRange(new[] { ("url", "Open a website"), ("lua", "Run a Lua script"), ("run", "Start a program") });
         if (_links.Contains(MenuButtons.ExitLink)) kinds.Add(("close", "Close the menu"));
         kinds.Add(("none", "Nothing"));
-        ActBox.ItemsSource = kinds.Select(k => new ComboBoxItem { Content = k.Words, Tag = k.Kind }).ToList();
-        ActBox.SelectedIndex = kinds.FindIndex(k => k.Kind == kind);
+        if (!ReferenceEquals(active, ActBox))
+        {
+            ActBox.ItemsSource = kinds.Select(k => new ComboBoxItem { Content = k.Words, Tag = k.Kind }).ToList();
+            ActBox.SelectedIndex = kinds.FindIndex(k => k.Kind == kind);
+        }
 
         var value = act.Kind == kind ? act.Value : "";
         var choices = kind == "page" ? pages : _links.Where(l => l != MenuButtons.ExitLink).ToList();
         ScreenBox.Visibility = If(kind is "screen" or "page");
         ScreenBox.PlaceholderText = kind == "page" ? "Pick a page" : "Pick a screen";
-        ScreenBox.ItemsSource = choices.Select(l => new ComboBoxItem { Content = MenuButtons.Words(l), Tag = l }).ToList();
-        ScreenBox.SelectedIndex = choices.IndexOf(value);
+        if (!ReferenceEquals(active, ScreenBox))
+        {
+            ScreenBox.ItemsSource = choices.Select(l => new ComboBoxItem { Content = MenuButtons.Words(l), Tag = l }).ToList();
+            ScreenBox.SelectedIndex = choices.IndexOf(value);
+        }
         AddressBox.Visibility = If(kind == "url");
         AddressBox.Text = kind == "url" ? value : "";
         ScriptRow.Visibility = If(kind == "lua");
         var scripts = ModActions.Scripts(EditMod.Folder);
         if (kind == "lua" && value.Length > 0 && !scripts.Contains(value)) scripts.Add(value);
-        ScriptBox.ItemsSource = scripts;
-        ScriptBox.SelectedIndex = scripts.IndexOf(value);
+        if (!ReferenceEquals(active, ScriptBox))
+        {
+            ScriptBox.ItemsSource = scripts;
+            ScriptBox.SelectedIndex = scripts.IndexOf(value);
+        }
         ProgramButton.Visibility = If(kind == "run");
         ProgramButton.Content = kind == "run" && value.Length > 0 ? Path.GetFileName(value) : "Choose a program…";
         ToolTipService.SetToolTip(ProgramButton, value.Length > 0 ? value : null);
@@ -614,26 +623,26 @@ public sealed partial class MenuEditorPage : Page
 
     private string ActKind => (ActBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "game";
 
-    private void SetAct(ButtonAct act)
+    private void SetAct(ButtonAct act, ComboBox? active = null)
     {
         if (_doc == null || MenuButtons.Of(_node) is not { } button || _doc.ActOf(button) == act) return;
         Change(null, _ => _doc.SetAct(button, act));
-        ShowAct(_doc.ActOf(button), act.Kind);
+        ShowAct(_doc.ActOf(button), act.Kind, active);
     }
 
     private void ActBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_filling || _doc == null || ActBox.SelectedItem == null || MenuButtons.Of(_node) is not { } button) return;
         // the rest of them need to know what first
-        if (ActKind is "game" or "close" or "none") SetAct(new(ActKind));
-        else ShowAct(_doc.ActOf(button), ActKind);
+        if (ActKind is "game" or "close" or "none") SetAct(new(ActKind), ActBox);
+        else ShowAct(_doc.ActOf(button), ActKind, ActBox);
     }
 
     private void ActValue_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_filling) return;
-        if (Equals(sender, ScriptBox) && ScriptBox.SelectedItem is string script) SetAct(new("lua", script, CloseBox.IsChecked == true));
-        else if (Equals(sender, ScreenBox) && ScreenBox.SelectedItem is ComboBoxItem { Tag: string link }) SetAct(new(ActKind, link));
+        if (Equals(sender, ScriptBox) && ScriptBox.SelectedItem is string script) SetAct(new("lua", script, CloseBox.IsChecked == true), ScriptBox);
+        else if (Equals(sender, ScreenBox) && ScreenBox.SelectedItem is ComboBoxItem { Tag: string link }) SetAct(new(ActKind, link), ScreenBox);
     }
 
     private void Address_Done(object sender, RoutedEventArgs e) => TakeAddress();
