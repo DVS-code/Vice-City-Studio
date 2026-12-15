@@ -37,7 +37,7 @@ pub enum Kind {
 pub(crate) struct Part {
     pub(crate) name: String,
     kind: Kind,
-    material: String,
+    pub(crate) material: String,
     /// the material's colour and how metallic it is, when the file says
     colour: Option<([f32; 4], f32)>,
     pub(crate) pos: Vec<[f32; 3]>,

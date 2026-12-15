@@ -67,6 +67,9 @@
                         <NavigationViewItem Content="Character Browser" Tag="Characters">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE716;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Outfit Editor" Tag="Outfits">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE7B8;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="Character Converter" Tag="Converter">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE8AB;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
@@ -81,6 +84,12 @@
                         </NavigationViewItem>
                         <NavigationViewItem Content="Menu Editor" Tag="Menus">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Map Editor" Tag="Map">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE707;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Scripts" Tag="Scripts">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItem Content="Lighting Editor" Tag="Lighting">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE706;"/></NavigationViewItem.Icon>

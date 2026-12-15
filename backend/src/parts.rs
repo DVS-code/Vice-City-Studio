@@ -950,16 +950,20 @@ fn colours_of(m: &Mesh, v: usize) -> Option<[u8; 4]> {
 /// The part with at most about `want` triangles, `vertices` vertices and `triangles` triangles: which of its vertices
 /// are left, and the triangles over them.
 fn lighten(p: &Piece, want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
-    let mut idx: Vec<u32> = p.idx.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).flatten().copied().collect();
+    lighten_mesh(&p.pos, &p.idx, want, vertices, triangles)
+}
+
+pub(crate) fn lighten_mesh(pos: &[[f32; 3]], idx: &[u32], want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
+    let mut idx: Vec<u32> = idx.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).flatten().copied().collect();
     // from what is there: a limit far above it would never come down far enough in the rounds below
     let mut target = want.min(triangles).min(idx.len() / 3);
     let mut gone = false;
     for round in 0..12 {
         if idx.len() / 3 > target {
             let opt = if round < 2 { meshopt::SimplifyOptions::None } else { meshopt::SimplifyOptions::Prune | meshopt::SimplifyOptions::Permissive };
-            let mut less = meshopt::simplify_decoder(&idx, &p.pos, target * 3, 1.0, opt, None);
+            let mut less = meshopt::simplify_decoder(&idx, pos, target * 3, 1.0, opt, None);
             if less.len() / 3 > target * 2 && round >= 2 {
-                less = meshopt::simplify_sloppy_decoder(&less, &p.pos, target * 3, 1.0, None);
+                less = meshopt::simplify_sloppy_decoder(&less, pos, target * 3, 1.0, None);
             }
             // a part of small loose pieces can lose them all on the way to a few triangles: then it keeps some more
             if less.is_empty() {

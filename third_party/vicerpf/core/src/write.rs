@@ -15,7 +15,7 @@
 //! signature check off (tools/modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
+use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS, INLINE_COLUMNS};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -50,6 +50,21 @@ pub fn virtual_tag(mut bytes: Vec<u8>) -> (Vec<u8>, Option<u64>) {
     bytes.truncate(n - 16);
     let ok = virt % 16 == 0 && virt > 0 && virt <= bytes.len() as u64;
     (bytes, ok.then_some(virt))
+}
+
+/// A new resource's contents may end (before the tag above) with `VCSLIKE\0` and the name hash of an
+/// entry of the archive, as a u64: the new entry takes that entry's columns the game files and finds a
+/// resource by (its inline columns and arrays, such as the list of what it depends on), in place of
+/// those of the archive's first resource of its type. Returns the contents without the tag and the name.
+pub const LIKE_TAG: &[u8; 8] = b"VCSLIKE\0";
+pub fn like_tag(mut bytes: Vec<u8>) -> (Vec<u8>, Option<u64>) {
+    let n = bytes.len();
+    if n < 32 || &bytes[n - 16..n - 8] != LIKE_TAG {
+        return (bytes, None);
+    }
+    let like = u64::from_le_bytes(bytes[n - 8..].try_into().unwrap());
+    bytes.truncate(n - 16);
+    (bytes, Some(like))
 }
 
 const CHUNK: usize = 0x10000;
@@ -220,6 +235,13 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     // has no extension (types 64 to 115 when the executable's second table is not found), and that
     // entry keeps its type.
     let extless = |e: &crate::rpf::Entry| e.ty.is_some_and(|t| exe.ext(t).is_none());
+    let mut likes: HashMap<(u64, Option<u8>), u64> = HashMap::new();
+    let changes: Vec<Change> = changes.into_iter().map(|mut c| {
+        let (bytes, like) = like_tag(std::mem::take(&mut c.bytes));
+        c.bytes = bytes;
+        if let Some(l) = like { likes.insert((c.name, c.ty), l); }
+        c
+    }).collect();
     let mut by_name: HashMap<(u64, Option<u8>), Change> = changes.into_iter().map(|c| ((c.name, c.ty), c)).collect();
     let mut picked: Vec<Option<Change>> = a.entries.iter().map(|e| by_name.remove(&(e.name, e.ty))).collect();
     for (i, e) in a.entries.iter().enumerate() {
@@ -235,7 +257,24 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     let mut items = Vec::new();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
+    // of each type stored as resources, the location of its first entry: what a new one starts from
+    // and its columns the game files an entry by (the tag 0x90456C0FBC4D5746 among them) and whether it has a
+    // hash32: a new one copies them, or the game never finds it
+    // (arrays too: a value holds where its array is in the old TOC, and the new entry shares it)
+    let template = |raw: &RawValues, loc: &Vec<u8>| {
+        let kept = raw.iter().filter(|r| INLINE_COLUMNS.contains(&r.0) || array_field(r.0).is_some() && r.0 != COL_BLOCKS).cloned().collect();
+        (loc.clone(), kept, raw.iter().any(|r| r.0 == COL_HASH32))
+    };
+    let mut first_loc: HashMap<Option<u8>, (Vec<u8>, RawValues, bool)> = HashMap::new();
+    let mut liked: HashMap<(u64, Option<u8>), (Vec<u8>, RawValues, bool)> = HashMap::new();
+    let wanted: std::collections::HashSet<(u64, Option<u8>)> = likes.iter().map(|(k, &l)| (l, k.1)).collect();
     for ((e, raw), c) in a.entries.iter().zip(raws).zip(picked) {
+        if let Some(loc) = raw.iter().find(|r| r.0 == COL_LOC_RSC) {
+            first_loc.entry(e.ty).or_insert_with(|| template(&raw, &loc.1));
+            if wanted.contains(&(e.name, e.ty)) {
+                liked.entry((e.name, e.ty)).or_insert_with(|| template(&raw, &loc.1));
+            }
+        }
         let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
         let form = form_of(e, &raw);
         let f = typed.entry(e.ty).or_insert(form);
@@ -254,10 +293,23 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
         let name = c.name;
         let form = match typed.get(&c.ty) {
             _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
-            // a resource needs its own kind of location, with the sizes of its blocks: not written yet
-            Some(Form::Resource(_)) => {
+            // a resource: the location of the first of its type, whose flags go by the type, with the sizes of
+            // its own blocks (`new_item`), and its inline columns and arrays (or those of the entry its contents
+            // name, `like_tag`)
+            Some(Form::Resource(fmt)) => {
                 let ty = c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
-                bail!("{}: entry {name:016x} cannot be added: every {ty} entry in it is a resource, and adding a resource is not supported (replace one instead)", a.label)
+                ensure!(c.virt.is_some(), "{}: entry {name:016x} cannot be added: a new {ty} resource has to say where its virtual block ends", a.label);
+                let like = likes.get(&(c.name, c.ty)).and_then(|&l| liked.get(&(l, c.ty)));
+                let (loc, inline, hashed) = like.or_else(|| first_loc.get(&c.ty)).with_context(|| format!("{}: entry {name:016x} cannot be added: no {ty} resource to go by", a.label))?.clone();
+                let mut raw: RawValues = vec![(COL_NAME, c.name.to_le_bytes().to_vec())];
+                if let (true, Some(h32)) = (has(COL_HASH32) && hashed, c.hash32) {
+                    raw.push((COL_HASH32, h32.to_le_bytes().to_vec()));
+                }
+                raw.push((COL_LOC_RSC, loc));
+                raw.extend(inline);
+                let form = Form::Resource(*fmt);
+                items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
+                continue;
             }
             // never a deflate stream: the archive's own chunk table format instead
             Some(Form::Deflate) | None => chunked,
@@ -1051,7 +1103,7 @@ mod tests {
 
     /// Added entries take the first file form of their type (never a deflate stream; the archive's
     /// chunk form when there is none), Plain as nested archives; adding where every entry of the type
-    /// is a resource is refused. A resource with a physical block is replaced only by contents of its
+    /// is a resource is refused unless the change says where its virtual block ends. A resource with a physical block is replaced only by contents of its
     /// length. Resources read back through rebuild and Archive::read. A change replaces the entry of
     /// its name and type. check says what rebuild does.
     #[test]
@@ -1087,7 +1139,7 @@ mod tests {
             Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
         let err = format!("{:#}", added(&a, 5, false).err().unwrap());
-        assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("is a resource"), "{err}");
+        assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("where its virtual block ends"), "{err}");
         assert_eq!((added(&a, 7, false).unwrap(), added(&a, 9, false).unwrap(), added(&a, 11, false).unwrap()), (Some(3), Some(3), None));
         assert_eq!((added(&a, 0, false).unwrap(), added(&a, 12, false).unwrap(), added(&a, 12, true).unwrap()), (None, Some(3), Some(3)));
         // in an archive whose tables are of format 4, an added entry of a new type gets one too; in one

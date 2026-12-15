@@ -29,20 +29,20 @@ const MID_SHADE: f32 = 120.0;
 pub const COLOURS: [&str; 2] = [outfits::PALETTE_ARCHIVE, hair::COLOUR_ARCHIVE];
 
 /// Changes whenever what is made here changes: an older copy isn't used then.
-const VERSION: u32 = 4;
+const VERSION: u32 = 4 + 1;
 
 /// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
 const STAND_IN: u32 = 0xa7c8_d8e0;
 
-struct People {
-    archive: ArchiveInfo,
-    index: ArchiveIndex,
+pub(crate) struct People {
+    pub(crate) archive: ArchiveInfo,
+    pub(crate) index: ArchiveIndex,
     work: PathBuf,
 }
 
 impl People {
     /// `packs.rpf` has been scanned by now.
-    fn open(game: &Path, work: &Path) -> Result<Self> {
+    pub(crate) fn open(game: &Path, work: &Path) -> Result<Self> {
         let space = Workspace::new(game, work);
         let archive = space.resolve(CHARACTER_PARTS)?;
         let index = space.load_index(&archive)?;
@@ -55,7 +55,7 @@ impl People {
     }
 
     /// Which strands belong to which style (made once, in a minute or so).
-    fn hair(&self) -> Result<&'static hairlink::HairLinks> {
+    pub(crate) fn hair(&self) -> Result<&'static hairlink::HairLinks> {
         hairlink::get(&self.work, &self.archive, &self.index.entries).map_err(|e| anyhow!(e))
     }
 
@@ -65,7 +65,7 @@ impl People {
 }
 
 /// The style a strand part of an outfit stands for, when it is known well enough.
-fn style<'a>(links: &'a hairlink::HairLinks, part: &pedlook::LookPart, fit: Option<&str>) -> Option<&'a hairlink::Link> {
+pub(crate) fn style<'a>(links: &'a hairlink::HairLinks, part: &pedlook::LookPart, fit: Option<&str>) -> Option<&'a hairlink::Link> {
     // body hair is fine fuzz: as wide as hair it looks like fur
     if !part.strands || part.slot == "body hair" {
         return None;
@@ -124,7 +124,7 @@ pub fn parts(game: &Path, work: &Path, name: &str) -> Result<CharacterParts> {
 }
 
 /// What an outfit says about a garment's colour: for the export, and as one colour for what has no texture at all.
-fn finish(game: &Path, part: &pedlook::LookPart) -> (Finish, Option<[u8; 3]>) {
+pub(crate) fn finish(game: &Path, part: &pedlook::LookPart) -> (Finish, Option<[u8; 3]>) {
     let mut f = Finish { remap: part.tex_remap.clone(), ..Finish::default() };
     if part.slot == "head" {
         f.skins = part.skins.clone();
@@ -182,15 +182,42 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
     // the outfit chosen says how its parts look, then any other that wears them
     let worn: Vec<&pedlook::LookPart> =
         look.iter().flat_map(|look| look.outfits.get(number).into_iter().chain(&look.outfits)).flat_map(|o| &o.parts).collect();
+    assemble(&people, game, work, &name, &chosen, &worn, fit.as_deref(), with_hair, &[])
+}
+
+/// A garment from outside the game: the part it takes the place of, what it looks like (a GLB with a material a colour),
+/// and other colours for it.
+pub(crate) struct Garment {
+    pub name: String,
+    pub glb: PathBuf,
+    pub colours: Vec<Option<[u8; 3]>>,
+}
+
+impl Garment {
+    fn read(&self) -> Result<Glb> {
+        let mut glb = Glb::read(&std::fs::read(&self.glb).with_context(|| format!("reading {}", self.glb.display()))?)?;
+        for m in glb.list("materials") {
+            let number = m["name"].as_str().and_then(|n| n.rsplit('_').next()?.parse::<usize>().ok());
+            if let Some([r, g, b]) = number.and_then(|n| self.colours.get(n).copied().flatten()) {
+                m["pbrMetallicRoughness"]["baseColorFactor"] = json!([linear(r), linear(g), linear(b), 1.0]);
+            }
+        }
+        Ok(glb)
+    }
+}
+
+/// The parts at `chosen`, looking as `worn` says: the first that names a part counts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, chosen: &[u64], worn: &[&pedlook::LookPart], fit: Option<&str>, with_hair: bool, new: &[Garment]) -> Result<PathBuf> {
     let mut said: HashMap<&str, &pedlook::LookPart> = HashMap::new();
-    for part in &worn {
+    for part in worn {
         said.entry(&part.drawable).or_insert(part);
     }
     let mut pieces = Vec::new();
     let mut flat: HashMap<String, [u8; 3]> = HashMap::new();
     let mut dyes: Dyes = HashMap::new();
     let mut strands = Vec::new();
-    for &offset in &chosen {
+    for &offset in chosen {
         let drawable = people.name(offset).with_context(|| format!("no part at {offset:#x} in {CHARACTER_PARTS}"))?;
         if pedlook::is_strand_word(pedlook::item_word(&drawable)) {
             strands.push(drawable);
@@ -208,7 +235,7 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
         pieces.push(Choice { offset, finish });
     }
     ensure!(!pieces.is_empty(), "nothing is worn");
-    let plain = outfits::outfit_glb(game, work, &name, &pieces, &[])?;
+    let plain = outfits::outfit_glb(game, work, name, &pieces, &[])?;
 
     // hair in the colour the outfits give that style
     let mut grown = Vec::new();
@@ -219,7 +246,7 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
             let Some(link) = links.by_placeholder(marker) else { continue };
             let preset = worn
                 .iter()
-                .find(|p| p.hair_preset.is_some() && style(links, p, fit.as_deref()).is_some_and(|l| l.placeholder == link.placeholder))
+                .find(|p| p.hair_preset.is_some() && style(links, p, fit).is_some_and(|l| l.placeholder == link.placeholder))
                 .and_then(|p| p.hair_preset.clone());
             grown.push((link, preset));
         }
@@ -232,6 +259,10 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
     let mut dyed: Vec<_> = dyes.iter().map(|(part, rows)| (part, rows.1)).collect();
     dyed.sort();
     (VERSION, plain.file_name(), styles, sorted, dyed).hash(&mut key);
+    for g in new {
+        let time = std::fs::metadata(&g.glb).and_then(|m| m.modified()).ok();
+        (&g.name, &g.glb, time, &g.colours).hash(&mut key);
+    }
     let out = plain.with_file_name(format!("look_{:016x}.glb", key.finish()));
     if out.is_file() {
         return Ok(out);
@@ -241,12 +272,16 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
     let folder = plain.parent().context("the look has no folder")?;
     model.dye(&dyes, &flat, folder);
     model.colour(&flat, folder);
-    model.hide_skin();
+    for g in new {
+        model.join(g.read()?, &g.name, "garment", "SKEL_Spine3")?;
+    }
+    // the skin of a body made for other clothes may stand out of these, where the game leaves it away
+    model.hide_skin(if new.is_empty() { 0.015 } else { 0.04 });
     for (link, preset) in &grown {
-        match grow(&people, game, link, preset.as_deref()) {
+        match grow(people, game, link, preset.as_deref()) {
             Ok(pieces) => {
                 for piece in pieces {
-                    model.add_hair(Glb::read(&piece)?, &link.placeholder)?;
+                    model.join(Glb::read(&piece)?, &link.placeholder, "strands", "SKEL_Head")?;
                 }
             }
             Err(e) => eprintln!("{}: {e:#}", link.placeholder),
@@ -756,7 +791,7 @@ impl Glb {
 
     /// Leaves out the triangles of skin right under a garment. The game has skin cut to each garment, but which cut goes
     /// with which is not known, so the skin would show through.
-    fn hide_skin(&mut self) {
+    fn hide_skin(&mut self, out: f32) {
         let prims = self.prims();
         let mut cloth = Cloth::default();
         for prim in &prims {
@@ -777,7 +812,7 @@ impl Glb {
             let a = &prim.json["attributes"];
             let (Some(p), Some(n), Some(t)) = (self.floats::<3>(&a["POSITION"]), self.floats::<3>(&a["NORMAL"]), self.whole::<1>(&prim.json["indices"])) else { continue };
             let t: Vec<u32> = t.into_iter().flatten().filter(|v| (*v as usize) < p.len()).collect();
-            let mut under: Vec<bool> = p.iter().zip(&n).map(|(p, n)| cloth.covers(*p, *n)).collect();
+            let mut under: Vec<bool> = p.iter().zip(&n).map(|(p, n)| cloth.covers(*p, *n, out)).collect();
             // it runs on a little under the hem; points doubled at a seam are one place
             let place = |v: u32| p[v as usize].map(|v| (v * 2000.0).round() as i32);
             for _ in 0..2 {
@@ -786,10 +821,13 @@ impl Glb {
                     t.iter().for_each(|v| under[*v as usize] = false);
                 }
             }
-            let left: Vec<u32> = t.chunks_exact(3).filter(|t| !t.iter().all(|v| under[*v as usize])).flatten().copied().collect();
-            // glTF has no primitives without triangles
-            if left.len() == t.len() || left.is_empty() {
+            let mut left: Vec<u32> = t.chunks_exact(3).filter(|t| !t.iter().all(|v| under[*v as usize])).flatten().copied().collect();
+            if left.len() == t.len() {
                 continue;
+            }
+            // glTF has no primitives without triangles: one that can't be seen
+            if left.is_empty() {
+                left = vec![t[0]; 3];
             }
             let bytes: Vec<u8> = left.iter().flat_map(|v| v.to_le_bytes()).collect();
             let indices = self.push(&bytes, json!({ "componentType": 5125, "count": left.len(), "type": "SCALAR" }));
@@ -797,9 +835,9 @@ impl Glb {
         }
     }
 
-    /// Adds strands grown as ribbons of the style `name`, held by the head.
-    fn add_hair(&mut self, other: Self, name: &str) -> Result<()> {
-        let head = self.joints().iter().position(|j| j.name == "SKEL_Head");
+    /// Adds what `other` is, strands grown as ribbons or a garment, as a `kind` of the part `name`, held by `bone`.
+    fn join(&mut self, other: Self, name: &str, kind: &str, bone: &str) -> Result<()> {
+        let head = self.joints().iter().position(|j| j.name == bone);
         self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         let start = self.bin.len();
         self.bin.extend(&other.bin);
@@ -815,11 +853,11 @@ impl Glb {
             self.list("accessors").push(a);
         }
         for mut m in all("materials") {
-            m["name"] = json!(format!("{name}/hair"));
+            m["name"] = json!(format!("{name}/{}", if kind == "strands" { "hair" } else { kind }));
             self.list("materials").push(m);
         }
         for mut mesh in all("meshes") {
-            mesh["name"] = json!(format!("{name}/strands"));
+            mesh["name"] = json!(format!("{name}/{kind}"));
             for prim in mesh["primitives"].as_array_mut().into_iter().flatten() {
                 for (_, a) in prim["attributes"].as_object_mut().into_iter().flatten() {
                     *a = moved(a, accessors);
@@ -835,7 +873,7 @@ impl Glb {
                 prim["attributes"]["WEIGHTS_0"] = json!(weights);
             }
             self.list("meshes").push(mesh);
-            let mut node = json!({ "name": format!("{name}/strands"), "mesh": self.list("meshes").len() - 1 });
+            let mut node = json!({ "name": format!("{name}/{kind}"), "mesh": self.list("meshes").len() - 1 });
             if head.is_some() {
                 node["skin"] = json!(0);
             }
@@ -869,15 +907,15 @@ impl Cloth {
         }
     }
 
-    /// Whether there is cloth right over the skin at `p`, which faces `n`: up to 5 cm above it, or 1.5 cm below.
-    fn covers(&self, p: V3, n: V3) -> bool {
+    /// Whether there is cloth right over the skin at `p`, which faces `n`: up to 5 cm above it, or `out` below.
+    fn covers(&self, p: V3, n: V3, out: f32) -> bool {
         let k = Self::cell(p);
         let near = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |y| (-3..=3).map(move |z| [k[0] + x, k[1] + y, k[2] + z])));
         near.filter_map(|k| self.0.get(&k)).flatten().any(|g| {
             let d = sub(*g, p);
             let along = dot(d, n);
             let off = sub(d, times(n, along));
-            (-0.015..=0.05).contains(&along) && dot(off, off) < 0.009 * 0.009
+            (-out..=0.05).contains(&along) && dot(off, off) < 0.009 * 0.009
         })
     }
 }
@@ -946,7 +984,7 @@ mod tests {
         let mut g = triangle("head_fr1_000_full", 1.0, json!({ "name": "head" }));
         g.list("nodes").push(json!({ "name": "SKEL_Head" }));
         g.json["skins"] = json!([{ "joints": [1] }]);
-        g.add_hair(triangle("hair", 2.0, json!({ "name": "fur" })), "hairbob_fr1_001").unwrap();
+        g.join(triangle("hair", 2.0, json!({ "name": "fur" })), "hairbob_fr1_001", "strands", "SKEL_Head").unwrap();
         let g = Glb::read(&g.write().unwrap()).unwrap();
         assert_eq!(g.json["scenes"][0]["nodes"], json!([0, 2]));
         let hair = g.prims().pop().unwrap();
@@ -961,11 +999,11 @@ mod tests {
         let mut cloth = Cloth::default();
         cloth.add([-0.1, 1.02, -0.1], [0.1, 1.02, -0.1], [0.0, 1.02, 0.1]);
         let up = [0.0, 1.0, 0.0];
-        assert!(cloth.covers([0.0, 1.0, 0.0], up));
+        assert!(cloth.covers([0.0, 1.0, 0.0], up, 0.015));
         // too far under it, beside it, and on the other side
-        assert!(!cloth.covers([0.0, 0.9, 0.0], up));
-        assert!(!cloth.covers([0.3, 1.0, 0.0], up));
-        assert!(!cloth.covers([0.0, 1.05, 0.0], up));
+        assert!(!cloth.covers([0.0, 0.9, 0.0], up, 0.015));
+        assert!(!cloth.covers([0.3, 1.0, 0.0], up, 0.015));
+        assert!(!cloth.covers([0.0, 1.05, 0.0], up, 0.015));
     }
 
     #[test]

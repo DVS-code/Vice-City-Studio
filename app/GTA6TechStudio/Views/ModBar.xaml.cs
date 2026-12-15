@@ -37,7 +37,7 @@ public sealed partial class ModBar : UserControl
     private void UpdateButtons()
     {
         SaveButton.IsEnabled = _unsaved && !_busy;
-        InstallButton.IsEnabled = !_busy && (_unsaved || EditMod.Files().Count > 0);
+        InstallButton.IsEnabled = !_busy && (_unsaved || EditMod.HasContent);
     }
 
     private async void NameBox_LostFocus(object sender, RoutedEventArgs e) => await TakeNameAsync();
@@ -138,11 +138,12 @@ public sealed partial class ModBar : UserControl
         try
         {
             if (Save != null) await Save();
-            if (EditMod.Files().Count > 0 && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong)
+            if (EditMod.HasContent && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong)
             {
                 Show(InfoBarSeverity.Error, "The game would not take this", Short(wrong));
                 return false;
             }
+            ModActions.Refresh(EditMod.Folder);
             EditMod.Raise();
             Show(InfoBarSeverity.Success, "Saved", "");
             return true;
@@ -162,7 +163,7 @@ public sealed partial class ModBar : UserControl
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
         if (!await SaveAsync()) return;
-        if (EditMod.Files().Count == 0) { Show(InfoBarSeverity.Informational, "Nothing is changed yet", ""); return; }
+        if (!EditMod.HasContent) { Show(InfoBarSeverity.Informational, "Nothing is changed yet", ""); return; }
         ResultBar.IsOpen = false;
         Busy("Installing…");
         try

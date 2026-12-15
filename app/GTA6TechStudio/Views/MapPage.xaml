@@ -1,0 +1,222 @@
+<Page
+    x:Class="GTA6TechStudio.Views.MapPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Page.Resources>
+        <Style x:Key="FieldStyle" TargetType="NumberBox">
+            <Setter Property="SpinButtonPlacementMode" Value="Hidden"/>
+            <Setter Property="ValidationMode" Value="InvalidInputOverwritten"/>
+            <Setter Property="AcceptsExpression" Value="True"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="ModeStyle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+        </Style>
+    </Page.Resources>
+
+    <Grid Padding="16,8,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Map Editor" Topic="map"/>
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton x:Name="GoButton" Label="Go to" IsEnabled="False">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE707;"/></AppBarButton.Icon>
+                    <AppBarButton.Flyout>
+                        <Flyout x:Name="GoFlyout" Placement="BottomEdgeAlignedRight">
+                            <StackPanel Width="320" Spacing="10">
+                                <AutoSuggestBox x:Name="GoBox" Header="Place" PlaceholderText="x, y or x, y, z or an interior" QueryIcon="Find" TextChanged="GoBox_TextChanged" QuerySubmitted="GoBox_QuerySubmitted"/>
+                                <StackPanel x:Name="PlaceList"/>
+                            </StackPanel>
+                        </Flyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+                <AppBarButton x:Name="AddButton" Icon="Add" Label="Add object" IsEnabled="False">
+                    <AppBarButton.Flyout>
+                        <Flyout x:Name="AddFlyout" Placement="BottomEdgeAlignedRight">
+                            <StackPanel Width="360" Spacing="8">
+                                <AutoSuggestBox x:Name="AddBox" Header="Model" PlaceholderText="Search, e.g. palm" QueryIcon="Find" MaxSuggestionListHeight="420" TextChanged="AddBox_TextChanged" QuerySubmitted="AddBox_QuerySubmitted"/>
+                                <TextBlock Text="It's put where the middle of the view points." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                <Button x:Name="OwnButton" Content="Your own model (.glb)…" Click="Own_Click" HorizontalAlignment="Stretch"/>
+                                <TextBlock Text="A model from Blender, put in as a prop of the game, in the game's concrete. You can walk through it: there is no collision for it yet." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Flyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+                <AppBarSeparator/>
+                <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click" ToolTipService.ToolTip="Ctrl+Z"/>
+                <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click" ToolTipService.ToolTip="Ctrl+Y"/>
+            </CommandBar>
+        </Grid>
+
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="310"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- View -->
+            <Grid x:Name="ViewHost" CornerRadius="8" Background="#2E3136">
+                <SwapChainPanel x:Name="Panel"/>
+                <ContentControl x:Name="Surface" IsTabStop="True" UseSystemFocusVisuals="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                        PointerPressed="Surface_PointerPressed" PointerMoved="Surface_PointerMoved" PointerReleased="Surface_PointerReleased" PointerCaptureLost="Surface_PointerCaptureLost"
+                        PointerWheelChanged="Surface_PointerWheelChanged" KeyDown="Surface_KeyDown" KeyUp="Surface_KeyUp" LostFocus="Surface_LostFocus" AutomationProperties.Name="The world">
+                    <Border Background="Transparent"/>
+                </ContentControl>
+                <Border x:Name="ModeBar" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0" Padding="4" CornerRadius="8" Visibility="Collapsed"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <ToggleButton x:Name="SelectMode" Content="Select" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="1"/>
+                        <ToggleButton x:Name="MoveMode" Content="Move" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="2"/>
+                        <ToggleButton x:Name="TurnMode" Content="Rotate" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="3"/>
+                        <ToggleButton x:Name="SizeMode" Content="Scale" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="4"/>
+                    </StackPanel>
+                </Border>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,10,0" Padding="8,4" CornerRadius="6" Background="#66000000" IsHitTestVisible="False" x:Name="StatusHost" Visibility="Collapsed">
+                    <TextBlock x:Name="StatusText" FontSize="12" Foreground="White" TextAlignment="Right"/>
+                </Border>
+                <Border x:Name="HintHost" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,10,10" Padding="8,4" CornerRadius="6" Background="#66000000" IsHitTestVisible="False" Visibility="Collapsed">
+                    <TextBlock FontSize="12" Foreground="White" Text="Drag: look · W A S D, Q E: fly · Shift: faster · Wheel: speed"/>
+                </Border>
+                <Border x:Name="MiniHost" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12" Width="210" Height="210" CornerRadius="8" BorderThickness="1" Visibility="Collapsed"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="#29466B">
+                    <Grid>
+                        <Image x:Name="MiniImage" Stretch="Fill" PointerPressed="Mini_PointerPressed" AutomationProperties.Name="Map: click to go there"/>
+                        <Canvas IsHitTestVisible="False">
+                            <Polygon x:Name="MiniArrow" Points="0,-8 5.5,6 0,3 -5.5,6" Fill="#FFD640" Stroke="Black" StrokeThickness="0.7"/>
+                        </Canvas>
+                        <Button x:Name="MiniButton" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="4" Padding="6" Click="MiniSize_Click" AutomationProperties.Name="Larger map">
+                            <FontIcon x:Name="MiniIcon" Glyph="&#xE740;" FontSize="12"/>
+                        </Button>
+                    </Grid>
+                </Border>
+                <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" MaxWidth="460">
+                    <FontIcon Glyph="&#xE707;" FontSize="44" Opacity="0.5"/>
+                    <Button x:Name="OpenButton" Content="Open the map" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="Open_Click"/>
+                    <ProgressRing x:Name="Busy" IsActive="False" Width="44" Height="44" Visibility="Collapsed"/>
+                    <TextBlock x:Name="BusyText" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Foreground="White"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Layers, what is selected, the mod -->
+            <Grid Grid.Column="1" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer Padding="0,0,12,0">
+                    <StackPanel Spacing="12">
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="Layers" FontWeight="SemiBold"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <CheckBox x:Name="RoadsBox" Content="Roads" Click="Layer_Click"/>
+                                        <CheckBox x:Name="LightsBox" Content="Lights" Click="Layer_Click"/>
+                                        <CheckBox x:Name="SeaBox" Content="Sea" IsChecked="True" Click="Layer_Click"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <CheckBox x:Name="CollisionBox" Content="Collision" Click="Layer_Click"/>
+                                        <CheckBox x:Name="NavigationBox" Content="Navigation" Click="Layer_Click"/>
+                                    </StackPanel>
+                                </Grid>
+                                <ComboBox x:Name="LevelBox" Header="Level of detail" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LevelBox_SelectionChanged" Margin="0,4,0,0">
+                                    <ComboBoxItem Content="As in the game"/>
+                                    <ComboBoxItem Content="Full models only"/>
+                                    <ComboBoxItem Content="LOD"/>
+                                    <ComboBoxItem Content="SLOD 1"/>
+                                    <ComboBoxItem Content="SLOD 2"/>
+                                    <ComboBoxItem Content="SLOD 3"/>
+                                    <ComboBoxItem Content="SLOD 4"/>
+                                </ComboBox>
+                                <Slider x:Name="DetailSlider" Header="Detail distance" Minimum="0.5" Maximum="3" Value="1" StepFrequency="0.25" ValueChanged="DetailSlider_ValueChanged" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <Grid>
+                                <TextBlock x:Name="NothingText" Text="Click an object to edit it" Opacity="0.6" HorizontalAlignment="Center" Margin="0,12"/>
+                                <StackPanel x:Name="ThingPanel" Spacing="10" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="ThingName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                        <TextBlock x:Name="ThingDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button x:Name="CloserButton" Content="Go closer" HorizontalAlignment="Stretch" Click="Closer_Click"/>
+                                    <StackPanel x:Name="EditPanel" Spacing="10">
+                                        <Grid ColumnSpacing="6" RowSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="54"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Column="1" Text="X east" Foreground="#EE6A6A" FontSize="12" HorizontalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="Y north" Foreground="#6F9DFF" FontSize="12" HorizontalAlignment="Center"/>
+                                            <TextBlock Grid.Column="3" Text="Z up" Foreground="#52D669" FontSize="12" HorizontalAlignment="Center"/>
+                                            <TextBlock Grid.Row="1" Text="Place m" FontSize="12" VerticalAlignment="Center"/>
+                                            <NumberBox x:Name="PX" Grid.Row="1" Grid.Column="1" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="X"/>
+                                            <NumberBox x:Name="PY" Grid.Row="1" Grid.Column="2" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Y"/>
+                                            <NumberBox x:Name="PZ" Grid.Row="1" Grid.Column="3" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Z"/>
+                                            <TextBlock Grid.Row="2" Text="Turn °" FontSize="12" VerticalAlignment="Center"/>
+                                            <NumberBox x:Name="TX" Grid.Row="2" Grid.Column="1" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Turn about X"/>
+                                            <NumberBox x:Name="TY" Grid.Row="2" Grid.Column="2" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Turn about Y"/>
+                                            <NumberBox x:Name="TZ" Grid.Row="2" Grid.Column="3" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Turn about Z"/>
+                                            <TextBlock Grid.Row="3" Text="Scale %" FontSize="12" VerticalAlignment="Center"/>
+                                            <NumberBox x:Name="SX" Grid.Row="3" Grid.Column="1" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale X"/>
+                                            <NumberBox x:Name="SY" Grid.Row="3" Grid.Column="2" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale Y"/>
+                                            <NumberBox x:Name="SZ" Grid.Row="3" Grid.Column="3" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale Z"/>
+                                        </Grid>
+                                        <Grid ColumnSpacing="8" RowSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <Button Content="Duplicate" HorizontalAlignment="Stretch" Click="Duplicate_Click" ToolTipService.ToolTip="Ctrl+D"/>
+                                            <Button Grid.Column="1" Content="Put on ground" HorizontalAlignment="Stretch" Click="Ground_Click"/>
+                                            <Button Grid.Row="1" Content="Delete" HorizontalAlignment="Stretch" Click="Delete_Click" ToolTipService.ToolTip="Delete"/>
+                                            <Button x:Name="ResetButton" Grid.Row="1" Grid.Column="1" Content="Reset" HorizontalAlignment="Stretch" Click="Reset_Click"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <Border x:Name="ChangesCard" Style="{StaticResource CardBorderStyle}" Padding="12,12,12,4" Visibility="Collapsed">
+                            <StackPanel Spacing="4">
+                                <TextBlock x:Name="ChangesTitle" FontWeight="SemiBold"/>
+                                <ListView x:Name="ChangesList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ChangesList_ItemClick" MaxHeight="220"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+                <local:ModBar x:Name="Mod" Grid.Row="1"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

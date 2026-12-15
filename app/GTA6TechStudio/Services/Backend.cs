@@ -93,6 +93,16 @@ public static class Backend
     /// Writes an edited glTF of a model (vicerpf's of the same entry) into the decoded entry. Where only points were
     /// moved all else of the model stays; a rebuilt mesh takes the place of the old one ("rebuilt").
     /// </summary>
+    /// <summary>
+    /// Builds a .glb of the user's own into a copy of <paramref name="carrier"/> (a drawable of levels.rpf), written beside it
+    /// in <paramref name="folder"/> as <paramref name="name"/>.zdr. Tells its box in the game's space and its ids.
+    /// </summary>
+    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder)
+    {
+        var args = new List<string> { "map-own", "--game", S.GameFolder, "--gltf", glb, "--name", name, "--carrier", carrier, "--out", folder };
+        return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), $"Building {name}");
+    }
+
     public static async Task<JsonNode> ModelEditAsync(string entry, ulong virt, string glb, string output)
     {
         var args = new List<string> { "model-edit", entry, "--virt", virt.ToString(CultureInfo.InvariantCulture), "--gltf", glb, "--out", output };

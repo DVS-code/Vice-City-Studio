@@ -857,9 +857,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Add { archive, name, file, out } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
-            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            // a new resource says where its virtual block ends (`write::virtual_tag`), as a mod's file does
+            let (bytes, virt) = write::virtual_tag(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
-            ctx.write(chain, a, vec![write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
+            ctx.write(chain, a, vec![write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
         }
         Cmd::Repack { archive, dir, out } => {
             let (chain, a, e) = ctx.chain(&archive)?;

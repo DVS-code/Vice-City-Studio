@@ -7,7 +7,9 @@ public enum RuntimeHost
 {
     Darner,
     Victory,
-    Custom
+    Custom,
+    /// <summary>The VODKA port: its mods folder is %LOCALAPPDATA%\VODKA\mods (VODKA_HOME moves it).</summary>
+    Vodka
 }
 
 /// <summary>The app's settings, kept as JSON in %LOCALAPPDATA%\Vice City Studio\settings.json.</summary>
@@ -70,6 +72,7 @@ public sealed class AppSettings
     {
         RuntimeHost.Darner => Path.Combine(DarnerHome(), "mods"),
         RuntimeHost.Victory => Path.Combine(VictoryHome(), "mods"),
+        RuntimeHost.Vodka => Path.Combine(VodkaHome(), "mods"),
         _ => CustomModsFolder
     };
 
@@ -79,6 +82,12 @@ public sealed class AppSettings
     {
         var home = Environment.GetEnvironmentVariable("DARNER_HOME");
         return string.IsNullOrWhiteSpace(home) ? Path.Combine(LocalAppData, "darner") : home;
+    }
+
+    private static string VodkaHome()
+    {
+        var home = Environment.GetEnvironmentVariable("VODKA_HOME");
+        return string.IsNullOrWhiteSpace(home) ? Path.Combine(LocalAppData, "VODKA") : home;
     }
 
     private static string VictoryHome()

@@ -12,6 +12,18 @@ public sealed class ForzaCar
     public string Detail { get; init; } = "";
 }
 
+/// <summary>A garment of the user's Forza Horizon 6.</summary>
+public sealed class ForzaGarment
+{
+    public string Path { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Detail { get; init; } = "";
+    /// <summary>What it is, as the Outfit Editor sorts clothes.</summary>
+    public string Category { get; init; } = "";
+    /// <summary>Whom it is made for: M, F, N, or nothing.</summary>
+    public char Body { get; init; }
+}
+
 /// <summary>Cars out of Forza Horizon 6. The game's files are only read; gta6ts-core forza-car makes a glTF of one.</summary>
 public static partial class Forza
 {
@@ -70,6 +82,30 @@ public static partial class Forza
         .Where(f => !Path.GetFileName(f).StartsWith("NUL_", StringComparison.OrdinalIgnoreCase))
         .Select(f => new ForzaCar { Path = f, Title = Title(Path.GetFileNameWithoutExtension(f)), Detail = Path.GetFileNameWithoutExtension(f) })
         .OrderBy(c => c.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    private static readonly (string Folder, string Category)[] Clothes =
+    {
+        ("UpperBodyLayer1", "Tops"), ("UpperBodyLayer2", "Jackets and coats"), ("LowerBody", "Trousers and skirts"), ("Footwear", "Shoes"), ("Outfit", "Full outfits"), ("hat", "Hats"), ("Hands", "Gloves")
+    };
+
+    /// <summary>The clothes of the game whose cars are in <paramref name="cars"/>.</summary>
+    public static List<ForzaGarment> Garments(string cars)
+    {
+        var root = Path.Combine(Path.GetDirectoryName(cars.TrimEnd('\\', '/')) ?? "", "Cinematic_Assets", "Characters", "Garments");
+        return Clothes.Where(c => Directory.Exists(Path.Combine(root, c.Folder)))
+            .SelectMany(c => Directory.EnumerateFiles(Path.Combine(root, c.Folder), "*.zip").Select(f => (c.Category, File: f, Name: Path.GetFileNameWithoutExtension(f))))
+            // simpler ones of the same, for other drivers and for the driver's seat
+            .Where(x => !x.Name.EndsWith("_AI", StringComparison.OrdinalIgnoreCase) && !x.Name.EndsWith("_Driver", StringComparison.OrdinalIgnoreCase))
+            .Select(x =>
+            {
+                var words = x.Name.Split('_').ToList();
+                var body = words.Count > 1 && words[^1] is "M" or "F" or "N" ? words[^1][0] : ' ';
+                if (body != ' ') words.RemoveAt(words.Count - 1);
+                while (words.Count > 1 && words[0].ToUpperInvariant() is "GARMENT" or "OUTER" or "UPPER" or "LOWER" or "FOOTWEAR" or "OUTFIT" or "HEADGEAR" or "HAT") words.RemoveAt(0);
+                return new ForzaGarment { Path = x.File, Title = Humps().Replace(string.Join(" ", words), " "), Detail = x.Name, Category = x.Category, Body = body };
+            })
+            .OrderBy(g => g.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
 
     /// <summary>"TOY_SupraRZ_98" as "Toyota Supra RZ 1998".</summary>
     public static string Title(string file)

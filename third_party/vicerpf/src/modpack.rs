@@ -265,7 +265,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
-                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
+                // a new resource says where its virtual block ends, as a replacing one may
+                let (bytes, virt) = write::virtual_tag(read(&file)?);
+                changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
     }

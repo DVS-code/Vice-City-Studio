@@ -3,7 +3,7 @@
 
   # Vice City Studio
 
-  **Modding tools for GTA VI in one Windows app**: vehicles, parts, wheels, characters, lighting, menus, game files and saves.
+  **Modding tools for GTA VI in one Windows app**: vehicles, parts, wheels, characters, outfits, the map, lighting, menus, scripts, game files and saves.
 
   [**Download**](https://github.com/DVS-code/Vice-City-Studio/releases/latest) · [Documentation](docs/01-start.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/DVS-code/Vice-City-Studio/issues)
 </div>
@@ -19,7 +19,10 @@
 | **Car Converter** | Puts a car model of your own, or a car from your copy of Forza Horizon 6, onto a car of the game |
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
-| **Menu Editor** | Changes menus and HUD on a picture of the screen: words, pictures, colours, places, sizes |
+| **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
+| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation; moves, copies, removes and adds objects |
+| **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
+| **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
 | **Wheel Editor** | Gives vehicles other rims, tyres, rim colours, sizes, camber and stance |
 | **UV Editor** | Moves the parts of a model on its texture |
@@ -37,7 +40,7 @@
 
 ## Install
 
-You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series build), run on the PC through Darner, VIctory or Larp.
+You need Windows 10 or 11 (64-bit) and your own copy of GTA VI (the Xbox Series build), run on the PC through Darner, VIctory, VODKA or Larp.
 
 1. Download **Vice City Studio Setup.exe** from [Releases](https://github.com/DVS-code/Vice-City-Studio/releases/latest) and run it. Everything is included, and no administrator rights are needed.
 2. Windows may say it doesn't know the app, because it isn't signed: **More info**, then **Run anyway**. To check your download first, compare its SHA-256 with the one on the release page.
@@ -49,12 +52,14 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 
 - [Cars in Blender](docs/07-editing-cars.md): how the game's cars are put together, and how to reshape one or its interior
 - [Car Converter](docs/07-cars.md): preparing a car model of your own
+- [Scripts](docs/09-scripts.md): what Lua scripts can do in the game
 - [Making plugins](docs/17-making-plugins.md): bring your own tool or library into the app
 
 ## Good to know
 
 - **Story mode only.** The mod loader turns off the game's check of archive signatures, in memory and only while the game runs. Don't take mods online.
 - **The game's archives are never changed.** Mods lie in a folder of their own and can be removed in the Mod Manager. The loader adds one file, `winmm.dll`, to the game folder.
+- **Scripts and programs of others.** A mod can bring scripts, and buttons that start a program. The app tells you before it installs one. Only install what you trust.
 - **Keep copies of your saves.** The Save Editor makes a backup before each change, but editing saves is at your own risk.
 - **PS5 saves go to an online service.** Only GarlicSaves can unlock them, so your save file and PSN account ID are sent there when you use that page.
 - Textures of imported 3D models aren't carried over yet; the parts take a material of the game. Collision and ray-traced reflections keep a vehicle's old shape.
@@ -75,8 +80,10 @@ This builds the tools, the mod loader, the app and the installer, `dist\Vice Cit
 |---|---|
 | `app` | The Windows app (C#, WinUI 3) |
 | `backend` | `gta6ts-core`: reads and writes models (Rust) |
-| `modloader` | The mod loader, and its starter for Darner (C++) |
+| `modloader` | The mod loader, which also runs the scripts, and its starter for Darner (C++) |
+| `gamelink` | What scripts can do in the game (Rust) |
 | `savetool` | The engine of the Save Editor (Python) |
+| `third_party/zrox` | Z-ROX, the mod runtime that `gamelink` is built on (Rust) |
 | `third_party/vicerpf` | vicerpf with a few changes: archives, conversion and building mods (Rust) |
 | `plugins` | The helper for plugins in Python, and the example new ones start from |
 | `data` | The list of the game's file names |

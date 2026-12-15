@@ -48,6 +48,9 @@ public sealed class TransformGizmo
 
     public GroupModel3D Root { get; } = new() { Visibility = Visibility.Collapsed };
 
+    /// <summary>Where it is drawn instead of <see cref="Root"/>: the map has a renderer of its own.</summary>
+    public World.GizmoPaint? Paint { get; init; }
+
     public bool Dragging => _drag != GizmoHandle.None;
 
     public GizmoMode Mode
@@ -61,7 +64,7 @@ public sealed class TransformGizmo
     {
         bool show = pivot != null && _mode != GizmoMode.None;
         Root.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show) return;
+        if (!show) { Paint?.Clear(); _built = false; return; }
         float scale = MathF.Max(0.001f, Vector3.Distance(camera.Position, pivot!.Value) * 0.24f);
         if (_built && Vector3.DistanceSquared(pivot.Value, _pivot) < 1e-10f && MathF.Abs(scale / _scale - 1) < 1e-3f) return;
         _pivot = pivot.Value;
@@ -239,6 +242,7 @@ public sealed class TransformGizmo
     {
         _built = true;
         Root.Children.Clear();
+        Paint?.Clear();
         foreach (var (h, colour) in new[] { (GizmoHandle.X, Red), (GizmoHandle.Y, Green), (GizmoHandle.Z, Blue) })
         {
             var axis = Axis(h);
@@ -266,6 +270,11 @@ public sealed class TransformGizmo
 
     private void Lines(IEnumerable<(Vector3 A, Vector3 B)> lines, Color colour, double thickness)
     {
+        if (Paint != null)
+        {
+            foreach (var (a, b) in lines) Paint.Line(a, b, colour, thickness);
+            return;
+        }
         var builder = new LineBuilder();
         foreach (var (a, b) in lines) builder.AddLine(V(a), V(b));
         Root.Children.Add(new LineGeometryModel3D
@@ -308,6 +317,12 @@ public sealed class TransformGizmo
 
     private void Solid(Vector3Collection points, IntCollection index, Color colour)
     {
+        if (Paint != null)
+        {
+            Vector3 P(int i) => new(points[index[i]].X, points[index[i]].Y, points[index[i]].Z);
+            for (int i = 0; i + 2 < index.Count; i += 3) Paint.Triangle(P(i), P(i + 1), P(i + 2), colour);
+            return;
+        }
         var c = new SDX.Color4(colour.R / 255f, colour.G / 255f, colour.B / 255f, colour.A / 255f);
         var geometry = new MeshGeometry3D { Positions = points, TriangleIndices = index };
         geometry.Normals = geometry.CalculateNormals();

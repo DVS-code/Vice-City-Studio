@@ -1,0 +1,1019 @@
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using GTA6TechStudio.Services;
+using GTA6TechStudio.Services.World;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.Storage.Pickers;
+using Windows.System;
+
+namespace GTA6TechStudio.Views;
+
+/// <summary>The world of the game to fly through, with its layers, and to move, delete and add things in.</summary>
+public sealed partial class MapPage : Page
+{
+    /// <summary>One object of a map file, as the backend's `who` tells it.</summary>
+    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float Away, string? Level)
+    {
+        public uint Hash => Convert.ToUInt32(Archetype, 16);
+        public MapTarget Target => new(File, Kind, Hash, Position);
+    }
+
+    private sealed record ModelKey(string Name, ulong Key, string Archetype);
+
+    private sealed class ChangeRow
+    {
+        public Guid Id { get; init; }
+        public string Text { get; init; } = "";
+        public override string ToString() => Text;
+    }
+
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
+    // places to start from, in the game's space
+    private static readonly (string Name, float X, float Y)[] Places =
+    {
+        ("Downtown", -980, -900), ("The beach", 1850, 600), ("Port", 700, -560), ("Airport", -2300, -800), ("The lake", -1900, 4800), ("The keys", -2300, -5900)
+    };
+
+    private readonly FlyCamera _camera = new() { Position = new Vector3(-620, 190, 1500), Yaw = -0.35f, Pitch = -0.2f };
+    private readonly GizmoPaint _paint = new(), _gizmoPaint = new();
+    private readonly TransformGizmo _gizmo;
+    private readonly MapEdits _edits = new();
+    private readonly HashSet<VirtualKey> _down = new();
+    private readonly List<(WorldModel, Matrix4x4)> _picked = new();
+
+    private WorldClient? _client;
+    private WorldRenderer? _renderer;
+    private WorldScene? _scene;
+    private WorldInfo? _info;
+    private float[]? _groundBox;
+    private float[]? _ground;
+    private int _groundWidth;
+    private bool _open, _opening, _roadsRead, _lightsRead;
+    private float _speed = 60;
+    private TimeSpan _last;
+    private DateTime _updated;
+    private Vector3 _drawnFrom;
+    private (float, float) _drawnTo;
+    private bool _redraw = true;
+    private bool _filling;
+
+    // what is selected: a change already, or the object as it stands until it is changed
+    private MapEdit? _selected;
+    private WorldModel? _selectedModel;
+    private bool _editable;
+    private int _selectedLevel;
+
+    // the drag under way
+    private enum Pull { None, Look, Gizmo }
+    private Pull _pull;
+    private Vector2 _pressed, _lastPoint;
+    private Vector3 _pivot;
+    private bool _moved;
+    private MapEdit? _before;
+    private bool _quiet;
+
+    public MapPage()
+    {
+        InitializeComponent();
+        NavigationCacheMode = NavigationCacheMode.Required;
+        _gizmo = new TransformGizmo { Paint = _gizmoPaint, Mode = GizmoMode.Move };
+        _edits.Altered += EditsAltered;
+        Mod.Save = SaveAsync;
+        EditMod.Pages.Add((SaveAsync, () => { Load(); return Task.CompletedTask; }));
+        Load();
+        foreach (var p in Places)
+        {
+            var b = new HyperlinkButton { Content = p.Name, Padding = new Thickness(6, 4, 6, 4) };
+            b.Click += (_, _) => { GoFlyout.Hide(); GoTo(p.X, p.Y, null); };
+            PlaceList.Children.Add(b);
+        }
+        SelectMode.Tag = GizmoMode.None;
+        MoveMode.Tag = GizmoMode.Move;
+        TurnMode.Tag = GizmoMode.Turn;
+        SizeMode.Tag = GizmoMode.Size;
+        ShowMode();
+        Unloaded += (_, _) => Close();
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (_open && _scene == null) _ = OpenAsync();   // back on the page
+    }
+
+    private void Load()
+    {
+        Select(null, null);
+        _edits.Load(EditMod.Folder);
+        ShowOwn();
+        Mod.Unsaved = false;
+    }
+
+    /// <summary>Tells the view where the models of the user's own are.</summary>
+    private void ShowOwn()
+    {
+        if (_scene is not { } scene) return;
+        foreach (var e in _edits.Changed.Where(e => e.Own != null)) scene.Own(e.Model, e.Name, Path.Combine(EditMod.Folder, e.Own!));
+    }
+
+    // ---------- opening and closing ----------
+
+    private async void Open_Click(object sender, RoutedEventArgs e) => await OpenAsync();
+
+    private async Task OpenAsync()
+    {
+        if (_opening || _scene != null) return;
+        if (!App.Settings.GameFolderValid)
+        {
+            BusyText.Text = "Choose the game's folder in Game Setup first.";
+            return;
+        }
+        _opening = true;
+        OpenButton.Visibility = Visibility.Collapsed;
+        Busy.Visibility = Visibility.Visible;
+        Busy.IsActive = true;
+        BusyText.Text = "Opening the map…";
+        WorldClient? client = null;
+        try
+        {
+            client = _client = new WorldClient();
+            client.Progress += t => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_client != client) return;
+                if (_scene != null) Say(t);
+                else BusyText.Text = t + (t.Contains("levels.rpf") ? "\n\nThe first time, the whole map is read. That takes 10 to 20 minutes, and again only after an update of the game." : "");
+            });
+            _renderer = new WorldRenderer(Panel);
+            var scene = new WorldScene(client, _renderer) { Edits = _edits };
+            _info = await scene.OpenAsync();
+            if (_client != client) return;
+            _scene = scene;
+            _roadsRead = _lightsRead = false;
+            scene.Detail = (float)DetailSlider.Value;
+            scene.OnlyLevel = LevelBox.SelectedIndex - 1;
+            ShowOwn();
+            scene.EditsChanged();
+            _open = true;
+            EmptyPanel.Visibility = Visibility.Collapsed;
+            HintHost.Visibility = StatusHost.Visibility = Visibility.Visible;
+            GoButton.IsEnabled = AddButton.IsEnabled = true;
+            ApplyLayers();
+            _last = default;
+            CompositionTarget.Rendering += Tick;
+            Surface.Focus(FocusState.Programmatic);
+            await LoadGroundAsync(client);
+        }
+        catch (Exception ex) when (ex is ToolException or SharpDX.SharpDXException or InvalidOperationException or IOException)
+        {
+            App.Log($"map: {ex}");
+            if (_client != client) return;
+            if (_scene == null)
+            {
+                Close();
+                BusyText.Text = ex.Message;
+            }
+            else Say(ex.Message);
+        }
+        finally
+        {
+            _opening = false;
+            Busy.IsActive = false;
+            Busy.Visibility = Visibility.Collapsed;
+            if (_scene == null) OpenButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void Close()
+    {
+        CompositionTarget.Rendering -= Tick;
+        Select(null, null);
+        _client?.Dispose();
+        _scene?.Dispose();
+        _renderer?.Dispose();
+        _client = null;
+        _scene = null;
+        _renderer = null;
+        _down.Clear();
+        GoButton.IsEnabled = AddButton.IsEnabled = false;
+        MiniHost.Visibility = HintHost.Visibility = StatusHost.Visibility = Visibility.Collapsed;
+        StatusText.Text = "";
+        EmptyPanel.Visibility = Visibility.Visible;
+        OpenButton.Visibility = Visibility.Visible;
+        BusyText.Text = "";
+    }
+
+    private async Task LoadGroundAsync(WorldClient client)
+    {
+        var picture = await client.AskAsync("ground-picture");
+        var heights = await client.AskAsync("ground");
+        if (_client != client) return;
+        _groundBox = Enumerable.Range(0, 6).Select(i => BitConverter.ToSingle(heights, i * 4)).ToArray();
+        _groundWidth = BitConverter.ToInt32(heights, 24);
+        _ground = new float[(heights.Length - 32) / 4];
+        Buffer.BlockCopy(heights, 32, _ground, 0, _ground.Length * 4);
+        var image = new BitmapImage { DecodePixelWidth = 1024 };
+        using (var ms = new MemoryStream(picture))
+        using (var ras = ms.AsRandomAccessStream()) await image.SetSourceAsync(ras);
+        MiniImage.Source = image;
+        MiniHost.Visibility = Visibility.Visible;
+        ShowPlace();
+    }
+
+    private float GroundAt(float x, float y)
+    {
+        if (_ground == null || _groundBox is not { } b) return 0;
+        int rows = _ground.Length / _groundWidth;
+        int c = (int)((x - b[0]) / (b[3] - b[0]) * _groundWidth), r = (int)((y - b[1]) / (b[4] - b[1]) * rows);
+        return c < 0 || r < 0 || c >= _groundWidth || r >= rows ? 0 : MathF.Max(0, _ground[r * _groundWidth + c]);
+    }
+
+    // ---------- every frame ----------
+
+    private void Tick(object? sender, object e)
+    {
+        if (_scene == null || _renderer == null) return;
+        var now = e is RenderingEventArgs r ? r.RenderingTime : TimeSpan.Zero;
+        float dt = _last == default ? 0 : Math.Clamp((float)(now - _last).TotalSeconds, 0, 0.1f);
+        _last = now;
+        try { Fly(dt); Step(); }
+        catch (SharpDX.SharpDXException ex)
+        {
+            // the graphics driver was reset or updated
+            App.Log($"map: {ex.Message}");
+            Close();
+            BusyText.Text = "The graphics driver stopped. Open the map again.";
+        }
+    }
+
+    private void Fly(float dt)
+    {
+        var go = Vector3.Zero;
+        bool Is(VirtualKey k) => _down.Contains(k);
+        if (Is(VirtualKey.W) || Is(VirtualKey.Up)) go += _camera.Forward;
+        if (Is(VirtualKey.S) || Is(VirtualKey.Down)) go -= _camera.Forward;
+        if (Is(VirtualKey.D) || Is(VirtualKey.Right)) go += _camera.Right;
+        if (Is(VirtualKey.A) || Is(VirtualKey.Left)) go -= _camera.Right;
+        if (Is(VirtualKey.E)) go += Vector3.UnitY;
+        if (Is(VirtualKey.Q)) go -= Vector3.UnitY;
+        if (go != Vector3.Zero) _camera.Position += Vector3.Normalize(go) * _speed * (Is(VirtualKey.Shift) ? 4 : 1) * dt;
+    }
+
+    private void Step(string? picture = null)
+    {
+        var scene = _scene!;
+        bool moved = _camera.Position != _drawnFrom || (_camera.Yaw, _camera.Pitch) != _drawnTo;
+        var now = DateTime.UtcNow;
+        if ((now - _updated).TotalMilliseconds > 130)
+        {
+            _updated = now;
+            scene.Update(_camera.Position);
+            Say(null);
+            if (moved) ShowPlace();
+        }
+        if (!moved && !scene.Dirty && !_redraw && picture == null) return;
+        scene.Dirty = _redraw = false;
+        _drawnFrom = _camera.Position;
+        _drawnTo = (_camera.Yaw, _camera.Pitch);
+        _camera.SetView((float)Panel.ActualWidth, (float)Panel.ActualHeight);
+
+        _picked.Clear();
+        _paint.Clear();
+        if (_selected is { Deleted: false } s && _selectedModel is { } m)
+        {
+            _picked.Add((m, s.Now));
+            var (lo, hi) = m.Box;
+            _paint.Box(lo, hi, s.Now, Windows.UI.Color.FromArgb(255, 255, 190, 60));
+            _gizmo.Update(_editable ? Pivot(s) : null, _camera);
+            _paint.Lines.AddRange(_gizmoPaint.Lines);
+            _paint.Corners.AddRange(_gizmoPaint.Corners);
+        }
+        else _gizmo.Update(null, _camera);
+        _renderer!.Draw(_camera, scene.InSight(_camera), _picked, scene.Layers, _paint, picture);
+    }
+
+    private string _said = "";
+    private DateTime _saidUntil;
+
+    private void Say(string? text)
+    {
+        if (text != null) (_said, _saidUntil) = (text, DateTime.UtcNow.AddSeconds(6));
+        if (_scene == null || _renderer == null) return;
+        var at = FlyCamera.ToGame(_camera.Position);
+        var line = string.Create(CultureInfo.InvariantCulture, $"{at.X:0}, {at.Y:0}, {at.Z:0}   ·   {_speed:0} m/s");
+        var more = DateTime.UtcNow < _saidUntil ? _said : _scene.Wrong ?? (_scene.Waiting > 0 || _scene.Reading ? "Loading…" : "");
+        StatusText.Text = more.Length > 0 ? line + "\n" + more : line;
+    }
+
+    // ---------- the small map ----------
+
+    private void ShowPlace()
+    {
+        if (_groundBox is not { } b || MiniHost.Visibility != Visibility.Visible) return;
+        var at = FlyCamera.ToGame(_camera.Position);
+        double side = MiniHost.Width - 2;
+        Canvas.SetLeft(MiniArrow, Math.Clamp((at.X - b[0]) / (b[3] - b[0]) * side, 0, side));
+        Canvas.SetTop(MiniArrow, Math.Clamp((1 - (at.Y - b[1]) / (b[4] - b[1])) * side, 0, side));
+        MiniArrow.RenderTransform = new RotateTransform { Angle = _camera.Yaw * 180 / Math.PI };
+    }
+
+    private void Mini_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_groundBox is not { } b) return;
+        var p = e.GetCurrentPoint(MiniImage).Position;
+        GoTo((float)(b[0] + p.X / MiniImage.ActualWidth * (b[3] - b[0])), (float)(b[4] - p.Y / MiniImage.ActualHeight * (b[4] - b[1])), null);
+        if (MiniHost.Width > 300) MiniSize_Click(sender, null!);
+        e.Handled = true;
+    }
+
+    private void MiniSize_Click(object sender, RoutedEventArgs e)
+    {
+        bool large = MiniHost.Width < 300;
+        MiniHost.Width = MiniHost.Height = large ? Math.Max(320, Math.Min(ViewHost.ActualWidth, ViewHost.ActualHeight) - 24) : 210;
+        MiniIcon.Glyph = large ? "" : "";
+        ShowPlace();
+    }
+
+    /// <summary>Goes above a place of the game's space, or to it when the height is given.</summary>
+    private void GoTo(float x, float y, float? z)
+    {
+        _camera.Pitch = z == null ? -0.5f : -0.25f;
+        _camera.LookAt(FlyCamera.FromGame(new Vector3(x, y, z ?? GroundAt(x, y))), z == null ? 160 : 14);
+        _redraw = true;
+        ShowPlace();
+        Surface.Focus(FocusState.Programmatic);
+    }
+
+    private static float[]? Numbers(string text)
+    {
+        var parts = text.Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 2 or > 3) return null;
+        var list = new List<float>();
+        foreach (var p in parts)
+            if (float.TryParse(p, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && MathF.Abs(v) < 50000) list.Add(v);
+            else return null;
+        return list.ToArray();
+    }
+
+    private void GoBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info == null) return;
+        var text = sender.Text.Trim();
+        sender.ItemsSource = Numbers(text) != null || text.Length < 2 ? null
+            : _info.Interiors.Select(i => i.Name).Where(n => n.Contains(text, StringComparison.OrdinalIgnoreCase)).Distinct().Take(40).ToList();
+    }
+
+    private void GoBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        var text = (args.ChosenSuggestion as string ?? args.QueryText).Trim();
+        if (Numbers(text) is { } n)
+        {
+            GoFlyout.Hide();
+            GoTo(n[0], n[1], n.Length > 2 ? n[2] : null);
+        }
+        else if (_info?.Interiors.FirstOrDefault(i => i.Name.Equals(text, StringComparison.OrdinalIgnoreCase)) is { } place)
+        {
+            GoFlyout.Hide();
+            GoTo(place.Position[0], place.Position[1], place.Position[2] + 1.5f);
+        }
+    }
+
+    // ---------- layers ----------
+
+    private void Layer_Click(object sender, RoutedEventArgs e) => ApplyLayers();
+
+    private void ApplyLayers()
+    {
+        if (_scene == null) return;
+        var l = _scene.Layers;
+        l.Roads = RoadsBox.IsChecked == true;
+        l.Lights = LightsBox.IsChecked == true;
+        l.Sea = SeaBox.IsChecked == true;
+        _scene.ShowPieces(0, CollisionBox.IsChecked == true);
+        _scene.ShowPieces(1, NavigationBox.IsChecked == true);
+        if (l.Roads && !_roadsRead) { _roadsRead = true; _ = Try(_scene.LoadRoadsAsync()); }
+        if (l.Lights && !_lightsRead) { _lightsRead = true; _ = Try(_scene.LoadLightsAsync()); }
+        _redraw = true;
+    }
+
+    private async Task Try(Task work)
+    {
+        try { await work; }
+        catch (Exception ex) when (ex is ToolException or SharpDX.SharpDXException or IOException)
+        {
+            App.Log($"map: {ex.Message}");
+            Say(ex.Message);
+        }
+    }
+
+    private void LevelBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_scene != null) { _scene.OnlyLevel = LevelBox.SelectedIndex - 1; _redraw = true; }
+    }
+
+    private void DetailSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_scene != null) { _scene.Detail = (float)e.NewValue; _redraw = true; }
+    }
+
+    // ---------- mouse and keys ----------
+
+    private void Surface_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_scene == null) return;
+        Surface.Focus(FocusState.Pointer);
+        var point = e.GetCurrentPoint(Surface);
+        _pressed = _lastPoint = new((float)point.Position.X, (float)point.Position.Y);
+        _moved = false;
+        _pull = point.Properties.IsLeftButtonPressed && BeginGizmo(_pressed) ? Pull.Gizmo : Pull.Look;
+        Surface.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void Surface_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_scene == null) return;
+        var p = e.GetCurrentPoint(Surface).Position;
+        var at = new Vector2((float)p.X, (float)p.Y);
+        if (_pull == Pull.None)
+        {
+            if (_editable) { _gizmo.Hover(at, _camera); _redraw = true; }
+            return;
+        }
+        if (!_moved && Vector2.Distance(at, _pressed) < 4) return;
+        _moved = true;
+        if (_pull == Pull.Look) _camera.Turn((at.X - _lastPoint.X) * 0.004f, -(at.Y - _lastPoint.Y) * 0.004f);
+        else DragGizmo(at, e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control));
+        _lastPoint = at;
+    }
+
+    private void Surface_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        bool click = _pull == Pull.Look && !_moved && e.GetCurrentPoint(Surface).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased;
+        EndPull();
+        Surface.ReleasePointerCapture(e.Pointer);
+        if (click) _ = PickAsync(_pressed);
+    }
+
+    private void Surface_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => EndPull();
+
+    private void EndPull()
+    {
+        if (_pull == Pull.Gizmo)
+        {
+            _gizmo.End();
+            if (_before is { } was && _selected is { } now && now.Now != was.Now)
+            {
+                // one step to undo for the whole drag
+                _quiet = true;
+                _edits.Swap(now.Id, _known ? was : null);
+                _quiet = false;
+                Change(now);
+            }
+            _before = null;
+        }
+        _pull = Pull.None;
+    }
+
+    private void Surface_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        int notches = e.GetCurrentPoint(Surface).Properties.MouseWheelDelta / 120;
+        _speed = Math.Clamp(_speed * MathF.Pow(1.25f, notches), 1, 2000);
+        Say(null);
+        e.Handled = true;
+    }
+
+    private static bool Ctrl => InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    private void Surface_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_scene == null) return;
+        e.Handled = true;
+        if (Ctrl)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.Z: Undo_Click(sender, e); break;
+                case VirtualKey.Y: Redo_Click(sender, e); break;
+                case VirtualKey.D: Duplicate_Click(sender, e); break;
+                case VirtualKey.S: _ = Mod.SaveAsync(); break;
+                default: e.Handled = false; break;
+            }
+            return;
+        }
+        switch (e.Key)
+        {
+            case VirtualKey.W or VirtualKey.A or VirtualKey.S or VirtualKey.D or VirtualKey.Q or VirtualKey.E or VirtualKey.Shift or VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right:
+                _down.Add(e.Key);
+                break;
+            case VirtualKey.Number1: SetMode(GizmoMode.None); break;
+            case VirtualKey.Number2: SetMode(GizmoMode.Move); break;
+            case VirtualKey.Number3: SetMode(GizmoMode.Turn); break;
+            case VirtualKey.Number4: SetMode(GizmoMode.Size); break;
+            case VirtualKey.Delete: Delete_Click(sender, e); break;
+            case VirtualKey.F: Closer_Click(sender, e); break;
+            case VirtualKey.Escape: Select(null, null); break;
+            default: e.Handled = false; break;
+        }
+    }
+
+    private void Surface_KeyUp(object sender, KeyRoutedEventArgs e) => _down.Remove(e.Key);
+
+    private void Surface_LostFocus(object sender, RoutedEventArgs e) => _down.Clear();
+
+    private void Mode_Click(object sender, RoutedEventArgs e) => SetMode((GizmoMode)((FrameworkElement)sender).Tag);
+
+    private void SetMode(GizmoMode mode)
+    {
+        _gizmo.Mode = mode;
+        ShowMode();
+        _redraw = true;
+    }
+
+    private void ShowMode()
+    {
+        foreach (var b in new[] { SelectMode, MoveMode, TurnMode, SizeMode }) b.IsChecked = (GizmoMode)b.Tag == _gizmo.Mode;
+    }
+
+    // ---------- selecting ----------
+
+    private async Task PickAsync(Vector2 pixel)
+    {
+        if (_scene is not { } scene) return;
+        if (scene.Pick(_camera.Ray(pixel)) is not { } hit)
+        {
+            Select(null, null);
+            return;
+        }
+        var d = hit.Thing;
+        if (_edits.Changed.FirstOrDefault(x => !x.Deleted && x.Model == d.Model.Key && x.Now == d.Place) is { } known)
+        {
+            Select(known, d.Model);
+            return;
+        }
+        var draft = new MapEdit { Name = d.Model.Name, Model = d.Model.Key, Archetype = HashOf(d.Model.Name), Stock = d.Place, Now = d.Place, Node = d.Node };
+        int level = scene.LevelOf(d.Node);
+        Select(draft, d.Model, level);
+        if (level == 0) await Try(FindAsync(draft, d.Model));
+    }
+
+    /// <summary>The game's hash of a name; a name that isn't known is its hash already.</summary>
+    internal static uint HashOf(string name)
+    {
+        if (name.Length == 8 && uint.TryParse(name, NumberStyles.HexNumber, null, out var direct)) return direct;
+        uint h = 0;
+        foreach (char c in name.ToLowerInvariant())
+        {
+            h += c;
+            h += h << 10;
+            h ^= h >> 6;
+        }
+        h += h << 3;
+        h ^= h >> 11;
+        return h + (h << 15);
+    }
+
+    private async Task<List<Found>> WhoAsync(Vector3 at)
+    {
+        var g = FlyCamera.ToGame(at);
+        return JsonSerializer.Deserialize<List<Found>>(await _client!.AskAsync("who", new { position = new[] { g.X, g.Y, g.Z } }), Web)!;
+    }
+
+    /// <summary>Finds the files that hold the object and what stands in for it alone; then it can be edited.</summary>
+    private async Task FindAsync(MapEdit draft, WorldModel model)
+    {
+        var at = draft.Stock!.Value.Translation;
+        var found = await WhoAsync(at);
+        if (_selected?.Id != draft.Id || _scene is not { } scene) return;
+        var main = found.Where(f => f.Hash == draft.Archetype).OrderBy(f => f.Kind == "entity" ? 0 : 1).FirstOrDefault();
+        if (main == null)
+        {
+            ThingDetail.Text = "Which map file holds this one isn't known, so it can't be edited.";
+            return;
+        }
+        var targets = new List<MapTarget> { main.Target };
+        // the same at a distance, when it is drawn in groups there
+        targets.AddRange(found.Where(f => new[] { "_batchlod", "_imposter" }.Any(x => f.Name.Equals(main.Name + x, StringComparison.OrdinalIgnoreCase))).Select(f => f.Target));
+        int standIn = -1;
+        if (draft.Node < 0 && scene.StandInOf(draft.Model, at, out bool alone) is var n and >= 0 && alone)
+        {
+            var theirs = await scene.ModelAsync(scene.KeyOf(n));
+            var place = scene.PlaceOf(n).Translation;
+            var others = place == at ? found : await WhoAsync(place);
+            if (_selected?.Id != draft.Id) return;
+            if (others.FirstOrDefault(f => f.Hash == HashOf(theirs.Name)) is { } one)
+            {
+                targets.Add(one.Target);
+                standIn = n;
+            }
+        }
+        Select(draft with { Targets = targets, StandIn = standIn }, model);
+    }
+
+    private void Select(MapEdit? edit, WorldModel? model, int level = 0)
+    {
+        _selected = edit;
+        _selectedModel = model;
+        _selectedLevel = level;
+        _editable = edit is { Deleted: false } && level == 0 && edit.Targets.Count > 0;
+        _redraw = true;
+        NothingText.Visibility = edit == null ? Visibility.Visible : Visibility.Collapsed;
+        ThingPanel.Visibility = edit == null ? Visibility.Collapsed : Visibility.Visible;
+        ModeBar.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
+        if (edit == null) return;
+        ThingName.Text = edit.Name;
+        EditPanel.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
+        CloserButton.Visibility = level > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ResetButton.IsEnabled = !edit.IsNew && edit.IsChanged;
+        ThingDetail.Text = level > 0 ? $"{LevelName(level)}: it stands in for what is there up close."
+            : edit.Targets.Count == 0 ? "Looking it up…"
+            : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File) + (edit.Targets.Count > 1 ? "\nIts distant versions change with it." : "");
+        ToolTipService.SetToolTip(ThingDetail, edit.Targets.Count > 0 ? string.Join("\n", edit.Targets.Select(t => t.File).Distinct()) : null);
+        Fill();
+    }
+
+    private static string LevelName(int level) => level == 1 ? "LOD" : $"SLOD {level - 1}";
+
+    private void Closer_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is not { } s || _selectedModel is not { } m) return;
+        float radius = MathF.Max(2, m.Radius);
+        _camera.LookAt(Vector3.Transform(m.Centre, s.Now), _selectedLevel > 0 ? MathF.Min(radius * 1.4f, 70) : radius * 2.2f);
+        _redraw = true;
+    }
+
+    // ---------- changing ----------
+
+    /// <summary>The point an object turns about: its own, or the middle of its foot when that lies outside of it.</summary>
+    private Vector3 Pivot(MapEdit e)
+    {
+        var (lo, hi) = _selectedModel!.Box;
+        var nearest = Vector3.Clamp(Vector3.Zero, lo, hi);
+        return Vector3.Transform(nearest.Length() < 0.1f * (hi - lo).Length() ? Vector3.Zero : new Vector3((lo.X + hi.X) / 2, lo.Y, (lo.Z + hi.Z) / 2), e.Now);
+    }
+
+    private static Quaternion TurnOf(Matrix4x4 m) => Matrix4x4.Decompose(m, out _, out var q, out _) ? q : Quaternion.Identity;
+
+    private bool _known;
+
+    private bool BeginGizmo(Vector2 pixel)
+    {
+        if (!_editable || _selected is not { } s || !_gizmo.Begin(pixel, _camera, new PartPose { Turn = TurnOf(s.Now) })) return false;
+        _before = s;
+        _known = _edits.Find(s.Id) != null;
+        _pivot = Pivot(s);
+        return true;
+    }
+
+    private void DragGizmo(Vector2 pixel, bool snap)
+    {
+        if (_before is not { } b) return;
+        var pose = _gizmo.Drag(pixel, _camera, snap);
+        var size = pose.Size;
+        if (!b.IsInstance && size.X != size.Z) size.X = size.Z = size.X != 1 ? size.X : size.Z;   // the files have one number for both
+        var start = b.Now;
+        var turn = Quaternion.Concatenate(Quaternion.Conjugate(TurnOf(start)), pose.Turn);
+        // about the pivot, with the far place left out of the sums for the sake of the digits
+        start.Translation -= _pivot;
+        Matrix4x4.Invert(start, out var back);
+        var own = Vector3.Transform(Vector3.Zero, back);
+        var now = Matrix4x4.CreateTranslation(-own) * Matrix4x4.CreateScale(size) * Matrix4x4.CreateTranslation(own) * start * Matrix4x4.CreateFromQuaternion(turn);
+        now.Translation += _pivot + pose.Move;
+
+        // shown while it is dragged, without a step to undo
+        var e = b with { Now = now };
+        _quiet = true;
+        _edits.Swap(b.Id, e);
+        _quiet = false;
+        _selected = e;
+        _scene?.EditsChanged();
+        _scene?.Update(_camera.Position);
+        Fill();
+        _redraw = true;
+    }
+
+    private void Change(MapEdit e)
+    {
+        _edits.Set(e);
+        Select(e, _selectedModel);
+    }
+
+    private void EditsAltered()
+    {
+        if (_quiet) return;
+        Mod.Unsaved = _edits.Unsaved;
+        UndoButton.IsEnabled = _edits.CanUndo;
+        RedoButton.IsEnabled = _edits.CanRedo;
+        var list = _edits.Changed.ToList();
+        ChangesCard.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChangesTitle.Text = list.Count == 1 ? "1 change" : $"{list.Count} changes";
+        ChangesList.ItemsSource = list.Select(e => new ChangeRow { Id = e.Id, Text = $"{(e.Deleted ? "Deleted" : e.IsNew ? "New" : "Changed")}: {e.Name}" }).ToList();
+        _scene?.EditsChanged();
+        _updated = default;
+        _redraw = true;
+    }
+
+    private async void ChangesList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (_scene is not { } scene || e.ClickedItem is not ChangeRow row || _edits.Find(row.Id) is not { } edit) return;
+        await Try(Show());
+        async Task Show()
+        {
+            var model = await scene.ModelAsync(edit.Model);
+            Select(edit, model);
+            if (edit.Deleted)
+            {
+                // nothing but Reset makes sense
+                ThingDetail.Text = "Deleted. Reset brings it back.";
+                EditPanel.Visibility = Visibility.Visible;
+            }
+            Closer_Click(sender, e);
+        }
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e) { _edits.Undo(); AfterUndo(); }
+    private void Redo_Click(object sender, RoutedEventArgs e) { _edits.Redo(); AfterUndo(); }
+
+    private void AfterUndo()
+    {
+        if (_selected is not { } s || _selectedLevel > 0) return;
+        var now = _edits.Find(s.Id) ?? (s.IsNew ? null : s with { Now = s.Stock!.Value, Deleted = false });
+        Select(now is { Deleted: true } ? null : now, _selectedModel);
+    }
+
+    private void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is not { } s || !_editable) return;
+        if (s.IsNew) _edits.Forget(s.Id);
+        else _edits.Set(s with { Deleted = true });
+        Select(null, null);
+    }
+
+    private void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is not { IsNew: false } s) return;
+        _edits.Forget(s.Id);
+        Select(s with { Now = s.Stock!.Value, Deleted = false }, _selectedModel);
+    }
+
+    private void Ground_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_editable || _selected is not { } s || _selectedModel is not { } m || _scene is not { } scene) return;
+        var (lo, hi) = m.Box;
+        var corners = Enumerable.Range(0, 8).Select(i => Vector3.Transform(new Vector3((i & 1) != 0 ? hi.X : lo.X, (i & 2) != 0 ? hi.Y : lo.Y, (i & 4) != 0 ? hi.Z : lo.Z), s.Now)).ToList();
+        var middle = corners.Aggregate(Vector3.Zero, (a, b) => a + b) / 8;
+        float foot = corners.Min(c => c.Y);
+        var from = new Vector3(middle.X, middle.Y + 0.5f, middle.Z);
+        if (scene.Pick(new ViewRay(from, -Vector3.UnitY), 2000, d => d.Model == m && d.Place == s.Now) is not { } hit)
+        {
+            Say("There is no ground under it");
+            return;
+        }
+        var now = s.Now;
+        now.M42 += from.Y - hit.Distance - foot;
+        Change(s with { Now = now });
+    }
+
+    // ---------- new objects ----------
+
+    /// <summary>A map file near a place that holds objects of its own.</summary>
+    private async Task<string> FileNearAsync(Vector3 at)
+    {
+        int tries = 0;
+        foreach (var (_, where) in _scene!.Around(at).Where((_, i) => i % 4 == 0).Take(120).ToList())
+        {
+            if ((await WhoAsync(where)).FirstOrDefault(f => f.Kind == "entity" && f.Level is "HD" or "ORPHAN_HD") is { } f) return f.File;
+            if (++tries > 30) break;
+        }
+        throw new ToolException("There is no map file near enough. Go closer to something and try again.");
+    }
+
+    private async void Duplicate_Click(object sender, RoutedEventArgs e) => await Try(DuplicateAsync());
+
+    private async Task DuplicateAsync()
+    {
+        if (_selected is not { } s || !_editable || _selectedModel is not { } m) return;
+        var now = s.Now;
+        var (lo, hi) = m.Box;
+        now.Translation += _camera.Right * MathF.Max(0.5f, MathF.Max(hi.X - lo.X, hi.Z - lo.Z) * 1.1f);
+        if (s.IsInstance) now = Straight(now);
+        var into = s.IsNew || !s.IsInstance ? s.Targets[0].File : await FileNearAsync(now.Translation);
+        AddNew(s.Name, s.Archetype, m, now, into, s.IsNew ? s.Like : s.Targets[0].File, s.Far, s.Own);
+    }
+
+    /// <summary>A placement as the objects of the files have it: the same size east and north.</summary>
+    private static Matrix4x4 Straight(Matrix4x4 m)
+    {
+        if (!Matrix4x4.Decompose(m, out var size, out var turn, out var at)) return m;
+        size.X = size.Z = (size.X + size.Z) / 2;
+        return Matrix4x4.CreateScale(size) * Matrix4x4.CreateFromQuaternion(turn) * Matrix4x4.CreateTranslation(at);
+    }
+
+    private void AddNew(string name, uint archetype, WorldModel model, Matrix4x4 now, string into, string? like, float far, string? own = null)
+    {
+        var at = FlyCamera.ToGame(now.Translation);
+        var edit = new MapEdit
+        {
+            Name = name, Model = model.Key, Archetype = archetype, Now = now, Like = like, Far = far, Own = own, Targets = new() { new MapTarget(into, "entity", archetype, new[] { at.X, at.Y, at.Z }) }
+        };
+        _edits.Set(edit);
+        Select(edit, model);
+        if (_gizmo.Mode == GizmoMode.None) SetMode(GizmoMode.Move);
+    }
+
+    private static readonly string[] StandIns = { "_lod", "_slod", "_slod1", "_slod2", "_slod3", "_slod4", "_batchlod", "_l1", "_l2", "_l3" };
+
+    private void AddBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info == null) return;
+        var words = sender.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        sender.ItemsSource = words.Length == 0 || words[0].Length < 2 ? null
+            : _info.Models.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase)) && !StandIns.Any(x => n.EndsWith(x, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(n => n.StartsWith(words[0], StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(n => n.Length).Take(60).ToList();
+    }
+
+    private async void AddBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        var name = (args.ChosenSuggestion as string ?? args.QueryText).Trim();
+        if (_info?.Models.Contains(name) != true) return;
+        AddFlyout.Hide();
+        Say($"Adding {name}…");
+        await Try(AddAsync(name));
+    }
+
+    private async Task AddAsync(string name)
+    {
+        if (_scene is not { } scene || _client is not { } client) return;
+        var key = JsonSerializer.Deserialize<ModelKey>(await client.AskAsync("model-key", new { name }), Web)!;
+        var home = JsonSerializer.Deserialize<List<Found>>(await client.AskAsync("home", new { name }), Web)!.FirstOrDefault(f => f.Archetype == key.Archetype)
+            ?? throw new ToolException($"The game's map has no {name} in it, so what it needs isn't known.");
+        var model = await scene.ModelAsync(key.Key);
+        if (_scene != scene) return;
+        if (model.IsNothing) throw new ToolException($"{name} has nothing to draw.");
+        var ray = _camera.Ray(new Vector2((float)Panel.ActualWidth / 2, (float)Panel.ActualHeight / 2));
+        float away = scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, model.Radius * 2.5f);
+        var at = ray.Origin + ray.Direction * away;
+        at.Y -= model.Box.Min.Y;
+        var into = await FileNearAsync(at);
+        if (_scene != scene) return;
+        AddNew(name, home.Hash, model, Matrix4x4.CreateTranslation(at), into, home.File, 0);
+        Say($"Added {name}");
+    }
+
+    private async void Own_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        picker.FileTypeFilter.Add(".glb");
+        if (await picker.PickSingleFileAsync() is not { } file) return;
+        AddFlyout.Hide();
+        Say($"Adding {file.Name}…");
+        await Try(AddOwnAsync(file.Path));
+    }
+
+    /// <summary>Puts a .glb of the user's own where the middle of the view points (see <see cref="OwnModels"/>).</summary>
+    private async Task AddOwnAsync(string glb)
+    {
+        if (_scene is not { } scene) return;
+        var name = OwnModels.NameFor(glb, _edits.Changed);
+        var kept = OwnModels.Keep(glb, EditMod.Folder, name);
+        var key = OwnModels.Key(name);
+        scene.Own(key, name, Path.Combine(EditMod.Folder, kept));
+        var model = await scene.ModelAsync(key);
+        if (_scene != scene) return;
+        if (model.IsNothing) throw new ToolException($"{Path.GetFileName(glb)} has nothing to draw: it needs a mesh, in a .glb with its textures in it.");
+        var ray = _camera.Ray(new Vector2((float)Panel.ActualWidth / 2, (float)Panel.ActualHeight / 2));
+        float away = scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, model.Radius * 2.5f);
+        var at = ray.Origin + ray.Direction * away;
+        at.Y -= model.Box.Min.Y;
+        var into = await FileNearAsync(at);
+        if (_scene != scene) return;
+        AddNew(name, Vehicles.Joaat(name), model, Matrix4x4.CreateTranslation(at), into, null, OwnModels.Far, kept);
+        Say($"Added {name}. Save puts it into the mod.");
+    }
+
+    // ---------- the numbers ----------
+
+    private NumberBox[] Fields => new[] { PX, PY, PZ, TX, TY, TZ, SX, SY, SZ };
+
+    private void Fill()
+    {
+        if (_selected is not { } s) return;
+        var m = MapEdits.GameMatrix(s.Now);
+        Vector3 a = new(m.M11, m.M12, m.M13), b = new(m.M21, m.M22, m.M23), c = new(m.M31, m.M32, m.M33);
+        float sx = a.Length(), sy = b.Length(), sz = c.Length();
+        a /= sx;
+        b /= sy;
+        c /= sz;
+        const float deg = 180 / MathF.PI;
+        float ty = MathF.Asin(Math.Clamp(-a.Z, -1, 1)), tx = MathF.Atan2(b.Z, c.Z), tz = MathF.Atan2(a.Y, a.X);
+        _filling = true;
+        var values = new[] { m.M41, m.M42, m.M43, tx * deg, ty * deg, tz * deg, sx * 100, sy * 100, sz * 100 };
+        for (int i = 0; i < 9; i++) Fields[i].Value = Math.Round(values[i], 2) + 0.0;
+        SY.IsEnabled = s.IsInstance;
+        _filling = false;
+    }
+
+    private void Field_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_filling || !_editable || _selected is not { } s) return;
+        var v = Fields.Select(f => (float)f.Value).ToArray();
+        if (v.Any(float.IsNaN) || v.Skip(6).Any(x => x is < 0.5f or > 100000)) { Fill(); return; }
+        if (!s.IsInstance) v[7] = v[6];
+        const float rad = MathF.PI / 180;
+        var game = Matrix4x4.CreateScale(v[6] / 100, v[7] / 100, v[8] / 100) * Matrix4x4.CreateRotationX(v[3] * rad) * Matrix4x4.CreateRotationY(v[4] * rad) * Matrix4x4.CreateRotationZ(v[5] * rad)
+            * Matrix4x4.CreateTranslation(v[0], v[1], v[2]);
+        Change(s with { Now = MapEdits.ViewMatrix(game) });
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!_edits.Unsaved) return;
+        await _edits.SaveAsync(EditMod.Folder);
+        Mod.Unsaved = false;
+    }
+
+#if DEBUG
+    /// <summary>Drives the page for tests on a desktop nobody sees.</summary>
+    public async Task<string> TestAsync(string[] a, string folder)
+    {
+        static float F(string s) => float.Parse(s, CultureInfo.InvariantCulture);
+        switch (a[1])
+        {
+            case "open":
+                await OpenAsync();
+                return $"{_info?.Entities} objects, {_info?.Nodes} nodes; {BusyText.Text}";
+            case "view":
+                _camera.Position = FlyCamera.FromGame(new Vector3(F(a[2]), F(a[3]), F(a[4])));
+                _camera.Yaw = F(a[5]) * MathF.PI / 180;
+                _camera.Pitch = F(a[6]) * MathF.PI / 180;
+                return "ok";
+            case "settle":
+            {
+                var begun = DateTime.UtcNow;
+                int calm = 0;
+                while (calm < 8 && (DateTime.UtcNow - begun).TotalSeconds < int.Parse(a[2]))
+                {
+                    await Task.Delay(250);
+                    calm = _scene!.Waiting == 0 && !_scene.Reading ? calm + 1 : 0;
+                }
+                return $"{(DateTime.UtcNow - begun).TotalSeconds:0.0} s; {_renderer!.Placed} drawn in {_renderer.Calls} calls, {_scene!.Shown.Count} there; {_scene.Wrong}";
+            }
+            case "picture": Step(Path.Combine(folder, a[2] + ".png")); return "ok";
+            case "fps":
+            {
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 60; i++) { _redraw = true; Step(); }
+                return $"{60000.0 / w.ElapsedMilliseconds:0} frames/s";
+            }
+            case "layer":
+                foreach (var b in new[] { RoadsBox, LightsBox, SeaBox, CollisionBox, NavigationBox }) if ((string)b.Content == a[2]) b.IsChecked = a[3] == "on";
+                ApplyLayers();
+                return "ok";
+            case "level": LevelBox.SelectedIndex = int.Parse(a[2]); return LevelBox.SelectedIndex.ToString();
+            case "click":
+                await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[2]), (float)Panel.ActualHeight * F(a[3])));
+                return $"{ThingName.Text}: {ThingDetail.Text}; {(_editable ? "can be edited" : "not editable")}; {string.Join(" + ", _selected?.Targets.Select(t => $"{t.Kind} {t.Archetype:x8} {Path.GetFileName(t.File)}") ?? Array.Empty<string>())}";
+            case "field": Fields[int.Parse(a[2])].Value = F(a[3]); await Task.Delay(100); return $"{_selected!.Now}";
+            case "mode": SetMode(Enum.Parse<GizmoMode>(a[2])); return "ok";
+            case "drag":
+            {
+                var was = FlyCamera.ToGame(_selected!.Now.Translation);
+                var pivot = Pivot(_selected);
+                var axis = a[2] switch { "X" => Vector3.UnitX, "Y" => Vector3.UnitY, _ => Vector3.UnitZ };
+                var around = a[2] switch { "Y" => Vector3.UnitX, _ => Vector3.UnitY };
+                float scale = Vector3.Distance(_camera.Position, pivot) * 0.24f;
+                var from = _camera.Project(_gizmo.Mode == GizmoMode.Turn ? pivot + around * scale * 0.7f : pivot + axis * scale * 0.6f)!.Value;
+                if (!BeginGizmo(from)) return "no handle there";
+                _pull = Pull.Gizmo;
+                _moved = true;
+                for (int i = 1; i <= 8; i++) { DragGizmo(from + new Vector2(F(a[3]), F(a[4])) * i / 8, false); await Task.Delay(20); }
+                EndPull();
+                return $"{was} to {FlyCamera.ToGame(_selected!.Now.Translation)}; {string.Join(" ", Fields.Select(f => f.Value))}";
+            }
+            case "copy": await DuplicateAsync(); return $"{_selected?.Name} new {_selected?.IsNew} {_selected?.Targets[0].File}";
+            case "ground": Ground_Click(this, null!); return $"{FlyCamera.ToGame(_selected!.Now.Translation)}";
+            case "delete": Delete_Click(this, null!); return ChangesTitle.Text;
+            case "reset": Reset_Click(this, null!); return ChangesTitle.Text;
+            case "undo": Undo_Click(this, null!); return ChangesTitle.Text;
+            case "redo": Redo_Click(this, null!); return ChangesTitle.Text;
+            case "own": await AddOwnAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, own {_selected?.Own}";
+            case "add": await AddAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, like {_selected?.Like}";
+            case "place": GoTo(F(a[2]), F(a[3]), a.Length > 4 ? F(a[4]) : null); return "ok";
+            case "closer": Closer_Click(this, null!); return $"{FlyCamera.ToGame(_camera.Position)}";
+            case "save": EditMod.Name = a[2]; return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
+            case "reload": Load(); return ChangesTitle.Text;
+            case "minimap": MiniSize_Click(this, null!); return "ok";
+        }
+        return "?";
+    }
+#endif
+}

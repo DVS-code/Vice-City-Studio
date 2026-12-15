@@ -67,6 +67,8 @@ public sealed partial class ModManagerPage : Page
         SetBusy(false, s.ModsFolder);
 
         var rows = new List<ModRow>();
+        var own = ModActions.AllInstalled();
+        static string OwnText((string Name, int Actions, int Scripts) m) => string.Join("  ·  ", new[] { m.Actions > 0 ? $"{m.Actions} button actions" : null, m.Scripts > 0 ? $"{m.Scripts} scripts" : null }.Where(x => x != null));
         int order = 1;
         foreach (var obj in ToolRunner.ParseJsonLines(result.StdOut))
         {
@@ -85,10 +87,11 @@ public sealed partial class ModManagerPage : Page
             var archives = Count(obj["archives"], "archives");
             var build = obj["build"]?.ToString();
             var detail = string.Join("  ·  ", new[] { version != null ? $"v{version}" : null, files, archives,
-                build != null ? $"for {build}" : null }.Where(x => x != null));
+                own.FirstOrDefault(m => m.Name == name) is { Name: not null } mine ? OwnText(mine) : null, build != null ? $"for {build}" : null }.Where(x => !string.IsNullOrEmpty(x)));
             rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail });
             order++;
         }
+        foreach (var m in own.Where(m => rows.All(r => r.Name != m.Name))) rows.Add(new ModRow { Order = $"{order++}", Name = m.Name, Detail = OwnText(m) });
         ModList.ItemsSource = rows;
         EmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Count == 0 && !string.IsNullOrWhiteSpace(result.Combined) && !result.StdOut.TrimStart().StartsWith('{'))
@@ -115,7 +118,9 @@ public sealed partial class ModManagerPage : Page
     {
         var folder = await SetupPage.PickFolderAsync();
         if (folder == null) return;
-        if (!File.Exists(Path.Combine(folder, "vicerpf-mod.json")))
+        if (ModActions.Says(folder) is { } says && !await App.ConfirmAsync("Install this mod?", says, "Install")) return;
+        bool files = ModActions.HasGameFiles(folder) || !ModActions.Any(folder);
+        if (files && !File.Exists(Path.Combine(folder, "vicerpf-mod.json")))
         {
             var name = new DirectoryInfo(folder).Name;
             if (!await App.ConfirmAsync("No manifest", $"{folder} has no vicerpf-mod.json. Write one now, naming the mod \"{name}\"?", "Write manifest"))
@@ -124,8 +129,7 @@ public sealed partial class ModManagerPage : Page
             if (!init.Ok) return;
         }
         SetBusy(true, "Checking…");
-        var check = await Vicerpf.ModCheckAsync(folder, Log);
-        if (!check.Ok)
+        if (files && !(await Vicerpf.ModCheckAsync(folder, Log)).Ok)
         {
             SetBusy(false, "The mod does not pass the check: see the output.");
             return;

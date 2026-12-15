@@ -46,10 +46,11 @@
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel Spacing="10">
                     <TextBlock Text="Compatibility layer and mods folder" Style="{StaticResource SectionHeaderStyle}"/>
-                    <RadioButtons x:Name="HostChoice" SelectionChanged="HostChoice_SelectionChanged" MaxColumns="3">
+                    <RadioButtons x:Name="HostChoice" SelectionChanged="HostChoice_SelectionChanged" MaxColumns="4">
                         <x:String>Darner</x:String>
                         <x:String>VIctory</x:String>
                         <x:String>Custom folder</x:String>
+                        <x:String>VODKA</x:String>
                     </RadioButtons>
                     <Grid ColumnSpacing="8" x:Name="CustomModsRow">
                         <Grid.ColumnDefinitions>

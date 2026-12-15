@@ -230,13 +230,16 @@ public static class EditMod
         foreach (var f in Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories))
         {
             var path = Path.GetRelativePath(Folder, f).Replace('\\', '/');
-            if (!path.Contains('/')) continue; // the manifest and the like
+            if (!path.Contains('/') || path.StartsWith(ModActions.Folder + "/")) continue; // the manifest and the like, and scripts
             if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
             else if ((path.EndsWith(".xml") || path.EndsWith(".json")) && GameFiles.CanEdit(path[..path.LastIndexOf('.')])) path = path[..path.LastIndexOf('.')];
             list.Add(path);
         }
         return list.ToList();
     }
+
+    /// <summary>Whether the mod holds anything: files of the game, scripts or what buttons do.</summary>
+    public static bool HasContent => Files().Count > 0 || ModActions.Any(Folder);
 
     public static void Raise() => Changed?.Invoke();
 
@@ -249,12 +252,12 @@ public static class EditMod
     public static bool CopyTo(string name)
     {
         var from = Folder;
-        bool some = Files().Count > 0;
+        bool some = HasContent;
         if (some)
             foreach (var f in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
             {
                 var path = Path.GetRelativePath(from, f);
-                if (!path.Contains(Path.DirectorySeparatorChar)) continue; // the manifest holds the old name; saving writes a new one
+                if (path == "vicerpf-mod.json") continue; // it holds the old name; saving writes a new one
                 var to = Path.Combine(ModInstaller.FolderOf(name), path);
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.Copy(f, to);
@@ -267,7 +270,7 @@ public static class EditMod
     public static async Task OpenAsync(string name)
     {
         foreach (var p in Pages) await p.Save();
-        if (Files().Count > 0) await ModInstaller.PackageAsync(Folder, Name);
+        if (HasContent) await ModInstaller.PackageAsync(Folder, Name);
         Name = name;
         foreach (var p in Pages) await p.Reload();
     }

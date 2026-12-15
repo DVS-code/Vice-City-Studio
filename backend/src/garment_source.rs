@@ -1,0 +1,393 @@
+//! Clothes from outside the game, read for `garment.rs`: a garment of Forza Horizon 6 (a `.zip` of its `Garments`
+//! folder), a glTF or an OBJ, also in a `.zip`. What comes out is in glTF's axes (y up, facing +z) and metres, as the
+//! file has it, with the bones it hangs on and the picture on it, if any.
+
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::car_convert::{Mat4, apply, mul, normal_matrix, normalize, read_obj, smooth_normals, to_gltf};
+use crate::forza;
+
+/// What a zip may unpack to.
+const MOST: u64 = 1 << 30;
+
+/// A picture, made small: only its colours are wanted.
+pub struct Picture {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<[u8; 3]>,
+}
+
+impl Picture {
+    pub fn new(w: usize, h: usize, rgba: &[u8]) -> Self {
+        let step = (w.max(h)).div_ceil(512).max(1);
+        let (nw, nh) = ((w / step).max(1), (h / step).max(1));
+        let mut rgb = Vec::with_capacity(nw * nh);
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0u32; 3];
+                let mut n = 0;
+                for (dy, dx) in (0..step).flat_map(|a| (0..step).map(move |b| (a, b))) {
+                    let o = ((y * step + dy).min(h - 1) * w + (x * step + dx).min(w - 1)) * 4;
+                    (0..3).for_each(|k| sum[k] += rgba[o + k] as u32);
+                    n += 1;
+                }
+                rgb.push(sum.map(|s| (s / n) as u8));
+            }
+        }
+        Self { w: nw, h: nh, rgb }
+    }
+
+    pub fn at(&self, uv: [f32; 2]) -> [u8; 3] {
+        let of = |t: f32, n: usize| ((t - t.floor()) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        self.rgb[of(uv[1], self.h) * self.w + of(uv[0], self.w)]
+    }
+}
+
+#[derive(Default)]
+pub struct Part {
+    pub name: String,
+    pub material: String,
+    pub pos: Vec<[f32; 3]>,
+    pub nrm: Vec<[f32; 3]>,
+    /// empty: it has none
+    pub uv: Vec<[f32; 2]>,
+    pub idx: Vec<u32>,
+    /// bones of `Source::bones` with their weights; empty for what hangs on none
+    pub skin: Vec<Vec<(u16, f32)>>,
+    /// sRGB; with a picture, what it is seen through
+    pub colour: [u8; 3],
+    pub picture: Option<Rc<Picture>>,
+}
+
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub at: [f32; 3],
+}
+
+#[derive(Default)]
+pub struct Source {
+    pub parts: Vec<Part>,
+    pub bones: Vec<Bone>,
+}
+
+pub fn read(path: &Path) -> Result<Source> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut s = match ext.as_str() {
+        "glb" | "gltf" => read_gltf(path)?,
+        "obj" => read_plain(path)?,
+        "zip" => read_zip(path)?,
+        "fbx" | "blend" | "dae" => bail!("a .{ext} isn't read: open it in Blender and export it as glTF (.glb)"),
+        _ => bail!("{} isn't a model that is read (.glb, .gltf, .obj, or a .zip with one)", path.display()),
+    };
+    s.parts.retain(|p| !p.idx.is_empty());
+    ensure!(!s.parts.is_empty(), "there is no mesh in {}", path.display());
+    for p in &mut s.parts {
+        if p.nrm.len() != p.pos.len() {
+            p.nrm = smooth_normals(&p.pos, &p.idx);
+        }
+        face_out(p);
+    }
+    Ok(s)
+}
+
+/// Turns round the triangles that face against their normals.
+fn face_out(p: &mut Part) {
+    for t in p.idx.chunks_exact_mut(3) {
+        let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
+        let e = |i: usize| -> [f32; 3] { std::array::from_fn(|k| p.pos[i][k] - p.pos[a][k]) };
+        let face = crate::mesh_store::cross(e(b), e(c));
+        let n: [f32; 3] = std::array::from_fn(|k| p.nrm[a][k] + p.nrm[b][k] + p.nrm[c][k]);
+        if crate::mesh_store::dot(face, n) < 0.0 {
+            t.swap(1, 2);
+        }
+    }
+}
+
+/// The colours and pictures of an OBJ's materials, from the files beside it that it names.
+fn obj_materials(path: &Path) -> HashMap<String, ([u8; 3], Option<Rc<Picture>>)> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    // by name, wherever the one who made it had them
+    let beside = |name: &str| {
+        let name = name.trim().replace('\\', "/");
+        let inside = Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        let last = dir.join(name.rsplit('/').next().unwrap_or(""));
+        if inside && dir.join(&name).is_file() { dir.join(&name) } else { last }
+    };
+    let mut out = HashMap::new();
+    let text = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    for name in text.lines().filter_map(|l| l.trim_start().strip_prefix("mtllib ")) {
+        let Ok((list, _)) = tobj::load_mtl(beside(name)) else { continue };
+        for m in list {
+            let picture = m.diffuse_texture.as_deref().and_then(|t| image::open(beside(t)).ok()).map(|i| {
+                let i = i.to_rgba8();
+                Rc::new(Picture::new(i.width() as usize, i.height() as usize, &i))
+            });
+            let colour = m.diffuse.map_or([160; 3], |c| c.map(to_srgb));
+            out.insert(m.name, (colour, picture));
+        }
+    }
+    out
+}
+
+/// What lies in a file as a share of light, as colours are told.
+fn to_srgb(v: f32) -> u8 {
+    ((if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn read_plain(path: &Path) -> Result<Source> {
+    let materials = obj_materials(path);
+    let parts = read_obj(path)?
+        .into_iter()
+        .map(|p| Part {
+            colour: materials.get(&p.material).map_or([160; 3], |m| if m.1.is_some() && p.uv.is_some() { [255; 3] } else { m.0 }),
+            picture: materials.get(&p.material).and_then(|m| m.1.clone()).filter(|_| p.uv.is_some()),
+            name: p.name.split(" | ").next().unwrap_or("").to_owned(),
+            material: p.material.clone(),
+            uv: p.uv.unwrap_or_default(),
+            pos: p.pos.iter().map(|v| to_gltf(*v)).collect(),
+            nrm: p.nrm.iter().map(|v| to_gltf(*v)).collect(),
+            idx: p.idx,
+            ..Part::default()
+        })
+        .collect();
+    Ok(Source { parts, bones: Vec::new() })
+}
+
+fn read_zip(path: &Path) -> Result<Source> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?)?;
+    let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+    let ends = |end: &str| names.iter().find(|n| n.to_lowercase().ends_with(end)).cloned();
+    if let Some(name) = ends(".modelbin") {
+        let mut bytes = Vec::new();
+        zip.by_name(&name)?.take(MOST).read_to_end(&mut bytes)?;
+        return read_forza(path, &bytes);
+    }
+    let Some(model) = ends(".glb").or_else(|| ends(".gltf")).or_else(|| ends(".obj")) else {
+        bail!("{} has no .glb, .gltf or .obj in it{}", path.display(), if ends(".fbx").is_some() { ": open its .fbx in Blender and export it as glTF (.glb)" } else { "" });
+    };
+    // beside each other, as they refer to one another
+    let dir = std::env::temp_dir().join(format!("vcs-garment-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let done = (|| -> Result<Source> {
+        let mut left = MOST;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i)?;
+            let Some(to) = f.enclosed_name().map(|n| dir.join(n)) else { continue };
+            if f.is_dir() {
+                continue;
+            }
+            ensure!(f.size() <= left, "the zip is too large");
+            left -= f.size();
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::io::copy(&mut (&mut f).take(left + 1), &mut std::fs::File::create(&to)?)?;
+        }
+        let at = dir.join(model.split('/').collect::<PathBuf>());
+        read(&at)
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    done
+}
+
+// ---- glTF ----
+
+fn read_gltf(path: &Path) -> Result<Source> {
+    let (doc, buffers, images) = gltf::import(path).map_err(|e| {
+        let why = e.to_string();
+        if why.contains("KHR_draco") || why.contains("meshopt") { anyhow::anyhow!("the model is compressed ({why}): open it in Blender and export it again") } else { anyhow::anyhow!("reading {}: {why}", path.display()) }
+    })?;
+    let mut out = Source::default();
+    let pictures: Vec<Option<Rc<Picture>>> = images.iter().map(|i| rgba(i).map(|b| Rc::new(Picture::new(i.width as usize, i.height as usize, &b)))).collect();
+
+    // every node's place
+    let mut place: HashMap<usize, (Mat4, Option<usize>)> = HashMap::new();
+    let scene = doc.default_scene().or_else(|| doc.scenes().next()).context("the glTF has no scene")?;
+    let mut todo: Vec<(gltf::Node, Mat4, Option<usize>)> = scene.nodes().map(|n| (n, crate::car_convert::IDENTITY, None)).collect();
+    let mut nodes = Vec::new();
+    while let Some((n, m, parent)) = todo.pop() {
+        let own = mul(&m, &n.transform().matrix());
+        place.insert(n.index(), (own, parent));
+        todo.extend(n.children().map(|c| (c, own, Some(n.index()))));
+        nodes.push(n);
+    }
+    nodes.sort_by_key(|n| n.index());
+
+    // the bones of all skins, by node
+    let mut bone_of: HashMap<usize, usize> = HashMap::new();
+    for j in doc.skins().flat_map(|s| s.joints()) {
+        let Some((m, _)) = place.get(&j.index()) else { continue };
+        bone_of.entry(j.index()).or_insert_with(|| {
+            out.bones.push(Bone { name: j.name().unwrap_or("").to_owned(), parent: None, at: [m[3][0], m[3][1], m[3][2]] });
+            out.bones.len() - 1
+        });
+    }
+    for (&node, &bone) in &bone_of {
+        let mut up = place[&node].1;
+        while let Some(n) = up {
+            if let Some(&b) = bone_of.get(&n) {
+                out.bones[bone].parent = Some(b);
+                break;
+            }
+            up = place[&n].1;
+        }
+    }
+
+    for n in &nodes {
+        let Some(mesh) = n.mesh() else { continue };
+        let m = place[&n.index()].0;
+        let skin = n.skin().map(|s| {
+            let inverse: Vec<Mat4> = s.reader(|b| buffers.get(b.index()).map(|d| &d.0[..])).read_inverse_bind_matrices().map(|i| i.collect()).unwrap_or_default();
+            s.joints()
+                .enumerate()
+                .map(|(i, j)| {
+                    let world = place.get(&j.index()).map_or(crate::car_convert::IDENTITY, |p| p.0);
+                    (bone_of.get(&j.index()).copied().unwrap_or(0) as u16, inverse.get(i).map_or(world, |b| mul(&world, b)))
+                })
+                .collect::<Vec<(u16, Mat4)>>()
+        });
+        for p in mesh.primitives() {
+            if p.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let r = p.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let Some(pos) = r.read_positions() else { continue };
+            let pos: Vec<[f32; 3]> = pos.collect();
+            let nrm: Vec<[f32; 3]> = r.read_normals().map(|n| n.collect()).unwrap_or_default();
+            let idx: Vec<u32> = r.read_indices().map_or_else(|| (0..pos.len() as u32).collect(), |i| i.into_u32().collect());
+            ensure!(idx.iter().all(|&i| (i as usize) < pos.len()), "a triangle of {} goes past its vertices", mesh.name().unwrap_or("the mesh"));
+            let mut part = Part { name: n.name().or(mesh.name()).unwrap_or("").to_owned(), material: p.material().name().unwrap_or("").to_owned(), idx, ..Part::default() };
+            part.idx.truncate(part.idx.len() / 3 * 3);
+
+            let pbr = p.material().pbr_metallic_roughness();
+            let mut base = pbr.base_color_factor();
+            let mut texture = pbr.base_color_texture();
+            if let (None, Some(old)) = (&texture, p.material().pbr_specular_glossiness()) {
+                base = old.diffuse_factor();
+                texture = old.diffuse_texture();
+            }
+            part.colour = [to_srgb(base[0]), to_srgb(base[1]), to_srgb(base[2])];
+            let set = texture.as_ref().map_or(0, |t| t.tex_coord());
+            part.uv = r.read_tex_coords(set).or_else(|| r.read_tex_coords(0)).map(|u| u.into_f32().collect()).unwrap_or_default();
+            part.picture = texture.and_then(|t| pictures.get(t.texture().source().index())?.clone()).filter(|_| !part.uv.is_empty());
+
+            let weights: Option<Vec<Vec<(u16, f32)>>> = skin.as_ref().and_then(|joints| {
+                let (j, w) = (r.read_joints(0)?.into_u16(), r.read_weights(0)?.into_f32());
+                let mut all: Vec<Vec<(u16, f32)>> = j.zip(w).map(|(j, w)| (0..4).filter(|&k| w[k] > 0.0 && (j[k] as usize) < joints.len()).map(|k| (j[k], w[k])).collect()).collect();
+                if let (Some(j), Some(w)) = (r.read_joints(1), r.read_weights(1)) {
+                    for (v, (j, w)) in all.iter_mut().zip(j.into_u16().zip(w.into_f32())) {
+                        v.extend((0..4).filter(|&k| w[k] > 0.0 && (j[k] as usize) < joints.len()).map(|k| (j[k], w[k])));
+                    }
+                }
+                (all.len() == pos.len()).then_some(all)
+            });
+            match (weights, &skin) {
+                (Some(weights), Some(joints)) => {
+                    // where the bones put it, not where its node is
+                    for (v, w) in weights.iter().enumerate() {
+                        let sum: f32 = w.iter().map(|x| x.1).sum();
+                        let (mut p, mut d) = ([0.0f32; 3], [0.0f32; 3]);
+                        for &(j, w) in w {
+                            let m = &joints[j as usize].1;
+                            let at = apply(m, pos[v]);
+                            (0..3).for_each(|k| p[k] += at[k] * w / sum);
+                            if let Some(n) = nrm.get(v) {
+                                let t = normal_matrix(m).0;
+                                (0..3).for_each(|k| d[k] += (t[k][0] * n[0] + t[k][1] * n[1] + t[k][2] * n[2]) * w / sum);
+                            }
+                        }
+                        part.pos.push(if sum > 0.0 { p } else { apply(&m, pos[v]) });
+                        if !nrm.is_empty() {
+                            part.nrm.push(normalize(d));
+                        }
+                    }
+                    part.skin = weights.into_iter().map(|w| w.into_iter().map(|(j, w)| (joints[j as usize].0, w)).collect()).collect();
+                }
+                _ => {
+                    let t = normal_matrix(&m).0;
+                    part.pos = pos.iter().map(|p| apply(&m, *p)).collect();
+                    part.nrm = nrm.iter().map(|n| normalize(std::array::from_fn(|k| t[k][0] * n[0] + t[k][1] * n[1] + t[k][2] * n[2]))).collect();
+                }
+            }
+            out.parts.push(part);
+        }
+    }
+    Ok(out)
+}
+
+fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
+    use gltf::image::Format::*;
+    let (n, at): (usize, fn(&[u8]) -> [u8; 3]) = match i.format {
+        R8 => (1, |p| [p[0]; 3]),
+        R8G8 => (2, |p| [p[0]; 3]),
+        R8G8B8 => (3, |p| [p[0], p[1], p[2]]),
+        R8G8B8A8 => (4, |p| [p[0], p[1], p[2]]),
+        R16 => (2, |p| [p[1]; 3]),
+        R16G16 => (4, |p| [p[1]; 3]),
+        R16G16B16 => (6, |p| [p[1], p[3], p[5]]),
+        R16G16B16A16 => (8, |p| [p[1], p[3], p[5]]),
+        _ => return None,
+    };
+    let want = i.width as usize * i.height as usize;
+    (i.pixels.len() >= want * n && want > 0).then(|| i.pixels.chunks_exact(n).take(want).flat_map(|p| { let c = at(p); [c[0], c[1], c[2], 255] }).collect())
+}
+
+// ---- Forza Horizon 6 ----
+
+fn read_forza(path: &Path, bytes: &[u8]) -> Result<Source> {
+    let g = forza::garment(bytes)?;
+    // its axes are left-handed and its people face -z
+    let turn = |v: [f32; 3]| [v[0], v[1], -v[2]];
+    // <game>/media/Cinematic_Assets/Characters/Garments/<kind>/<name>.zip
+    let pictures = path.ancestors().find(|a| a.join("_library").is_dir()).map(|m| m.join("_library").join("texturespg").join("characters.zip"));
+    let mut zip = pictures.and_then(|p| zip::ZipArchive::new(Cursor::new(std::fs::read(p).ok()?)).ok());
+    let mut known: HashMap<String, Option<Rc<Picture>>> = HashMap::new();
+    let mut picture = |name: &str| -> Option<Rc<Picture>> {
+        let file = name.rsplit(['\\', '/']).next()?.to_lowercase();
+        if let Some(p) = known.get(&file) {
+            return p.clone();
+        }
+        let made = (|| {
+            let zip = zip.as_mut()?;
+            // some have come out again under the same name with another number behind it
+            let stem = file.trim_end_matches(".swatchbin").rsplitn(2, '_').last()?;
+            let named = |n: &&str| n.rsplit('/').next().is_some_and(|n| n.to_lowercase().starts_with(&format!("{stem}_")));
+            let full = zip.file_names().find(|n| n.to_lowercase().ends_with(&file)).or_else(|| zip.file_names().find(named))?.to_owned();
+            let mut b = Vec::new();
+            zip.by_name(&full).ok()?.take(1 << 28).read_to_end(&mut b).ok()?;
+            let (w, h, rgba) = forza::swatch(&b).ok()?;
+            Some(Rc::new(Picture::new(w, h, &rgba)))
+        })();
+        known.insert(file, made.clone());
+        made
+    };
+    // what is plain is coloured in the game by the player: a grey a material, to tell them apart
+    const GREYS: [u8; 6] = [176, 96, 224, 48, 136, 16];
+    let mut plain: Vec<String> = Vec::new();
+    let mut grey = |material: &str| {
+        let i = plain.iter().position(|p| p == material).unwrap_or_else(|| { plain.push(material.to_owned()); plain.len() - 1 });
+        [GREYS[i % GREYS.len()]; 3]
+    };
+    let parts = g
+        .parts
+        .into_iter()
+        .map(|p| (p.diffuse.as_deref().and_then(&mut picture).filter(|_| !p.uv.is_empty()), p))
+        .map(|(picture, p)| Part {
+            colour: if picture.is_some() { [255; 3] } else { grey(&p.material) },
+            picture,
+            name: p.name,
+            material: p.material,
+            pos: p.pos.into_iter().map(turn).collect(),
+            nrm: p.nrm.into_iter().map(turn).collect(),
+            uv: p.uv,
+            idx: p.idx,
+            skin: p.skin,
+        })
+        .collect();
+    let bones = g.bones.into_iter().map(|(name, parent, at)| Bone { name, parent: usize::try_from(parent).ok(), at: turn(at) }).collect();
+    Ok(Source { parts, bones })
+}

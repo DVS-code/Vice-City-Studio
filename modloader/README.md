@@ -1,5 +1,20 @@
 # vicerpf_mods
 
+## In Vice City Studio
+
+This copy started from vicerpf's loader, described below, and does more:
+
+- It finds the title by its contents when a port gives the image a name of its own (Larp, and forks of VIctory),
+  instead of by `victory-image` alone.
+- It runs the Lua scripts of mods and does what the buttons of edited menus are to do (`scripts.cpp`). A mod's part of
+  that lies in `mods\vcs\<mod>`: `actions.txt` (name, tab, `url`, `run` or `lua`, tab, what to open) and `scripts\*.lua`.
+- What scripts can do in the game comes from `mods\vcs\vcs_gamelink.dll` (`gamelink/`, Rust, on Z-ROX). It is only
+  linked when every address it uses fits the running version of the game; else scripts run without it.
+
+`build\Release\harness.exe` checks all of it without the game.
+
+## The loader of vicerpf
+
 A VIctory mod that makes GTA VI open rebuilt archives in place of its own, so mods need no change to the
 game install.
 
@@ -15,8 +30,8 @@ The release workflow builds it (`cmake -S tools/modloader -B <dir> -A x64`, then
 --config Release`) and packs it beside `vicerpf.exe` in the Windows x64 zip (from 0.3.0 on).
 MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
-The log also records every read of a rebuilt archive made through `ReadFile` (its offset and length, the
-first 200,000): `vicerpf mod reads <game folder>` turns them into the entries the game read, and names the
+The log also records every read of a rebuilt archive made through `ReadFile` (its offset and length, each
+place once, the first 100,000): `vicerpf mod reads <game folder>` turns them into the entries the game read, and names the
 ones mods changed. It does not see DirectStorage reads: VIctory serves those with `NtReadFile` on handles
 it reopens, and resources are read that way. To log them, run the game with
 `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`: it records every request (file, offset, source size,

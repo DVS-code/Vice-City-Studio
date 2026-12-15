@@ -20,11 +20,14 @@ public static class MenuFiles
     public static List<string> Colors { get; private set; } = new();
     public static List<string> Textures { get; private set; } = new();
 
+    /// <summary>All menu files as the game has them, as XML.</summary>
+    public static string StockFolder => Path.Combine(App.Settings.WorkFolder, "files", "stock", Archive.Replace('/', Path.DirectorySeparatorChar));
+
     public static async Task<List<MenuFileRow>> AllAsync()
     {
         if (_all != null) return _all;
         var stock = Path.Combine(App.Settings.WorkFolder, "files", "stock");
-        var folder = Path.Combine(stock, Archive.Replace('/', Path.DirectorySeparatorChar));
+        var folder = StockFolder;
         var mark = Path.Combine(folder, ".complete");
         if (!File.Exists(mark) || File.GetLastWriteTimeUtc(mark) < File.GetLastWriteTimeUtc(Path.Combine(App.Settings.GameFolder, "data.rpf")))
         {

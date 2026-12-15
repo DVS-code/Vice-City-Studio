@@ -138,6 +138,21 @@
                                 <TextBlock x:Name="NodeName" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="NodeKind" Style="{StaticResource MutedTextStyle}"/>
                             </StackPanel>
+                            <StackPanel x:Name="ActPane" Spacing="8">
+                                <ComboBox x:Name="ActBox" Header="When pressed" HorizontalAlignment="Stretch" SelectionChanged="ActBox_SelectionChanged"/>
+                                <ComboBox x:Name="ScreenBox" HorizontalAlignment="Stretch" SelectionChanged="ActValue_Changed"/>
+                                <TextBox x:Name="AddressBox" PlaceholderText="https://…" LostFocus="Address_Done" KeyDown="AddressBox_KeyDown"/>
+                                <Grid x:Name="ScriptRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="ScriptBox" HorizontalAlignment="Stretch" PlaceholderText="Pick a script" SelectionChanged="ActValue_Changed"/>
+                                    <Button Grid.Column="1" Content="Scripts…" Click="Scripts_Click"/>
+                                </Grid>
+                                <Button x:Name="ProgramButton" HorizontalAlignment="Stretch" Click="Program_Click"/>
+                                <CheckBox x:Name="CloseBox" Content="Close the menu afterwards" Click="CloseBox_Click"/>
+                            </StackPanel>
                             <TextBox x:Name="WordsBox" Header="Words" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="160" TextChanged="WordsBox_TextChanged"/>
                             <StackPanel x:Name="PicturePane" Spacing="8">
                                 <Border Height="120" CornerRadius="6" Background="#22808080"><Image x:Name="Thumb" Stretch="Uniform" Margin="8"/></Border>

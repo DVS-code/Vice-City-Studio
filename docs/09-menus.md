@@ -20,6 +20,19 @@ Changes the game's menus and HUD on a picture of the screen: words, pictures, co
 - **Colour**: pick another colour of the game's palette for this element, or change the palette's colour in the whole game.
 - **Add** puts new words, a picture or a box on the screen.
 
+## What a button does
+
+Select a button. **When pressed** on the right says what it does in the game, and can be changed:
+
+- **Open a screen of the game** or **a page of this menu**, as the game's own buttons do.
+- **Open a website** in your browser.
+- **Run a Lua script**, which can do things in the game: spawn a car, change the weather, go to a place. **Scripts…** opens the [Scripts](09-scripts.md) page to write one.
+- **Start a program** on your PC.
+
+**Close the menu afterwards** goes back to the game, so you see what the script did. A website or program opens over the game, which can minimise a game in full screen.
+
+These need the mod loader of this version. It is put in place when you install the mod.
+
 The changes go into the mod named at the bottom right; [more about it](08-files.md).
 
 ## What to know

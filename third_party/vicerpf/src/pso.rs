@@ -154,8 +154,8 @@ struct Out<'a> {
 }
 
 /// An array (82 or 92) as `apply` grows it: where its count and reference are, its type, count,
-/// reference, element size, whether its elements are references (to structs), and whether its last
-/// element holds arrays or references of its own (past the reference that is the element).
+/// reference, element size, whether its elements are references (to structs), and whether the
+/// element to copy holds arrays or references of its own (past the reference that is the element).
 struct Arr {
     at: usize,
     ty: u8,
@@ -164,6 +164,9 @@ struct Arr {
     stride: usize,
     refs: bool,
     deep: bool,
+    /// the element that new ones are copies of: the last, or the last that holds nothing of its own
+    /// when that one does and the elements are references
+    from: usize,
     /// its elements are plain values (numbers, hashes)
     plain: bool,
 }
@@ -532,10 +535,22 @@ impl<'a> Doc<'a> {
                         if let Some(arrays) = &mut out.arrays {
                             let arr = match m.ty {
                                 82 | 92 => {
-                                    let mut last = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
-                                    self.walk_value(&el, mems, base + (count - 1) * stride, stride, "", d, &mut last)?;
                                     let refs = el.ty == 7;
-                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, deep: last.links > refs as usize, plain: !refs && !matches!(el.ty, 82 | 92) && size(el.ty).is_some() })
+                                    let deep = |i: usize| -> Result<bool> {
+                                        let mut one = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+                                        self.walk_value(&el, mems, base + i * stride, stride, "", d, &mut one)?;
+                                        Ok(one.links > refs as usize)
+                                    };
+                                    let (mut from, mut held) = (count - 1, deep(count - 1)?);
+                                    if held && refs {
+                                        for i in (0..count - 1).rev() {
+                                            if !deep(i)? {
+                                                (from, held) = (i, false);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, deep: held, from, plain: !refs && !matches!(el.ty, 82 | 92) && size(el.ty).is_some() })
                                 }
                                 _ => None,
                             };
@@ -549,11 +564,21 @@ impl<'a> Doc<'a> {
                     }
                     (_, _, _) if count == 0 => {
                         if let Some(a) = &mut out.arrays {
-                            a.push(matches!(m.ty, 82 | 92).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, deep: false, plain: false }));
+                            a.push(matches!(m.ty, 82 | 92).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, deep: false, from: 0, plain: false }));
                         }
                         self.empty(out, d, tag, " n=\"0\"")
                     }
-                    _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0)?,
+                    _ => {
+                        let from = out.xml.as_ref().map_or(0, |(x, _)| x.len());
+                        self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0)?;
+                        // an array of 64-bit ids: they are shown beside its header, and more may be added (`more_ids`)
+                        if let (Some((x, _)), Some(base), true) = (&mut out.xml, base, m.ty == 92 && el.is_some_and(|e| e.ty == 79) && count > 0 && count <= 4096 && !self.be) {
+                            let ids: Vec<String> = self.d.get(base..base + count * 8).unwrap_or(&[]).chunks(8).map(|c| c.iter().map(|b| format!("{b:02x}")).collect()).collect();
+                            if let Some(i) = x[from..].find(" hex=").filter(|_| !ids.is_empty()) {
+                                x.insert_str(from + i, &format!(" items=\"{}\"", ids.join(" ")));
+                            }
+                        }
+                    }
                 }
             }
             t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra)?,
@@ -686,7 +711,7 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
-        let rule = if kind == "PSIN" { "values may be edited; array sizes and references may not" } else { "values may be edited, and items added at the end of an array (copy its last <Item>, set n); references may not change" };
+        let rule = if kind == "PSIN" { "values may be edited; array sizes and references may not" } else { "values may be edited, and items added at the end of an array (copy an <Item> that holds no lists of its own, set n); references may not change" };
         let _ = writeln!(x, "<?xml version=\"1.0\"?>\n<!-- {kind} data (vicerpf): {rule} -->");
         let _ = writeln!(x, "<{t} type=\"{t}\" block=\"{block}\">");
     }
@@ -700,10 +725,52 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
 /// also the items it adds at the end of arrays (`grown`), which make the virtual block longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
-    match grown(d, virt, &x)? {
+    let (d, virt) = match grown(d, virt, &x)? {
+        Some((g, v)) => (std::borrow::Cow::Owned(g), v),
+        None => (std::borrow::Cow::Borrowed(d), virt),
+    };
+    match more_ids(&d, virt, &x)? {
         Some((g, v)) => values(&g, v, &x),
-        None => values(d, virt, &x),
+        None => values(&d, virt, &x),
     }
+}
+
+/// The elements whose values `values` puts in, in the order of the leaves.
+fn value_nodes<'a, 'b>(x: &'a roxmltree::Document<'b>) -> Vec<roxmltree::Node<'a, 'b>> {
+    x.descendants().filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a))).collect()
+}
+
+/// `d` with the ids that `x` adds to its arrays of 64-bit ids (`items`, beside the header of each: a map
+/// file has one, which goes with its list of the type files it needs); None when it adds none.
+fn more_ids(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>, u64)>> {
+    let nodes = value_nodes(x);
+    let wanted: Vec<(usize, &str)> = nodes.iter().enumerate().filter_map(|(i, n)| Some((i, n.attribute("items")?))).collect();
+    if wanted.is_empty() || d.starts_with(b"PSIN") {
+        return Ok(None);
+    }
+    let mut cur: Option<(Vec<u8>, usize)> = None;
+    for (i, list) in wanted {
+        let (bytes, v) = cur.as_ref().map_or((d, virt as usize), |(b, v)| (b.as_slice(), *v));
+        let doc = Doc::parse(bytes, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+        let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+        doc.walk_struct(t, at, 0, &mut out)?;
+        ensure!(out.leaves.len() == nodes.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references", nodes.len(), out.leaves.len());
+        let h = out.leaves[i].at;
+        let line = || x.text_pos_at(nodes[i].range().start).row;
+        let ids: Vec<Vec<u8>> = list.split_whitespace().map(|s| (0..s.len()).step_by(2).map(|k| s.get(k..k + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect::<Option<Vec<u8>>>().filter(|b| b.len() == 8)).collect::<Option<_>>().with_context(|| format!("line {}: `items` holds ids of 16 hex digits each", line()))?;
+        let count = doc.num(h, 4)? as usize;
+        ensure!(ids.len() >= count, "line {}: `items` holds {} ids, the entry's {count}: ids cannot be removed", line(), ids.len());
+        if ids.len() == count {
+            continue;
+        }
+        let refr = doc.ref_at(h + 8)?;
+        let (_, base, _) = doc.reference(refr)?.with_context(|| format!("line {}: an empty array cannot get items yet", line()))?;
+        let a = Arr { at: h, ty: 92, count, refr, stride: 8, refs: false, deep: false, from: 0, plain: true };
+        let items = [bytes.get(base..base + count * 8).context("array past the end")?, &ids[count..].concat()].concat();
+        cur = Some(place(&doc, bytes, v, &a, &items)?);
+    }
+    Ok(cur.map(|(b, v)| (b, v as u64)))
 }
 
 /// The entry's own XML without names, and its arrays in that XML's order.
@@ -719,7 +786,7 @@ fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
     Ok((own, out.arrays.unwrap()))
 }
 
-/// `d` with the items `x` adds at the end of its arrays, as copies of each array's last item (their
+/// `d` with the items `x` adds at the end of its arrays, as copies of an item of each (`Arr::from`; their
 /// values are put in after, as any value), and its new virtual size; None when it adds none. A PSO
 /// resource only. A reference is a region and an offset in it, so the array moves, with its new items,
 /// to the end of a copy of its region, which is put at the end of the virtual block; the region's
@@ -773,25 +840,25 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         let arrays = own_arrays(&doc)?.1;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array or a map cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
-        ensure!(!a.deep, "line {line}: the items of this array hold arrays or references of their own (non-empty), so one cannot be copied yet");
+        ensure!(!a.deep, "line {line}: every item of this array holds arrays or references of its own (non-empty), so none can be copied yet");
         (cur, v) = grow(&doc, &cur, v, a, n)?;
     }
     Ok(Some((cur, v as u64)))
 }
 
-/// `d` (`virt` bytes of virtual block) with `n` copies of the last item of `a` added, as `grown` says.
+/// `d` (`virt` bytes of virtual block) with `n` copies of the item `from` of `a` added, as `grown` says.
 /// An item that is a reference gets a copy of the struct it points at, in that struct's region.
 fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, n: usize) -> Result<(Vec<u8>, usize)> {
     let refd = |r: u64| ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
     let (bi, off) = refd(a.refr);
     let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
     let base = at + off;
-    let last = d[base + (a.count - 1) * a.stride..base + a.count * a.stride].to_vec();
+    let last = d[base + a.from * a.stride..base + (a.from + 1) * a.stride].to_vec();
     if !a.refs {
         let items = [&d[base..base + a.count * a.stride], &last.repeat(n)].concat();
         return place(doc, d, virt, a, &items);
     }
-    // the struct the last item points at, copied n times into its region; then the array, with a
+    // the struct that item points at, copied n times into its region; then the array, with a
     // reference to each copy
     let r = u64::from_le_bytes(last[..8].try_into().unwrap());
     let Some((t, p, _)) = doc.reference(r)? else {
@@ -924,14 +991,14 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let leaves = out.leaves;
     let old = if block.is_none() { " (XML whose root element has no `block` attribute is read as earlier builds wrote it: from the first block, maps as hex)" } else { "" };
     same_shape(x, x.root_element(), roxmltree::Document::parse(&own).context("the entry's own XML")?.root_element()).map_err(|e| anyhow::anyhow!("{e}{old}"))?;
-    let texts: Vec<(String, roxmltree::Node)> = x
-        .descendants()
-        .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
-        .map(|n| (n.text().unwrap_or("").to_string(), n))
-        .collect();
+    let texts: Vec<(String, roxmltree::Node)> = value_nodes(x).into_iter().map(|n| (n.text().unwrap_or("").to_string(), n)).collect();
     ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references{old}", texts.len(), leaves.len());
     let mut res = d.to_vec();
     for ((text, node), l) in texts.iter().zip(&leaves) {
+        // the header of an array of ids, which `more_ids` has seen to
+        if node.has_attribute("items") {
+            continue;
+        }
         // unchanged: the same text as written (names aside, or as builds before wrote it), or the same bytes
         if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() || doc.shown_before(l).is_some_and(|s| s == text.trim()) {
             continue;

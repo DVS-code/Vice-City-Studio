@@ -13,6 +13,7 @@ public static class ModInstaller
     /// <summary>Writes the manifest of a filled mod folder and checks it. Null when good, else what is wrong.</summary>
     public static async Task<string?> PackageAsync(string folder, string name, Action<string>? log = null)
     {
+        if (!ModActions.HasGameFiles(folder) && ModActions.Any(folder)) return null;
         var init = await Vicerpf.ModInitAsync(folder, name, log);
         if (!init.Ok) return init.Combined;
         var check = await Vicerpf.ModCheckAsync(folder, log);
@@ -28,7 +29,25 @@ public static class ModInstaller
                 return "Not installed: the mod loader is missing.";
             log?.Invoke($"Mod loader: {Vicerpf.InstallLoader()}");
         }
+        if (NoRoom(folder) is { } wrong) return wrong;
         var result = await Vicerpf.ModInstallAsync(folder, log);
         return result.Ok ? null : result.Combined;
+    }
+
+    /// <summary>Each changed archive is written anew, whole, into the mods folder. What to say when that doesn't fit.</summary>
+    private static string? NoRoom(string folder)
+    {
+        try
+        {
+            long need = Directory.EnumerateDirectories(folder, "*.rpf").Select(d => new FileInfo(Path.Combine(App.Settings.GameFolder, Path.GetFileName(d)))).Where(f => f.Exists).Sum(f => f.Length);
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(App.Settings.ModsFolder))!);
+            if (need == 0 || drive.AvailableFreeSpace > need + (1L << 30)) return null;
+            return $"Error: {drive.Name} needs {Math.Ceiling(need / 1e9) + 1:0} GB of free space, and has {drive.AvailableFreeSpace / 1e9:0}. The game's archives with changes in them are copied there.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            App.Log($"free space: {ex.Message}");
+            return null;
+        }
     }
 }

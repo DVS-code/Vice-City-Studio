@@ -12,9 +12,13 @@ The folder with `game_scarlett_master.exe` and the `.rpf` archives. Vice City St
 
 ## Compatibility layer and mods folder
 
-The program you start the game with. **Darner** keeps its mods in `%LOCALAPPDATA%\darner\mods`, **VIctory** in `%LOCALAPPDATA%\victory\mods`. For **Larp** or another program, choose **Custom folder** and pick its `mods` folder.
+The program you start the game with. **Darner** keeps its mods in `%LOCALAPPDATA%\darner\mods`, **VIctory** in `%LOCALAPPDATA%\victory\mods`, **VODKA** in `%LOCALAPPDATA%\VODKA\mods`. For **Larp** or another program, choose **Custom folder** and pick its `mods` folder: the one the program loads its own DLL mods from.
 
 **Install mod loader** copies the loader there. The game refuses archives that were changed; the loader hands it the rebuilt ones and switches that check off in memory while the game runs. For Darner it also puts a small `winmm.dll` beside `darner.exe`, which starts the loader. If another mod already has a `winmm.dll` there, it is left alone and you are told. Starting Darner with `GTS_NO_MODLOADER=1` leaves the loader off.
+
+The loader also runs the [scripts](09-scripts.md) and buttons of mods. An older loader in the folder is replaced when you install a mod.
+
+**Open loader log** shows what the loader did in the last run. If it says that it registered and nothing more, the game was started in a way it doesn't know; send that file with your report.
 
 ## File names
 

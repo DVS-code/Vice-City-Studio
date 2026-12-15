@@ -1,4 +1,4 @@
-"""Collects the licences of the Rust crates that go into the two tools: packaging/licenses/rust-crates.txt.
+"""Collects the licences of the Rust crates that go into the tools and the scripts' DLL: packaging/licenses/rust-crates.txt.
 
   python tools/rust_licenses.py          run it again when a Cargo.lock changes
 """
@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-pc-windows-msvc"
-TOOLS = [("backend", "gta6ts-core"), (os.path.join("third_party", "vicerpf"), "vicerpf")]
+TOOLS = [("backend", "gta6ts-core"), (os.path.join("third_party", "vicerpf"), "vicerpf"), ("gamelink", "vcs-gamelink")]
 
 
 def crates(folder, name):
@@ -53,7 +53,7 @@ def main():
         for t in mine:
             by_text.setdefault(t, []).append(f"{name} {version}")
     with open(os.path.join(ROOT, "packaging", "licenses", "rust-crates.txt"), "w", encoding="utf-8", newline="\n") as f:
-        f.write("Rust crates in gta6ts-core.exe and vicerpf.exe, with their licences.\n\n")
+        f.write("Rust crates in gta6ts-core.exe, vicerpf.exe and vcs_gamelink.dll, with their licences.\n\n")
         for (name, version), p in sorted(all_of.items()):
             f.write(f"{name} {version} - {p['license'] or 'see below'} - {p['repository'] or ''}\n")
         if none:

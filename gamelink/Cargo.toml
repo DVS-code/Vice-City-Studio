@@ -1,0 +1,28 @@
+[package]
+name = "vcs-gamelink"
+description = "What the Lua scripts of Vice City Studio's mod loader can do in the game"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+# its own workspace: always built for x86_64-pc-windows-msvc (.cargo/config.toml)
+[workspace]
+
+[lib]
+name = "vcs_gamelink"
+crate-type = ["cdylib"]
+
+[dependencies]
+zrox = { path = "../third_party/zrox/crates/zrox" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

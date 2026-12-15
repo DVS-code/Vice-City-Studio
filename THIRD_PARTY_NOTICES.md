@@ -6,9 +6,11 @@ Vice City Studio is under the [GPL-3.0](LICENSE). It is built on the work of oth
 
 | Folder | What it is | Licence |
 |---|---|---|
-| `third_party/vicerpf`, and `modloader`, which started from its loader | [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich, [with one change](third_party/vicerpf/VCS-CHANGES.md) | MIT; its own notices are in its folder |
+| `third_party/vicerpf`, and `modloader`, which started from its loader | [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich, [with changes](third_party/vicerpf/VCS-CHANGES.md) | MIT; its own notices are in its folder |
+| `third_party/zrox`, which `gamelink` is built on | Z-ROX 0.2.7, the mod runtime of VITrainer: three of its crates, see [SOURCE.txt](third_party/zrox/SOURCE.txt) | GPL-3.0-or-later |
 | `savetool` | The GTA VI Save Tool, with parts of Save Garage, GarlicTransfer, XBsync and others | GPL-3.0, with additional terms for Save Garage's parts; see below |
 | `app/GTA6TechStudio` | Design and some controls after ForzaTech Studio and the FH6 Character Converter | MIT |
+| `backend/src/xma.rs`, `backend/src/xma_tables.rs` | The decoder and the tables of WMA Pro and XMA2, after FFmpeg's `wmaprodec.c` and `wmaprodata.h` (Copyright 2007 Baptiste Coudurier, Benjamin Larsson, Ulion; 2008 - 2011 Sascha Sommer, Benjamin Larsson) | LGPL 2.1 or later, used here under the GPL-3.0 |
 | `backend/src/forza.rs` | How the car files of Forza are read, after ForzaTools and ForzaTechStudio (Copyright 2023 Nenkai) | MIT |
 
 ### Save Garage
@@ -23,6 +25,9 @@ This is a modified version of parts of Save Garage, not the official one. NotHGM
 |---|---|
 | [OpenVI](https://github.com/TheoBIET/OpenVI) by Théo BIET, and [SixNG](https://github.com/holdmysocks/SixNG) | GPL-3.0 |
 | [MinHook](https://github.com/TsudaKageyu/minhook) | BSD-2-Clause |
+| [Lua](https://www.lua.org) 5.4 (Copyright 1994-2024 Lua.org, PUC-Rio) | MIT |
+| [unsafe-libopus](https://github.com/DCNick3/unsafe-libopus), which is libopus in Rust | BSD-3-Clause |
+| [Symphonia](https://github.com/pdeljanov/Symphonia) by Philip Deljanov, unchanged | MPL-2.0 |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) and the other Rust crates | see `rust-crates.txt` |
 | [HelixToolkit](https://github.com/helix-toolkit/helix-toolkit), [SharpDX](https://github.com/sharpdx/SharpDX), Cyotek.Drawing.BitmapFont, .NET Community Toolkit | MIT |
 | [WinUIEdit](https://github.com/BreeceW/WinUIEdit) by Breece Walker, with Scintilla | see `WinUIEdit.txt` |

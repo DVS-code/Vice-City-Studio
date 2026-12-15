@@ -74,7 +74,7 @@ pub const ARRAY_COLUMNS: [u64; 6] =
 /// the out-of-line area in any of their 92,120 and 2,749 rows; 0x658E1EF6E7B629CA and
 /// 0x938FA71DA04CF30D (80 and 96 bytes), whose hashes are nowhere in the executable, so the game does
 /// not read them.
-const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
+pub const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
 /// The trailer columns of the map metadata archives that point into the TOC as the array columns do.
 /// 0x2B551F38BCA38F34: { u32 offset of an array of u32 from the value's address, u32 count }; its hash
 /// is nowhere in the executable, so the game does not read it. 0xEA2E64902A50E4B8: { u32, u32 offset

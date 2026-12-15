@@ -32,6 +32,7 @@ public static class GameDetection
     {
         if (File.Exists(Path.Combine(folder, "darner.exe"))) return RuntimeHost.Darner;
         if (File.Exists(Path.Combine(folder, "victory.exe"))) return RuntimeHost.Victory;
+        if (File.Exists(Path.Combine(folder, "vodka.exe"))) return RuntimeHost.Vodka;
         return null;
     }
 }

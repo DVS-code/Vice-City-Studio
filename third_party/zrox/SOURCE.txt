@@ -1,0 +1,4 @@
+Z-ROX 0.2.7, the mod runtime of VITrainer (GPL-3.0-or-later, see LICENSE): only the crates zrox, zrox-rt and
+zrox-layout, which gamelink/ builds on. Changed here: the workspace lists those three alone, and the default log file
+is a plain file name, and an outfit can be put on whole
+(Outfit::apply_whole).

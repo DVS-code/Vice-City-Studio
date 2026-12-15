@@ -52,7 +52,7 @@ impl Reader {
     }
 
     /// How vicerpf shows an entry: its name, else its hash as 16 hex digits, plus its type's extension.
-    fn shown(&self, e: &Entry) -> String {
+    pub fn shown(&self, e: &Entry) -> String {
         let base = self.names.get(e.name).map_or_else(|| format!("{:016x}", e.name), str::to_string);
         match e.ty.and_then(|t| self.exe.ext(t)) {
             Some(ext) => format!("{base}.{ext}"),

@@ -2,7 +2,7 @@
 // store rpf\data\ttdb\ui\x.ttpf, then the stand-in title image, whose CreateFileW of a path below its
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
-// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll>
+// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [name of the stand-in image [byhand]]
 #include <windows.h>
 #include <cstdio>
 #include <string>
@@ -28,9 +28,56 @@ static std::string first(HANDLE h) {
     return std::string(buf, n);
 }
 
+// Maps a DLL without the system's loader, as a port may: its sections, relocations and imports.
+static HMODULE mapByHand(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    std::string file(GetFileSize(h, nullptr), 0);
+    DWORD n = 0;
+    ReadFile(h, &file[0], static_cast<DWORD>(file.size()), &n, nullptr);
+    CloseHandle(h);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(&file[reinterpret_cast<IMAGE_DOS_HEADER*>(&file[0])->e_lfanew]);
+    auto to = static_cast<char*>(VirtualAlloc(nullptr, nt->OptionalHeader.SizeOfImage, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+    memcpy(to, &file[0], nt->OptionalHeader.SizeOfHeaders);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        memcpy(to + sec[i].VirtualAddress, &file[sec[i].PointerToRawData], sec[i].SizeOfRawData);
+    auto dir = nt->OptionalHeader.DataDirectory;
+    long long moved = to - reinterpret_cast<char*>(nt->OptionalHeader.ImageBase);
+    for (DWORD at = 0; at < dir[5].Size;) {
+        auto block = reinterpret_cast<IMAGE_BASE_RELOCATION*>(to + dir[5].VirtualAddress + at);
+        auto item = reinterpret_cast<WORD*>(block + 1);
+        for (DWORD i = 0; i < (block->SizeOfBlock - 8) / 2; i++)
+            if (item[i] >> 12 == IMAGE_REL_BASED_DIR64) *reinterpret_cast<long long*>(to + block->VirtualAddress + (item[i] & 0xFFF)) += moved;
+        at += block->SizeOfBlock;
+    }
+    Sleep(400);  // the imports come later
+    for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(to + dir[1].VirtualAddress); d->Name; d++) {
+        HMODULE from = LoadLibraryA(to + d->Name);
+        auto name = reinterpret_cast<IMAGE_THUNK_DATA64*>(to + d->OriginalFirstThunk);
+        auto slot = reinterpret_cast<IMAGE_THUNK_DATA64*>(to + d->FirstThunk);
+        for (; name->u1.AddressOfData; name++, slot++)
+            slot->u1.Function = reinterpret_cast<ULONGLONG>(GetProcAddress(from, reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(to + name->u1.AddressOfData)->Name));
+    }
+    Sleep(400);
+    return reinterpret_cast<HMODULE>(to);
+}
+
+// An export of a mapped image (GetProcAddress wants one the system loaded).
+static void* find(HMODULE m, const char* name) {
+    auto at = reinterpret_cast<char*>(m);
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(at + reinterpret_cast<IMAGE_DOS_HEADER*>(at)->e_lfanew);
+    auto e = reinterpret_cast<IMAGE_EXPORT_DIRECTORY*>(at + nt->OptionalHeader.DataDirectory[0].VirtualAddress);
+    auto names = reinterpret_cast<DWORD*>(at + e->AddressOfNames);
+    for (DWORD i = 0; i < e->NumberOfNames; i++)
+        if (strcmp(at + names[i], name) == 0) return at + reinterpret_cast<DWORD*>(at + e->AddressOfFunctions)[reinterpret_cast<WORD*>(at + e->AddressOfNameOrdinals)[i]];
+    return nullptr;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return 2;
-    std::wstring dir = argv[1];
+    wchar_t full[MAX_PATH];  // the current folder changes below
+    GetFullPathNameW(argv[1], MAX_PATH, full, nullptr);
+    std::wstring dir = full;
     std::wstring store = L"data" + sep + L"ttdb" + sep + L"ui" + sep + L"x.ttpf";
     put(dir + sep + L"rpf" + sep + L"common.rpf", "MOD");
     put(dir + sep + L"rpf" + sep + store, "STORE");
@@ -45,10 +92,12 @@ int wmain(int argc, wchar_t** argv) {
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     // listed at load, removed before the game opens it (an uninstall while the game runs)
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
-    HMODULE game = LoadLibraryW((dir + sep + L"victory-image-test.dll").c_str());
+    bool byHand = argc > 3;
+    std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
+    HMODULE game = byHand ? mapByHand(image) : LoadLibraryW(image.c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
-    auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
+    auto open = reinterpret_cast<Open>(find(game, "openIt"));
     SetCurrentDirectoryW((dir + sep + L"game").c_str());
     wchar_t cwd[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
@@ -60,7 +109,7 @@ int wmain(int argc, wchar_t** argv) {
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
     std::string g = first(open(L"gone.rpf"));
     using Sig = const unsigned char* (*)();
-    const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
+    const unsigned char* sig = reinterpret_cast<Sig>(find(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
     // Vice City Studio: the host's own opens, by the full path on the PC, not through the title's imports
     auto hostOpen = [](const std::wstring& path, DWORD access) {

@@ -1,0 +1,77 @@
+# Scripts
+
+Small programs in [Lua](https://www.lua.org/manual/5.4/) that run in the game. A button of a menu starts them ([Menu Editor](09-menus.md)), or they start with the game.
+
+- **New script** has some that work. **Insert** writes a function for you.
+- `start.lua` runs by itself when the game has started. Every other script waits for a button, or for `include`.
+- **Log** shows what the scripts said and what went wrong in the last run.
+
+Scripts belong to the mod named at the bottom right and go into the game with it. If the mod is installed already, **Save** is enough: a button runs the new version at once.
+
+## Example
+
+```lua
+-- start.lua: F6 repairs the car
+game.ready()
+while true do
+  if key_down("F6") and player.vehicle() then
+    vehicle.repair()
+    game.notify("Repaired")
+    wait(500)
+  end
+  wait(0)
+end
+```
+
+A loop needs a `wait`, or the game stands still. A script that never waits is stopped.
+
+## Functions
+
+**Script**
+
+- `wait(ms)`: goes on later; `wait(0)` on the next frame
+- `game.ready()`: waits until you are in the game
+- `key_down("F6")`: whether a key is held
+- `log(...)`, `print(...)`: writes into the log
+- `save(name, text)`, `load_saved(name)`: keeps a text, also for the next run of the game
+- `include("other.lua")`: runs another script of the mod
+- `open_website("https://…")`: opens the browser
+
+**Screen and world**
+
+- `game.notify(text)`: a message at the edge of the screen
+- `game.help(text, ms)`, `game.subtitle(text, ms)`: help box, subtitle
+- `game.message(title, text, seconds)`: large words across the screen
+- `game.time()`, `game.time(h, m)`: reads or sets the clock
+- `game.freeze_time(true)`: stops the clock
+- `game.weather("RAIN")`: sets the weather; without a name the game decides again. `SUNNY`, `CLEAR`, `MISTY`, `FOG`, `CLOUDS`, `OVERCAST`, `OVERCASTDARK`, `DRIZZLE`, `SHOWER`, `RAIN`, `THUNDER`, `THUNDERSTORM`, `HURRICANE`
+- `game.slow_motion(0.3)`, `game.traffic(0)`: speed of the game, amount of traffic; without a number back to normal
+- `game.explosion(x, y, z)`: an explosion
+- `game.waypoint()`, `game.set_waypoint(x, y)`: reads or sets the waypoint
+- `game.vehicle_names()`, `game.weapon_names()`: all names, one on each line
+
+**Player**
+
+- `player.position()`: x, y, z
+- `player.heading()`, `player.heading(90)`: reads or sets the direction, in degrees
+- `player.teleport(x, y, z)`, `player.to_waypoint()`: goes there
+- `player.heal()`, `player.invincible(true)`: health
+- `player.wanted()`, `player.wanted(0)`: reads or sets the stars
+- `player.weapon("WEAPON_PISTOL", 250)`: gives a weapon and ammunition
+- `player.outfit("3ba7edf3")`: puts an outfit on; the [Outfit Editor](11-outfits.md) shows its id
+- `player.vehicle()`, `player.enter(car)`: the car you are in, or gets into one
+
+**Vehicles and other things**
+
+- `vehicle.spawn("italirsx")`: puts a car in front of you. With `x, y, z, heading` after the name, it goes there
+- `vehicle.repair(car)`, `vehicle.flip(car)`: without a car, the one you are in
+- `vehicle.boost(20)`: a push, in metres a second
+- `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.delete(car)`: where a thing is
+
+`native(hash, ...)` calls any function of the game's own scripts and gives back four whole numbers; `to_float(n)` turns one into a decimal number. Nothing checks the values: a wrong one can crash the game.
+
+## What to know
+
+- The functions of the game work with version 1.0.2.1 of the Xbox build. With another, scripts run without them, and the log says so.
+- Scripts can't read or write files of the PC, or start programs.
+- Story mode only.

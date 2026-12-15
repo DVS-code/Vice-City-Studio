@@ -1,4 +1,4 @@
-Rust crates in gta6ts-core.exe and vicerpf.exe, with their licences.
+Rust crates in gta6ts-core.exe, vicerpf.exe and vcs_gamelink.dll, with their licences.
 
 adler2 2.0.1 - 0BSD OR MIT OR Apache-2.0 - https://github.com/oyvindln/adler2
 ahash 0.8.17 - MIT OR Apache-2.0 - https://github.com/tkaitchuck/ahash
@@ -12,6 +12,8 @@ anstyle-wincon 3.0.11 - MIT OR Apache-2.0 - https://github.com/rust-cli/anstyle.
 anyhow 1.0.105 - MIT OR Apache-2.0 - https://github.com/dtolnay/anyhow
 approx 0.5.1 - Apache-2.0 - https://github.com/brendanzab/approx
 arc-swap 1.9.5 - MIT OR Apache-2.0 - https://github.com/vorner/arc-swap
+arrayref 0.3.9 - BSD-2-Clause - https://github.com/droundy/arrayref
+arrayvec 0.7.9 - MIT OR Apache-2.0 - https://github.com/bluss/arrayvec
 async-trait 0.1.92 - MIT OR Apache-2.0 - https://github.com/dtolnay/async-trait
 base64 0.13.1 - MIT/Apache-2.0 - https://github.com/marshallpierce/rust-base64
 base64 0.22.1 - MIT OR Apache-2.0 - https://github.com/marshallpierce/rust-base64
@@ -44,6 +46,7 @@ colorchoice 1.0.5 - MIT OR Apache-2.0 - https://github.com/rust-cli/anstyle.git
 compact_str 0.9.1 - MIT - https://github.com/ParkMyCar/compact_str
 convert_case 0.10.0 - MIT - https://github.com/rutrum/convert-case
 cookie 0.18.3 - MIT OR Apache-2.0 - https://github.com/SergioBenitez/cookie-rs
+core_detect 1.0.0 - MIT/Apache-2.0 - https://github.com/thomcc/core_detect
 cpufeatures 0.2.17 - MIT OR Apache-2.0 - https://github.com/RustCrypto/utils
 crc32fast 1.5.6 - MIT OR Apache-2.0 - https://github.com/srijs/rust-crc32fast
 critical-section 1.2.0 - MIT OR Apache-2.0 - https://github.com/rust-embedded/critical-section
@@ -71,9 +74,11 @@ downcast-rs 2.0.2 - MIT OR Apache-2.0 - https://github.com/marcianx/downcast-rs
 dpi 0.1.2 - Apache-2.0 AND MIT - https://github.com/rust-windowing/winit
 dunce 1.0.5 - CC0-1.0 OR MIT-0 OR Apache-2.0 - https://gitlab.com/kornelski/dunce
 either 1.19.0 - MIT OR Apache-2.0 - https://github.com/rayon-rs/either
+encoding_rs 0.8.44 - (Apache-2.0 OR MIT) AND BSD-3-Clause - https://github.com/hsivonen/encoding_rs
 equivalent 1.0.3 - Apache-2.0 OR MIT - https://github.com/indexmap-rs/equivalent
 erased-serde 0.4.11 - MIT OR Apache-2.0 - https://github.com/dtolnay/erased-serde
 euclid 0.22.14 - MIT OR Apache-2.0 - https://github.com/servo/euclid
+extended 0.1.0 - MIT - https://github.com/depp/extended-rs
 fancy-regex 0.11.0 - MIT - https://github.com/fancy-regex/fancy-regex
 fastdivide 0.4.2 - zlib-acknowledgement OR MIT - https://github.com/fulmicoton/fastdivide
 fastrand 2.5.0 - Apache-2.0 OR MIT - https://github.com/smol-rs/fastrand
@@ -148,9 +153,11 @@ minimal-lexical 0.2.1 - MIT/Apache-2.0 - https://github.com/Alexhuszagh/minimal-
 miniz_oxide 0.8.9 - MIT OR Zlib OR Apache-2.0 - https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 miniz_oxide 0.9.1 - MIT OR Zlib OR Apache-2.0 - https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 moxcms 0.8.1 - BSD-3-Clause OR Apache-2.0 - https://github.com/awxkee/moxcms.git
+multiversion_no_op 1.0.0 - Apache-2.0 OR MIT - https://github.com/hsivonen/multiversion_no_op
 murmurhash32 0.4.0 - MIT - https://github.com/quickwit-inc/murmurhash32
 nom 7.1.3 - MIT - https://github.com/Geal/nom
 num-bigint 0.5.1 - MIT OR Apache-2.0 - https://github.com/rust-num/num-bigint
+num-complex 0.4.6 - MIT OR Apache-2.0 - https://github.com/rust-num/num-complex
 num-conv 0.2.2 - MIT OR Apache-2.0 - https://github.com/jhpratt/num-conv
 num-derive 0.4.2 - MIT OR Apache-2.0 - https://github.com/rust-num/num-derive
 num-integer 0.1.47 - MIT OR Apache-2.0 - https://github.com/rust-num/num-integer
@@ -230,6 +237,7 @@ serde_json 1.0.154 - MIT OR Apache-2.0 - https://github.com/serde-rs/json
 serde_json 1.0.157 - MIT OR Apache-2.0 - https://github.com/serde-rs/json
 sha2 0.10.9 - MIT OR Apache-2.0 - https://github.com/RustCrypto/hashes
 simd-adler32 0.3.10 - MIT - https://github.com/mcountryman/simd-adler32
+simdutf8 0.1.5 - MIT OR Apache-2.0 - https://github.com/rusticstuff/simdutf8
 siphasher 1.0.4 - MIT OR Apache-2.0 - https://github.com/jedisct1/rust-siphash
 sixng-core 0.8.0 - GPL-3.0-only - 
 sketches-ddsketch 0.4.2 - Apache-2.0 - https://github.com/mheffner/rust-sketches-ddsketch
@@ -242,6 +250,18 @@ strsim 0.11.1 - MIT - https://github.com/rapidfuzz/strsim-rs
 strum 0.28.0 - MIT - https://github.com/Peternator7/strum
 strum_macros 0.28.0 - MIT - https://github.com/Peternator7/strum
 subtle 2.6.1 - BSD-3-Clause - https://github.com/dalek-cryptography/subtle
+symphonia 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-bundle-flac 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-bundle-mp3 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-codec-aac 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-codec-pcm 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-codec-vorbis 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-core 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-format-isomp4 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-format-ogg 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-format-riff 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-metadata 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
+symphonia-utils-xiph 0.5.5 - MPL-2.0 - https://github.com/pdeljanov/Symphonia
 syn 1.0.109 - MIT OR Apache-2.0 - https://github.com/dtolnay/syn
 syn 2.0.119 - MIT OR Apache-2.0 - https://github.com/dtolnay/syn
 syn 3.0.10 - MIT OR Apache-2.0 - https://github.com/dtolnay/syn
@@ -279,6 +299,7 @@ unicode-ident 1.0.27 - (MIT OR Apache-2.0) AND Unicode-3.0 - https://github.com/
 unicode-segmentation 1.13.3 - MIT OR Apache-2.0 - https://github.com/unicode-rs/unicode-segmentation
 unicode-truncate 2.0.1 - MIT OR Apache-2.0 - https://github.com/Aetf/unicode-truncate
 unicode-width 0.2.3 - MIT OR Apache-2.0 - https://github.com/unicode-rs/unicode-width
+unsafe-libopus 0.2.0 - BSD-3-Clause - https://github.com/DCNick3/unsafe-libopus
 untrusted 0.9.0 - ISC - https://github.com/briansmith/untrusted
 unwrap-infallible 1.0.0 - MIT OR Apache-2.0 - https://github.com/mzabaluev/unwrap-infallible
 ureq 3.5.2 - MIT OR Apache-2.0 - https://github.com/algesten/ureq
@@ -342,6 +363,18 @@ htmlescape 0.3.1: Apache-2.0 / MIT / MPL-2.0; Viktor Dahl <pazaconyoman@gmail.co
 meshopt 0.7.0: MIT OR Apache-2.0; Graham Wihlidal <graham@wihlidal.ca>; https://github.com/gwihlidal/meshopt-rs
 ownedbytes 0.9.0: MIT; Paul Masurel <paul@quickwit.io>, Pascal Seitz <pascal@quickwit.io>; https://github.com/quickwit-oss/tantivy
 ratatui-termina 0.1.0: MIT; Florian Dehau <work@fdehau.com>, The Ratatui Developers; https://github.com/ratatui/ratatui
+symphonia 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-bundle-flac 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-bundle-mp3 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-codec-aac 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>, Kostya Shishkov <kostya.shiskov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-codec-pcm 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-codec-vorbis 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-core 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-format-isomp4 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-format-ogg 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-format-riff 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>, dedobbin <dedobbindedobbin@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-metadata 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
+symphonia-utils-xiph 0.5.5: MPL-2.0; Philip Deljanov <philip.deljanov@gmail.com>; https://github.com/pdeljanov/Symphonia
 tantivy-bitpacker 0.27.0: MIT; Paul Masurel <paul.masurel@gmail.com>; https://github.com/quickwit-oss/tantivy
 tantivy-columnar 0.27.0: MIT; authors not named; https://github.com/quickwit-oss/tantivy
 tantivy-common 0.27.0: MIT; Paul Masurel <paul@quickwit.io>, Pascal Seitz <pascal@quickwit.io>; https://github.com/quickwit-oss/tantivy
@@ -607,7 +640,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-ahash 0.8.17, arc-swap 1.9.5, base64 0.13.1, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, bumpalo 3.20.4, by_address 1.2.1, cfg-if 1.0.5, critical-section 1.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, euclid 0.22.14, fastrand 2.5.0, fixedbitset 0.4.2, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, fs4 0.13.1, gltf 1.4.1, gltf-derive 1.4.1, gltf-json 1.4.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, itertools 0.14.0, lazy_static 1.5.1, lock_api 0.4.14, log 0.4.35, memmem 0.1.1, num-bigint 0.5.1, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, palette 0.7.7, palette_derive 0.7.7, palette_math 0.7.7, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, pest 2.9.7, pest_derive 2.9.7, pest_generator 2.9.7, pest_meta 2.9.7, png 0.17.16, png 0.18.1, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.2, rustls 0.23.46, scopeguard 1.2.0, smallvec 1.16.6, stable_deref_trait 1.2.1, stacker 0.1.25, syn 1.0.109, tempfile 3.27.0, ucd-trie 0.1.8, unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3, unwrap-infallible 1.0.0, url 2.5.9, uuid 1.29.3, wry 0.58.2
+ahash 0.8.17, arc-swap 1.9.5, arrayvec 0.7.9, base64 0.13.1, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, bumpalo 3.20.4, by_address 1.2.1, cfg-if 1.0.5, core_detect 1.0.0, critical-section 1.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, euclid 0.22.14, fastrand 2.5.0, fixedbitset 0.4.2, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, fs4 0.13.1, gltf 1.4.1, gltf-derive 1.4.1, gltf-json 1.4.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, itertools 0.14.0, lazy_static 1.5.1, lock_api 0.4.14, log 0.4.35, memmem 0.1.1, num-bigint 0.5.1, num-complex 0.4.6, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, palette 0.7.7, palette_derive 0.7.7, palette_math 0.7.7, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, pest 2.9.7, pest_derive 2.9.7, pest_generator 2.9.7, pest_meta 2.9.7, png 0.17.16, png 0.18.1, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.2, rustls 0.23.46, scopeguard 1.2.0, smallvec 1.16.6, stable_deref_trait 1.2.1, stacker 0.1.25, syn 1.0.109, tempfile 3.27.0, ucd-trie 0.1.8, unicode-segmentation 1.13.3, unicode-truncate 2.0.1, unicode-width 0.2.3, unwrap-infallible 1.0.0, url 2.5.9, uuid 1.29.3, wry 0.58.2
 ====================================================================================================
 
 Apache License
@@ -1317,7 +1350,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-approx 0.5.1, siphasher 1.0.4, static_assertions 1.1.0, ureq 3.5.2, ureq-proto 0.7.1, utf8_iter 1.1.0, utf_types 1.0.0, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
+approx 0.5.1, encoding_rs 0.8.44, multiversion_no_op 1.0.0, siphasher 1.0.4, static_assertions 1.1.0, ureq 3.5.2, ureq-proto 0.7.1, utf8_iter 1.1.0, utf_types 1.0.0, zeroize 1.9.2, zune-core 0.5.4, zune-jpeg 0.5.15
 ====================================================================================================
 
 Apache License
@@ -1527,6 +1560,67 @@ arc-swap 1.9.5
 ====================================================================================================
 
 Copyright (c) 2017 arc-swap developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+arrayref 0.3.9
+====================================================================================================
+
+Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
+arrayvec 0.7.9
+====================================================================================================
+
+Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1955,7 +2049,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, memmem 0.1.1, num-bigint 0.5.1, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
+bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, memmem 0.1.1, num-bigint 0.5.1, num-complex 0.4.6, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
 ====================================================================================================
 
 Copyright (c) 2014 The Rust Project Developers
@@ -3010,6 +3104,36 @@ cookie 0.18.3
 
 Copyright (c) 2017 Sergio Benitez
 Copyright (c) 2014 Alex Crichton
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+core_detect 1.0.0
+====================================================================================================
+
+Copyright (c) 2017-2020 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4978,6 +5102,89 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
+encoding_rs 0.8.44
+====================================================================================================
+
+encoding_rs is copyright Mozilla Foundation.
+
+Licensed under the Apache License, Version 2.0
+<LICENSE-APACHE or
+https://www.apache.org/licenses/LICENSE-2.0> or the MIT
+license <LICENSE-MIT or https://opensource.org/licenses/MIT>,
+at your option. All files in the project carrying such
+notice may not be copied, modified, or distributed except
+according to those terms.
+
+This crate includes data derived from the data files supplied
+with the WHATWG Encoding Standard, which, when incorporated into
+source code, are licensed under the BSD 3-Clause License
+<LICENSE-WHATWG>.
+
+Test code within encoding_rs is dedicated to the Public Domain when so
+designated (see the individual files for PD/CC0-dedicated sections).
+
+====================================================================================================
+encoding_rs 0.8.44, multiversion_no_op 1.0.0, utf8_iter 1.1.0, utf_types 1.0.0
+====================================================================================================
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+encoding_rs 0.8.44
+====================================================================================================
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
 equivalent 1.0.3
 ====================================================================================================
 
@@ -5048,6 +5255,30 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
+extended 0.1.0
+====================================================================================================
+
+Copyright 2022 Dietrich Epp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+====================================================================================================
 fancy-regex 0.11.0
 ====================================================================================================
 
@@ -5084,7 +5315,7 @@ Source code in this directory is available under the
 - Zlib license with acknowledgment
 
 ====================================================================================================
-fdeflate 0.3.7, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.18, portable-atomic 1.15.0, raw-window-handle 0.6.2, time 0.3.55, time-core 0.1.9, time-macros 0.2.32
+fdeflate 0.3.7, image 0.25.10, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.18, portable-atomic 1.15.0, raw-window-handle 0.6.2, simdutf8 0.1.5, time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 ====================================================================================================
 
 Apache License
@@ -6521,7 +6752,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ====================================================================================================
-ident_case 1.0.1
+ident_case 1.0.1, simdutf8 0.1.5
 ====================================================================================================
 
 MIT License
@@ -8387,6 +8618,26 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+====================================================================================================
+multiversion_no_op 1.0.0
+====================================================================================================
+
+Copyright Mozilla Foundation
+
+Licensed under the Apache License (Version 2.0), or the MIT license,
+(the "Licenses") at your option. You may not use this file except in
+compliance with one of the Licenses. You may obtain copies of the
+Licenses at:
+
+   https://www.apache.org/licenses/LICENSE-2.0
+   https://opensource.org/licenses/MIT
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Licenses is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the Licenses for the specific language governing permissions and
+limitations under the Licenses.
 
 ====================================================================================================
 murmurhash32 0.4.0
@@ -13411,6 +13662,55 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
+unsafe-libopus 0.2.0
+====================================================================================================
+
+Copyright 2001-2011 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
+
+====================================================================================================
 untrusted 0.9.0
 ====================================================================================================
 
@@ -13567,36 +13867,6 @@ Except as otherwise noted (below and/or in individual files), Rust is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
-
-====================================================================================================
-utf8_iter 1.1.0, utf_types 1.0.0
-====================================================================================================
-
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
 utf8parse 0.2.2

@@ -39,6 +39,7 @@
 //!   model-uv        <in> --virt N --before <glb> --gltf <glb> --out <file>   (the model with the UVs of a changed glTF)
 //!   model-uv-read   <in> --virt N --before <glb> --out <glb>           (the UVs of a changed model, in its glTF)
 //!   name-hash       <name>..                                   (name64, as part-scene names the add-on models)
+//!   map-serve       --game G --work W                          (the world: requests on stdin, answers on stdout: map.rs)
 //!   characters      --game G --work W
 //!   character-parts --game G --work W <name>
 //!   character-glb   --game G --work W <name> [--parts off,off,..] [--outfit N] [--no-hair]
@@ -54,14 +55,27 @@ use serde_json::json;
 
 use openvi_formats as ovf;
 
+mod audio_file;
+mod bank;
 mod car_convert;
 mod forza;
+mod garment;
+mod garment_source;
 mod geometry_edit;
+mod grains;
+mod kit;
+mod map;
 mod mesh_store;
+mod opus;
 mod parts;
 mod people;
+mod presets;
+mod sounds;
 mod toc;
 mod vehicle;
+mod wear;
+mod xma;
+mod xma_tables;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -323,6 +337,12 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "out": out, "bytes": bytes.len() })
         }
 
+        "map-serve" => {
+            let ctx = Ctx::from(&args)?;
+            map::serve(ctx.game, ctx.work, args.opts.get("names").map(PathBuf::from))?;
+            json!({})
+        }
+
         "scan" => {
             let ctx = Ctx::from(&args)?;
             let id = args.word(0, "archive")?;
@@ -538,6 +558,12 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "out": out, "changed": changed, "pieces": pieces })
         }
 
+        // A model of the user's own for the map (map.rs `own_model`).
+        "map-own" => {
+            let names = args.opts.get("names").map(PathBuf::from);
+            map::own_model(&args.path("game")?, names, &args.path("gltf")?, args.opt("name")?, args.opt("carrier")?, &args.path("out")?)?
+        }
+
         // A glTF of any topology (vicerpf's glTF of this entry, remodelled) put into the entry's own buffers.
         "model-replace" => {
             let input = PathBuf::from(args.word(0, "in")?);
@@ -688,6 +714,68 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let outfit = args.opts.get("outfit").map_or(Ok(0), |v| v.parse()).context("--outfit")?;
             let glb = people::glb(&ctx.game, &ctx.work, args.word(0, "name")?, parts.as_deref(), outfit, !args.flag("no-hair"))?;
             json!({ "glb": glb })
+        }
+
+        // Clothes from outside the game (garment.rs): what is in a file, which of the game's can be replaced, and the
+        // new one, as a picture and as files for a mod.
+        "garment-parts" => garment::parts_of(Path::new(args.word(0, "file")?))?,
+        "garment-places" | "garment-build" => {
+            let ctx = Ctx::from(&args)?;
+            let names = args.opts.get("names").map(PathBuf::from);
+            ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
+            if command == "garment-places" {
+                garment::places_for(&ctx.game, &ctx.work, names, args.opt("fit")?)?
+            } else {
+                let at = args.path("plan")?;
+                let plan = serde_json::from_slice(&std::fs::read(&at).with_context(|| format!("reading {}", at.display()))?).context("--plan")?;
+                let path = |name: &str| args.opts.get(name).map(PathBuf::from);
+                garment::build(&ctx.game, &ctx.work, names, &plan, path("preview").as_deref(), path("out").as_deref())?
+            }
+        }
+
+        // The Outfit Editor's (wear.rs).
+        "outfit-characters" | "outfit-wardrobe" | "outfit-closet" | "outfit-palettes" | "outfit-look" | "outfit-build" | "outfit-check" => {
+            let ctx = Ctx::from(&args)?;
+            let names = args.opts.get("names").map(PathBuf::from);
+            ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
+            if command != "outfit-characters" {
+                for archive in people::COLOURS {
+                    // without it some colours are missing, no more
+                    if let Err(error) = ctx.ensure_scanned(archive) {
+                        eprintln!("{archive}: {error:#}");
+                    }
+                }
+            }
+            let plan = || -> Result<Vec<u8>> {
+                let at = args.path("plan")?;
+                std::fs::read(&at).with_context(|| format!("reading {}", at.display()))
+            };
+            match command.as_str() {
+                "outfit-characters" => wear::characters(&ctx.game, &ctx.work, names)?,
+                "outfit-wardrobe" => wear::wardrobe(&ctx.game, &ctx.work, names, args.word(0, "character")?)?,
+                "outfit-closet" => wear::closet(&ctx.game, &ctx.work, names, args.opt("fit")?)?,
+                "outfit-palettes" => json!({ "palettes": ovf::outfits::palettes(&ctx.game, &ctx.work)? }),
+                "outfit-look" => json!({ "glb": wear::picture(&ctx.game, &ctx.work, names, &serde_json::from_slice(&plan()?).context("--plan")?)? }),
+                "outfit-build" => wear::build(&ctx.game, &ctx.work, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
+                _ => wear::check(&ctx.game, &ctx.work, names)?,
+            }
+        }
+
+        // The Sound Editor's (sounds.rs).
+        "sound-look" => sounds::look(&args.path("file")?)?,
+        "sound-index" | "sound-wav" | "sound-try" | "sound-build" => {
+            let ctx = Ctx::from(&args)?;
+            let names = args.opts.get("names").map(PathBuf::from);
+            let plan = || -> Result<Vec<u8>> {
+                let at = args.path("plan")?;
+                std::fs::read(&at).with_context(|| format!("reading {}", at.display()))
+            };
+            match command.as_str() {
+                "sound-index" => sounds::index(&ctx.game, names, &ctx.index_dir())?,
+                "sound-wav" => sounds::wav(&ctx.game, names, args.opt("bank")?, args.opt("id")?, &args.path("out")?)?,
+                "sound-try" => sounds::attempt(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
+                _ => sounds::build(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
+            }
         }
 
         other => bail!("unknown command {other}"),

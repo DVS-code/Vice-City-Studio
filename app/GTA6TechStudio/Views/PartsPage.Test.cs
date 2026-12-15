@@ -172,6 +172,7 @@ public sealed partial class PartsPage
                 if (a.Length > 2) _ = d.TestInstall();
                 break;
             }
+            case "scripts": return await ((ScriptsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "wheel": return await ((WheelEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
@@ -196,6 +197,16 @@ public sealed partial class PartsPage
             case "doc": ShellPage.Current.Navigate(typeof(DocsPage), a[1]); await Task.Delay(800); break;
             case "swap": return await ((ModelSwapPage)ShellPage.Current.TestPage).TestBuild(a[1], a[2], a[3]);
             case "wait": await Task.Delay(int.Parse(a[1])); break;
+            case "outfits": return await ((OutfitsPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "install":
+            {
+                var last = "";
+                await EditMod.OpenAsync(a[1]);
+                var wrong = await ModInstaller.PackageAsync(EditMod.Folder, a[1]) ?? await ModInstaller.InstallAsync(EditMod.Folder, l => last = l);
+                return $"{wrong ?? "installed"}; {last}";
+            }
+            case "sounds": return await ((SoundsPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "map": return await ((MapPage)ShellPage.Current.TestPage).TestAsync(a, folder);
             case "shot":
                 File.WriteAllText(Path.Combine(folder, a[1] + ".req"), "");
                 for (int i = 0; i < 100 && File.Exists(Path.Combine(folder, a[1] + ".req")); i++) await Task.Delay(100);

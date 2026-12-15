@@ -1,0 +1,1172 @@
+//! Clothes from outside the game (`garment_source.rs`) in the place of a garment of the game.
+//!
+//! 1. Pose: the bones of the source are told by their names, and every vertex goes with them to where the game's body
+//!    has that bone at rest. Clothes without bones are laid over the garment they replace, by their boxes.
+//! 2. Colours: the game paints clothes by up to eight materials, each with a fabric and a colour (presets.rs), and has
+//!    no picture of their colours. So each triangle gets the colour its picture has there, and these are gathered into
+//!    a few materials.
+//! 3. Weights: each vertex follows the bones that the nearest vertices of the old garment and of the body follow. A
+//!    model has a list of the bones it uses, by the hash of their names, and its vertices number that list.
+//! 4. The mesh takes the place of the garment's, in each of its three files (`+hi`, plain, `+lo`) and at each level of
+//!    detail, made lighter for those that are. All streams that aren't its shape are copied from near old vertices.
+//!
+//! A garment's own textures hold its folds and seams, which would show on the new one. The new one is pointed at
+//! textures the game has that are of one colour: flat folds, no wear.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sixng_core::drawable;
+use sixng_core::meta7a::joaat;
+use sixng_core::pedskel::{self, PedSkeleton};
+use sixng_core::resource::Resource;
+
+use crate::car_convert::{Group, to_game, to_gltf, write_glb};
+use crate::garment_source::{self as gs, Source};
+use crate::geometry_edit as ge;
+use crate::mesh_store::{self as ms, Mesh, Stream, cross, dot, unit};
+use crate::people::People;
+use crate::{parts, toc, wear};
+
+const PACKS: &str = "packs.rpf";
+/// The three files of a garment.
+const FILES: [&str; 3] = ["", "+hi", "+lo"];
+/// A texture that says which material a spot is: with it, the vertices don't.
+const MATERIAL_ID: &str = "8adb8480";
+/// Textures of one colour, for what a garment shows of its folds, its surface and its wear: parameter, texture. All
+/// three are clothes' own in the game (a backpack's straps, plain tights).
+const FLAT: [(&str, u64); 3] = [("1e77bf4c", 0x079d_ec27_675d_998c), ("c6f46e79", 0x58ce_9cf0_e39a_c155), ("739e3d0d", 0x488f_1cf8_890e_2b4f)];
+pub const MATERIALS: usize = 8;
+
+type V3 = [f32; 3];
+type M3 = [V3; 3];
+
+// ---- the plan ----
+
+fn one() -> V3 {
+    [1.0; 3]
+}
+fn four() -> usize {
+    4
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub source: PathBuf,
+    /// the model it takes the place of: `tshirtcrewneck_mr1_012_regular_cc_tu_short_full`
+    pub replaces: String,
+    /// its meshes to take, by number; none: all
+    #[serde(default)]
+    pub parts: Option<Vec<usize>>,
+    /// colours to make of it, 1 to 8
+    #[serde(default = "four")]
+    pub colours: usize,
+    /// width, height and depth
+    #[serde(default = "one")]
+    pub scale: V3,
+    /// metres, to its left, up and forward
+    #[serde(default, rename = "move")]
+    pub shift: V3,
+    /// degrees, seen from above
+    #[serde(default)]
+    pub turn: f32,
+    /// models of the body under it, to take weights from too
+    #[serde(default)]
+    pub body: Vec<String>,
+}
+
+// ---- where things are ----
+
+#[derive(Serialize, Deserialize)]
+struct Places(BTreeMap<String, String>);
+
+fn places(reader: &toc::Reader, game: &Path, work: &Path) -> Result<Places> {
+    wear::kept(game, work, "garments", || {
+        let all = toc::list(reader, &game.join(PACKS), PACKS)?;
+        let named = all.into_iter().map(|(e, _)| e).filter(|e| e.named && e.ext.as_deref() == Some("zdd") && e.path.contains("/models/"));
+        Ok(Places(named.filter_map(|e| Some((e.path.rsplit('/').next()?.trim_end_matches(".zdd").to_lowercase(), e.path.clone()))).collect()))
+    })
+}
+
+/// A model file of the game, opened.
+struct Open {
+    d: Vec<u8>,
+    virt: usize,
+    l: ge::Layout,
+    shaders: Vec<drawable::Shader>,
+}
+
+impl Open {
+    fn read(reader: &toc::Reader, game: &Path, path: &str) -> Result<Self> {
+        let (d, virt) = toc::read_resource(reader, &game.join(PACKS), path.strip_prefix("packs.rpf/").unwrap_or(path))?;
+        let l = ge::layout(&d, virt)?;
+        let r = Resource { sys: d[..virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+        let shaders = drawable::find_shaders(&r);
+        Ok(Self { d, virt, l, shaders })
+    }
+
+    fn u32(&self, o: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(self.d.get(o..o + 4)?.try_into().ok()?))
+    }
+
+    fn ptr(&self, o: usize) -> Option<usize> {
+        let p = u64::from_le_bytes(self.d.get(o..o + 8)?.try_into().ok()?);
+        (0x5000_0000..0x5000_0000 + self.virt as u64).contains(&p).then(|| (p - 0x5000_0000) as usize)
+    }
+
+    /// The bones a model uses, by the hashes of their names; its vertices number this list.
+    fn bones(&self, model: usize) -> Option<Vec<u32>> {
+        let n = u16::from_le_bytes(self.d.get(model + 0x14..model + 0x16)?.try_into().ok()?) as usize;
+        let at = self.ptr(model + 0x28)?;
+        let v: Vec<u32> = (0..n).map(|k| self.u32(at + 4 * k)).collect::<Option<_>>()?;
+        (n > 0 && v.windows(2).all(|w| w[0] < w[1])).then_some(v)
+    }
+
+    /// Does this shader tell the materials by the vertices?
+    fn by_vertex(&self, shader: usize) -> bool {
+        self.shaders.get(shader).is_some_and(|s| {
+            let has = |p: &str| s.textures.iter().any(|t| t.param_hash == p);
+            FLAT.iter().all(|f| has(f.0)) && !s.textures.iter().any(|t| t.param_hash == MATERIAL_ID && t.hash64 != "5d7a3a87cc19967d")
+        })
+    }
+
+    /// Points the garment's own textures at the flat ones.
+    fn flatten(&mut self) -> usize {
+        let mut n = 0;
+        for s in &self.shaders {
+            for t in &s.textures {
+                let Some(flat) = FLAT.iter().find(|f| f.0 == t.param_hash) else { continue };
+                // the record: parameter slots at +0x10, each to its texture at +0x30, which has the hash at +8
+                let at = self.ptr(s.record_off as usize + 0x10).and_then(|a| self.ptr(a + 8 * t.param)).and_then(|t| self.ptr(t + 0x30));
+                if let Some(at) = at.filter(|&a| format!("{:016x}", u64::from_le_bytes(self.d[a + 8..a + 16].try_into().unwrap())) == t.hash64) {
+                    self.d[at + 8..at + 16].copy_from_slice(&flat.1.to_le_bytes());
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+}
+
+/// Can a garment be replaced: its files are there, it is skinned as clothes are, and its vertices tell its materials.
+pub fn places_for(game: &Path, work: &Path, names: Option<PathBuf>, fit: &str) -> Result<Value> {
+    #[derive(Serialize, Deserialize)]
+    struct Fine(Vec<String>);
+    let fine: Fine = wear::kept(game, work, &format!("garments_ok_{fit}_"), || {
+        eprintln!("{}", json!({ "status": "Looking which clothes can be replaced (once)" }));
+        let reader = toc::Reader::new(game, names)?;
+        let all = places(&reader, game, work)?;
+        let tag = format!("_{fit}_");
+        let mine: Vec<&String> = all.0.keys().filter(|n| n.contains(&tag) && !n.contains('+')).collect();
+        let good = |name: &str| -> Option<()> {
+            let o = Open::read(&reader, game, &all.0[name]).ok()?;
+            let (_, m) = o.l.models.iter().find(|m| m.0 == 0)?;
+            o.bones(m.at)?;
+            m.shaders.iter().any(|s| o.by_vertex(*s)).then_some(())
+        };
+        Ok(Fine(mine.into_par_iter().filter(|n| good(n).is_some()).cloned().collect()))
+    })?;
+    Ok(json!({ "fit": fit, "models": fine.0 }))
+}
+
+// ---- bones ----
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Joint {
+    Hips,
+    Spine,
+    Neck,
+    Head,
+    Clavicle,
+    Arm,
+    Forearm,
+    Hand,
+    Thigh,
+    Calf,
+    Foot,
+    Toe,
+}
+use Joint::*;
+
+/// 0: the middle, 1: left, 2: right
+type Side = usize;
+
+/// What a bone is, by its name (Forza's, Mixamo's, VRM's, Unreal's, Blender's and the game's own ways of naming).
+fn joint(name: &str) -> Option<(Joint, Side)> {
+    let name = name.rsplit([':', '|']).next()?;
+    // words: at what isn't a letter, and where capitals begin
+    let mut words: Vec<String> = vec![String::new()];
+    let mut low = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphabetic() || (c.is_ascii_uppercase() && low) {
+            words.push(String::new());
+        }
+        if c.is_ascii_alphabetic() {
+            words.last_mut().unwrap().push(c.to_ascii_lowercase());
+        }
+        low = c.is_ascii_lowercase();
+    }
+    let mut side = 0;
+    words.retain(|w| {
+        match w.as_str() {
+            "l" | "left" => side = 1,
+            "r" | "right" => side = 2,
+            _ => return !w.is_empty() && !["skel", "bip", "bone", "def", "mixamorig", "cc", "base", "j", "c", "org", "jnt", "joint"].contains(&w.as_str()),
+        }
+        false
+    });
+    let all = words.concat();
+    for (s, w) in [(1, "left"), (2, "right")] {
+        if side == 0 && all.starts_with(w) {
+            side = s;
+        }
+    }
+    let has = |list: &[&str]| list.iter().any(|w| all.contains(w));
+    if has(&["twist", "corrective", "helper", "cloth", "dress", "skirt", "pole", "target", "prop", "roll", "thumb", "index", "middle", "ring", "pinky", "little", "finger", "eye", "jaw", "breast", "hair", "acromion", "scapula"]) || words.iter().any(|w| w == "ik" || w == "end" || w == "nub") {
+        return None;
+    }
+    let found = if has(&["forearm", "lowerarm", "lowarm", "elbow"]) {
+        Forearm
+    } else if has(&["shoulder", "clavicle", "collar"]) {
+        Clavicle
+    } else if has(&["arm"]) && !has(&["armature"]) {
+        Arm
+    } else if has(&["hand", "wrist"]) {
+        Hand
+    } else if has(&["thigh", "upleg", "upperleg"]) || (side > 0 && has(&["hip"])) {
+        Thigh
+    } else if has(&["calf", "shin", "knee", "leg"]) {
+        Calf
+    } else if has(&["foot", "ankle"]) {
+        Foot
+    } else if has(&["toe", "ball"]) {
+        Toe
+    } else if has(&["pelvis", "hips", "hip"]) {
+        Hips
+    } else if has(&["spine", "chest", "torso", "abdomen", "waist"]) {
+        Spine
+    } else if has(&["neck"]) {
+        Neck
+    } else if has(&["head"]) {
+        Head
+    } else {
+        return None;
+    };
+    let paired = matches!(found, Clavicle | Arm | Forearm | Hand | Thigh | Calf | Foot | Toe);
+    (paired == (side > 0)).then_some((found, side))
+}
+
+type Joints = HashMap<(Joint, Side), V3>;
+
+fn mid(a: V3, b: V3) -> V3 {
+    std::array::from_fn(|k| (a[k] + b[k]) / 2.0)
+}
+fn minus(a: V3, b: V3) -> V3 {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+fn length(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+/// Where the trunk starts (between the thighs) and ends (the neck).
+fn trunk(j: &Joints) -> Option<(V3, V3)> {
+    let pair = |joint: Joint| Some(mid(*j.get(&(joint, 1))?, *j.get(&(joint, 2))?));
+    Some((pair(Thigh).or_else(|| j.get(&(Hips, 0)).copied())?, j.get(&(Neck, 0)).copied().or_else(|| pair(Arm)).or_else(|| j.get(&(Head, 0)).copied())?))
+}
+
+/// The game's body at rest, in glTF's axes.
+fn body_joints(skel: &PedSkeleton) -> Joints {
+    let mut out = Joints::new();
+    let mut put = |key: (Joint, Side), name: String| {
+        if let Some(p) = skel.by_hash.get(&joaat(&name.to_lowercase())).and_then(|&i| place_of(&skel.bones[i])) {
+            out.insert(key, p);
+        }
+    };
+    put((Hips, 0), "SKEL_Pelvis".into());
+    put((Neck, 0), "SKEL_Neck0".into());
+    put((Head, 0), "SKEL_Head".into());
+    for (s, l) in [(1, "L"), (2, "R")] {
+        for (j, n) in [(Clavicle, "Clavicle"), (Arm, "UpperArm"), (Forearm, "Forearm"), (Hand, "Hand"), (Thigh, "Thigh"), (Calf, "Calf"), (Foot, "Foot"), (Toe, "Toe0")] {
+            put((j, s), format!("SKEL_{l}_{n}"));
+        }
+    }
+    out
+}
+
+fn place_of(b: &drawable::Bone) -> Option<V3> {
+    b.pivot.or_else(|| b.bind_matrix.map(|m| [m[12], m[13], m[14]])).map(to_gltf)
+}
+
+/// The turn that takes direction `a` to `b` by the shortest way (rows).
+fn turn_to(a: V3, b: V3) -> M3 {
+    let (a, b) = (unit(a), unit(b));
+    let v = cross(a, b);
+    let c = dot(a, b);
+    if c < -0.9999 {
+        return [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    }
+    let k = 1.0 / (1.0 + c);
+    let x = [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]];
+    std::array::from_fn(|r| std::array::from_fn(|q| (r == q) as u8 as f32 + x[r][q] + k * (0..3).map(|i| x[r][i] * x[i][q]).sum::<f32>()))
+}
+
+const STRAIGHT: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn turned(m: &M3, v: V3) -> V3 {
+    std::array::from_fn(|r| dot(m[r], v))
+}
+
+/// How what hangs on one bone moves.
+#[derive(Clone, Copy)]
+enum Way {
+    /// from here to there, longer along the bone, turned
+    Limb { from: V3, to: V3, along: V3, long: f32, wide: f32, turn: M3 },
+    /// the trunk: its own width and height, and where its middle line is at each height
+    Trunk { from: (V3, V3), to: (V3, V3), wide: f32, deep: f32 },
+}
+
+impl Way {
+    fn place(&self, v: V3) -> V3 {
+        match self {
+            Way::Limb { from, to, along, long, wide, turn } => {
+                let d = minus(v, *from);
+                let a = dot(d, *along);
+                let t = turned(turn, std::array::from_fn(|k| (d[k] - along[k] * a) * wide + along[k] * a * long));
+                std::array::from_fn(|k| to[k] + t[k])
+            }
+            Way::Trunk { from, to, wide, deep } => {
+                let t = (v[1] - from.0[1]) / (from.1[1] - from.0[1]);
+                let on = |l: &(V3, V3), k: usize| l.0[k] + (l.1[k] - l.0[k]) * t.clamp(-0.3, 1.2);
+                [on(to, 0) + (v[0] - on(from, 0)) * wide, to.0[1] + (to.1[1] - to.0[1]) * t, on(to, 2) + (v[2] - on(from, 2)) * deep]
+            }
+        }
+    }
+
+    fn direct(&self, n: V3) -> V3 {
+        match self {
+            Way::Limb { turn, .. } => turned(turn, n),
+            Way::Trunk { .. } => n,
+        }
+    }
+}
+
+/// How each bone's part of the source goes onto the game's body; None when its bones don't say where its trunk is.
+fn ways(from: &Joints, to: &Joints) -> Option<HashMap<(Joint, Side), Way>> {
+    let (a, b) = (trunk(from)?, trunk(to)?);
+    let (la, lb) = (a.1[1] - a.0[1], b.1[1] - b.0[1]);
+    if la.abs() < 1e-6 {
+        return None;
+    }
+    let size = |p: Joint, q: Joint, s: Side| Some((length(minus(*from.get(&(q, s))?, *from.get(&(p, s))?)), length(minus(*to.get(&(q, s))?, *to.get(&(p, s))?))));
+    // how much larger the game's body is, over all bones that both have
+    let mut sum = (la.abs(), lb);
+    for (p, q) in [(Arm, Forearm), (Forearm, Hand), (Thigh, Calf), (Calf, Foot)] {
+        for s in [1, 2] {
+            if let Some((x, y)) = size(p, q, s) {
+                sum = (sum.0 + x, sum.1 + y);
+            }
+        }
+    }
+    let whole = sum.1 / sum.0;
+    let across = |j: &Joints| Some(length(minus(*j.get(&(Arm, 1))?, *j.get(&(Arm, 2))?)));
+    let wide = across(from).zip(across(to)).map_or(whole, |(x, y)| (y / x).clamp(whole * 0.85, whole * 1.15));
+    let still = |at: V3, there: V3| Way::Limb { from: at, to: there, along: [0.0, 1.0, 0.0], long: whole, wide: whole, turn: STRAIGHT };
+    let mut out = HashMap::new();
+    let middle = Way::Trunk { from: a, to: b, wide, deep: whole };
+    for j in [Hips, Spine] {
+        out.insert((j, 0), middle);
+    }
+    for j in [Neck, Head] {
+        if let (Some(x), Some(y)) = (from.get(&(j, 0)), to.get(&(j, 0))) {
+            out.insert((j, 0), still(*x, *y));
+        }
+    }
+    for s in [1, 2] {
+        if let (Some(x), Some(y)) = (from.get(&(Arm, s)), to.get(&(Arm, s))) {
+            out.insert((Clavicle, s), still(*x, *y));
+        }
+        for (p, q, last) in [(Arm, Forearm, false), (Forearm, Hand, true), (Thigh, Calf, false), (Calf, Foot, false), (Foot, Toe, true)] {
+            let (Some(&x), Some(&y), Some(&xe), Some(&ye)) = (from.get(&(p, s)), to.get(&(p, s)), from.get(&(q, s)), to.get(&(q, s))) else { continue };
+            let (d, e) = (minus(xe, x), minus(ye, y));
+            if length(d) < 1e-6 {
+                continue;
+            }
+            let way = |from: V3, to: V3, long: f32| Way::Limb { from, to, along: unit(d), long, wide: whole, turn: turn_to(d, e) };
+            out.insert((p, s), way(x, y, length(e) / length(d)));
+            // the end goes on as the bone before it
+            if last {
+                out.insert((q, s), way(xe, ye, whole));
+            }
+        }
+        if let (None, Some(&x), Some(&y)) = (out.get(&(Foot, s)), from.get(&(Foot, s)), to.get(&(Foot, s))) {
+            out.insert((Foot, s), still(x, y));
+        }
+    }
+    Some(out)
+}
+
+// ---- the new garment ----
+
+/// What moves together, to keep a sleeve from following the hip it lies beside: 1 and 2 the arms, 3 and 4 the legs.
+fn limb(j: (Joint, Side)) -> u8 {
+    match j.0 {
+        Arm | Forearm | Hand => j.1 as u8,
+        Thigh | Calf | Foot | Toe => 2 + j.1 as u8,
+        _ => 0,
+    }
+}
+
+/// A garment ready to be put in: in the game's axes.
+pub struct Made {
+    pos: Vec<V3>,
+    nrm: Vec<V3>,
+    uv: Vec<[f32; 2]>,
+    idx: Vec<u32>,
+    /// its material, and the limb it belongs to when that is known
+    material: Vec<u8>,
+    limb: Vec<Option<u8>>,
+    /// sRGB, of each material
+    colours: Vec<[u8; 3]>,
+    /// by its own bones, or only laid over the old one
+    posed: bool,
+}
+
+fn boxed<'a>(ps: impl Iterator<Item = &'a V3>) -> (V3, V3) {
+    ps.fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))))
+}
+
+fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Result<Made> {
+    let Source { parts, bones } = source;
+    let take = |i: usize| plan.parts.as_ref().is_none_or(|p| p.contains(&i));
+    let mut parts: Vec<gs::Part> = parts.into_iter().enumerate().filter(|(i, _)| take(*i)).map(|p| p.1).collect();
+    ensure!(!parts.is_empty(), "no part of the model is chosen");
+    if plan.colours > 1 {
+        refine(&mut parts);
+    }
+
+    // what each bone is, or the nearest one above it that is known
+    let own: Vec<Option<(Joint, Side)>> = bones.iter().map(|b| joint(&b.name)).collect();
+    let mut joints = Joints::new();
+    for (b, j) in bones.iter().zip(&own) {
+        if let Some(j) = j {
+            joints.entry(*j).or_insert(b.at);
+        }
+    }
+    let known = |mut i: usize| {
+        for _ in 0..bones.len() {
+            if own[i].is_some() {
+                return own[i];
+            }
+            i = bones[i].parent?;
+        }
+        None
+    };
+    let known: Vec<(Joint, Side)> = (0..bones.len()).map(|i| known(i).unwrap_or((Spine, 0))).collect();
+    let to = body_joints(skel);
+    let ways = if parts.iter().any(|p| !p.skin.is_empty()) { ways(&joints, &to) } else { None };
+
+    let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: Vec::new(), posed: ways.is_some() };
+    let mut shade = Vec::new();
+    let any_uv = parts.iter().all(|p| p.uv.len() == p.pos.len());
+    for p in &parts {
+        let first = m.pos.len() as u32;
+        for v in 0..p.pos.len() {
+            let (mut at, mut n, mut mine) = (p.pos[v], p.nrm[v], None);
+            if let Some(ways) = &ways {
+                let weights = p.skin.get(v).map_or(&[][..], |w| w);
+                let way = |mut j: (Joint, Side)| loop {
+                    if let Some(w) = ways.get(&j) {
+                        return *w;
+                    }
+                    j = match j.0 {
+                        Hand => (Forearm, j.1),
+                        Forearm => (Arm, j.1),
+                        Arm => (Clavicle, j.1),
+                        Toe => (Foot, j.1),
+                        Foot => (Calf, j.1),
+                        Calf => (Thigh, j.1),
+                        _ => (Spine, 0),
+                    };
+                };
+                let sum: f32 = weights.iter().map(|w| w.1).sum();
+                let (mut q, mut d, mut votes) = ([0.0; 3], [0.0; 3], [0.0f32; 5]);
+                for &(b, w) in weights {
+                    let j = known[b as usize];
+                    let way = way(j);
+                    let (a, b) = (way.place(at), way.direct(n));
+                    (0..3).for_each(|k| (q[k], d[k]) = (q[k] + a[k] * w / sum, d[k] + b[k] * w / sum));
+                    votes[limb(j) as usize] += w;
+                }
+                if sum > 0.0 {
+                    (at, n) = (q, unit(d));
+                    mine = (0..5u8).max_by(|a, b| votes[*a as usize].total_cmp(&votes[*b as usize]));
+                } else {
+                    at = way((Spine, 0)).place(at);
+                }
+            }
+            m.pos.push(at);
+            m.nrm.push(n);
+            m.limb.push(mine);
+            m.uv.push(if any_uv { p.uv[v] } else { [0.0; 2] });
+        }
+        m.idx.extend(p.idx.iter().map(|i| i + first));
+        shade.extend(p.idx.chunks_exact(3).map(|t| colour_of(p, t)));
+    }
+
+    if !m.posed {
+        // without a skeleton its size is all there is to go by. Most are made to the size of people, in one unit or
+        // another; it hangs where the old one does, shoes stand where those do
+        let new = boxed(m.pos.iter());
+        let most = |b: &(V3, V3)| (0..3).map(|k| b.1[k] - b.0[k]).fold(0.0, f32::max);
+        let same = most(&old) / most(&new).max(1e-6);
+        let k = [1.0, 0.01, 0.0254, 0.1, 0.001].into_iter().find(|k| (0.6..1.7).contains(&(same / k))).unwrap_or(same);
+        let (a, b) = (mid(new.0, new.1), mid(old.0, old.1));
+        let (from, to) = if sixng_core::pedlook::slot_of(&plan.replaces.to_lowercase()) == "feet" { (new.0[1], old.0[1]) } else { (new.1[1], old.1[1]) };
+        m.pos.iter_mut().for_each(|p| *p = [b[0] + (p[0] - a[0]) * k, to + (p[1] - from) * k, b[2] + (p[2] - a[2]) * k]);
+    }
+
+    // what the user changed, about the middle of it
+    let c = { let b = boxed(m.pos.iter()); mid(b.0, b.1) };
+    let (sin, cos) = plan.turn.to_radians().sin_cos();
+    for (p, n) in m.pos.iter_mut().zip(&mut m.nrm) {
+        let d: V3 = std::array::from_fn(|k| (p[k] - c[k]) * plan.scale[k]);
+        *p = [c[0] + d[0] * cos + d[2] * sin + plan.shift[0], c[1] + d[1] + plan.shift[1], c[2] - d[0] * sin + d[2] * cos + plan.shift[2]];
+        let d: V3 = std::array::from_fn(|k| n[k] / plan.scale[k].abs().max(1e-3));
+        *n = unit([d[0] * cos + d[2] * sin, d[1], -d[0] * sin + d[2] * cos]);
+    }
+    if !any_uv {
+        // laid on flat from the side it faces, a metre each
+        for (v, uv) in m.uv.iter_mut().enumerate() {
+            let (p, n) = (m.pos[v], m.nrm[v].map(f32::abs));
+            *uv = if n[1] > n[0] && n[1] > n[2] { [p[0], p[2]] } else if n[0] > n[2] { [p[2], p[1]] } else { [p[0], p[1]] };
+        }
+    }
+    paint(&mut m, &shade, plan.colours.clamp(1, MATERIALS));
+    m.pos.iter_mut().for_each(|p| *p = to_game(*p));
+    m.nrm.iter_mut().for_each(|p| *p = to_game(*p));
+    Ok(m)
+}
+
+/// Splits the triangles over which the picture changes, for a colour is a whole triangle's: else letters would have the
+/// outlines of the cloth's triangles. An edge is split for both its sides, so no gap opens.
+fn refine(parts: &mut [gs::Part]) {
+    const MOST: usize = 36_000;
+    let b = boxed(parts.iter().flat_map(|p| &p.pos));
+    let least = (0..3).map(|k| b.1[k] - b.0[k]).fold(0.0, f32::max) / 200.0;
+    for _ in 0..3 {
+        let all: usize = parts.iter().map(|p| p.idx.len() / 3).sum();
+        let mut left = MOST.saturating_sub(all) / 3;
+        for p in parts.iter_mut().filter(|p| p.picture.is_some()) {
+            let picture = p.picture.clone().unwrap();
+            let key = |v: u32| p.pos[v as usize].map(|x| (x / least * 50.0).round() as i32);
+            let edge = |a: u32, b: u32| { let (a, b) = (key(a), key(b)); (a.min(b), a.max(b)) };
+            let mut split = HashSet::new();
+            for t in p.idx.chunks_exact(3) {
+                let at = |a: [f32; 3]| seen(picture.at(std::array::from_fn(|k| (0..3).map(|i| p.uv[t[i] as usize][k] * a[i]).sum())));
+                let long = |a: usize, b: usize| length(minus(p.pos[t[a] as usize], p.pos[t[b] as usize])) > least;
+                if left == 0 || !(long(0, 1) || long(1, 2) || long(2, 0)) {
+                    continue;
+                }
+                let some = [at([0.34, 0.33, 0.33]), at([0.8, 0.1, 0.1]), at([0.1, 0.8, 0.1]), at([0.1, 0.1, 0.8]), at([0.45, 0.45, 0.1]), at([0.1, 0.45, 0.45]), at([0.45, 0.1, 0.45])];
+                if some.iter().any(|c| { let d = minus(*c, some[0]); dot(d, d) > 0.02 }) {
+                    left -= 1;
+                    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                        split.insert(edge(t[a], t[b]));
+                    }
+                }
+            }
+            if split.is_empty() {
+                continue;
+            }
+            let old = std::mem::take(&mut p.idx);
+            let marks: Vec<[bool; 3]> = old.chunks_exact(3).map(|t| [(0, 1), (1, 2), (2, 0)].map(|(a, b)| split.contains(&edge(t[a], t[b])))).collect();
+            let mut made: HashMap<(u32, u32), u32> = HashMap::new();
+            let mut half = |p: &mut gs::Part, a: u32, b: u32| {
+                *made.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let (a, b) = (a as usize, b as usize);
+                    p.pos.push(mid(p.pos[a], p.pos[b]));
+                    p.nrm.push(unit(mid(p.nrm[a], p.nrm[b])));
+                    p.uv.push(std::array::from_fn(|k| (p.uv[a][k] + p.uv[b][k]) / 2.0));
+                    if !p.skin.is_empty() {
+                        let mut w: Vec<(u16, f32)> = p.skin[a].iter().map(|w| (w.0, w.1 / 2.0)).collect();
+                        for x in &p.skin[b] {
+                            match w.iter_mut().find(|w| w.0 == x.0) {
+                                Some(w) => w.1 += x.1 / 2.0,
+                                None => w.push((x.0, x.1 / 2.0)),
+                            }
+                        }
+                        p.skin.push(w);
+                    }
+                    p.pos.len() as u32 - 1
+                })
+            };
+            let mut idx = Vec::with_capacity(old.len() * 2);
+            for (t, m) in old.chunks_exact(3).zip(marks) {
+                // turned so that the split edges come first
+                let n = m.iter().filter(|m| **m).count();
+                let k = match n {
+                    1 => m.iter().position(|m| *m).unwrap(),
+                    2 => (m.iter().position(|m| !*m).unwrap() + 1) % 3,
+                    _ => 0,
+                };
+                let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+                match n {
+                    0 => idx.extend([a, b, c]),
+                    1 => {
+                        let x = half(p, a, b);
+                        idx.extend([a, x, c, x, b, c]);
+                    }
+                    2 => {
+                        let (x, y) = (half(p, a, b), half(p, b, c));
+                        idx.extend([x, b, y, a, x, y, a, y, c]);
+                    }
+                    _ => {
+                        let (x, y, z) = (half(p, a, b), half(p, b, c), half(p, c, a));
+                        idx.extend([a, x, z, x, b, y, z, y, c, x, y, z]);
+                    }
+                }
+            }
+            p.idx = idx;
+        }
+    }
+}
+
+/// The colour a triangle has from its picture, over some places of it.
+fn colour_of(p: &gs::Part, t: &[u32]) -> [u8; 3] {
+    let Some(picture) = &p.picture else { return p.colour };
+    let uv = |k: usize| p.uv[t[k] as usize];
+    let mut sum = [0u32; 3];
+    const AT: [[f32; 3]; 7] = [[0.34, 0.33, 0.33], [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6], [0.45, 0.45, 0.1], [0.1, 0.45, 0.45], [0.45, 0.1, 0.45]];
+    for a in AT {
+        let c = picture.at(std::array::from_fn(|k| (0..3).map(|i| uv(i)[k] * a[i]).sum()));
+        (0..3).for_each(|k| sum[k] += c[k] as u32);
+    }
+    std::array::from_fn(|k| (sum[k] as f32 / AT.len() as f32 * p.colour[k] as f32 / 255.0).round() as u8)
+}
+
+/// As the eye tells colours apart (Oklab).
+fn seen(c: [u8; 3]) -> V3 {
+    let l = c.map(|v| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } });
+    let q = [0.412_221_47 * l[0] + 0.536_332_55 * l[1] + 0.051_445_995 * l[2], 0.211_903_5 * l[0] + 0.680_699_5 * l[1] + 0.107_396_96 * l[2], 0.088_302_46 * l[0] + 0.281_718_85 * l[1] + 0.629_978_7 * l[2]].map(f32::cbrt);
+    [0.210_454_26 * q[0] + 0.793_617_8 * q[1] - 0.004_072_047 * q[2], 1.977_998_5 * q[0] - 2.428_592_2 * q[1] + 0.450_593_7 * q[2], 0.025_904_037 * q[0] + 0.782_771_77 * q[1] - 0.808_675_77 * q[2]]
+}
+
+/// Colours nearer than this (squared) are the same.
+const CLOSE: f32 = 0.0056;
+
+/// Gathers the triangles' colours into at most `want` materials, the largest first, and parts the vertices by them.
+fn paint(m: &mut Made, shade: &[[u8; 3]], want: usize) {
+    let area: Vec<f32> = m.idx.chunks_exact(3).map(|t| length(cross(minus(m.pos[t[1] as usize], m.pos[t[0] as usize]), minus(m.pos[t[2] as usize], m.pos[t[0] as usize]))).max(1e-9)).collect();
+    // light and shade in the picture aren't colours of the cloth: they count for less
+    let lab: Vec<V3> = shade.iter().map(|c| { let c = seen(*c); [c[0] * 0.6, c[1], c[2]] }).collect();
+    let far = |a: V3, b: V3| { let d = minus(a, b); dot(d, d) };
+    // the middle colour first, then each time the one that most is far from
+    let total: f32 = area.iter().sum();
+    let mut centres: Vec<V3> = vec![std::array::from_fn(|k| lab.iter().zip(&area).map(|(c, a)| c[k] * a).sum::<f32>() / total)];
+    while centres.len() < want {
+        let off = |c: V3| centres.iter().map(|x| far(*x, c)).fold(f32::MAX, f32::min);
+        let next = (0..lab.len()).max_by(|&a, &b| (off(lab[a]) * area[a].sqrt()).total_cmp(&(off(lab[b]) * area[b].sqrt())));
+        match next.map(|i| lab[i]).filter(|c| off(*c) > CLOSE) {
+            Some(c) => centres.push(c),
+            None => break,
+        }
+    }
+    let nearest = |centres: &[V3], c: V3| (0..centres.len()).min_by(|&a, &b| far(centres[a], c).total_cmp(&far(centres[b], c))).unwrap();
+    let mut of: Vec<usize>;
+    let mut round = 0;
+    loop {
+        round += 1;
+        of = lab.iter().map(|c| nearest(&centres, *c)).collect();
+        for (i, c) in centres.iter_mut().enumerate() {
+            let mine = || of.iter().enumerate().filter(|o| *o.1 == i).map(|o| o.0);
+            let sum: f32 = mine().map(|t| area[t]).sum();
+            if sum > 0.0 {
+                *c = std::array::from_fn(|k| mine().map(|t| lab[t][k] * area[t]).sum::<f32>() / sum);
+            }
+        }
+        if round < 16 {
+            continue;
+        }
+        // two that came to lie beside each other are one
+        let pair = (0..centres.len()).flat_map(|a| (0..a).map(move |b| (a, b))).find(|&(a, b)| far(centres[a], centres[b]) < CLOSE);
+        match pair {
+            Some((a, _)) => { centres.remove(a); }
+            None => break,
+        }
+    }
+
+    // a triangle alone among others of one colour takes theirs
+    let mut spot: HashMap<[i32; 3], u32> = HashMap::new();
+    let at: Vec<u32> = m.pos.iter().map(|p| { let n = spot.len() as u32; *spot.entry(p.map(|v| (v * 5000.0).round() as i32)).or_insert(n) }).collect();
+    let mut sides: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (t, v) in m.idx.chunks_exact(3).enumerate() {
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (at[v[a] as usize], at[v[b] as usize]);
+            sides.entry((a.min(b), a.max(b))).or_default().push(t);
+        }
+    }
+    for _ in 0..2 {
+        let before = of.clone();
+        for (t, v) in m.idx.chunks_exact(3).enumerate() {
+            let mut near: Vec<usize> = Vec::new();
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (a, b) = (at[v[a] as usize], at[v[b] as usize]);
+                near.extend(sides[&(a.min(b), a.max(b))].iter().filter(|x| **x != t).map(|x| before[*x]));
+            }
+            if near.len() >= 2 && near.iter().all(|n| *n == near[0]) {
+                of[t] = near[0];
+            }
+        }
+    }
+
+    // the largest first; the colour of each is the mean of its triangles'
+    let mut order: Vec<(f32, usize)> = (0..centres.len()).map(|i| (of.iter().zip(&area).filter(|o| *o.0 == i).map(|o| o.1).sum(), i)).filter(|s: &(f32, usize)| s.0 > 0.0).collect();
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    m.colours = order
+        .iter()
+        .map(|(sum, i)| std::array::from_fn(|k| (of.iter().enumerate().filter(|o| *o.1 == *i).map(|(t, _)| shade[t][k] as f32 * area[t]).sum::<f32>() / sum).round() as u8))
+        .collect();
+    let number: HashMap<usize, u8> = order.iter().enumerate().map(|(n, o)| (o.1, n as u8)).collect();
+
+    let mut to: HashMap<(u32, u8), u32> = HashMap::new();
+    let (mut pos, mut nrm, mut uv, mut lim) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (i, v) in m.idx.iter_mut().enumerate() {
+        let c = number[&of[i / 3]];
+        *v = *to.entry((*v, c)).or_insert_with(|| {
+            let o = *v as usize;
+            (pos.push(m.pos[o]), nrm.push(m.nrm[o]), uv.push(m.uv[o]), lim.push(m.limb[o]), m.material.push(c));
+            pos.len() as u32 - 1
+        });
+    }
+    (m.pos, m.nrm, m.uv, m.limb) = (pos, nrm, uv, lim);
+}
+
+// ---- weights ----
+
+/// A vertex of the game's own clothes or body, to take weights from.
+struct Near {
+    pos: V3,
+    nrm: V3,
+    bones: Vec<(u32, f32)>,
+    limb: Option<u8>,
+    /// the garment's own go before the body's
+    body: bool,
+}
+
+/// Which limb each bone of the body belongs to, by its hash.
+fn limbs(skel: &PedSkeleton) -> HashMap<u32, u8> {
+    let of = |mut i: usize| {
+        for _ in 0..skel.bones.len() {
+            if let Some(j) = skel.bones[i].name.starts_with("SKEL_").then(|| joint(&skel.bones[i].name)).flatten() {
+                return limb(j);
+            }
+            match skel.bones[i].parent {
+                Some(p) => i = p as usize,
+                None => break,
+            }
+        }
+        0
+    };
+    skel.by_hash.iter().map(|(h, i)| (*h, of(*i))).collect()
+}
+
+fn gather(o: &Open, limbs: &HashMap<u32, u8>, body: bool, out: &mut Vec<Near>) -> Result<()> {
+    for (_, m) in o.l.models.iter().filter(|m| m.0 == 0) {
+        let Some(bones) = o.bones(m.at) else { continue };
+        for &g in &m.geoms {
+            let mesh = ms::read(&o.d, o.virt, o.l.buffers[g].g)?;
+            for (v, pos) in mesh.pos.iter().enumerate() {
+                let own: Vec<(u32, f32)> = mesh.bones(v).into_iter().filter_map(|(b, w)| Some((*bones.get(b as usize)?, w as f32 / 255.0))).collect();
+                if own.is_empty() {
+                    continue;
+                }
+                let mut votes = [0.0f32; 5];
+                let mut told = false;
+                for (b, w) in &own {
+                    if let Some(&l) = limbs.get(b) {
+                        votes[l as usize] += w;
+                        told = true;
+                    }
+                }
+                let limb = told.then(|| (0..5u8).max_by(|a, b| votes[*a as usize].total_cmp(&votes[*b as usize])).unwrap());
+                out.push(Near { pos: *pos, nrm: mesh.normal(v).unwrap_or([0.0; 3]), bones: own, limb, body });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The bones each vertex follows: those of the few that lie nearest and belong to the same limb.
+fn weigh(m: &Made, near: &[Near]) -> Vec<Vec<(u32, f32)>> {
+    (0..m.pos.len())
+        .into_par_iter()
+        .map(|v| {
+            let (p, n, limb) = (m.pos[v], m.nrm[v], m.limb[v]);
+            let mut best: [(f32, usize); 4] = [(f32::MAX, usize::MAX); 4];
+            for (i, q) in near.iter().enumerate() {
+                let d = minus(p, q.pos);
+                let mut far = dot(d, d);
+                if far >= best[3].0 {
+                    continue;
+                }
+                far += 0.0004 * (1.0 - dot(n, q.nrm)) + if q.body { 0.0002 } else { 0.0 };
+                if let (Some(a), Some(b)) = (limb, q.limb)
+                    && a != b
+                {
+                    // shoulders and hips go over into the trunk; one limb never into another
+                    far += if a == 0 || b == 0 { 0.0025 } else { 0.25 };
+                }
+                if far < best[3].0 {
+                    best[3] = (far, i);
+                    best.sort_by(|a, b| a.0.total_cmp(&b.0));
+                }
+            }
+            let mut sum: HashMap<u32, f32> = HashMap::new();
+            for (far, i) in best.iter().filter(|b| b.1 != usize::MAX) {
+                for (b, w) in &near[*i].bones {
+                    *sum.entry(*b).or_default() += w / (far + 1e-5);
+                }
+            }
+            let mut all: Vec<(u32, f32)> = sum.into_iter().collect();
+            let total: f32 = all.iter().map(|w| w.1).sum();
+            all.iter_mut().for_each(|w| w.1 /= total);
+            all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            all
+        })
+        .collect()
+}
+
+/// Weights by the numbers of a model's own list of bones, of 255, at most `most`; a bone it doesn't have gives its
+/// weight to the one it hangs on.
+fn numbered(weights: &[(u32, f32)], list: &[u32], skel: &PedSkeleton, most: usize) -> Vec<(u16, u8)> {
+    let mut sum: BTreeMap<u16, f32> = BTreeMap::new();
+    for &(bone, w) in weights {
+        let mut b = bone;
+        for _ in 0..=skel.bones.len() {
+            if let Ok(i) = list.binary_search(&b) {
+                *sum.entry(i as u16).or_default() += w;
+                break;
+            }
+            let Some(up) = skel.by_hash.get(&b).and_then(|&i| skel.bones[i].parent) else { break };
+            b = joaat(&skel.bones[up as usize].name.to_lowercase());
+        }
+    }
+    let mut all: Vec<(u16, f32)> = sum.into_iter().collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all.truncate(most);
+    let total: f32 = all.iter().map(|w| w.1).sum();
+    if !(total > 0.0) {
+        return Vec::new();
+    }
+    let mut out: Vec<(u16, u8)> = all.iter().map(|w| (w.0, (w.1 / total * 255.0).floor() as u8)).collect();
+    let left = 255 - out.iter().map(|w| w.1 as u32).sum::<u32>();
+    out[0].1 += left as u8;
+    out.retain(|w| w.1 > 0);
+    out
+}
+
+fn put_weights(mesh: &mut Mesh, v: usize, weights: &[(u16, u8)]) -> Result<()> {
+    for s in mesh.streams.iter_mut().filter(|s| matches!(s.slot, 16 | 17 | 20 | 21)) {
+        let at = s.size * v;
+        s.data[at..at + s.size].fill(0);
+        let first = if matches!(s.slot, 17 | 21) { 4 } else { 0 };
+        for (k, &(bone, w)) in weights.iter().skip(first).take(4).enumerate() {
+            if s.slot < 20 {
+                s.data[at + k] = w;
+                continue;
+            }
+            let width = s.size / 4;
+            ensure!(matches!(width, 1 | 2 | 4) && (width > 1 || bone < 256), "its bones are numbered in another way");
+            s.data[at + width * k] = bone as u8;
+            if width > 1 {
+                s.data[at + width * k + 1] = (bone >> 8) as u8;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- into the game's files ----
+
+/// How many UV units go to a metre, in the middle.
+fn density(pos: &[V3], uv: &[[f32; 2]], idx: &[u32]) -> f32 {
+    let mut all: Vec<f32> = idx
+        .chunks_exact(3)
+        .filter_map(|t| {
+            let (a, b) = (t[0] as usize, t[1] as usize);
+            let d = length(minus(pos[b], pos[a]));
+            let u = ((uv[b][0] - uv[a][0]).powi(2) + (uv[b][1] - uv[a][1]).powi(2)).sqrt();
+            (d > 1e-5 && u > 1e-7).then_some(u / d)
+        })
+        .collect();
+    all.sort_by(f32::total_cmp);
+    all.get(all.len() / 2).copied().unwrap_or(1.0)
+}
+
+fn uv_set(old: &Mesh, slot: usize) -> Option<Vec<[f32; 2]>> {
+    let s = old.stream(slot)?;
+    Mesh { pos: old.pos.clone(), streams: vec![Stream { slot: 28, ..s.clone() }], idx: Vec::new(), follows: None }.uvs()
+}
+
+/// The garment at about `want` triangles in the form of `old`, a mesh of the game's.
+fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton, want: usize) -> Result<Mesh> {
+    let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, want, ms::MAX_VERTICES, ms::MAX_TRIANGLES);
+    ensure!(!idx.is_empty(), "nothing is left of the garment at {want} triangles");
+    let n = keep.len();
+    let near: Vec<usize> = keep
+        .par_iter()
+        .map(|&v| {
+            let far = |o: usize| { let d = minus(old.pos[o], m.pos[v]); dot(d, d) };
+            (0..old.pos.len()).min_by(|&a, &b| far(a).total_cmp(&far(b))).unwrap_or(0)
+        })
+        .collect();
+    let streams = old.streams.iter().map(|s| Stream { data: near.iter().flat_map(|&o| s.data[s.size * o..s.size * (o + 1)].iter().copied()).collect(), ..s.clone() }).collect();
+    let mut new = Mesh { pos: keep.iter().map(|&v| m.pos[v]).collect(), streams, idx, follows: None };
+
+    let uv: Vec<[f32; 2]> = keep.iter().map(|&v| m.uv[v]).collect();
+    let own = density(&new.pos, &uv, &new.idx);
+    let middle: [f32; 2] = std::array::from_fn(|k| {
+        let (lo, hi) = uv.iter().fold((f32::MAX, f32::MIN), |(a, b), u| (a.min(u[k]), b.max(u[k])));
+        (lo + hi) / 2.0
+    });
+    let reach = uv.iter().flat_map(|u| [(u[0] - middle[0]).abs(), (u[1] - middle[1]).abs()]).fold(1e-6, f32::max);
+    for slot in 28..=31 {
+        let Some(theirs) = uv_set(old, slot) else { continue };
+        let mut k = density(&old.pos, &theirs, &old.idx) / own;
+        // the short form goes from -4 to 4
+        if old.stream(slot).is_some_and(|s| s.size == 4) {
+            k = k.min(3.9 / reach);
+        }
+        for (v, u) in uv.iter().enumerate() {
+            new.set_uv(v, [(u[0] - middle[0]) * k, (u[1] - middle[1]) * k], slot..=slot);
+        }
+    }
+    let places = if old.stream(17).is_some() && old.stream(21).is_some() { 8 } else { 4 };
+    for (i, &v) in keep.iter().enumerate() {
+        new.set_normal(i, m.nrm[v]);
+        let w = numbered(&weights[v], list, skel, places);
+        if !w.is_empty() {
+            put_weights(&mut new, i, &w)?;
+        }
+        for s in new.streams.iter_mut() {
+            let at = s.size * i;
+            match (s.slot, s.size) {
+                // the material, in the second colour: 4 times its number and 2
+                (24, 4) => s.data[at + 1] = 4 * m.material[v] + 2,
+                // how the surface gives way as the body moves, about its own old shape: here it doesn't
+                (33, 8 | 16) => {
+                    s.data[at..at + s.size].fill(0x80);
+                    s.data[at..at + 2].fill(0);
+                }
+                _ => {}
+            }
+        }
+    }
+    new.remake_tangents(0..n);
+    if let Some(t) = new.stream(9).filter(|s| s.size == 4).map(|s| s.data.clone())
+        && let Some(s) = new.streams.iter_mut().find(|s| s.slot == 11 && s.size == 4)
+    {
+        s.data = t;
+    }
+    Ok(new)
+}
+
+struct Ready {
+    reader: toc::Reader,
+    places: Places,
+    skel: &'static PedSkeleton,
+    made: Made,
+    near: Vec<Near>,
+}
+
+fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Result<Ready> {
+    let reader = toc::Reader::new(game, names)?;
+    let places = places(&reader, game, work)?;
+    let model = plan.replaces.to_lowercase();
+    let path = places.0.get(&model).with_context(|| format!("the game has no {model}"))?;
+    // makes the index of the models known to SixNG, which looks for the skeleton in it
+    let _people = People::open(game, work)?;
+    let fit = model.split('_').find(|t| sixng_core::outfit::is_fit(t)).with_context(|| format!("{model} isn't clothes"))?;
+    let skel = pedskel::get(game, fit.starts_with('f')).context("the game's skeleton wasn't found")?;
+    let limbs = limbs(skel);
+    let mut near = Vec::new();
+    gather(&Open::read(&reader, game, path)?, &limbs, false, &mut near)?;
+    ensure!(!near.is_empty(), "{model} isn't clothes that follow bones");
+    let b = boxed(near.iter().map(|n| &n.pos));
+    let (p, q) = (to_gltf(b.0), to_gltf(b.1));
+    let old = (std::array::from_fn(|k| p[k].min(q[k])), std::array::from_fn(|k| p[k].max(q[k])));
+    for body in &plan.body {
+        if let Some(path) = places.0.get(&body.to_lowercase()) {
+            gather(&Open::read(&reader, game, path)?, &limbs, true, &mut near)?;
+        }
+    }
+    let made = make(plan, gs::read(&plan.source)?, skel, old)?;
+    Ok(Ready { reader, places, skel, made, near })
+}
+
+fn hex(c: &[u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// What is in a file: its meshes, for the user to choose from.
+pub fn parts_of(source: &Path) -> Result<Value> {
+    let s = gs::read(source)?;
+    let all: HashSet<(Joint, Side)> = s.bones.iter().filter_map(|b| joint(&b.name)).collect();
+    let parts: Vec<Value> = s
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut sum = [0.0f64; 3];
+            let n = (p.idx.len() / 3).div_ceil(500).max(1);
+            let some: Vec<[u8; 3]> = p.idx.chunks_exact(3).step_by(n).map(|t| colour_of(p, t)).collect();
+            some.iter().for_each(|c| (0..3).for_each(|k| sum[k] += c[k] as f64 / some.len() as f64));
+            json!({ "number": i, "name": p.name, "material": p.material, "triangles": p.idx.len() / 3, "colour": hex(&sum.map(|v| v.round() as u8)), "picture": p.picture.is_some(), "skinned": !p.skin.is_empty() })
+        })
+        .collect();
+    Ok(json!({ "parts": parts, "bones": s.bones.len(), "known": all.len() }))
+}
+
+/// Puts the garment in the place of the one it replaces: its files go to their places under `out`, with a picture of
+/// it (`preview`, a GLB with a material a colour, in the game's place and size).
+pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, preview: Option<&Path>, out: Option<&Path>) -> Result<Value> {
+    let r = ready(game, work, names, plan)?;
+    let m = &r.made;
+    if let Some(at) = preview {
+        let groups: Vec<Group> = m
+            .colours
+            .iter()
+            .enumerate()
+            .map(|(c, rgb)| {
+                let mut to: HashMap<u32, u32> = HashMap::new();
+                let (mut pos, mut nrm) = (Vec::new(), Vec::new());
+                let mine = m.idx.chunks_exact(3).filter(|t| m.material[t[0] as usize] as usize == c).flatten();
+                let idx = mine.map(|&v| *to.entry(v).or_insert_with(|| { pos.push(m.pos[v as usize]); nrm.push(m.nrm[v as usize]); pos.len() as u32 - 1 })).collect();
+                let linear = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+                Group { name: format!("garment_{c}"), material: Some(format!("garment_{c}")), rgba: [linear(rgb[0]), linear(rgb[1]), linear(rgb[2]), 1.0], pos, nrm, idx }
+            })
+            .collect();
+        if let Some(p) = at.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        write_glb(at, &groups, "Vice City Studio (a garment)")?;
+    }
+    let mut files = Vec::new();
+    if let Some(out) = out {
+        let weights = weigh(m, &r.near);
+        let model = plan.replaces.to_lowercase();
+        for end in FILES {
+            let Some(path) = r.places.0.get(&format!("{model}{end}")) else { continue };
+            let (bytes, levels) = fill(&r, game, path, end, &weights).with_context(|| format!("{model}{end}"))?;
+            let at = out.join(path.split('/').collect::<PathBuf>());
+            std::fs::create_dir_all(at.parent().unwrap())?;
+            std::fs::write(&at, &bytes).with_context(|| format!("writing {}", at.display()))?;
+            files.push(json!({ "path": path, "bytes": bytes.len(), "triangles": levels }));
+        }
+    }
+    let b = boxed(m.pos.iter());
+    Ok(json!({
+        "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed, "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
+        "size": minus(b.1, b.0),
+    }))
+}
+
+fn fill(r: &Ready, game: &Path, path: &str, end: &str, weights: &[Vec<(u32, f32)>]) -> Result<(Vec<u8>, Vec<usize>)> {
+    let mut o = Open::read(&r.reader, game, path)?;
+    let entry = o.d.len();
+    ensure!(o.flatten() > 0, "it has none of the textures of clothes");
+    let mut levels = Vec::new();
+    for lod in 0..4 {
+        // geometry, its shader, its model's bones
+        let all: Vec<(usize, usize, usize)> = o.l.models.iter().filter(|m| m.0 == lod).flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders).map(|(g, s)| (*g, *s, m.at))).collect();
+        if all.is_empty() {
+            continue;
+        }
+        let mut sizes = Vec::new();
+        for g in &all {
+            sizes.push(ms::triangles(&o.d, o.virt, o.l.buffers[g.0].g)?);
+        }
+        let Some(k) = (0..all.len()).filter(|&k| o.by_vertex(all[k].1) && o.bones(all[k].2).is_some()).max_by_key(|&k| sizes[k]) else {
+            bail!("its materials are told by a texture: choose another garment to replace");
+        };
+        let had: usize = sizes.iter().sum();
+        let want = match (end, lod) {
+            ("+hi", 0) => 40_000,
+            ("", 0) => (had * 2).max(24_000),
+            _ => (had * 3 / 2).max(800),
+        };
+        let g = o.l.buffers[all[k].0].g;
+        let old = ms::read(&o.d, o.virt, g)?;
+        let list = o.bones(all[k].2).unwrap();
+        let new = formed(&r.made, weights, &old, &list, r.skel, want)?;
+        ms::write(&mut o.d, o.virt, g, &new)?;
+        let mut done = HashSet::from([all[k].0]);
+        for (other, ..) in &all {
+            if done.insert(*other) {
+                ge::clear_geometry(&mut o.d, o.virt, &mut o.l, *other).map_err(|e| anyhow::anyhow!(e))?;
+            }
+        }
+        levels.push(new.idx.len() / 3);
+    }
+    ensure!(!levels.is_empty(), "it has no mesh");
+    let l = ge::layout(&o.d, o.virt)?;
+    ge::grow_bounds(&mut o.d, &l);
+    Ok((ms::finish(o.d, o.virt, entry), levels))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bones_are_told_by_their_names() {
+        let is = |n: &str, j, s| assert_eq!(joint(n), Some((j, s)), "{n}");
+        is("mixamorig:LeftUpLeg", Thigh, 1);
+        is("mixamorig:RightLeg", Calf, 2);
+        is("mixamorig:LeftForeArm", Forearm, 1);
+        is("mixamorig:Hips", Hips, 0);
+        is("LeftArm", Arm, 1);
+        is("RightShoulder", Clavicle, 2);
+        is("Spine2", Spine, 0);
+        is("J_Bip_L_UpperArm", Arm, 1);
+        is("J_Bip_C_Hips", Hips, 0);
+        is("upperarm_r", Arm, 2);
+        is("lowerarm_l", Forearm, 1);
+        is("calf_l", Calf, 1);
+        is("ball_r", Toe, 2);
+        is("SKEL_L_UpperArm", Arm, 1);
+        is("thigh.L", Thigh, 1);
+        is("CC_Base_R_Foot", Foot, 2);
+        for n in ["LeftArm_TWIST0", "LeftHandThumb1", "Armature", "LeftKnee_Corrective", "Root", "HeadTop_End"] {
+            assert_eq!(joint(n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_limb_lands_on_the_body() {
+        let joints = |list: &[((Joint, Side), V3)]| list.iter().copied().collect::<Joints>();
+        let from = joints(&[((Thigh, 1), [0.1, 90.0, 0.0]), ((Thigh, 2), [-0.1, 90.0, 0.0]), ((Neck, 0), [0.0, 150.0, 0.0]), ((Arm, 1), [20.0, 140.0, 0.0]), ((Arm, 2), [-20.0, 140.0, 0.0]), ((Forearm, 1), [50.0, 140.0, 0.0]), ((Hand, 1), [75.0, 140.0, 0.0])]);
+        let to = joints(&[((Thigh, 1), [0.1, 0.0, 0.0]), ((Thigh, 2), [-0.1, 0.0, 0.0]), ((Neck, 0), [0.0, 0.55, 0.0]), ((Arm, 1), [0.18, 0.45, 0.0]), ((Arm, 2), [-0.18, 0.45, 0.0]), ((Forearm, 1), [0.4, 0.25, 0.0]), ((Hand, 1), [0.56, 0.1, 0.1])]);
+        let w = ways(&from, &to).unwrap();
+        for (j, s) in [(Arm, 1), (Forearm, 1), (Hand, 1)] {
+            let p = w[&(j, s)].place(from[&(j, s)]);
+            assert!(length(minus(p, to[&(j, s)])) < 1e-4, "{j:?} {p:?}");
+        }
+        // the end of the upper arm is the elbow
+        assert!(length(minus(w[&(Arm, 1)].place(from[&(Forearm, 1)]), to[&(Forearm, 1)])) < 1e-4);
+        assert!(length(minus(w[&(Spine, 0)].place(from[&(Neck, 0)]), to[&(Neck, 0)])) < 1e-4);
+    }
+
+    #[test]
+    fn weights_add_up() {
+        let skel = PedSkeleton { source: String::new(), bones: Vec::new(), by_hash: HashMap::new() };
+        let w = numbered(&[(10, 0.5), (20, 0.3), (30, 0.15), (40, 0.05), (99, 0.4)], &[10, 20, 30, 40], &skel, 3);
+        assert_eq!(w.iter().map(|w| w.1 as u32).sum::<u32>(), 255);
+        assert_eq!(w.iter().map(|w| w.0).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+}

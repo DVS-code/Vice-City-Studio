@@ -69,6 +69,7 @@ public sealed partial class MenuEditorPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (_node != null && ActKind == "lua") FillPane(); // back from the scripts
         if (_menus.Count > 0) return;
         if (!App.Settings.GameFolderValid) { MenusBusy.IsActive = false; EmptyText.Text = "Set up the game first"; return; }
         try
@@ -115,6 +116,7 @@ public sealed partial class MenuEditorPage : Page
         {
             _theme = await MenuTheme.LoadAsync();
             _doc = await MenuDocument.OpenAsync(entry);
+            _links = await MenuButtons.LinksAsync(_menus.FirstOrDefault(m => m.Entry == entry), _doc);
             _node = null;
             MenuName.Text = _menus.FirstOrDefault(m => m.Entry == entry) is { } m ? $"{m.Group} · {m.Title}" : _doc.File.Name;
             Scroller.Visibility = Visibility.Visible;
@@ -547,6 +549,7 @@ public sealed partial class MenuEditorPage : Page
             ReplaceButton.IsEnabled = TextureBox.Text.Length > 0;
             _ = ThumbAsync(n);
         }
+        FillAct(n);
         SizeBox.Visibility = If(n.IsText);
         if (n.IsText) SizeBox.Value = TextSize(n);
         WBox.Visibility = HBox.Visibility = If(!n.IsText);
@@ -560,6 +563,113 @@ public sealed partial class MenuEditorPage : Page
         _filling = false;
         if (BoxOf(n) is { } b) FillPlace(b);
     }
+
+    // ---- what a button does ----
+
+    private List<string> _links = new();
+
+    private void FillAct(MenuNode n)
+    {
+        var button = MenuButtons.Of(n);
+        ActPane.Visibility = If(button != null);
+        if (button == null) return;
+        var act = _doc!.ActOf(button);
+        ShowAct(act, act.Kind);
+    }
+
+    private void ShowAct(ButtonAct act, string kind)
+    {
+        bool was = _filling;
+        _filling = true;
+        var pages = MenuButtons.Pages(_doc!);
+        var kinds = new List<(string Kind, string Words)> { ("game", "What it does in the game") };
+        if (_links.Any(l => l != MenuButtons.ExitLink)) kinds.Add(("screen", "Open a screen of the game"));
+        if (pages.Count > 0) kinds.Add(("page", "Open a page of this menu"));
+        kinds.AddRange(new[] { ("url", "Open a website"), ("lua", "Run a Lua script"), ("run", "Start a program") });
+        if (_links.Contains(MenuButtons.ExitLink)) kinds.Add(("close", "Close the menu"));
+        kinds.Add(("none", "Nothing"));
+        ActBox.ItemsSource = kinds.Select(k => new ComboBoxItem { Content = k.Words, Tag = k.Kind }).ToList();
+        ActBox.SelectedIndex = kinds.FindIndex(k => k.Kind == kind);
+
+        var value = act.Kind == kind ? act.Value : "";
+        var choices = kind == "page" ? pages : _links.Where(l => l != MenuButtons.ExitLink).ToList();
+        ScreenBox.Visibility = If(kind is "screen" or "page");
+        ScreenBox.PlaceholderText = kind == "page" ? "Pick a page" : "Pick a screen";
+        ScreenBox.ItemsSource = choices.Select(l => new ComboBoxItem { Content = MenuButtons.Words(l), Tag = l }).ToList();
+        ScreenBox.SelectedIndex = choices.IndexOf(value);
+        AddressBox.Visibility = If(kind == "url");
+        AddressBox.Text = kind == "url" ? value : "";
+        ScriptRow.Visibility = If(kind == "lua");
+        var scripts = ModActions.Scripts(EditMod.Folder);
+        if (kind == "lua" && value.Length > 0 && !scripts.Contains(value)) scripts.Add(value);
+        ScriptBox.ItemsSource = scripts;
+        ScriptBox.SelectedIndex = scripts.IndexOf(value);
+        ProgramButton.Visibility = If(kind == "run");
+        ProgramButton.Content = kind == "run" && value.Length > 0 ? Path.GetFileName(value) : "Choose a program…";
+        ToolTipService.SetToolTip(ProgramButton, value.Length > 0 ? value : null);
+        CloseBox.Visibility = If(kind is "url" or "lua" or "run" && _links.Contains(MenuButtons.ExitLink));
+        CloseBox.IsChecked = act.Close;
+        _filling = was;
+    }
+
+    private string ActKind => (ActBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "game";
+
+    private void SetAct(ButtonAct act)
+    {
+        if (_doc == null || MenuButtons.Of(_node) is not { } button || _doc.ActOf(button) == act) return;
+        Change(null, _ => _doc.SetAct(button, act));
+        ShowAct(_doc.ActOf(button), act.Kind);
+    }
+
+    private void ActBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || _doc == null || ActBox.SelectedItem == null || MenuButtons.Of(_node) is not { } button) return;
+        // the rest of them need to know what first
+        if (ActKind is "game" or "close" or "none") SetAct(new(ActKind));
+        else ShowAct(_doc.ActOf(button), ActKind);
+    }
+
+    private void ActValue_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling) return;
+        if (Equals(sender, ScriptBox) && ScriptBox.SelectedItem is string script) SetAct(new("lua", script, CloseBox.IsChecked == true));
+        else if (Equals(sender, ScreenBox) && ScreenBox.SelectedItem is ComboBoxItem { Tag: string link }) SetAct(new(ActKind, link));
+    }
+
+    private void Address_Done(object sender, RoutedEventArgs e) => TakeAddress();
+
+    private void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter) TakeAddress();
+    }
+
+    private void TakeAddress()
+    {
+        var text = AddressBox.Text.Trim();
+        if (_filling || ActKind != "url" || text.Length == 0) return;
+        if (!text.Contains("://")) text = "https://" + text;
+        if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https") SetAct(new("url", uri.AbsoluteUri, CloseBox.IsChecked == true));
+        else Mod.Show(InfoBarSeverity.Warning, "Not a web address", text);
+    }
+
+    private async void Program_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        picker.FileTypeFilter.Add(".exe");
+        picker.FileTypeFilter.Add(".lnk");
+        picker.FileTypeFilter.Add(".bat");
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+        if (await picker.PickSingleFileAsync() is { } file) SetAct(new("run", file.Path, CloseBox.IsChecked == true));
+    }
+
+    private void CloseBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_doc == null || MenuButtons.Of(_node) is not { } button || _doc.ActOf(button) is not { Kind: "url" or "lua" or "run" } act || act.Kind != ActKind) return;
+        SetAct(act with { Close = CloseBox.IsChecked == true });
+    }
+
+    private void Scripts_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(ScriptsPage), ScriptBox.SelectedItem as string);
 
     private double TextSize(MenuNode n) => n.Number("PointSize") is { } ps and > 0 ? ps : (n.String("Style") is { } s ? _theme!.StyleOf(s)?.Text?.Size : null) ?? 52;
 
@@ -842,6 +952,15 @@ public sealed partial class MenuEditorPage : Page
             case "remove": Remove_Click(this, null!); return $"{_doc!.Nodes.Count} elements";
             case "undo": Undo_Click(this, null!); return $"{_doc!.Nodes.Count} elements, undo {_doc.CanUndo}";
             case "redo": Redo_Click(this, null!); return $"{_doc!.Nodes.Count} elements";
+            case "act":
+            {
+                var button = MenuButtons.Of(_node);
+                if (button == null) return "no button";
+                if (a.Length > 2) SetAct(new(a[2], a.Length > 3 ? a[3] : "", a.Length > 4));
+                FillPane();
+                return $"{button.Name}: {_doc!.ActOf(button)}; links {string.Join(" ", _links)}; pages {string.Join(" ", MenuButtons.Pages(_doc))}";
+            }
+            case "buttons": return string.Join("\n", _doc!.Nodes.Where(n => MenuButtons.Of(n) == n).Select(n => $"{n.Name}: {_doc.ActOf(n)}"));
             case "hidden": HiddenButton.IsChecked = a[2] == "1"; Redraw(); await Task.Delay(1500); break;
             case "mod": return await Mod.TestName(a[2]);
             case "state": return $"{_doc!.Nodes.Count} elements, changed {_doc.Changed}, {Solid("COLOR_BACKGROUND_DARK")}, {string.Join(", ", _doc.Nodes.Where(n => n.Name.StartsWith("RECT_New")).Select(n => n.Name))}";

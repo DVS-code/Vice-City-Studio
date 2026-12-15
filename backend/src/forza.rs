@@ -267,6 +267,8 @@ struct Mesh {
     buffers: Vec<(i32, u32, usize, usize)>,
     scale: [f32; 4],
     translate: [f32; 4],
+    /// of each UV set: where u starts, how far it goes, and the same of v
+    uvs: [[f32; 4]; 5],
 }
 
 /// How a mesh is drawn (its `bucket`).
@@ -312,9 +314,13 @@ impl Mesh {
         }
         r.take(8)?;
         let n = r.count(4)?;
-        r.take(n * 4 + 4 + 5 * 16)?;
+        r.take(n * 4 + 4)?;
+        let mut uvs = [[0.0; 4]; 5];
+        for uv in &mut uvs {
+            *uv = r.floats()?;
+        }
         let (scale, translate) = (r.floats()?, r.floats()?);
-        Ok(Mesh { material, bone, detail, bucket, index_buffer, first_index: (a + c).max(0) as usize, base_vertex, indices, layout, buffers, scale, translate })
+        Ok(Mesh { material, bone, detail, bucket, index_buffer, first_index: (a + c).max(0) as usize, base_vertex, indices, layout, buffers, scale, translate, uvs })
     }
 }
 
@@ -349,6 +355,11 @@ fn snorm(b: &[u8]) -> f32 {
 
 /// A mesh's triangles in its bone's space, still in Forza's axes.
 fn triangles(mesh: &Mesh, blobs: &[Blob]) -> Result<Shape> {
+    Ok(numbered(mesh, blobs)?.0)
+}
+
+/// The triangles, and which vertex of its buffers each vertex is.
+fn numbered(mesh: &Mesh, blobs: &[Blob]) -> Result<(Shape, Vec<usize>)> {
     let find = |tag: &[u8; 4], id: i32| blobs.iter().find(|b| &b.tag == tag && b.id() == id).with_context(|| format!("no {} {id}", String::from_utf8_lossy(tag)));
     let raw = find(b"IndB", mesh.index_buffer)?.data;
     let width = R::new(raw, 8).u16()? as usize;
@@ -369,6 +380,7 @@ fn triangles(mesh: &Mesh, blobs: &[Blob]) -> Result<Shape> {
 
     let mut seen: HashMap<i64, u32> = HashMap::new();
     let mut s = Shape::default();
+    let mut numbers = Vec::new();
     for i in idx {
         if let Some(&k) = seen.get(&i) {
             s.idx.push(k);
@@ -389,6 +401,7 @@ fn triangles(mesh: &Mesh, blobs: &[Blob]) -> Result<Shape> {
             let n = R::new(ns, v * stride).take(4)?;
             s.nrm.push(normalize([p[3], snorm(n), snorm(&n[2..])]));
         }
+        numbers.push(v);
         let k = s.pos.len() as u32 - 1;
         seen.insert(i, k);
         s.idx.push(k);
@@ -396,7 +409,7 @@ fn triangles(mesh: &Mesh, blobs: &[Blob]) -> Result<Shape> {
     if s.nrm.is_empty() {
         s.nrm = smooth_normals(&s.pos, &s.idx);
     }
-    Ok(s)
+    Ok((s, numbers))
 }
 
 /// The skeleton's bones: name, parent, place in the model.
@@ -716,6 +729,130 @@ fn rim(bytes: &[u8]) -> Result<Shape> {
     }
     ensure!(!s.pos.is_empty(), "no meshes");
     Ok(s)
+}
+
+// ---- clothes ----
+
+pub struct GarmentPart {
+    pub name: String,
+    pub material: String,
+    pub pos: Vec<[f32; 3]>,
+    pub nrm: Vec<[f32; 3]>,
+    pub uv: Vec<[f32; 2]>,
+    pub idx: Vec<u32>,
+    pub skin: Vec<Vec<(u16, f32)>>,
+    /// the file name of the picture of its colours
+    pub diffuse: Option<String>,
+}
+
+pub struct Garment {
+    pub parts: Vec<GarmentPart>,
+    /// name, parent, place
+    pub bones: Vec<(String, i16, [f32; 3])>,
+}
+
+const UNORM16X2: i32 = 35;
+
+fn half(b: &[u8]) -> f32 {
+    let h = u16::from_le_bytes([b[0], b[1]]);
+    let (sign, e, m) = (if h >> 15 == 1 { -1.0 } else { 1.0 }, (h >> 10 & 31) as i32, (h & 1023) as f32);
+    sign * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
+}
+
+/// The picture a material has its colours from. Its parameters name their pictures; which is which their names say.
+fn diffuse(b: &Blob) -> Option<String> {
+    let inner = bundle(b.data).ok()?;
+    let data = inner.iter().find(|x| &x.tag == b"MTPR")?.data;
+    let mut names = Vec::new();
+    let mut at = 0;
+    while let Some(i) = data[at..].windows(5).position(|w| w == b"Game:").map(|i| at + i) {
+        let Some(n) = data[i..].windows(10).position(|w| w == b".swatchbin").filter(|n| *n < 400) else { break };
+        names.push(String::from_utf8_lossy(&data[i..i + n + 10]).into_owned());
+        at = i + n;
+    }
+    let file = |n: &str| n.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let wanted = |n: &&String| ["_diff", "basecolor", "base_color", "albedo", "_color", "_colour"].iter().any(|w| file(n).contains(w));
+    let plain = |n: &&String| !["detail", "logo", "mask", "pattern"].iter().any(|w| file(n).contains(w));
+    names.iter().find(|n| wanted(n) && plain(n)).or_else(|| names.iter().find(wanted)).cloned()
+}
+
+/// A `.modelbin` of the characters' clothes, at its finest detail, with the bones its vertices follow.
+pub fn garment(bytes: &[u8]) -> Result<Garment> {
+    let blobs = bundle(bytes)?;
+    let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
+    let meshes: Vec<(&Blob, Mesh)> = blobs.iter().filter(|b| &b.tag == b"Mesh").map(|b| Ok((b, Mesh::read(b)?))).collect::<Result<_>>()?;
+    let size = |bit: u16| meshes.iter().filter(|m| m.1.detail & bit != 0).map(|m| m.1.indices).sum::<usize>();
+    let detail = (0..16).map(|b| 1u16 << b).rev().max_by_key(|b| size(*b)).unwrap_or(1);
+    let text = |b: &Blob| b.meta.get(b"Name").map_or(String::new(), |n| String::from_utf8_lossy(n).trim_end_matches('\0').to_owned());
+    let mut parts = Vec::new();
+    for (blob, mesh) in meshes.iter().filter(|m| m.1.detail & detail != 0 && m.1.indices >= 3) {
+        let (shape, numbers) = numbered(mesh, &blobs)?;
+        let own = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i)).map_or(IDENTITY, |b| b.2);
+        let turn = normal_matrix(&own).0;
+
+        // the first UV set
+        let vlay = blobs.iter().find(|b| &b.tag == b"VLay" && b.id() == mesh.layout).context("no layout")?;
+        let mut uv = Vec::new();
+        if let Some((_, slot, offset, UNORM16X2)) = layout(vlay)?.into_iter().find(|e| e.0 == "TEXCOORD")
+            && let Some((id, _, stride, start)) = mesh.buffers.iter().find(|b| b.1 == slot)
+            && let Some(data) = blobs.iter().find(|b| &b.tag == b"VerB" && b.id() == *id).map(|b| b.data)
+        {
+            let [u0, us, v0, vs] = mesh.uvs[0];
+            for &v in &numbers {
+                let b = R::new(data, 16 + start + offset + v * stride).take(4)?;
+                let f = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]) as f32 / 65535.0;
+                uv.push([u0 + us * f(0), v0 + vs * f(2)]);
+            }
+        }
+
+        // weights: pairs of halves, the weight and the number of the bone
+        let mut skin = Vec::new();
+        if let Some(b) = blobs.iter().find(|b| &b.tag == b"Skin") {
+            let (count, stride) = (R::new(b.data, 0).u32()? as usize, R::new(b.data, 8).u16()? as usize);
+            if numbers.iter().all(|&v| v < count) && stride >= 4 && stride % 4 == 0 {
+                for &v in &numbers {
+                    let raw = R::new(b.data, 16 + v * stride).take(stride)?;
+                    let all = raw.chunks_exact(4).map(|p| (half(&p[2..]), half(p)));
+                    skin.push(all.filter(|(j, w)| *w > 0.0 && *j >= 0.0 && (*j as usize) < bones.len()).map(|(j, w)| (j as u16, w)).collect());
+                }
+            }
+        }
+        let material = blobs.iter().find(|b| &b.tag == b"MatI" && b.id() == mesh.material);
+        parts.push(GarmentPart {
+            name: text(blob),
+            material: material.map(text).unwrap_or_default(),
+            pos: shape.pos.iter().map(|p| apply(&own, *p)).collect(),
+            nrm: shape.nrm.iter().map(|n| normalize(std::array::from_fn(|k| turn[k][0] * n[0] + turn[k][1] * n[1] + turn[k][2] * n[2]))).collect(),
+            uv,
+            idx: shape.idx,
+            skin,
+            diffuse: material.and_then(diffuse),
+        });
+    }
+    ensure!(!parts.is_empty(), "the garment has no mesh");
+    Ok(Garment { parts, bones: bones.into_iter().map(|(n, p, m)| (n, p, [m[3][0], m[3][1], m[3][2]])).collect() })
+}
+
+/// A `.swatchbin`'s picture: width, height, RGBA.
+pub fn swatch(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+    use sixng_core::texture::{Fmt, to_rgba};
+    let blobs = bundle(bytes)?;
+    let b = blobs.first().context("an empty picture")?;
+    let head = *b.meta.get(b"TXCH").context("a picture without a head")?;
+    let (w, h) = (R::new(head, 24).u32()?, R::new(head, 28).u32()?);
+    ensure!((1..=8192).contains(&w) && (1..=8192).contains(&h), "a picture of {w} x {h}");
+    let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
+    // the largest comes first; with its smaller copies it is a third larger
+    let each = b.data.len() as f32 * 0.75 / blocks as f32;
+    let (format, n) = if each > 40.0 {
+        (Fmt::Rgba8, (w * h * 4) as usize)
+    } else if each > 11.0 {
+        (Fmt::Bc7, blocks * 16)
+    } else {
+        (Fmt::Bc1, blocks * 8)
+    };
+    let rgba = to_rgba(format, b.data.get(..n).context("a picture that ends too early")?, w, h)?;
+    Ok((w as usize, h as usize, rgba))
 }
 
 #[cfg(test)]

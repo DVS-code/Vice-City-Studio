@@ -1,11 +1,12 @@
 // vicerpf_mods: the game opens the rebuilt archives of `vicerpf mod pack` in place of its own.
 //
 // Vice City Studio copy: identical to vicerpf's tools/modloader (MIT, Copyright (c) 2026 Ethan Aldrich) except that
-// it also recognises the title image of VIctory's forks (darner-image-*.dll, larp-image-*.dll), so it works from
-// the mods folder of Darner and of Larp too,
+// it recognises the title image by what is in it, whatever the port calls its copy (victory-image-*.dll,
+// darner-image-*.dll, larp-image-*.dll...) and however it maps it, so it works from the mods folder of any port,
 // and, with no .exe on the command line, reads game_scarlett_master.exe beside the host program (readLayout),
 // and also hooks the host's own file opens (kernelbase CreateFileW/CreateFile2, and ntdll NtReadFile for the read
-// log): Darner opens the title's DirectStorage files itself, by their path on the PC (hookHost).
+// log): Darner opens the title's DirectStorage files itself, by their path on the PC (hookHost),
+// and starts what the buttons of an edited menu do, and Lua scripts (scripts.cpp).
 //
 // Drop vicerpf_mods.dll into VIctory's mods folder (%LOCALAPPDATA%\victory\mods) and the rebuilt archives
 // into rpf\ beside it, at their paths in the package: rpf\common.rpf, rpf\pack\story000\story000.rpf.
@@ -30,8 +31,12 @@
 #include <cwctype>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
+#include "scripts.h"
+
+#define VCS_LOADER_VERSION L"2"  // of this loader, for its log: 2 finds the title by its contents and runs scripts
 
 namespace {
 
@@ -128,7 +133,17 @@ const int kMaxHandles = 64;
 std::atomic<HANDLE> g_handles[kMaxHandles];
 const wchar_t* g_handleMod[kMaxHandles];
 std::atomic<int> g_nHandles{0};
-std::atomic<int> g_reads{0};
+const size_t kLoggedReads = 100000;
+std::unordered_set<unsigned long long> g_reads;  // the places read so far: each is logged once
+
+// One line for each place read. Not flushed every time: a rebuilt map is read thousands of times a minute.
+void logRead(int slot, unsigned long long off, unsigned long n) {
+    if (!g_log) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (g_reads.size() >= kLoggedReads || !g_reads.insert((static_cast<unsigned long long>(slot) << 48) ^ off).second) return;
+    fwprintf(g_log, L"read %s 0x%llX +0x%lX\n", g_handleMod[slot], off, n);
+    if (g_reads.size() % 64 == 0) fflush(g_log);
+}
 
 void remember(HANDLE h, const wchar_t* mod) {
     if (!mod || h == INVALID_HANDLE_VALUE) return;
@@ -148,17 +163,15 @@ void remember(HANDLE h, const wchar_t* mod) {
     int count = g_nHandles.load();
     for (int i = 0; i < count; i++) {
         if (g_handles[i].load() != h) continue;
-        if (g_reads.fetch_add(1) < 200000) {
-            unsigned long long off = 0;
-            if (ov) {
-                off = (static_cast<unsigned long long>(ov->OffsetHigh) << 32) | ov->Offset;
-            } else {
-                LARGE_INTEGER zero{}, pos{};
-                SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
-                off = static_cast<unsigned long long>(pos.QuadPart);
-            }
-            logf(L"read %s 0x%llX +0x%lX", g_handleMod[i], off, n);
+        unsigned long long off = 0;
+        if (ov) {
+            off = (static_cast<unsigned long long>(ov->OffsetHigh) << 32) | ov->Offset;
+        } else {
+            LARGE_INTEGER zero{}, pos{};
+            SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
+            off = static_cast<unsigned long long>(pos.QuadPart);
         }
+        logRead(i, off, n);
         break;
     }
     return g_read(h, buf, n, got, ov);
@@ -255,17 +268,15 @@ LONG NTAPI hkNtRead(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, PVOID iosb, PVOID
     int count = g_nHandles.load();
     for (int i = 0; i < count; i++) {
         if (g_handles[i].load() != h) continue;
-        if (g_reads.fetch_add(1) < 200000) {
-            unsigned long long off = 0;
-            if (at && at->QuadPart >= 0) {
-                off = static_cast<unsigned long long>(at->QuadPart);
-            } else {
-                LARGE_INTEGER zero{}, pos{};
-                SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
-                off = static_cast<unsigned long long>(pos.QuadPart);
-            }
-            logf(L"read %s 0x%llX +0x%lX", g_handleMod[i], off, n);
+        unsigned long long off = 0;
+        if (at && at->QuadPart >= 0) {
+            off = static_cast<unsigned long long>(at->QuadPart);
+        } else {
+            LARGE_INTEGER zero{}, pos{};
+            SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
+            off = static_cast<unsigned long long>(pos.QuadPart);
         }
+        logRead(i, off, n);
         break;
     }
     return g_ntRead(h, ev, apc, ctx, iosb, buf, n, at, key);
@@ -288,6 +299,8 @@ DWORD importSlot(const uint8_t* hdr, const char* name) {
     }
     return 0;
 }
+
+std::wstring g_titleExe;  // Vice City Studio: the title's executable on disk, when found
 
 // Where the title's entry point and import slots are. VIctory maps a copy of the title with neither in
 // its header (so mapping it runs nothing) and fills the slots itself; they are read from the original
@@ -397,6 +410,7 @@ void readLayout(const uint8_t* mapped) {
     g_sigRva = findCode(hdr, kSigCheck, sizeof kSigCheck);
     logf(L"archive signature switch RVA 0x%X", g_sigRva);
     if (orig) FreeLibrary(orig);
+    g_titleExe = rootExe;
 }
 
 // The archive signature check. Mounting an archive runs `check = !(device->flags & 1)` and, when set,
@@ -467,6 +481,7 @@ void hookHost() {
 // The title's entry point: its imports are bound by now.
 void* hkEntry(void* a, void* b, void* c, void* d) {
     hookFiles();
+    if (!g_titleExe.empty()) vcs::start(g_base, g_titleExe, g_dir);
     return g_entry(a, b, c, d);
 }
 
@@ -496,19 +511,107 @@ using Callback = VOID(CALLBACK*)(ULONG reason, const NotifyData* data, PVOID ctx
 using Register = LONG(NTAPI*)(ULONG flags, Callback cb, PVOID ctx, PVOID* cookie);
 std::atomic<bool> g_done{false};
 
+// Vice City Studio: whether the image mapped at `at` is the title: it holds the code that mounts archives, once.
+bool isTitle(const uint8_t* at, size_t size) {
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(at);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x800) return false;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(at + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || nt->OptionalHeader.SizeOfImage > size) return false;
+    __try {
+        return findCode(at, kSigCheck, sizeof kSigCheck) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+const size_t kTitleSize = 64u << 20;  // the title is far larger than any other DLL of a port
+
 VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
-    if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer) return;  // 1: loaded
+    if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer || d->SizeOfImage < kTitleSize) return;  // 1: loaded
     size_t len = d->BaseDllName->Length / sizeof(wchar_t);
-    // VIctory names its copy of the title victory-image-<hash>.dll, its forks the same with their own name:
-    // darner-image-<hash>.dll, larp-image-<hash>.dll. The title's own DLLs get such names too, but are small.
+    // VIctory names its copy of the title victory-image-<hash>.dll, and its forks use their own names; a port may use
+    // any other, so what is in it counts as well.
     std::wstring name = lower(std::wstring(d->BaseDllName->Buffer, len));
-    if (name.find(L"-image-") == std::wstring::npos || d->SizeOfImage < (64u << 20)) return;
-    logf(L"title image %.*s", static_cast<int>(len), d->BaseDllName->Buffer);
-    if (g_done.exchange(true)) return;
+    bool known = name.find(L"-image-") != std::wstring::npos || isTitle(static_cast<uint8_t*>(d->DllBase), d->SizeOfImage);
+    logf(L"%s %.*s, %lu MB", known ? L"title image" : L"not the title:", static_cast<int>(len), d->BaseDllName->Buffer, d->SizeOfImage >> 20);
+    if (!known || g_done.exchange(true)) return;
     install(static_cast<uint8_t*>(d->DllBase));
 }
 
+// Vice City Studio: a port may also map the title by itself, without the system's loader, which then tells nobody. So
+// memory is looked through for it as well, until it is found. The port may hold other copies of the executable, to read
+// it: the title is the one whose imports are filled in, which happens just before it runs.
+bool bound(const uint8_t* image) {
+    __try {
+        for (DWORD slot : {g_slotW, g_slot2}) {
+            if (!slot) continue;
+            MEMORY_BASIC_INFORMATION m;
+            auto f = *reinterpret_cast<void* const*>(image + slot);
+            if (f && VirtualQuery(f, &m, sizeof m) && m.State == MEM_COMMIT && (m.Protect & 0xF0)) return true;  // executable
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+DWORD WINAPI lookForTitle(void*) {
+    std::vector<const uint8_t*> titles;  // copies of the executable found
+    std::vector<const uint8_t*> others;
+    for (int turn = 0; turn < 12000 && !g_done; turn++) {  // some ten minutes
+        Sleep(turn < 2000 ? 5 : 100);
+        for (auto t : titles) {
+            if (!bound(t) || g_done.exchange(true)) continue;
+            logf(L"title image at %p, mapped by the port itself", t);
+            install(const_cast<uint8_t*>(t));
+            hookFiles();
+            return 0;
+        }
+        if (turn % 10) continue;
+        MEMORY_BASIC_INFORMATION m;
+        const uint8_t* start = nullptr;
+        size_t size = 0;
+        auto weigh = [&] {
+            if (!start || size < kTitleSize || start == reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))) return;
+            for (auto& list : {titles, others})
+                if (std::find(list.begin(), list.end(), start) != list.end()) return;
+            MEMORY_BASIC_INFORMATION h;
+            if (!VirtualQuery(start, &h, sizeof h) || h.State != MEM_COMMIT || (h.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return;
+            if (*reinterpret_cast<const uint16_t*>(start) != IMAGE_DOS_SIGNATURE) return;  // may become one later
+            if (!isTitle(start, size)) { others.push_back(start); return; }
+            if (g_done) return;
+            if (!g_slotW && !g_slot2) readLayout(start);
+            titles.push_back(start);
+        };
+        for (const uint8_t* at = nullptr; !g_done && VirtualQuery(at, &m, sizeof m) == sizeof m; at = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {
+            auto belongs = m.State == MEM_FREE ? nullptr : static_cast<const uint8_t*>(m.AllocationBase);
+            if (belongs != start) {
+                weigh();
+                start = belongs;
+                size = 0;
+            }
+            size += m.RegionSize;
+        }
+    }
+    if (!g_done) logf(L"the title image was not found: this port maps it in a way this loader doesn't know");
+    return 0;
+}
+
 }  // namespace
+
+void vcsLog(const wchar_t* fmt, ...) {
+    wchar_t line[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf_s(line, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    logf(L"%s", line);
+}
+uint32_t vcsFindCode(const uint8_t* image, const uint8_t* pattern, size_t size) { return findCode(image, pattern, size); }
+uint32_t vcsImportSlot(const uint8_t* image, const char* name) { return importSlot(image, name); }
+bool vcsHook(void* target, void* detour, void** original, const wchar_t* what) {
+    hook(target, detour, original, what);
+    return *original != nullptr;
+}
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -519,6 +622,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     g_dir.resize(g_dir.find_last_of(L"/\x5C"));
     g_log = _wfsopen((g_dir + kSep + L"vicerpf_mods.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
     findMods(g_dir + kSep + L"rpf", L"");
+    wchar_t host[MAX_PATH] = L"";
+    GetModuleFileNameW(nullptr, host, MAX_PATH);
+    logf(L"mod loader of Vice City Studio, version " VCS_LOADER_VERSION L", in %s", host);
     logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
     // VIctory loads mods before it maps the title image
@@ -526,5 +632,6 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     PVOID cookie = nullptr;
     LONG s = reg ? reg(0, onDll, nullptr, &cookie) : -1;
     logf(L"loader notification: %s", s == 0 ? L"registered" : L"FAILED");
+    CloseHandle(CreateThread(nullptr, 0, lookForTitle, nullptr, 0, nullptr));
     return TRUE;
 }

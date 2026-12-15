@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 - 2026-12-14
+
+**New editors**
+
+- **Map Editor**: the whole map in 3D, with every level of detail and layers for roads, lights, sea, collision and navigation. Move, turn, resize, copy, remove and add objects. Add your own models from Blender (.glb) to build places of your own. See [Map Editor](docs/09-map.md)
+- **Outfit Editor**: other clothes and colours for the outfits of any character, and your own clothes from Forza Horizon 6, Blender or a downloaded model. See [Outfit Editor](docs/11-outfits.md)
+- **Scripts**: Lua scripts that run in the game. See [Scripts](docs/09-scripts.md)
+
+**Menu Editor**
+
+- Choose what a button does when it is pressed: open a screen, a page or a website, run a Lua script, or start a program
+
+**Mods**
+
+- Fixed: the mod loader didn't work with ports of the game that name their files in another way
+- The app checks for enough free space before it installs a mod
+- Mods work with the **VODKA** port: choose **VODKA** in Game Setup
+
 ## 0.4.1 - 2026-12-14
 
 - Fixed: mods were installed but did nothing in the game when it was started with Larp. The app puts the fixed mod loader in place by itself

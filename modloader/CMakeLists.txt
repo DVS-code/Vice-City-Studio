@@ -12,8 +12,20 @@ endif()
 add_library(minhook STATIC ${minhook_SOURCE_DIR}/src/buffer.c ${minhook_SOURCE_DIR}/src/hook.c
   ${minhook_SOURCE_DIR}/src/trampoline.c ${minhook_SOURCE_DIR}/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
-add_library(vicerpf_mods SHARED vicerpf_mods.cpp)
-target_link_libraries(vicerpf_mods PRIVATE minhook)
+
+# Vice City Studio: Lua (MIT) for the scripts a menu's buttons start (scripts.cpp)
+FetchContent_Declare(lua GIT_REPOSITORY https://github.com/lua/lua.git GIT_TAG v5.4.7)
+FetchContent_GetProperties(lua)
+if(NOT lua_POPULATED)
+  FetchContent_Populate(lua)
+endif()
+file(GLOB LUA_SOURCES ${lua_SOURCE_DIR}/*.c)
+list(FILTER LUA_SOURCES EXCLUDE REGEX "/(lua|onelua|ltests)[.]c$")
+add_library(lua STATIC ${LUA_SOURCES})
+target_include_directories(lua PUBLIC ${lua_SOURCE_DIR})
+
+add_library(vicerpf_mods SHARED vicerpf_mods.cpp scripts.cpp)
+target_link_libraries(vicerpf_mods PRIVATE minhook lua shell32 ole32 user32)
 target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
 
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)

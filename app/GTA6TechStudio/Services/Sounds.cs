@@ -1,0 +1,310 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace GTA6TechStudio.Services;
+
+/// <summary>A recording in one of the game's sound banks.</summary>
+public sealed class Recording
+{
+    /// <summary>core.vehicles.engines/xls.awc</summary>
+    public string Bank { get; init; } = "";
+    public string Id { get; init; } = "";
+    /// <summary>engine_accel, start_up_02; null: not known.</summary>
+    public string? Name { get; init; }
+    public double Seconds { get; init; }
+    public bool Looped { get; init; }
+    public bool CanReplace { get; init; }
+    /// <summary>The engine's speeds at the start and the end, for a recording of an engine going through them.</summary>
+    public double? RpmFrom { get; init; }
+    public double? RpmTo { get; init; }
+
+    [JsonIgnore]
+    public bool Ramp => RpmFrom != null;
+    [JsonIgnore]
+    public string Key => $"{Bank}/{Id}";
+}
+
+/// <summary>A car's sounds: slot → the object that is heard there.</summary>
+public sealed class SoundCar
+{
+    public string Hash { get; init; } = "";
+    /// <summary>Cars with the same one always sound the same.</summary>
+    public string Collection { get; init; } = "";
+    public Dictionary<string, string> Slots { get; init; } = new();
+}
+
+public sealed class SoundIndex
+{
+    public string Key { get; init; } = "";
+    public List<SoundCar> Cars { get; init; } = new();
+    /// <summary>Object → what is heard with it, as rows of <see cref="Recordings"/>.</summary>
+    public Dictionary<string, List<int>> Objects { get; init; } = new();
+    public List<Recording> Recordings { get; init; } = new();
+}
+
+/// <summary>A sound that was listened to: its file, and how it looks.</summary>
+public sealed record SoundLook(string File, double Seconds, double[] Outline, double? RpmFrom, double? RpmTo, bool Limited);
+
+/// <summary>What takes the place of a recording, or only makes it louder or quieter.</summary>
+public sealed record SoundChange(string Bank, string Id)
+{
+    /// <summary>Name of the copy of the sound file in the work folder; null: the game's own recording.</summary>
+    public string? Source { get; init; }
+    /// <summary>What the file was called.</summary>
+    public string? Title { get; init; }
+    /// <summary>Decibels, on top of being as loud as the game's own.</summary>
+    public double Gain { get; init; }
+    public double From { get; init; }
+    public double? To { get; init; }
+    public double? RpmFrom { get; init; }
+    public double? RpmTo { get; init; }
+    /// <summary>The file stays at this speed.</summary>
+    public double? Steady { get; init; }
+
+    [JsonIgnore]
+    public string Key => $"{Bank}/{Id}";
+    [JsonIgnore]
+    public bool Nothing => Source == null && Math.Abs(Gain) < 0.01;
+}
+
+/// <summary>A car that gets another one's sound in a slot. Both by the hash of their names.</summary>
+public sealed record SoundSwap(string Car, string Slot, string From);
+
+/// <summary>The sounds of the game's cars (gta6ts-core, sounds.rs).</summary>
+public static class Sounds
+{
+    private static readonly JsonSerializerOptions Json = Outfits.Json;
+    private static SoundIndex? _index;
+    private static readonly Dictionary<string, SoundLook> Looks = new();
+
+    private static string Folder => Path.Combine(App.Settings.WorkFolder, "sounds");
+    private static string SourceFile(string source) => Path.Combine(Folder, "sources", Path.GetFileName(source));
+
+    public static bool HasSource(SoundChange c) => c.Source == null || File.Exists(SourceFile(c.Source));
+
+    private static async Task<JsonNode> RunAsync(string what, Action<string>? status, params string[] args)
+    {
+        var all = new List<string>(args) { "--game", App.Settings.GameFolder, "--work", App.Settings.WorkFolder };
+        return ToolRunner.ParseJson(await ToolRunner.RunAsync("gta6ts-core.exe", all, onStdErrLine: line =>
+        {
+            try { if (JsonNode.Parse(line)?["status"]?.GetValue<string>() is { } said) status?.Invoke(said.Replace("...", "…")); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException) { App.Log($"sounds: {line}"); }
+        }), what);
+    }
+
+    public static async Task<SoundIndex> IndexAsync(Action<string>? status) =>
+        _index ??= (await RunAsync("Reading the game's sounds", status, "sound-index")).Deserialize<SoundIndex>(Json)!;
+
+    private static SoundLook Look(string file, JsonNode n) => new(file, n["seconds"]!.GetValue<double>(), n["outline"].Deserialize<double[]>(Json) ?? Array.Empty<double>(),
+        n["rpmFrom"]?.GetValue<double>(), n["rpmTo"]?.GetValue<double>(), n["limited"]?.GetValue<bool>() ?? false);
+
+    /// <summary>The game's own recording.</summary>
+    public static async Task<SoundLook> OwnAsync(Recording r)
+    {
+        if (Looks.TryGetValue(r.Key, out var look) && File.Exists(look.File)) return look;
+        var file = Path.Combine(Folder, "game", $"{Safe(r.Bank)}-{r.Id}.wav");
+        return Looks[r.Key] = Look(file, await RunAsync("Reading the recording", null, "sound-wav", "--bank", r.Bank, "--id", r.Id, "--out", file));
+    }
+
+    /// <summary>A sound file from outside the game, as it is.</summary>
+    public static async Task<SoundLook> SourceAsync(SoundChange c)
+    {
+        var file = SourceFile(c.Source!);
+        if (Looks.TryGetValue(file, out var look)) return look;
+        return Looks[file] = Look(file, await RunAsync("Reading the sound", null, "sound-look", "--file", file));
+    }
+
+    /// <summary>What a change sounds like in the game.</summary>
+    public static async Task<SoundLook> TryAsync(SoundChange c)
+    {
+        var plan = JsonSerializer.Serialize(Plan(c), Json);
+        var name = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plan)))[..24];
+        if (Looks.TryGetValue(name, out var look) && File.Exists(look.File)) return look;
+        var folder = Path.Combine(Folder, "new");
+        Directory.CreateDirectory(folder);
+        var file = Path.Combine(folder, name + ".json");
+        await File.WriteAllTextAsync(file, plan);
+        try
+        {
+            var wav = Path.Combine(folder, name + ".wav");
+            return Looks[name] = Look(wav, await RunAsync("Making the sound", null, "sound-try", "--plan", file, "--out", wav));
+        }
+        finally { File.Delete(file); }
+    }
+
+    private static string Safe(string bank) => bank.Replace('/', '-');
+
+    private static object Plan(SoundChange c) => new
+    {
+        bank = c.Bank, id = c.Id, file = c.Source == null ? null : SourceFile(c.Source), gain = c.Gain, from = c.From, to = c.To, rpmFrom = c.RpmFrom, rpmTo = c.RpmTo, steady = c.Steady
+    };
+
+    /// <summary>Copies a sound file into the work folder, so that it stays there for later changes. Returns its name there.</summary>
+    public static async Task<string> TakeAsync(string path)
+    {
+        await using var from = File.OpenRead(path);
+        var name = Convert.ToHexString(await SHA256.HashDataAsync(from))[..16].ToLowerInvariant() + Path.GetExtension(path).ToLowerInvariant();
+        var to = SourceFile(name);
+        if (!File.Exists(to))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            await Task.Run(() => File.Copy(path, to, true));
+        }
+        return name;
+    }
+
+    /// <summary>The changed files, laid out like the game under <paramref name="output"/>.</summary>
+    public static async Task<List<string>> BuildAsync(IEnumerable<SoundSwap> swaps, IEnumerable<SoundChange> sounds, string output)
+    {
+        Directory.CreateDirectory(output);
+        var plan = Path.Combine(output, "plan.json");
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan) }, Json));
+        return (await RunAsync("Writing the sounds", null, "sound-build", "--plan", plan, "--out", output))["files"]!.AsArray().Select(f => f!.GetValue<string>()).ToList();
+    }
+}
+
+/// <summary>The changes to sounds in the mod that is open, kept in sounds.json beside its files.</summary>
+public sealed class SoundEdits
+{
+    public const string FileName = "sounds.json";
+
+    private sealed class Kept
+    {
+        public List<SoundSwap> Swaps { get; init; } = new();
+        public List<SoundChange> Sounds { get; init; } = new();
+        /// <summary>The game files this made: they go when they aren't wanted any more.</summary>
+        public List<string> Files { get; init; } = new();
+    }
+
+    private sealed record Moment(List<SoundSwap> Swaps, List<SoundChange> Sounds);
+
+    private Moment _now = new(new(), new());
+    private readonly Stack<Moment> _undo = new(), _redo = new();
+
+    public event Action? Altered;
+
+    public bool Unsaved { get; private set; }
+    public bool CanUndo => _undo.Count > 0;
+    public bool CanRedo => _redo.Count > 0;
+    public IReadOnlyList<SoundSwap> Swaps => _now.Swaps;
+    public IReadOnlyList<SoundChange> Changes => _now.Sounds;
+
+    public string? From(string car, string slot) => _now.Swaps.FirstOrDefault(s => s.Car == car && s.Slot == slot)?.From;
+    public SoundChange? Of(string key) => _now.Sounds.FirstOrDefault(s => s.Key == key);
+
+    /// <summary>Gives a car another one's sound in some slots; null: its own again.</summary>
+    public void Set(string car, IEnumerable<string> slots, string? from)
+    {
+        var all = slots.ToHashSet();
+        var list = _now.Swaps.Where(s => s.Car != car || !all.Contains(s.Slot)).ToList();
+        if (from != null && from != car) list.AddRange(all.Select(s => new SoundSwap(car, s, from)));
+        if (!list.ToHashSet().SetEquals(_now.Swaps)) Go(_now with { Swaps = list }, true);
+    }
+
+    /// <param name="step">false while something is dragged: that is one step to undo, not a hundred</param>
+    public void Set(SoundChange change, bool step = true)
+    {
+        var list = _now.Sounds.Where(s => s.Key != change.Key).ToList();
+        if (!change.Nothing) list.Add(change);
+        Go(_now with { Sounds = list }, step);
+    }
+
+    public void Reset(string key)
+    {
+        if (Of(key) != null) Go(_now with { Sounds = _now.Sounds.Where(s => s.Key != key).ToList() }, true);
+    }
+
+    private void Go(Moment to, bool step)
+    {
+        if (step)
+        {
+            _undo.Push(_now);
+            _redo.Clear();
+        }
+        _now = to;
+        Unsaved = true;
+        Altered?.Invoke();
+    }
+
+    public void Undo() => Swap(_undo, _redo);
+    public void Redo() => Swap(_redo, _undo);
+
+    private void Swap(Stack<Moment> from, Stack<Moment> to)
+    {
+        if (!from.TryPop(out var was)) return;
+        to.Push(_now);
+        _now = was;
+        Unsaved = true;
+        Altered?.Invoke();
+    }
+
+    private static Kept Read(string folder)
+    {
+        var file = Path.Combine(folder, FileName);
+        if (!File.Exists(file)) return new();
+        try { return JsonSerializer.Deserialize<Kept>(File.ReadAllText(file), Outfits.Json) ?? new(); }
+        catch (JsonException ex)
+        {
+            App.Log($"{file}: {ex.Message}");
+            return new();
+        }
+    }
+
+    public void Load(string folder)
+    {
+        var kept = Read(folder);
+        _now = new(kept.Swaps, kept.Sounds);
+        _undo.Clear();
+        _redo.Clear();
+        Unsaved = false;
+        Altered?.Invoke();
+    }
+
+    /// <summary>Writes the changed banks, and the table of which car sounds how, into the mod.</summary>
+    public async Task SaveAsync(string folder)
+    {
+        var now = _now;
+        var before = Read(folder);
+        var files = new List<string>();
+        var make = new List<SoundChange>();
+        foreach (var bank in now.Sounds.GroupBy(s => s.Bank))
+        {
+            if (bank.All(Sounds.HasSource)) { make.AddRange(bank); continue; }
+            // made on another PC: the bank is in the mod and stays as it is, as long as nothing in it is changed
+            var file = $"audio.rpf/sfx/{bank.Key.Replace("/", ".rpf/")}";
+            if (!bank.ToHashSet().SetEquals(before.Sounds.Where(s => s.Bank == bank.Key)) || !File.Exists(Path.Combine(folder, Local(file))))
+                throw new ToolException($"{bank.First(s => !Sounds.HasSource(s)).Title} isn't on this PC. Choose it again to change the sounds beside it.");
+            files.Add(file);
+        }
+        if (now.Swaps.Count > 0 || make.Count > 0)
+        {
+            var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"build-{Guid.NewGuid():N}");
+            try
+            {
+                var made = await Sounds.BuildAsync(now.Swaps, make, output);
+                foreach (var f in made)
+                {
+                    var to = Path.Combine(folder, Local(f));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Copy(Path.Combine(output, Local(f)), to, true);
+                }
+                files.AddRange(made);
+            }
+            finally
+            {
+                if (Directory.Exists(output)) Directory.Delete(output, true);
+            }
+        }
+        foreach (var old in before.Files.Except(files, StringComparer.OrdinalIgnoreCase))
+            if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
+
+        var list = Path.Combine(folder, FileName);
+        if (files.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Files = files }, Outfits.Json));
+        else if (File.Exists(list)) File.Delete(list);
+        Unsaved = !ReferenceEquals(now, _now);
+    }
+
+    private static string Local(string path) => path.Replace('/', Path.DirectorySeparatorChar);
+}

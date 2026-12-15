@@ -98,7 +98,7 @@ public sealed class MenuNode
 /// <summary>A menu layout being edited, with what it changes besides: words, pictures, colours.</summary>
 public sealed class MenuDocument
 {
-    private sealed record State(string Xml, Dictionary<string, string> Words, Dictionary<string, string> Pictures, Dictionary<string, Windows.UI.Color> Colors);
+    private sealed record State(string Xml, Dictionary<string, string> Words, Dictionary<string, string> Pictures, Dictionary<string, Windows.UI.Color> Colors, Dictionary<string, ModAction> Actions);
 
     private const string English = "data.rpf/data/lang/american_final.rpf";
     private static Dictionary<uint, (string Table, string Label, string Words)>? _words;
@@ -119,6 +119,35 @@ public sealed class MenuDocument
     /// <summary>New colours by name, for the whole game.</summary>
     public Dictionary<string, Windows.UI.Color> Colors { get; private set; } = new();
 
+    /// <summary>What the mod loader does for the mod's buttons, by the name of the event a button sends.</summary>
+    public Dictionary<string, ModAction> Actions { get; private set; } = new();
+
+    private List<MenuNode>? _stockNodes;
+
+    /// <summary>The same element as the game has it; of a copy, what it was copied from.</summary>
+    public MenuNode? StockOf(MenuNode n)
+    {
+        if (_stockNodes == null)
+        {
+            var root = XDocument.Load(File.Stock).Root!;
+            _stockNodes = new MenuNode(root.Name.LocalName == "rbf" ? root.Elements().First() : root, null).All().ToList();
+        }
+        return _stockNodes.FirstOrDefault(s => s.Name == n.Name) ?? _stockNodes.FirstOrDefault(s => s.Name == System.Text.RegularExpressions.Regex.Replace(n.Name, "_[0-9]+$", ""));
+    }
+
+    public ButtonAct ActOf(MenuNode button) => MenuButtons.Read(button, StockOf(button), Actions);
+
+    public void SetAct(MenuNode button, ButtonAct act)
+    {
+        // one name for each button of each menu, the same after a change; a copy of a button gets its own
+        var own = MenuButtons.Prefix + MenuTheme.Hash(File.Entry).ToString("X8") + "_" + string.Concat(button.Name.ToUpperInvariant().Where(c => char.IsLetterOrDigit(c) && c < 128 || c == '_'));
+        var others = Nodes.Where(n => n != button).SelectMany(n => n.Xml.Element("BehaviorSet")?.Descendants("HashParameter") ?? Enumerable.Empty<XElement>()).Select(h => h.Value).ToHashSet();
+        var name = own;
+        for (int i = 2; others.Contains(name); i++) name = $"{own}_{i}";
+        if (act.Kind is "url" or "lua" or "run") Actions[name] = new(name, act.Kind, act.Value);
+        MenuButtons.Write(button, act, StockOf(button), name);
+    }
+
     /// <summary>The new colour of a name, or of the hash (#0x…) a style knows it by; null when it isn't changed.</summary>
     public Windows.UI.Color? NewColor(string name)
     {
@@ -136,6 +165,7 @@ public sealed class MenuDocument
         var mine = d.File.In(EditMod.Folder);
         var text = await System.IO.File.ReadAllTextAsync(System.IO.File.Exists(mine) ? mine : d.File.Stock);
         d.Read(text);
+        d.Actions = ModActions.Read(EditMod.Folder).ToDictionary(a => a.Name);
         await LoadWordsAsync();
         return d;
     }
@@ -159,7 +189,7 @@ public sealed class MenuDocument
 
     // ---- editing ----
 
-    private State Now() => new(_doc.ToString(SaveOptions.DisableFormatting), new(Words, Words.Comparer), new(Pictures, Pictures.Comparer), new(Colors));
+    private State Now() => new(_doc.ToString(SaveOptions.DisableFormatting), new(Words, Words.Comparer), new(Pictures, Pictures.Comparer), new(Colors), new(Actions));
 
     /// <summary>Call before a change. Changes with the same <paramref name="what"/> one after the other are undone together.</summary>
     public void Begin(string? what = null)
@@ -177,7 +207,7 @@ public sealed class MenuDocument
     {
         if (!from.TryPop(out var s)) return;
         to.Push(Now());
-        (Words, Pictures, Colors) = (s.Words, s.Pictures, s.Colors);
+        (Words, Pictures, Colors, Actions) = (s.Words, s.Pictures, s.Colors, s.Actions);
         _last = null;
         Changed = true;
         Read(s.Xml);
@@ -419,6 +449,11 @@ public sealed class MenuDocument
             Directory.CreateDirectory(Path.GetDirectoryName(at)!);
             await System.IO.File.WriteAllTextAsync(at, (_doc.Declaration == null ? "" : _doc.Declaration + "\n") + xml);
         }
+
+        // the actions of this menu that a button still has, and those of other menus
+        var mine = MenuButtons.Prefix + MenuTheme.Hash(File.Entry).ToString("X8") + "_";
+        var used = _doc.Descendants("HashParameter").Select(h => h.Value).ToHashSet();
+        ModActions.Write(EditMod.Folder, ModActions.Read(EditMod.Folder).Where(a => !a.Name.StartsWith(mine)).Concat(Actions.Values.Where(a => a.Name.StartsWith(mine) && used.Contains(a.Name))));
 
         foreach (var table in Words.Select(w => (Text: _words!.GetValueOrDefault(MenuTheme.Hash(w.Key)), w.Value)).Where(w => w.Text.Table != null).GroupBy(w => w.Text.Table))
         {

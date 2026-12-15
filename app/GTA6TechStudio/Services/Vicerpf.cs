@@ -12,6 +12,8 @@ public static class Vicerpf
 {
     public const string Exe = "vicerpf.exe";
     public const string LoaderDll = "vicerpf_mods.dll";
+    /// <summary>The functions of the game for Lua scripts (gamelink/); the loader loads it when a mod has scripts.</summary>
+    public const string GameLinkDll = "vcs_gamelink.dll";
 
     private static AppSettings S => App.Settings;
 
@@ -85,20 +87,41 @@ public static class Vicerpf
         ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, Tidy(log), Tidy(log));
 
     public static Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
+        ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
 
-    public static Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
+    public static async Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
     {
         RefreshLoader();
-        return ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+        // a mod can be scripts alone
+        if (ModActions.HasGameFiles(modFolder) || !ModActions.Any(modFolder))
+        {
+            var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+            if (!result.Ok) return result;
+            return Own(() => ModActions.Install(modFolder)) ?? result;
+        }
+        return Own(() => ModActions.Install(modFolder)) ?? new ToolResult(0, "", "");
     }
 
-    /// <summary>vicerpf says of the app's own file in a mod's folder that it is left out of the mod. So it should be.</summary>
-    private static Action<string>? Tidy(Action<string>? log) =>
-        log == null ? null : line => { if (!line.Contains(PartProject.FileName, StringComparison.OrdinalIgnoreCase)) log(line); };
+    private static ToolResult? Own(Action work)
+    {
+        try { work(); return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new ToolResult(1, "", ex.Message); }
+    }
 
-    public static Task<ToolResult> ModUninstallAsync(string name, Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
+    /// <summary>vicerpf says of the app's own files in a mod's folder that they are left out of the mod. So they should be.</summary>
+    private static Action<string>? Tidy(Action<string>? log) =>
+        log == null ? null : line =>
+        {
+            if (!line.Contains(PartProject.FileName, StringComparison.OrdinalIgnoreCase) && !(line.Contains("left out") && line.Contains($"\\{World.MapEdits.FileName}:")) && !(line.Contains("left out") && line.Contains($"\\{ModActions.Folder}\\"))) log(line);
+        };
+
+    public static async Task<ToolResult> ModUninstallAsync(string name, Action<string>? log = null)
+    {
+        if (Own(() => ModActions.Uninstall(name)) is { } failed) return failed;
+        var list = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
+        if (!File.Exists(list) || !File.ReadAllText(list).Contains($"\"{name}\"")) return new ToolResult(0, "", "");
+        return await ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
+    }
 
     public static Task<ToolResult> ModListAsync() =>
         ToolRunner.RunAsync(Exe, WithExe("--json", "mod", "list", "--game", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder);
@@ -155,11 +178,22 @@ public static class Vicerpf
             if (!File.Exists(source) || !File.Exists(target)) return;
             byte[] ours = File.ReadAllBytes(source), there = File.ReadAllBytes(target);
             // "host open" is only in this app's builds of the loader
-            if (there.AsSpan().SequenceEqual(ours) || there.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("host open")) < 0) return;
-            File.Copy(source, target, overwrite: true);
-            App.Log($"mod loader updated: {target}");
+            if (there.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("host open")) < 0) return;
+            if (!there.AsSpan().SequenceEqual(ours))
+            {
+                File.Copy(source, target, overwrite: true);
+                App.Log($"mod loader updated: {target}");
+            }
+            if (Directory.Exists(Path.Combine(S.ModsFolder, ModActions.Folder))) BringGameLink();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { App.Log($"mod loader not updated: {ex.Message}"); }
+    }
+
+    public static void BringGameLink()
+    {
+        string source = ToolRunner.ToolPath(GameLinkDll), target = Path.Combine(S.ModsFolder, ModActions.Folder, GameLinkDll);
+        if (!File.Exists(source) || File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(File.ReadAllBytes(source))) return;
+        File.Copy(source, target, overwrite: true);
     }
 
     public static string LoaderLog => Path.Combine(S.ModsFolder, "vicerpf_mods.log");

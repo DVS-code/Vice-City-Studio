@@ -121,6 +121,8 @@ pub(crate) struct Buffer {
 }
 
 pub(crate) struct Model {
+    /// its place in the virtual block
+    pub(crate) at: usize,
     boxes: Option<usize>,
     /// index into `Layout::drawables`
     pub(crate) drawable: usize,
@@ -184,7 +186,7 @@ pub(crate) fn layout(d: &[u8], virt: usize) -> Result<Layout> {
                 }
                 seen_models.push(m);
                 let (ga, gn) = (r.v(m + 8).context("geometries")?, r.u16(m + 0x36).unwrap_or(0) as usize);
-                let mut model = Model { drawable: di, boxes: r.v(m + 0x18).filter(|b| b + 32 * if gn == 1 { 1 } else { gn + 1 } <= virt), geoms: Vec::new(), shaders: Vec::new() };
+                let mut model = Model { at: m, drawable: di, boxes: r.v(m + 0x18).filter(|b| b + 32 * if gn == 1 { 1 } else { gn + 1 } <= virt), geoms: Vec::new(), shaders: Vec::new() };
                 for k in 0..gn {
                     let shader = r.v(m + 0x20).and_then(|s| r.u16(s + 2 * k)).unwrap_or(0) as usize;
                     let g = r.v(ga + 8 * k).context("geometry")?;
@@ -1278,32 +1280,48 @@ pub(crate) fn clear_geometry(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: u
 }
 
 /// Every model box and drawable grown to hold the vertices the buffers have now (never shrunk).
+///
+/// A drawable's box need not be in its models' space: ped clothing (shirtpajama_mr1_000) has it 1 m higher than its
+/// models' boxes and vertices. The shift is the one between the drawable's box and its models' boxes as they were;
+/// where their two corners don't agree on one (to 5 cm), there is none. Grown without it, a garment's box and sphere took in
+/// a metre below its feet.
 pub(crate) fn grow_bounds(d: &mut [u8], l: &Layout) {
-    let mut all: Option<([f32; 3], [f32; 3])> = None;
+    // the models' own boxes as they were, and the vertices now, by drawable
+    let mut was: Vec<Option<([f32; 3], [f32; 3])>> = vec![None; l.drawables.len()];
+    let mut now: Vec<Option<([f32; 3], [f32; 3])>> = vec![None; l.drawables.len()];
     for (_, m) in &l.models {
         let ext: Vec<_> = m.geoms.iter().map(|&g| extent(&l.buffers[g].positions(d, l.buffers[g].n))).collect();
         let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
-        all = union(all, whole);
+        now[m.drawable] = union(now[m.drawable], whole);
         let Some(b) = m.boxes else { continue };
+        let wb = if m.geoms.len() <= 1 { b } else { b + 32 * m.geoms.len() };
+        // every box of the model, as it was
+        for i in 0..if m.geoms.len() <= 1 { 1 } else { m.geoms.len() + 1 } {
+            was[m.drawable] = union(was[m.drawable], Some(read_box(d, b + 32 * i)));
+        }
         if m.geoms.len() <= 1 {
             write_box(d, b, union(Some(read_box(d, b)), whole).unwrap());
         } else {
             for (i, e) in ext.iter().enumerate() {
                 write_box(d, b + 32 * i, union(Some(read_box(d, b + 32 * i)), *e).unwrap());
             }
-            let wb = b + 32 * m.geoms.len();
             write_box(d, wb, union(Some(read_box(d, wb)), whole).unwrap());
         }
     }
-    if let Some(all) = all {
-        for &o in &l.drawables {
-            let bx = union(Some(read_box(d, o + 0x30)), Some(all)).unwrap();
-            write_box(d, o + 0x30, bx);
-            let c: [f32; 3] = std::array::from_fn(|a| f32_at(d, o + 0x20 + 4 * a));
-            let need = (0..3).map(|a| (c[a] - bx.0[a]).abs().max((bx.1[a] - c[a]).abs()).powi(2)).sum::<f32>().sqrt();
-            if need > f32_at(d, o + 0x2C) {
-                put_f32(d, o + 0x2C, need);
-            }
+    for (di, &o) in l.drawables.iter().enumerate() {
+        let Some(all) = now[di] else { continue };
+        let old = read_box(d, o + 0x30);
+        let shift: [f32; 3] = match was[di] {
+            Some(w) if (0..3).all(|a| ((old.0[a] - w.0[a]) - (old.1[a] - w.1[a])).abs() < 0.05) => std::array::from_fn(|a| ((old.0[a] - w.0[a]) + (old.1[a] - w.1[a])) / 2.0),
+            _ => [0.0; 3],
+        };
+        let moved = (std::array::from_fn(|a| all.0[a] + shift[a]), std::array::from_fn(|a| all.1[a] + shift[a]));
+        let bx = union(Some(old), Some(moved)).unwrap();
+        write_box(d, o + 0x30, bx);
+        let c: [f32; 3] = std::array::from_fn(|a| f32_at(d, o + 0x20 + 4 * a));
+        let need = (0..3).map(|a| (c[a] - bx.0[a]).abs().max((bx.1[a] - c[a]).abs()).powi(2)).sum::<f32>().sqrt();
+        if need > f32_at(d, o + 0x2C) {
+            put_f32(d, o + 0x2C, need);
         }
     }
 }
@@ -1450,6 +1468,21 @@ fn pieces(l: &Layout, lod: usize) -> Vec<(usize, Vec<(usize, usize)>)> {
         }
     }
     out.into_iter().collect()
+}
+
+/// The box about the meshes of `glb`, in the game's space (z up), where its nodes put them.
+pub fn glb_box(glb: &[u8]) -> Result<([f32; 3], [f32; 3])> {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in read_glb(glb)? {
+        for v in &p.positions {
+            for a in 0..3 {
+                lo[a] = lo[a].min(v[a]);
+                hi[a] = hi[a].max(v[a]);
+            }
+        }
+    }
+    ensure!(lo[0] <= hi[0], "the glTF has no mesh");
+    Ok((lo, hi))
 }
 
 /// Whether `glb` (vicerpf's glTF of this entry, edited) still has the entry's own mesh: the same number of triangles

@@ -23,6 +23,8 @@ if (-not $SkipTools) {
     Invoke-Tool cargo @('build', '--release') "$root\backend"
     Invoke-Tool cargo @('build', '--release', '-p', 'vicerpf') "$root\third_party\vicerpf"
     $env:CARGO_ENCODED_RUSTFLAGS = $null
+    # this one has linker flags of its own (gamelink\.cargo\config.toml), which the variable would replace
+    Invoke-Tool cargo @('build', '--release', '--config', "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$env:USERPROFILE=C:\src']") "$root\gamelink"
     Invoke-Tool cmake @('-S', '.', '-B', 'build', '-A', 'x64') "$root\modloader"
     Invoke-Tool cmake @('--build', 'build', '--config', 'Release') "$root\modloader"
 }
