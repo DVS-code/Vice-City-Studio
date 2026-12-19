@@ -223,22 +223,22 @@ Full scope is approved. Do not launch the game or VODKA. Retain each game-test c
 - [x] Reviewed staged, unstaged and untracked paths and ran a staged-diff privacy scan: no owner-specific user paths, personal email hits or credential-pattern hits.
 - [x] Confirmed commit identity is exactly `DVS-code` / `206540763+DVS-code@users.noreply.github.com`; no co-author, AI attribution, legal name or personal infrastructure detail is included in the release commit or notes.
 - [x] Staged only reviewed 0.6.0 files and verified `git diff --cached --stat` and the staged changes; local evidence and scratch files are excluded.
-- [ ] Create one feature-release commit authored by the verified identity with subject `Vice City Studio 0.6.0: new editing tools for cars and characters` and body listing user-visible changes. No co-author or AI lines. Past feature commit examples are 0.5.0 `426bb1f` and 0.4.0 `2687d10` (`git log`, `git show 426bb1f`).
-- [ ] Create lightweight tag matching the established local tag convention: `git tag v0.6.0`. Local history has tag names only through 0.3.0; remote tags for later releases exist, but historical tag creation method is **UNVERIFIED**. (`git tag`; GitHub releases; `agents/RELEASE.md` does not state the tag command.)
-- [ ] Push commit and tag to the public repository using the approved sequence: `git push origin main` then `git push origin v0.6.0`. Past public release refs establish published tags/releases, but the exact historical push sequence is **UNVERIFIED**; `agents/RELEASE.md` documents only `git push origin main`. (`agents/RELEASE.md`; GitHub releases.)
+- [x] Created the feature-release commit using the verified identity with subject `Vice City Studio 0.6.0: new editing tools for cars and characters` and body listing user-visible changes. No co-author or AI lines. Past feature commit examples are 0.5.0 `426bb1f` and 0.4.0 `2687d10` (`git log`, `git show 426bb1f`).
+- [x] Created and pushed lightweight tag `v0.6.0` to commit `06abcdf7b47ad69ffd34a7f9b48efd7f2e7ccc94`.
+- [x] Pushed `main` and then `v0.6.0`; both remote refs resolve to `06abcdf7b47ad69ffd34a7f9b48efd7f2e7ccc94`. (Git push output; `git ls-remote`.)
 
 ### 8. Create GitHub release
 
-- [ ] Only after the commit and tag are on `origin`, create release tag `v0.6.0`, title `Vice City Studio 0.6.0`, and use the finalized full notes file. Established documented command: `gh release create v0.6.0 "<scratch>\Vice.City.Studio.Setup.exe" --target main --title "Vice City Studio 0.6.0" --notes-file "<scratch>\notes.md"`. Historical method is documented in `agents/RELEASE.md`; GitHub's actual previous creation command is **UNVERIFIED**.
-- [ ] Upload exactly one asset named `Vice.City.Studio.Setup.exe`; this is the updater's asset filter and the sole asset on every prior release. Confirm asset size and GitHub API digest (`sha256:<64 hex>`) match the built/copied installer. (`Services/Updates.cs`; GitHub Releases API; `agents/RELEASE.md`.)
-- [ ] Fill the notes SHA block with that exact digest, then verify the release body and asset after publication. If notes are corrected, documented method is `gh release edit v0.6.0 --notes-file notes.md`. (`agents/RELEASE.md`; prior release note format.)
+- [x] Created the public GitHub release for tag `v0.6.0`, titled `Vice City Studio 0.6.0`, with the finalized notes and setup asset. (GitHub release page below.)
+- [x] Uploaded exactly one asset, `Vice.City.Studio.Setup.exe`; GitHub reports 123,396,096 bytes and SHA-256 `sha256:08961db0569db00b6189740af0e82dcbde84e2bae872abc503c8b14fa9a11975`, matching the built installer. (GitHub Release API.)
+- [x] Release notes contain the recorded SHA-256; verified the published body, standard report link, Save Garage credit, unsigned/story-mode cautions and game-test caveats.
 
 ### 9. Post-ship checks
 
-- [ ] Open the repository page and confirm `main` shows the intended 0.6.0 commit with no accidental extra files or personal details. (Target repo: `https://github.com/DVS-code/Vice-City-Studio`.)
-- [ ] Open `https://github.com/DVS-code/Vice-City-Studio/releases/tag/v0.6.0`; verify title, tag, full notes, report link, Save Garage credit, unsigned/story-mode caveats, checksum and `Vice.City.Studio.Setup.exe` asset. Download and hash the asset; it must match the notes SHA and recorded local build. (Prior release checklist in `agents/RELEASE.md`; updater verifies GitHub digest.)
-- [ ] Verify the public `/releases/latest` API returns `v0.6.0` with the `Vice.City.Studio.Setup.exe` asset and SHA-256 digest; confirm from `Updates.cs` that a 0.5.1 app would see a newer version, offer the matching asset and validate the digest. This release run does not launch the game or VODKA.
-- [ ] Confirm by `Updates.cs` comparison logic that a 0.6.0 app reports no newer version for the published `v0.6.0` tag. (`Services/Updates.cs`.)
+- [x] Confirmed the public repository `main` points to the intended 0.6.0 commit. The commit identity and message contain no personal identity or attribution lines. (GitHub API, 2026-12-19.)
+- [x] Confirmed the [live release page](https://github.com/DVS-code/Vice-City-Studio/releases/tag/v0.6.0) has the intended tag, title, notes and asset. Downloaded `Vice.City.Studio.Setup.exe` and verified its SHA-256 against the release and local installer.
+- [x] GitHub `/releases/latest` returns `v0.6.0` and the matching setup asset/digest. `Updates.cs` parses the tag, selects the asset ending in `Setup.exe`, and downloads only with a 64-character SHA-256. `UpdateDialog.cs` compares that parsed version with `Updates.Current`, so 0.5.1 offers the update and 0.6.0 reports newest. Verified by API and code inspection; did not launch the game or VODKA.
+- [x] Confirm by `Updates.cs` comparison logic that a 0.6.0 app reports no newer version for the published `v0.6.0` tag. (`Services/Updates.cs`.)
 
 ## Evidence that could not be reconstructed
 
