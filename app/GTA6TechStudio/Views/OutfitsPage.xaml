@@ -163,11 +163,12 @@
                                         </ItemsRepeater.Layout>
                                     </ItemsRepeater>
                                 </StackPanel>
+                                <Button x:Name="PrintButton" Content="Print pictures on it" HorizontalAlignment="Stretch" Visibility="Collapsed" Click="Print_Click"/>
                                 <StackPanel x:Name="OwnPanel" Spacing="8" Visibility="Collapsed">
                                     <ComboBox x:Name="ReplacesBox" Header="Takes the place of" HorizontalAlignment="Stretch" SelectionChanged="ReplacesBox_SelectionChanged"/>
                                     <TextBlock x:Name="ReplacesNote" Style="{StaticResource MutedTextStyle}"/>
                                     <Slider x:Name="CountSlider" Header="Number of colours" Minimum="1" Maximum="8" StepFrequency="1" ValueChanged="Own_ValueChanged"/>
-                                    <Expander Header="Fit" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                    <Expander x:Name="FitExpander" Header="Fit" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                         <StackPanel Spacing="4">
                                             <Slider x:Name="SizeSlider" Header="Size %" Minimum="60" Maximum="140" StepFrequency="1" ValueChanged="Own_ValueChanged"/>
                                             <Slider x:Name="WidthSlider" Header="Width %" Minimum="60" Maximum="140" StepFrequency="1" ValueChanged="Own_ValueChanged"/>
@@ -180,6 +181,16 @@
                                     </Expander>
                                     <Expander x:Name="PartsExpander" Header="Meshes" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                         <StackPanel x:Name="PartsPanel"/>
+                                    </Expander>
+                                    <Expander x:Name="PicturesExpander" Header="Picture layers" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                        <StackPanel Spacing="8">
+                                            <Button Content="Add picture" Click="AddPicture_Click"/>
+                                            <StackPanel x:Name="PictureRows" Spacing="4"/>
+                                            <StackPanel x:Name="LayoutPanel" Spacing="4" Visibility="Collapsed">
+                                                <TextBlock Text="Front · Back" Style="{StaticResource MutedTextStyle}"/>
+                                                <Image x:Name="LayoutImage" Stretch="Uniform" MaxHeight="180" AutomationProperties.Name="The garment from the front and the back"/>
+                                            </StackPanel>
+                                        </StackPanel>
                                     </Expander>
                                 </StackPanel>
                                 <Button x:Name="EveryButton" Content="Wear in every outfit" HorizontalAlignment="Stretch" Click="Every_Click"/>
@@ -209,7 +220,7 @@
                                         </DropDownButton.Flyout>
                                     </DropDownButton>
                                 </Grid>
-                                <TextBlock Text="From Blender or the web: .glb, .gltf, .obj or a .zip with one" Style="{StaticResource MutedTextStyle}"/>
+                                <TextBlock Text=".glb, .gltf, .obj or .zip" Style="{StaticResource MutedTextStyle}"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>

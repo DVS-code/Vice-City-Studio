@@ -676,6 +676,10 @@ static COMMON: Mutex<Option<Option<Arc<Pso>>>> = Mutex::new(None);
 /// vehicles_wheels.rpf, opened once a process.
 static WHEELS: Mutex<Option<Option<Arc<Archive>>>> = Mutex::new(None);
 
+/// `convert --wheel-models`: a folder whose wheel models (`rim_street_035_hi.zdr`, as `extract` names them, a `VCSVIRT`
+/// tag after them included) are read in place of the game's.
+pub static WHEEL_FILES: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn common(exe: &Exe, game: &Path) -> Option<Arc<Pso>> {
     let mut c = COMMON.lock().unwrap();
     c.get_or_insert_with(|| {
@@ -718,6 +722,12 @@ pub fn wheels_of(exe: &Exe, game: &Path, name: &str, frag: &[u8], virt: usize, d
             let twin = level.and_then(|l| names.get(p.model).map(|n| hash::name64(&format!("{n}{l}"))));
             let e = twin.and_then(|t| models.entries.iter().find(|e| e.name == t)).or_else(|| models.entries.iter().find(|e| e.name == p.model));
             let e = e.with_context(|| format!("no wheel model {:016x}", p.model))?;
+            // a mod's own version of the model, from --wheel-models
+            let file = WHEEL_FILES.get().zip(names.get(p.model)).map(|(dir, n)| dir.join(format!("{n}{}{}", level.unwrap_or(""), exe.platform.ext("dr")))).filter(|f| f.is_file());
+            if let Some(f) = file {
+                let (bytes, virt) = vicerpf_core::write::virtual_tag(std::fs::read(&f).with_context(|| format!("reading {}", f.display()))?);
+                return crate::model::drawables(&bytes, virt.unwrap_or(e.virt) as usize);
+            }
             crate::model::drawables(&models.read(exe, e)?, e.virt as usize)
         };
         Ok(wheels(frag, virt, bones, &r, &model(rim)?, &model(tyre)?))

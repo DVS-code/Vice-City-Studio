@@ -1,6 +1,8 @@
 # Part Editor
 
-Moves, turns, resizes, hides and replaces the parts of a vehicle.
+Moves, turns, resizes, hides and replaces the parts of a vehicle. Its **Wheels** tab is the
+[Wheel Editor](09-wheel-editor.md): rims, tyres, rim colours, sizes and stance of the vehicle open here. They are saved
+in a mod of their own, with the Mod name at the bottom right of that tab.
 
 ## Choosing and moving
 
@@ -19,7 +21,9 @@ Moves, turns, resizes, hides and replaces the parts of a vehicle.
 
 ## Saving
 
-Give the mod a name, press **Save mod**, then **Install in game**. **Open saved parts mod** brings it back later. All levels of detail are changed, so the part is also there from far away.
+Give the mod a name, press **Save mod**, then **Install in game**. **Open saved** at the top brings a saved mod or a converted car back later, the newest first. All levels of detail are changed, so the part is also there from far away.
+
+Saving builds the car new. Changes made to it since in the [UV Editor](09-uv-editor.md) are taken out, so change UVs last.
 
 To reshape a part, or the whole car, see [Cars in Blender](07-editing-cars.md).
 

@@ -12,6 +12,8 @@ namespace GTA6TechStudio.Views;
 public sealed class PartChoice
 {
     public CharacterPart? Part { get; init; }
+    public string Title => Part == null ? "None" : string.IsNullOrWhiteSpace(Part.Label) ? Part.Name : Part.Label;
+    public string Model => Part?.Name ?? "Wear none";
     public string Label => Part == null ? "(none)" : string.IsNullOrWhiteSpace(Part.Label) ? Part.Name : $"{Part.Label}  ·  {Part.Name}";
 }
 
@@ -20,6 +22,9 @@ public sealed class PartGroup : INotifyPropertyChanged
 {
     public string Title { get; init; } = "";
     public List<PartChoice> Choices { get; init; } = new();
+
+    /// <summary>What is worn of it, for the list of categories.</summary>
+    public string Worn => Selected?.Title ?? "None";
 
     private PartChoice? _selected;
     public PartChoice? Selected
@@ -32,6 +37,7 @@ public sealed class PartGroup : INotifyPropertyChanged
             if (value == null || ReferenceEquals(_selected, value)) return;
             _selected = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Worn)));
         }
     }
 
@@ -71,7 +77,7 @@ public sealed partial class CharactersPage : Page
         {
             LoadProgress.IsIndeterminate = false;
             LoadProgress.Value = p.Percent;
-            LoadText.Text = $"{p.Label} of packs.rpf… {p.Percent:0}%";
+            LoadText.Text = p.Phase == "index" ? GameIndex.Says(GameIndex.People) : $"{p.Label} of packs.rpf… {p.Percent:0}%";
         });
         try
         {
@@ -204,7 +210,7 @@ public sealed partial class CharactersPage : Page
         try
         {
             // The colours come from other archives, read the first time.
-            var progress = new Progress<ScanProgress>(p => { if (ActionBusy.IsActive) ActionText.Text = $"Reading the colours, only the first time… {p.Percent:0}%"; });
+            var progress = new Progress<ScanProgress>(p => { if (ActionBusy.IsActive) ActionText.Text = p.Phase == "index" ? GameIndex.Says(GameIndex.People) : $"Reading the colours, only the first time… {p.Percent:0}%"; });
             return await Backend.CharacterGlbAsync(_current.Name, SelectedParts(), Math.Max(0, OutfitBox.SelectedIndex - 1), hair, progress);
         }
         catch (Exception ex)

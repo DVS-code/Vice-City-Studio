@@ -18,17 +18,23 @@ public sealed partial class ShellPage : Page
         ["Vehicles"] = typeof(VehiclesPage),
         ["Parts"] = typeof(PartsPage),
         ["Characters"] = typeof(CharactersPage),
+        ["CharacterEditor"] = typeof(CharacterEditorPage),
         ["Converter"] = typeof(ConverterPage),
         ["ModelSwap"] = typeof(ModelSwapPage),
         ["Cars"] = typeof(CarConverterPage),
+        ["Liveries"] = typeof(LiveryEditorPage),
+        ["Tuning"] = typeof(CarTuningPage),
         ["Sounds"] = typeof(SoundsPage),
         ["Files"] = typeof(FileEditorPage),
+        ["Textures"] = typeof(TextureEditorPage),
         ["Menus"] = typeof(MenuEditorPage),
         ["Scripts"] = typeof(ScriptsPage),
         ["Outfits"] = typeof(OutfitsPage),
+        ["Animations"] = typeof(AnimationEditorPage),
         ["Map"] = typeof(MapPage),
         ["Lighting"] = typeof(LightingPage),
-        ["Wheels"] = typeof(WheelEditorPage),
+        // the Wheel Editor is the Part Editor's Wheels tab now
+        ["Wheels"] = typeof(PartsPage),
         ["Uvs"] = typeof(UvEditorPage),
         ["Mods"] = typeof(ModManagerPage),
         ["Saves"] = typeof(SaveEditorPage),
@@ -49,7 +55,41 @@ public sealed partial class ShellPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;
         ContentFrame.Navigated += ContentFrame_Navigated;
         Loaded += ShellPage_Loaded;
+        Services.GameIndex.Changed += () => DispatcherQueue.TryEnqueue(ShowIndex);
     }
+
+    /// <summary>The bar of the game being read ahead: how far, or why it failed.</summary>
+    private void ShowIndex()
+    {
+        var running = Services.GameIndex.Running;
+        if (running)
+        {
+            if (!_indexShown) IndexInfoBar.IsOpen = _indexShown = true;
+            IndexInfoBar.Severity = InfoBarSeverity.Informational;
+            IndexInfoBar.Title = "Reading the game ahead";
+            IndexInfoBar.Message = Services.GameIndex.Stopping ? "Stopping…" : Services.GameIndex.Text + (Services.GameIndex.Share is { } s ? $"… {s}%" : "…");
+            IndexProgress.Visibility = Visibility.Visible;
+            IndexProgress.IsIndeterminate = Services.GameIndex.Share == null;
+            if (Services.GameIndex.Share is { } share) IndexProgress.Value = share;
+            IndexStopButton.Visibility = Visibility.Visible;
+            IndexStopButton.IsEnabled = !Services.GameIndex.Stopping;
+            return;
+        }
+        _indexShown = false;
+        if (Services.GameIndex.Problem is { } problem)
+        {
+            IndexInfoBar.Severity = InfoBarSeverity.Warning;
+            IndexInfoBar.Title = "The game couldn't be read ahead";
+            IndexInfoBar.Message = problem + " The editors read what they need when they open, as before.";
+            IndexProgress.Visibility = IndexStopButton.Visibility = Visibility.Collapsed;
+            IndexInfoBar.IsOpen = true;
+        }
+        else IndexInfoBar.IsOpen = false;
+    }
+
+    private bool _indexShown;
+
+    private void IndexStop_Click(object sender, RoutedEventArgs e) => Services.GameIndex.Stop();
 
     private void ShellPage_Loaded(object sender, RoutedEventArgs e)
     {
@@ -102,6 +142,18 @@ public sealed partial class ShellPage : Page
 
 #if DEBUG
     public object TestPage => ContentFrame.Content;
+
+    public async Task<string> TestNavigateAsync(string tag)
+    {
+        var item = tag == "Settings" ? NavView.SettingsItem :
+            FindItem(NavView.MenuItems, tag) ?? FindItem(NavView.FooterMenuItems, tag);
+        NavView.SelectedItem = item ?? throw new ArgumentException($"No menu item for {tag}");
+        await Task.Delay(1100);
+        if (TestPage.GetType() != Pages[tag]) throw new InvalidOperationException($"Expected {tag}, got {TestPage.GetType().Name}");
+        return TestPage.GetType().Name;
+    }
+
+    public void TestBack() => ContentFrame.GoBack();
 #endif
 
     private void ShowPlugins()
@@ -121,14 +173,24 @@ public sealed partial class ShellPage : Page
     /// <summary>Navigates to <paramref name="page"/> (with an optional parameter) and selects its menu item.</summary>
     public void Navigate(Type page, object? parameter = null)
     {
-        ContentFrame.Navigate(page, parameter);
+        if (page == typeof(WheelEditorPage)) OpenWheels();
+        else ContentFrame.Navigate(page, parameter);
+    }
+
+    /// <summary>The Wheel Editor: the Part Editor's Wheels tab.</summary>
+    public void OpenWheels()
+    {
+        if (ContentFrame.Content is PartsPage parts) _ = parts.ShowViewAsync(true);
+        else ContentFrame.Navigate(typeof(PartsPage), new PartsPage.Wheels());
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (_syncing) return;
         string? tag = args.IsSettingsSelected ? "Settings" : (args.SelectedItem as NavigationViewItem)?.Tag as string;
-        if (tag != null && Pages.TryGetValue(tag, out var page) && ContentFrame.CurrentSourcePageType != page)
+        if (tag == "Wheels")
+            OpenWheels();
+        else if (tag != null && Pages.TryGetValue(tag, out var page) && ContentFrame.CurrentSourcePageType != page)
             ContentFrame.Navigate(page);
         else if (tag?.StartsWith(PluginTag) == true && (ContentFrame.Content as PluginPage)?.Id != tag[PluginTag.Length..])
             PluginPage.Open(tag[PluginTag.Length..]);

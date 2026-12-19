@@ -3,7 +3,7 @@
 
   # Vice City Studio
 
-  **Modding tools for GTA VI in one Windows app**: vehicles, parts, wheels, characters, outfits, the map, lighting, menus, scripts, game files and saves.
+  **Modding tools for GTA VI in one Windows app**: vehicles, parts, wheels, characters, outfits, animations, the map, lighting, menus, scripts, game files and saves.
 
   [**Download**](https://github.com/DVS-code/Vice-City-Studio/releases/latest) · [Documentation](docs/01-start.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/DVS-code/Vice-City-Studio/issues)
 </div>
@@ -16,15 +16,19 @@
 |---|---|
 | **Vehicle Browser** | Shows every vehicle whole in 3D, in any paint, and exports it |
 | **Part Editor** | Moves, turns, resizes, hides, replaces and adds parts, from other vehicles or your own 3D models |
-| **Car Converter** | Puts a car model of your own, or a car from your copy of Forza Horizon 6, onto a car of the game |
+| **Car Converter** | Puts a car model of your own, a FiveM car, a Need for Speed Unbound car or a car from your copy of Forza Horizon 6, onto a car of the game |
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
 | **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
-| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation; moves, copies, removes and adds objects |
+| **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
+| **Car Tuning Shop** | Simulates a dyno pull from the car's handling data; changes torque and gearing |
+| **Animation Editor** | Plays the game's animations, changes them, or puts your own from Blender or Mixamo in their place |
+| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation; moves, copies, removes and adds objects; changes where people walk and what is solid |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
-| **Wheel Editor** | Gives vehicles other rims, tyres, rim colours, sizes, camber and stance |
+| **Sound Editor** (beta) | Changes what vehicles sound like: another vehicle's sounds or recordings of your own |
+| **Wheel Editor** | The Part Editor's Wheels tab: other rims, tyres, rim colours, sizes, camber and stance |
 | **UV Editor** | Moves the parts of a model on its texture |
 | **File Editor** | Edits data (XML), texts and textures |
 | **Archive Browser** | Browses, converts and extracts the game's files |
@@ -52,6 +56,11 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 
 - [Cars in Blender](docs/07-editing-cars.md): how the game's cars are put together, and how to reshape one or its interior
 - [Car Converter](docs/07-cars.md): preparing a car model of your own
+- [Car Tuning Shop](docs/09-tuning.md): change a car's handling and compare dyno runs
+- [Animation Editor](docs/11-animations.md): play and change clips, or import an animation
+- [Map Editor](docs/09-map.md): edit pedestrian navigation and collision
+- [Outfit Editor](docs/11-outfits.md): put your own pictures on clothes
+- [Character Editor](docs/11-characters.md): change face pictures and add tattoos
 - [Scripts](docs/09-scripts.md): what Lua scripts can do in the game
 - [Making plugins](docs/17-making-plugins.md): bring your own tool or library into the app
 

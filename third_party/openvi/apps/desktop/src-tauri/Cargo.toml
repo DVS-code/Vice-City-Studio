@@ -1,0 +1,38 @@
+[package]
+name = "openvi"
+version = "0.31.0"
+description = "OpenVI desktop app"
+authors = ["Théo BIET"]
+license = "GPL-3.0-only"
+repository = "https://github.com/TheoBIET/OpenVI"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[lib]
+name = "openvi_lib"
+# Desktop only: the mobile library types (staticlib, cdylib) cost hundreds of MB per build.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+tauri = { version = "2.12.7", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+# Plugin configuration in the generated context.
+serde_json = "1"
+# Canonical paths without the `\\?\` prefix on Windows.
+dunce = "1"
+anyhow = "1"
+# Searches in raw bytes (the hex view).
+memchr = "2"
+openvi-formats = { path = "../../../crates/openvi-formats" }
+openvi-index = { path = "../../../crates/openvi-index" }
+
+[dev-dependencies]
+openvi-formats = { path = "../../../crates/openvi-formats", features = ["fixtures"] }

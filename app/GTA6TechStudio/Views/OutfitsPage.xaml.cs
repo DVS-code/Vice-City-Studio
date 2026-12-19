@@ -1,9 +1,11 @@
+using System.Globalization;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using GTA6TechStudio.Services;
 using HelixToolkit.SharpDX.Core;
 using HelixToolkit.WinUI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -51,10 +53,11 @@ public sealed class PieceRow
 /// <summary>Dresses the game's characters: other clothes, other colours, and clothes from outside the game.</summary>
 public sealed partial class OutfitsPage : Page
 {
-    private readonly OutfitEdits _edits = new();
+    private OutfitEdits _edits = OutfitEdits.ForProject(EditMod.Folder);
     private readonly OrbitCamera _orbit;
     private Viewport3DX? _viewport;
-    private GroupModel3D? _model;
+    private PersonView? _view;
+    private ViewScene? _model;
     private SDX.BoundingBox _bounds;
     private string? _glb;
 
@@ -73,16 +76,23 @@ public sealed partial class OutfitsPage : Page
     public OutfitsPage()
     {
         InitializeComponent();
-        NavigationCacheMode = NavigationCacheMode.Enabled;
+        NavigationCacheMode = NavigationCacheMode.Required;
         OutfitList.ItemsSource = _rows;
         _orbit = new OrbitCamera(InputSurface);
         _orbit.FrameRequested += () => { if (_model != null) _orbit.Frame(_bounds); };
         Loaded += (_, _) => EnsureViewport();
         Unloaded += (_, _) => { if (!IsLoaded) ReleaseViewport(); };
         _edits.Altered += Altered;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, () => { _edits.Load(EditMod.Folder); return Task.CompletedTask; }));
+        Mod.Bind(this, SaveAsync, ReloadEditsAsync);
+    }
+
+    private Task ReloadEditsAsync()
+    {
+        _edits.Altered -= Altered;
+        _edits = OutfitEdits.ForProject(EditMod.Folder);
         _edits.Load(EditMod.Folder);
+        _edits.Altered += Altered;
+        return Task.CompletedTask;
     }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -324,11 +334,12 @@ public sealed partial class OutfitsPage : Page
         FillLooks(row);
         FillColours(row);
         FillOwn(row, own);
+        FillPrint(row);
     }
 
     private void FillLooks(PieceRow row)
     {
-        var garment = row.Own || row.Now == null ? null : _closet.FirstOrDefault(g => g.Model == row.Now.Model);
+        var garment = row.Now?.Garment != null || row.Now == null ? null : _closet.FirstOrDefault(g => g.Model == row.Now.Model);
         // the same colours from several people are one to look at
         var looks = garment?.Looks.GroupBy(l => (l.Colour, string.Join(",", l.Colours ?? new()))).Select(g => g.First()).OrderBy(l => Hue(l.Colour)).Take(160).ToList() ?? new();
         LooksPanel.Visibility = looks.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -555,10 +566,10 @@ public sealed partial class OutfitsPage : Page
         Busy($"Reading {title}…");
         try
         {
-            var places = (await Outfits.PlacesAsync(fit, Busy)).Where(g => g.Slot == slot && !_edits.Garments.Any(o => o.Replaces == g.Model)).ToList();
+            var places = (await Outfits.PlacesAsync(fit, Busy)).Where(g => g.Slot == slot && _edits.Replacing(g.Model) == null && _edits.Printed(g.Model) == null).ToList();
             if (places.Count == 0) throw new ToolException($"{_person.Title} has no {Title(slot).ToLowerInvariant()} in the game that this could take the place of.");
             var row = Worn(outfit).FirstOrDefault(r => r.Slot == slot);
-            var target = Best(places, row?.Now?.Model ?? row?.Stock?.Model);
+            var target = Best(places, row?.Now?.Model ?? row?.Stock?.Model, fit);
             var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = slot, Replaces = target.Model };
             Outfits.SetSource(own.Id, file);
             Busy($"Converting {title}…");
@@ -567,7 +578,7 @@ public sealed partial class OutfitsPage : Page
             _edits.Set(own);
             Put(row ?? new PieceRow(), OwnWear(own, target, made), step: false);
             PieceList.SelectedItem = _pieces.FirstOrDefault(r => r.Now?.Garment == own.Id);
-            if (!made.Posed) Mod.Show(InfoBarSeverity.Informational, "The file has no skeleton", "It was fitted by its size only. See Fit if it doesn't sit right.");
+            if (!made.Posed) Mod.Show(InfoBarSeverity.Informational, "The file has no skeleton", "Fitted by its size only.");
         }
         catch (Exception ex)
         {
@@ -579,25 +590,34 @@ public sealed partial class OutfitsPage : Page
         }
     }
 
-    /// <summary>The garment that is most like what is worn, and that the fewest wear.</summary>
-    private static Garment Best(List<Garment> places, string? like)
+    /// <summary>
+    /// The garment that is most like what is worn (its length, kind and cut), with room for the most detail, and that
+    /// the fewest wear. Room is
+    /// counted in steps of a quarter of the largest, so that a little more of it doesn't outweigh what fewer wear.
+    /// </summary>
+    private static Garment Best(List<Garment> places, string? like, string fit)
     {
         static string[] Lengths(string model) => model.Split('_').Where(w => w is "short" or "mid" or "long" or "roll" or "full" or "slim" or "loose" or "regular" or "o" or "c").ToArray();
         // what it is, without whose it is: tshirt, pants
         static string Word(string model) => string.Concat((model.Split('_').TakeWhile(w => !(w.Length == 3 && w[1] == 'r')).LastOrDefault() ?? "").Take(5));
+        // its cut, the word after its number: regular, loose, slim, disheveled; a garment from outside takes the shape
+        // of the one it replaces, so a long loose one makes it long and loose
+        static string Cut(string model) => model.Split('_').SkipWhile(w => !(w.Length == 3 && w.All(char.IsAsciiDigit))).Skip(1).FirstOrDefault() ?? "";
         var want = like == null ? Array.Empty<string>() : Lengths(like);
+        var most = places.Max(g => Outfits.Room(fit, g.Model));
         return places.OrderBy(g => g.Model.StartsWith("cs_") || g.Model.StartsWith("player_") ? 1 : 0)
             .ThenBy(g => new[] { "short", "mid", "long", "roll" }.Any(w => want.Contains(w) != Lengths(g.Model).Contains(w)) ? 1 : 0)
             .ThenBy(g => g.Model.Contains("_hu_") ? 1 : 0)   // a hood over the head
             .ThenBy(g => like == null || Word(g.Model) == Word(like) ? 0 : 1)
+            .ThenBy(g => like == null || Cut(g.Model) == Cut(like) ? 0 : 1)
+            .ThenByDescending(g => most == 0 ? 0 : 4 * Outfits.Room(fit, g.Model) / most)
             .ThenBy(g => g.Looks.Count).ThenBy(g => g.Model).First();
     }
 
-    private static Wear OwnWear(OwnGarment own, Garment target, MadeGarment made)
+    private static Wear OwnWear(OwnGarment own, Garment target, MadeGarment made) => AsWorn(target, target.Looks.First(l => l.Colours != null)) with
     {
-        var look = target.Looks.First(l => l.Colours != null);
-        return AsWorn(target, look) with { Label = own.Title, Own = true, Garment = own.Id, Colours = made.Colours.Cast<string?>().ToList(), Stock = made.Colours.Cast<string?>().ToList(), StockColour = made.Colours[0] };
-    }
+        Label = own.Title, Own = true, Garment = own.Id, Colours = made.Colours.Cast<string?>().ToList(), Stock = made.Colours.Cast<string?>().ToList(), StockColour = made.Colours[0]
+    };
 
     private List<Garment> _ownPlaces = new();
     private string? _partsOf;
@@ -606,8 +626,15 @@ public sealed partial class OutfitsPage : Page
     {
         OwnPanel.Visibility = own == null ? Visibility.Collapsed : Visibility.Visible;
         if (own == null || _wardrobe?.Fit is not { } fit) return;
+        FillPictures(own);
+        PicturesExpander.Visibility = Visibility.Visible;
+        _ = ShowLayoutAsync(own);
         bool here = Outfits.Source(own.Id) != null;
-        foreach (var c in new Control[] { ReplacesBox, CountSlider, SizeSlider, WidthSlider, DepthSlider, SideSlider, UpSlider, ForwardSlider, TurnSlider }) c.IsEnabled = here;
+        // one of the game's keeps its shape, place and colours
+        foreach (var c in new FrameworkElement[] { ReplacesBox, ReplacesNote, CountSlider, FitExpander }) c.Visibility = own.InPlace ? Visibility.Collapsed : Visibility.Visible;
+        PartsExpander.Visibility = Visibility.Collapsed;
+        if (own.InPlace) return;
+        foreach (var c in new Control[] { CountSlider, ReplacesBox, SizeSlider, WidthSlider, DepthSlider, SideSlider, UpSlider, ForwardSlider, TurnSlider }) c.IsEnabled = here;
         if (!_ownMoving)
         {
             _filling = true;
@@ -628,8 +655,7 @@ public sealed partial class OutfitsPage : Page
             }
             ReplacesBox.SelectedIndex = places.FindIndex(g => g.Model == own.Replaces);
             _filling = false;
-            ReplacesNote.Text = here ? "Everyone in the game who wears that one gets yours, in their colours." : "The file this was made from isn't on this PC: it can be worn and coloured, not fitted anew.";
-            PartsExpander.Visibility = Visibility.Collapsed;
+            ReplacesNote.Text = here ? "Everyone who wears that one gets yours." : "Its file isn't on this PC, so it can't be fitted.";
             if (!here) return;
             if (_partsOf != own.Id)
             {
@@ -651,6 +677,191 @@ public sealed partial class OutfitsPage : Page
         catch (Exception ex)
         {
             App.Log($"outfits: {ex}");
+        }
+    }
+
+    // ---------- pictures printed on a garment of the game ----------
+
+    /// <summary>Print pictures on it: for a garment of the game whose model is still its own.</summary>
+    private void FillPrint(PieceRow row) =>
+        PrintButton.Visibility = row.Now is { Garment: null } now && OwnSlots.Contains(now.Slot) && _edits.Replacing(now.Model) == null ? Visibility.Visible : Visibility.Collapsed;
+
+    private async void Print_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected is { } row) await PrintOnAsync(row);
+    }
+
+    /// <summary>The garment worn as one that pictures can be printed on, the way the game prints its own (decor.rs).</summary>
+    private async Task PrintOnAsync(PieceRow row)
+    {
+        if (_person == null || Current is not { } outfit || row.Now is not { } now) return;
+        ViewError.IsOpen = false;
+        Busy($"Reading {row.Label}…");
+        try
+        {
+            if (_edits.Replacing(now.Model) is { } taken) throw new ToolException($"{taken.Title} takes the place of this garment.");
+            var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = $"{row.Label} with pictures", Slot = now.Slot, Replaces = now.Model, InPlace = true };
+            // whether it is laid out for pictures
+            await Outfits.MakeAsync(own, false, Busy, now);
+            if (Current != outfit) return;
+            _edits.Set(own);
+            Put(row, now with { Label = own.Title, Garment = own.Id }, step: false);
+            PieceList.SelectedItem = _pieces.FirstOrDefault(r => r.Now?.Garment == own.Id);
+            PicturesExpander.IsExpanded = true;
+        }
+        catch (Exception ex)
+        {
+            Fail($"{row.Label} can't take pictures", ex);
+        }
+        finally
+        {
+            Busy(null);
+        }
+    }
+
+    // ---------- pictures printed on a garment of one's own ----------
+
+    private async void AddPicture_Click(object sender, RoutedEventArgs e)
+    {
+        if (_edits.Garment(Selected?.Now?.Garment) is not { } own || await Pictures.PickAsync() is not { } file) return;
+        if (await PictureDialogAsync(new GarmentPicture { File = file }, "Add a picture", "Add") is not { } layer) return;
+        try
+        {
+            layer = layer with { File = await Outfits.KeepPictureAsync(own.Id, file) };
+        }
+        catch (Exception ex)
+        {
+            Fail($"{Path.GetFileName(file)} can't be read", ex);
+            return;
+        }
+        await SetPicturesAsync(own, own.Pictures.Append(layer).ToList());
+    }
+
+    /// <summary>Where a picture lies, asked of the user; null when they cancel.</summary>
+    private async Task<GarmentPicture?> PictureDialogAsync(GarmentPicture p, string title, string button)
+    {
+        var side = new ComboBox { Header = "Side", ItemsSource = new[] { "Front", "Back" }, SelectedItem = p.Side == "Back" ? "Back" : "Front", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var mode = new ComboBox { Header = "Kind", ItemsSource = new[] { "Logo", "Cover" }, SelectedItem = p.Mode == "Cover" ? "Cover" : "Logo", HorizontalAlignment = HorizontalAlignment.Stretch };
+        ToolTipService.SetToolTip(mode, "Cover: over the whole side");
+        var size = new Slider { Header = "Size (cm wide)", Minimum = 1, Maximum = 60, Value = p.SizeCm, StepFrequency = 1 };
+        var left = new Slider { Header = "Left / right (cm, as you look at it)", Minimum = -30, Maximum = 30, StepFrequency = 0.5, Value = p.LeftCm };
+        var up = new Slider { Header = "Down / up (cm)", Minimum = -50, Maximum = 50, StepFrequency = 0.5, Value = p.UpCm };
+        var turn = new Slider { Header = "Turn (°)", Minimum = -180, Maximum = 180, StepFrequency = 5, Value = p.Turn };
+        var strength = new Slider { Header = "Strength", Minimum = 0, Maximum = 1, StepFrequency = 0.05, Value = p.Strength };
+        var mirror = new CheckBox { Content = "Mirror", IsChecked = p.Mirror };
+        mode.SelectionChanged += (_, _) => size.IsEnabled = (string)mode.SelectedItem != "Cover";
+        size.IsEnabled = p.Mode != "Cover";
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = title, PrimaryButtonText = button, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            Content = new ScrollViewer { MaxHeight = 520, Content = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = Path.GetFileName(p.File), Opacity = 0.7 }, side, mode, size, left, up, turn, strength, mirror } } }
+        };
+#if DEBUG
+        _testDialog = dialog;
+#endif
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+        return p with
+        {
+            Side = (string)side.SelectedItem, Mode = (string)mode.SelectedItem, SizeCm = (float)size.Value, LeftCm = (float)left.Value, UpCm = (float)up.Value,
+            Turn = (float)turn.Value, Strength = (float)strength.Value, Mirror = mirror.IsChecked == true
+        };
+    }
+
+    /// <summary>A row for each picture: shown or not, its place in the stack, change and delete.</summary>
+    private void FillPictures(OwnGarment own)
+    {
+        PictureRows.Children.Clear();
+        for (int i = 0; i < own.Pictures.Count; i++)
+        {
+            var (p, at) = (own.Pictures[i], i);
+            var row = new Grid { ColumnSpacing = 2 };
+            foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+            var shown = new CheckBox { IsChecked = p.Enabled, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(shown, $"Show {Path.GetFileName(p.File)}");
+            ToolTipService.SetToolTip(shown, "Shown");
+            shown.Click += async (_, _) => await ChangePictureAsync(at, x => x with { Enabled = shown.IsChecked == true });
+            var text = new TextBlock
+            {
+                Text = $"{p.Side} · {p.Mode}{(p.Mode == "Cover" ? "" : $" {p.SizeCm:0.#} cm")}{(p.Mirror ? " · mirrored" : "")}", VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis, Opacity = p.Enabled ? 1 : 0.5
+            };
+            ToolTipService.SetToolTip(text, Path.GetFileName(p.File));
+            row.Children.Add(shown);
+            Grid.SetColumn(text, 1);
+            row.Children.Add(text);
+            var buttons = new (string Glyph, string Name, bool On, Func<Task> Act)[]
+            {
+                ("\uE70E", "Move up (over the one before)", at > 0, () => MovePictureAsync(at, -1)),
+                ("\uE70D", "Move down", at < own.Pictures.Count - 1, () => MovePictureAsync(at, 1)),
+                ("\uE70F", "Change", true, async () => { if (await PictureDialogAsync(p, "Change the picture", "Change") is { } changed) await ChangePictureAsync(at, _ => changed); }),
+                ("\uE74D", "Delete", true, () => DeletePictureAsync(at)),
+            };
+            for (int b = 0; b < buttons.Length; b++)
+            {
+                var (glyph, name, on, act) = buttons[b];
+                var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 12 }, Padding = new Thickness(6), IsEnabled = on };
+                AutomationProperties.SetName(button, name);
+                ToolTipService.SetToolTip(button, name);
+                button.Click += async (_, _) => await act();
+                Grid.SetColumn(button, 2 + b);
+                row.Children.Add(button);
+            }
+            PictureRows.Children.Add(row);
+        }
+    }
+
+    private Task ChangePictureAsync(int at, Func<GarmentPicture, GarmentPicture> change)
+    {
+        if (_edits.Garment(Selected?.Now?.Garment) is not { } own || at >= own.Pictures.Count) return Task.CompletedTask;
+        var list = own.Pictures.ToList();
+        list[at] = change(list[at]);
+        return SetPicturesAsync(own, list);
+    }
+
+    private Task MovePictureAsync(int at, int by)
+    {
+        if (_edits.Garment(Selected?.Now?.Garment) is not { } own || at + by < 0 || at + by >= own.Pictures.Count) return Task.CompletedTask;
+        var list = own.Pictures.ToList();
+        (list[at], list[at + by]) = (list[at + by], list[at]);
+        return SetPicturesAsync(own, list);
+    }
+
+    private Task DeletePictureAsync(int at)
+    {
+        if (_edits.Garment(Selected?.Now?.Garment) is not { } own || at >= own.Pictures.Count) return Task.CompletedTask;
+        var list = own.Pictures.ToList();
+        list.RemoveAt(at);
+        return SetPicturesAsync(own, list);
+    }
+
+    /// <summary>The garment with these pictures, made again.</summary>
+    private async Task SetPicturesAsync(OwnGarment own, List<GarmentPicture> pictures)
+    {
+        var changed = own with { Pictures = pictures };
+        _edits.Set(changed);
+        FillPictures(changed);
+        await OwnChangedAsync();
+    }
+
+    /// <summary>The flat picture of the garment from the front and the back, when it has pictures on it.</summary>
+    private async Task ShowLayoutAsync(OwnGarment own, MadeGarment? made = null)
+    {
+        try
+        {
+            if (!own.Pictures.Any(p => p.Enabled) || !own.InPlace && Outfits.Source(own.Id) == null) { LayoutPanel.Visibility = Visibility.Collapsed; return; }
+            made ??= await Outfits.MakeAsync(own, false, null, Selected?.Now);
+            if (_edits.Garment(Selected?.Now?.Garment)?.Id != own.Id) return;
+            if (made.Layout == null || !File.Exists(made.Layout)) { LayoutPanel.Visibility = Visibility.Collapsed; return; }
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            using (var s = File.OpenRead(made.Layout).AsRandomAccessStream()) await bitmap.SetSourceAsync(s);
+            LayoutImage.Source = bitmap;
+            LayoutPanel.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            App.Log($"outfits: layout: {ex.Message}");
+            LayoutPanel.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -677,6 +888,12 @@ public sealed partial class OutfitsPage : Page
         {
             await Task.Delay(350);
             if (change != _ownChange) return;
+            if (own.InPlace)
+            {
+                ViewBusy.Visibility = Visibility.Visible;
+                _ = ShowLayoutAsync(own, await Outfits.MakeAsync(own, false, null, Selected?.Now));
+                return;
+            }
             var boxes = PartsPanel.Children.OfType<CheckBox>().ToList();
             var parts = _partsOf != own.Id || boxes.Count == 0 || boxes.All(b => b.IsChecked == true) ? null : boxes.Where(b => b.IsChecked == true).Select(b => (int)b.Tag).ToList();
             if (parts?.Count == 0) return;
@@ -689,6 +906,7 @@ public sealed partial class OutfitsPage : Page
             ViewBusy.Visibility = Visibility.Visible;
             var made = await Outfits.MakeAsync(now, false);
             if (change != _ownChange) return;
+            _ = ShowLayoutAsync(now, made);
             _edits.Set(now, w =>
             {
                 var fresh = OwnWear(now, target, made);
@@ -726,7 +944,8 @@ public sealed partial class OutfitsPage : Page
     private void EnsureViewport()
     {
         if (_viewport != null) return;
-        _viewport = SceneViewport.Create(App.Settings.ShowGrid, out _);
+        _viewport = SceneViewport.Create(App.Settings.ShowGrid, out var grid);
+        _view = new PersonView(_viewport, grid);
         ViewportHost.Children.Insert(0, _viewport);
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
@@ -740,6 +959,7 @@ public sealed partial class OutfitsPage : Page
         if (_viewport == null) return;
         var viewport = _viewport;
         _viewport = null;
+        _view = null;
         _model = null;
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
@@ -784,9 +1004,15 @@ public sealed partial class OutfitsPage : Page
     {
         var worn = Worn(outfit).Where(r => r.Now != null).Select(r => r.Now!).ToList();
         var garments = new Dictionary<string, string>();
-        foreach (var own in worn.Select(w => _edits.Garment(w.Garment)).Where(g => g != null && Outfits.Source(g.Id) != null))
-            garments[own!.Replaces] = (await Outfits.MakeAsync(own, false)).Preview;
-        var glb = await Outfits.LookAsync(person.Name, worn, garments, _model == null ? Busy : null);
+        var prints = new Dictionary<string, List<GarmentSheet>>();
+        foreach (var (own, w) in worn.Select(w => (_edits.Garment(w.Garment), w)))
+        {
+            if (own == null || !own.InPlace && Outfits.Source(own.Id) == null) continue;
+            var made = await Outfits.MakeAsync(own, false, null, w);
+            if (!own.InPlace) garments[own.Replaces] = made.Preview;
+            prints[own.Id] = made.Prints;
+        }
+        var glb = await Outfits.LookAsync(person.Name, worn, garments, prints, _model == null ? Busy : null);
         if (!still()) return;
         var scene = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(glb)));
         if (!still()) return;
@@ -794,21 +1020,8 @@ public sealed partial class OutfitsPage : Page
         ExportButton.IsEnabled = true;
         Busy(null);
         if (_viewport == null) return;
-        var group = new GroupModel3D();
-        var made = new Dictionary<(int, bool), PhongMaterial>();
-        foreach (var mesh in scene.Meshes)
-        {
-            var key = (mesh.MaterialIndex, mesh.Coloured);
-            var source = scene.Materials[mesh.MaterialIndex];
-            if (!made.TryGetValue(key, out var material)) made[key] = material = SceneBuilder.CreateMaterial(source, true, coloured: mesh.Coloured);
-            group.Children.Add(new MeshGeometryModel3D
-            {
-                Geometry = mesh.Geometry, Material = material, IsTransparent = mesh.Transparent,
-                CullMode = source.DoubleSided ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back
-            });
-        }
-        if (_model != null) _viewport.Items.Remove(_model);
-        _viewport.Items.Add(_model = group);
+        _view!.Show(scene);
+        _model = scene;
         _bounds = scene.Bounds;
         if (_frame) _orbit.Frame(_bounds);
         _frame = false;
@@ -841,11 +1054,12 @@ public sealed partial class OutfitsPage : Page
 
 #if DEBUG
     private ListView? _testList;
+    private ContentDialog? _testDialog;
 
-    private async Task<string> Settled()
+    private async Task<string> Settled(int seconds = 120)
     {
         await Task.Delay(300);
-        for (int i = 0; i < 1200 && (_showing || _ownMoving || BusyPanel.Visibility == Visibility.Visible); i++) await Task.Delay(100);
+        for (int i = 0; i < seconds * 10 && (_showing || _ownMoving || BusyPanel.Visibility == Visibility.Visible); i++) await Task.Delay(100);
         await Task.Delay(400);
         return $"{(ViewError.IsOpen ? $"ERROR {ViewError.Title}: {ViewError.Message} " : "")}{_person?.Title} {Current?.Number}: {string.Join("; ", _pieces.Select(r => $"{(r == Selected ? ">" : "")}{r.Kind}{(r.Changed ? "*" : "")} {r.Label}"))}";
     }
@@ -855,9 +1069,21 @@ public sealed partial class OutfitsPage : Page
         switch (a[1])
         {
             case "person": await OpenAsync(Found(a[2]).First()); break;
+            case "settle": return await Settled(int.Parse(a[2]));
             case "outfit": OutfitList.SelectedIndex = int.Parse(a[2]) - 1; break;
+            case "ids": return $"{_person?.Name}: {string.Join(", ", ((IEnumerable<OutfitRow>)OutfitList.ItemsSource).Select(r => $"{r.Outfit.Number} {r.Id} {r.Detail}"))}";
+            case "people": return string.Join(", ", Found(a[2]).Take(40).Select(p => $"{p.Name} ({p.Title}, {p.Outfits})"));
             case "piece": PieceList.SelectedItem = _pieces.First(r => Title(r.Slot) == a[2]); break;
             case "change": Choose(Selected); await Task.Delay(800); break;
+            case "view":   // the top of the person (or all of it), from the side given in degrees; 0 is the front
+            {
+                var size = _bounds.Maximum - _bounds.Minimum;
+                float share = a.Length > 3 ? float.Parse(a[3], System.Globalization.CultureInfo.InvariantCulture) : 1;
+                _orbit.TestLook(new SharpDX.BoundingBox(new SharpDX.Vector3(_bounds.Minimum.X * share, _bounds.Maximum.Y - size.Y * share, _bounds.Minimum.Z), new SharpDX.Vector3(_bounds.Maximum.X * share, _bounds.Maximum.Y, _bounds.Maximum.Z)),
+                    (float)(double.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture) * Math.PI / 180), 0.95f);
+                await Task.Delay(500);
+                break;
+            }
             case "addlist": Choose(null); await Task.Delay(800); break;
             case "choose": _testList!.SelectedItem = ((List<Garment>)_testList.ItemsSource).First(g => g.Model.Contains(a[2])); break;
             case "look": { var b = ((List<Button>)LookGrid.ItemsSource)[int.Parse(a[2])]; var g = _closet.First(g => g.Model == Selected!.Now!.Model); Put(Selected!, AsWorn(g, g.Looks[int.Parse(a[2])])); break; }
@@ -874,12 +1100,57 @@ public sealed partial class OutfitsPage : Page
             case "undo": Undo_Click(this, null!); break;
             case "redo": Redo_Click(this, null!); break;
             case "own": await AddOwnAsync(a[2], a[3], a[4]); break;
+            // print: Print pictures on it, for the piece chosen (a garment of the game); says whether the button was there
+            case "print":
+            {
+                await Task.Delay(500);
+                var shown = PrintButton.Visibility == Visibility.Visible;
+                if (Selected is { } row) await PrintOnAsync(row);
+                return $"button {(shown ? "shown" : "hidden")}; {await Settled()}; replaces {_edits.Garment(Selected?.Now?.Garment)?.Replaces ?? "-"}";
+            }
             case "fit": UpSlider.Value = double.Parse(a[2]); SizeSlider.Value = double.Parse(a[3]); break;
             case "count": CountSlider.Value = double.Parse(a[2]); break;
             case "forza": _ = new ForzaGarmentDialog(a[2], a.Length > 3).PickAsync(); await Task.Delay(1500); return "open";
             case "save": EditMod.Name = a[2]; return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
             case "reload": _edits.Load(EditMod.Folder); break;
             case "hide": foreach (var p in VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)) p.IsOpen = false; break;
+            // picture <file> <side> <mode> <size cm> <left cm> <up cm> [turn] [mirror]: as Add picture would
+            case "picture":
+            {
+                var own = _edits.Garment(Selected?.Now?.Garment) ?? throw new InvalidOperationException("no garment of one's own is chosen");
+                var layer = new GarmentPicture
+                {
+                    File = await Outfits.KeepPictureAsync(own.Id, a[2]), Side = a[3], Mode = a[4], SizeCm = float.Parse(a[5], CultureInfo.InvariantCulture),
+                    LeftCm = float.Parse(a[6], CultureInfo.InvariantCulture), UpCm = float.Parse(a[7], CultureInfo.InvariantCulture),
+                    Turn = a.Length > 8 ? float.Parse(a[8], CultureInfo.InvariantCulture) : 0, Mirror = a.Length > 9 && a[9] == "mirror"
+                };
+                await SetPicturesAsync(own, own.Pictures.Append(layer).ToList());
+                break;
+            }
+            // picture-row <n> show|hide|up|down|delete|edit
+            case "picture-row":
+            {
+                int n = int.Parse(a[2]);
+                switch (a[3])
+                {
+                    case "show" or "hide": await ChangePictureAsync(n, p => p with { Enabled = a[3] == "show" }); break;
+                    case "up": await MovePictureAsync(n, -1); break;
+                    case "down": await MovePictureAsync(n, 1); break;
+                    case "delete": await DeletePictureAsync(n); break;
+                    case "edit":
+                        var own = _edits.Garment(Selected?.Now?.Garment)!;
+                        _ = PictureDialogAsync(own.Pictures[n], "Change the picture", "Change");
+                        await Task.Delay(1200);
+                        return $"dialog {(_testDialog?.Title as string) ?? "none"}";
+                }
+                break;
+            }
+            case "pictures":
+            {
+                await Settled();
+                var own = _edits.Garment(Selected?.Now?.Garment);
+                return $"pictures: {string.Join("; ", own?.Pictures.Select(p => $"{(p.Enabled ? "" : "(hidden) ")}{p.Side} {p.Mode} {p.SizeCm} {Path.GetFileName(p.File)}") ?? Array.Empty<string>())}; rows {PictureRows.Children.Count}; layout {LayoutPanel.Visibility}; colours {string.Join(",", Selected?.Now?.Colours ?? new())}";
+            }
         }
         return await Settled();
     }

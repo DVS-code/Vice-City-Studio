@@ -74,10 +74,28 @@ public sealed partial class WheelEditorPage
         if (now != null) _viewport?.Items.Add(now);
     }
 
-    private async Task ShowVehicleAsync(WheelVehicle v)
+    private void ClearView()
     {
         Swap(ref _body, null);
         Swap(ref _wheels, null);
+        _shownState = null;
+    }
+
+    /// <param name="frame">false: the camera stays where it is</param>
+    private async Task ShowVehicleAsync(WheelVehicle v, bool frame = true)
+    {
+        ClearView();
+        if (CarOf(v) is { } car)
+        {
+            var (body, bounds) = car.Make();
+            Swap(ref _body, body);
+            _bounds = bounds;
+            _shownState = car.State;
+            Busy(null);
+            if (frame) FrameAll();
+            ShowWheels();
+            return;
+        }
         Busy($"Opening {v.Info.Title}…");
         ViewScene? scene = null;
         HashSet<string> own = new();

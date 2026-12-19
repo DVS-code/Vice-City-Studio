@@ -1,4 +1,31 @@
-# Changelog
+## 0.6.0 - 2026-12-19
+
+**New**
+
+- **Animation Editor**: play and change the game's clips, or import movement from a .glb, .gltf or binary .fbx. Playing a changed clip in the game has not been tested yet. See [Animation Editor](docs/11-animations.md)
+- **Car Tuning Shop**: run a car on the rollers and watch its power and torque as it pulls through the gears. Change torque and gearing, try performance upgrades, and save tunes. Whether a tuned car drives as the dyno shows has not been tested in the game yet. See [Car Tuning Shop](docs/09-tuning.md)
+- **Car Converter**: convert cars from FiveM packs or Need for Speed Unbound model packs. Neither has been tested in the game yet. See [Car Converter](docs/07-cars.md)
+- **Character Editor**: put pictures or tattoos on a character's face, or replace the face picture. Their appearance in the game has not been tested yet. See [Skin and face tattoos](docs/11-characters.md#skin-and-face-tattoos)
+- **Map Editor**: edit pedestrian navigation and take out collision surfaces. These edits have not been tested in the game yet. The navigation editor changes existing ground; it does not make new walking ground on added platforms. See [Map Editor](docs/09-map.md)
+- **Outfit Editor**: print your own pictures on the front or back of clothes. Their appearance when worn in the game has not been tested yet. See [Pictures on clothes](docs/11-outfits.md#pictures-on-clothes)
+- **Reading the game ahead**: the app reads character, outfit and map data in the background, so those editors open sooner. A map area you have not viewed may still take seconds to about two minutes the first time. See [Reading the game ahead](docs/02-setup.md#reading-the-game-ahead)
+- **Livery Editor**: put your own pictures on a car and see them in the editor. Far-away models stay plain, and some cars cannot take a livery. See [Livery Editor](docs/09-livery.md)
+- **Add-on cars**: install a converted car under its own model name; the game car it is built on stays as it is. They can be spawned by name, but driving and traffic behavior have not been checked. See [Adding cars without replacing a stock model](docs/18-add-on-vehicles.md)
+- **Car Converter**: a Forza car's own livery, including numbers and window banners, comes along on the paint and glass. See [Car Converter](docs/07-cars.md)
+- **Wheel Editor**: import your own rims and tyres or choose from 527 Forza Horizon 6 rims. See [Your own rims and tyres](docs/09-wheel-editor.md#your-own-rims-and-tyres)
+- **Scripts**: camera.look and camera.off control the camera; vehicle.speed reads a car's speed. vehicle.speed has not been tested in the game yet. See [Scripts](docs/09-scripts.md)
+- **Join Vice City Modz** from the app's Home page and Game Setup.
+- **Sound Editor (beta)**: change a vehicle's sounds with another vehicle's recordings or your own. Expect bugs; replacing a sound has not yet been confirmed in the game. See [Sound Editor](docs/07-sounds.md)
+
+**Fixed**
+
+- Fixed: the Mod Manager shows shared files and keeps edits from mods that change the same data file. The shared-file merge has not been checked in the game yet. See [Mod Manager](docs/13-mods.md)
+- Fixed: the Part Editor's **Wheels** tab now shows the converted car you are editing.
+- Fixed: the Livery Editor shows the whole car in its layout and shows the livery on the 3D car.
+- Character and Outfit Editors show skin, eyes, hair and clothing colours with improved lighting.
+- Fixed: the Outfit Editor prints pictures as recognizable images, rather than coarse colour patches. The in-game result has not been tested yet.
+- Fixed: clothes converted from a 3D model no longer surround the player with huge planes; they are drawn on the body with less detail.
+- Shortened on-page help and moved explanations into the user guides.
 
 ## 0.5.1 - 2026-12-15
 

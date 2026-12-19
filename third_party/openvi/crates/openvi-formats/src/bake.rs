@@ -1,0 +1,639 @@
+//! Models of the world made ready for the GPU: the vertices of each as one block of bytes, and its colour textures as
+//! compressed blocks, so that the view uploads them as they are (no glTF and no PNG to read there). Baked once from the
+//! exported GLB into `<work>/world`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use sixng_core::texture::Fmt;
+use sixng_core::ttpf;
+
+use crate::blocks::{self, Block};
+
+/// Sides of the textures baked.
+pub const SIDES: [u32; 3] = [128, 256, 512];
+
+/// Bytes of a vertex: position (3 f32), normal (3 i8 and one spare), texture coordinates (2 f32), colour (4 u8).
+pub const VERTEX_BYTES: usize = 28;
+
+/// How a part is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Kind {
+    Opaque = 0,
+    /// Drawn where the alpha of its texture is enough.
+    Cut = 1,
+    Glass = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    colour: [u8; 4],
+}
+
+/// The triangles of a model that share a texture and a way of being drawn.
+struct Part {
+    kind: Kind,
+    both_sides: bool,
+    /// Key of its texture; 0 for none.
+    texture: u64,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+}
+
+/// Version of what is baked: a change here bakes everything anew.
+const VERSION: &str = "bake1";
+
+/// Where models and textures are baked.
+pub fn folder(work_dir: &Path) -> PathBuf {
+    work_dir.join("world").join(VERSION)
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn texture_file(work_dir: &Path, key: u64) -> PathBuf {
+    folder(work_dir).join("textures").join(format!("{key:016x}.blocks"))
+}
+
+/// A baked texture: a byte of format ([`Block`]), one of its side (index in [`SIDES`]), two spare, then every mip from
+/// the largest to 16 pixels.
+pub fn texture(work_dir: &Path, key: u64) -> Result<Vec<u8>> {
+    let file = texture_file(work_dir, key);
+    std::fs::read(&file).with_context(|| format!("no baked texture {key:016x}"))
+}
+
+/// The model in the GLB at `glb`, baked: `None` when it has nothing to draw. `far` bakes smaller textures.
+pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, far: bool) -> Result<Option<Vec<u8>>> {
+    let modified = std::fs::metadata(glb)?
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let key = hash(format!("{}|{modified}|{far}", glb.display()).as_bytes());
+    let file = folder(work_dir).join("models").join(format!("{key:016x}.mesh"));
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Ok((!bytes.is_empty()).then_some(bytes));
+    }
+    let bytes = std::fs::read(glb)?;
+    let parts = parts(&bytes, |uri, alpha| {
+        let path = beside(glb, uri);
+        // One that does not bake is drawn in its plain colour.
+        bake_texture(game_root, work_dir, &path, alpha, if far { 256 } else { 512 }).unwrap_or_default()
+    })?;
+    let baked = if parts.is_empty() { Vec::new() } else { pack(&parts) };
+    std::fs::create_dir_all(file.parent().context("no folder")?)?;
+    std::fs::write(&file, &baked)?;
+    Ok((!baked.is_empty()).then_some(baked))
+}
+
+/// `uri` resolved beside the GLB.
+fn beside(glb: &Path, uri: &str) -> PathBuf {
+    let mut path = glb.parent().unwrap_or(Path::new("")).to_path_buf();
+    for part in uri.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path
+}
+
+/// The sphere around the parts (centre, radius), then each: how it is drawn, its texture, its vertices and its indices.
+fn pack(parts: &[Part]) -> Vec<u8> {
+    let all = || parts.iter().flat_map(|part| &part.vertices);
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for vertex in all() {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex.position[axis]);
+            max[axis] = max[axis].max(vertex.position[axis]);
+        }
+    }
+    let centre: [f32; 3] = std::array::from_fn(|axis| (min[axis] + max[axis]) / 2.0);
+    let radius = all()
+        .map(|vertex| {
+            (0..3)
+                .map(|axis| (vertex.position[axis] - centre[axis]).powi(2))
+                .sum::<f32>()
+        })
+        .fold(0.0, f32::max)
+        .sqrt();
+    let mut bytes = Vec::new();
+    for value in centre.iter().chain([&radius]) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&(parts.len() as u32).to_le_bytes());
+    for part in parts {
+        bytes.extend_from_slice(&[part.kind as u8, u8::from(part.both_sides), 0, 0]);
+        bytes.extend_from_slice(&part.texture.to_le_bytes());
+        bytes.extend_from_slice(&(part.vertices.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(part.indices.len() as u32).to_le_bytes());
+        for vertex in &part.vertices {
+            for value in vertex.position {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in vertex.normal {
+                bytes.push(((value.clamp(-1.0, 1.0) * 127.0).round() as i8) as u8);
+            }
+            bytes.push(0);
+            for value in vertex.uv {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&vertex.colour);
+        }
+        for index in &part.indices {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+type Matrix = [f32; 16];
+
+const IDENTITY: Matrix = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|at| {
+        let (column, row) = (at / 4, at % 4);
+        (0..4).map(|k| a[k * 4 + row] * b[column * 4 + k]).sum()
+    })
+}
+
+/// The matrix of a glTF node.
+fn local(node: &Value) -> Matrix {
+    let numbers = |value: &Value| -> Vec<f32> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|number| Some(number.as_f64()? as f32))
+            .collect()
+    };
+    if let Ok(matrix) = Matrix::try_from(numbers(&node["matrix"])) {
+        return matrix;
+    }
+    let translation = <[f32; 3]>::try_from(numbers(&node["translation"])).unwrap_or([0.0; 3]);
+    let rotation = <[f32; 4]>::try_from(numbers(&node["rotation"])).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let scale = <[f32; 3]>::try_from(numbers(&node["scale"])).unwrap_or([1.0; 3]);
+    crate::area::compose(translation, rotation, scale)
+}
+
+/// What a GLB holds: its JSON and its binary.
+struct Glb<'a> {
+    json: Value,
+    binary: &'a [u8],
+}
+
+fn four(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+impl<'a> Glb<'a> {
+    fn read(bytes: &'a [u8]) -> Result<Self> {
+        ensure!(bytes.starts_with(b"glTF"), "not a GLB");
+        let length = four(bytes, 12).context("a GLB cut short")? as usize;
+        let json = bytes.get(20..20 + length).context("a GLB cut short")?;
+        let binary = bytes.get(20 + length + 8..).unwrap_or(&[]);
+        Ok(Self {
+            json: serde_json::from_slice(json)?,
+            binary,
+        })
+    }
+
+    /// The numbers of accessor `index`, `width` each, as floats (integers normalised when they say so).
+    fn floats(&self, index: &Value) -> Option<(Vec<f32>, usize)> {
+        let accessor = &self.json["accessors"][index.as_u64()? as usize];
+        let view = &self.json["bufferViews"][accessor["bufferView"].as_u64()? as usize];
+        let count = accessor["count"].as_u64()? as usize;
+        let width = match accessor["type"].as_str()? {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            _ => return None,
+        };
+        let kind = accessor["componentType"].as_u64()?;
+        let size = match kind {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            _ => return None,
+        };
+        let normalised = accessor["normalized"].as_bool().unwrap_or(false);
+        let start = (view["byteOffset"].as_u64().unwrap_or(0) + accessor["byteOffset"].as_u64().unwrap_or(0)) as usize;
+        let stride = view["byteStride"]
+            .as_u64()
+            .map_or(width * size, |stride| stride as usize);
+        let mut values = Vec::with_capacity(count * width);
+        for item in 0..count {
+            for part in 0..width {
+                let at = start + item * stride + part * size;
+                let raw = self.binary.get(at..at + size)?;
+                let (value, most) = match kind {
+                    5120 => (f32::from(raw[0] as i8), 127.0),
+                    5121 => (f32::from(raw[0]), 255.0),
+                    5122 => (f32::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
+                    5123 => (f32::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
+                    5125 => (u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as f32, 1.0),
+                    _ => (f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]), 1.0),
+                };
+                values.push(if normalised { value / most } else { value });
+            }
+        }
+        Some((values, width))
+    }
+
+    /// Indices, whole: a float does not hold them all.
+    fn indices(&self, index: &Value) -> Option<Vec<u32>> {
+        let accessor = &self.json["accessors"][index.as_u64()? as usize];
+        let view = &self.json["bufferViews"][accessor["bufferView"].as_u64()? as usize];
+        let count = accessor["count"].as_u64()? as usize;
+        let start = (view["byteOffset"].as_u64().unwrap_or(0) + accessor["byteOffset"].as_u64().unwrap_or(0)) as usize;
+        let size = match accessor["componentType"].as_u64()? {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            _ => return None,
+        };
+        let bytes = self.binary.get(start..start + count * size)?;
+        Some(match size {
+            1 => bytes.iter().map(|byte| u32::from(*byte)).collect(),
+            2 => bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|two| u32::from(u16::from_le_bytes(*two)))
+                .collect(),
+            _ => bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|four| u32::from_le_bytes(*four))
+                .collect(),
+        })
+    }
+
+    /// Every mesh of the scene and where it is.
+    fn meshes(&self) -> Vec<(usize, Matrix)> {
+        let scene = self.json["scene"].as_u64().unwrap_or(0) as usize;
+        let roots = self.json["scenes"][scene]["nodes"].as_array();
+        let mut stack: Vec<(usize, Matrix, usize)> = roots
+            .into_iter()
+            .flatten()
+            .filter_map(|node| Some((node.as_u64()? as usize, IDENTITY, 0)))
+            .collect();
+        let mut found = Vec::new();
+        while let Some((node, parent, depth)) = stack.pop() {
+            let node = &self.json["nodes"][node];
+            let matrix = multiply(&parent, &local(node));
+            if let Some(mesh) = node["mesh"].as_u64() {
+                found.push((mesh as usize, matrix));
+            }
+            // A node under itself would never end.
+            if depth < 64 {
+                for child in node["children"].as_array().into_iter().flatten() {
+                    if let Some(child) = child.as_u64() {
+                        stack.push((child as usize, matrix, depth + 1));
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The parts of a GLB; `texture` gives the key of an image (by its URI, and whether its alpha matters).
+fn parts(bytes: &[u8], texture: impl Fn(&str, bool) -> u64) -> Result<Vec<Part>> {
+    let glb = Glb::read(bytes)?;
+    let mut parts: HashMap<(Kind, bool, u64), Part> = HashMap::new();
+    let mut keys: HashMap<(String, bool), u64> = HashMap::new();
+    for (mesh, matrix) in glb.meshes() {
+        for primitive in glb.json["meshes"][mesh]["primitives"].as_array().into_iter().flatten() {
+            let attributes = &primitive["attributes"];
+            let Some((positions, 3)) = glb.floats(&attributes["POSITION"]) else {
+                continue;
+            };
+            let count = positions.len() / 3;
+            let indices = match glb.indices(&primitive["indices"]) {
+                Some(indices) => indices,
+                None => (0..count as u32).collect(),
+            };
+            if indices.is_empty() || indices.iter().any(|index| *index as usize >= count) {
+                continue;
+            }
+            let normals = glb.floats(&attributes["NORMAL"]).filter(|(_, width)| *width == 3);
+            let uvs = glb.floats(&attributes["TEXCOORD_0"]).filter(|(_, width)| *width == 2);
+            let colours = glb.floats(&attributes["COLOR_0"]).filter(|(_, width)| *width >= 3);
+            let material = &glb.json["materials"][primitive["material"].as_u64().unwrap_or(u64::MAX) as usize];
+            let kind = match material["alphaMode"].as_str() {
+                Some("MASK") => Kind::Cut,
+                Some("BLEND") => Kind::Glass,
+                _ => Kind::Opaque,
+            };
+            let look = &material["pbrMetallicRoughness"];
+            let factor: [f32; 4] = std::array::from_fn(|at| look["baseColorFactor"][at].as_f64().unwrap_or(1.0) as f32);
+            // Nothing is seen of it.
+            if kind == Kind::Glass && factor[3] <= 0.01 {
+                continue;
+            }
+            let image = look["baseColorTexture"]["index"]
+                .as_u64()
+                .and_then(|at| glb.json["textures"][at as usize]["source"].as_u64())
+                .and_then(|at| glb.json["images"][at as usize]["uri"].as_str());
+            let key = image.map_or(0, |uri| {
+                let alpha = kind != Kind::Opaque;
+                *keys
+                    .entry((uri.to_owned(), alpha))
+                    .or_insert_with(|| texture(uri, alpha))
+            });
+            let both_sides = material["doubleSided"].as_bool().unwrap_or(false);
+            let part = parts.entry((kind, both_sides, key)).or_insert_with(|| Part {
+                kind,
+                both_sides,
+                texture: key,
+                vertices: Vec::new(),
+                indices: Vec::new(),
+            });
+            let first = part.vertices.len() as u32;
+            for at in 0..count {
+                let get = |values: &Option<(Vec<f32>, usize)>, part: usize, rest: f32| {
+                    values
+                        .as_ref()
+                        .and_then(|(values, width)| values.get(at * width + part).copied())
+                        .unwrap_or(rest)
+                };
+                let [x, y, z] = [positions[at * 3], positions[at * 3 + 1], positions[at * 3 + 2]];
+                let place = |row: usize| matrix[row] * x + matrix[4 + row] * y + matrix[8 + row] * z + matrix[12 + row];
+                let [nx, ny, nz] = [0, 1, 2].map(|axis| get(&normals, axis, 0.0));
+                let turn = |row: usize| matrix[row] * nx + matrix[4 + row] * ny + matrix[8 + row] * nz;
+                let colour = std::array::from_fn(|channel| {
+                    let has = channel < 3 || colours.as_ref().is_some_and(|(_, width)| *width == 4);
+                    let vertex = if has { get(&colours, channel, 1.0) } else { 1.0 };
+                    let value = vertex * factor[channel];
+                    // Kept as sRGB, where bytes are enough.
+                    let value = if channel < 3 {
+                        value.max(0.0).powf(1.0 / 2.2)
+                    } else {
+                        value
+                    };
+                    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+                });
+                part.vertices.push(Vertex {
+                    position: [place(0), place(1), place(2)],
+                    normal: unit([turn(0), turn(1), turn(2)]),
+                    uv: [get(&uvs, 0, 0.0), get(&uvs, 1, 0.0)],
+                    colour,
+                });
+            }
+            part.indices.extend(indices.iter().map(|index| first + index));
+            if normals.is_none() {
+                face(part, first as usize, indices.len());
+            }
+        }
+    }
+    let mut parts: Vec<Part> = parts.into_values().filter(|part| !part.indices.is_empty()).collect();
+    if parts
+        .iter()
+        .flat_map(|part| &part.vertices)
+        .any(|vertex| vertex.position.iter().any(|value| !value.is_finite()))
+    {
+        bail!("positions that are not numbers");
+    }
+    parts.sort_by_key(|part| (part.kind as u8, part.both_sides, part.texture));
+    Ok(parts)
+}
+
+fn unit([x, y, z]: [f32; 3]) -> [f32; 3] {
+    let length = (x * x + y * y + z * z).sqrt();
+    if length > 1e-6 {
+        [x / length, y / length, z / length]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+/// Gives the last `count` indices' vertices the normals of their faces.
+fn face(part: &mut Part, first: usize, count: usize) {
+    let from = part.indices.len() - count;
+    let mut sums = vec![[0.0_f32; 3]; part.vertices.len() - first];
+    for triangle in part.indices[from..].as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|index| part.vertices[index as usize].position);
+        let [u, v] = [b, c].map(|point| [point[0] - a[0], point[1] - a[1], point[2] - a[2]]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        for index in triangle {
+            for axis in 0..3 {
+                sums[*index as usize - first][axis] += normal[axis];
+            }
+        }
+    }
+    for (vertex, sum) in part.vertices[first..].iter_mut().zip(sums) {
+        vertex.normal = unit(sum);
+    }
+}
+
+/// Bakes the texture at `png`, at most `most` pixels a side; its key. Textures of a store are taken from there in their
+/// own blocks when they fit; the others are compressed here.
+fn bake_texture(game_root: &Path, work_dir: &Path, png: &Path, alpha: bool, most: u32) -> Result<u64> {
+    let name = png.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let key = hash(format!("{}|{alpha}|{most}", png.display()).as_bytes()) | 1;
+    let file = texture_file(work_dir, key);
+    if file.is_file() {
+        return Ok(key);
+    }
+    let direct = (name.len() == 16)
+        .then(|| u64::from_str_radix(&name, 16).ok())
+        .flatten()
+        .and_then(|stored| from_store(game_root, stored, most));
+    let bytes = match direct {
+        Some(bytes) => bytes,
+        None => {
+            // a texture of a store the export only linked (`ExportOptions::link_store`): its PNG is written now, since
+            // it can't be read from the store as it is (VCS change)
+            if !png.is_file() {
+                let stored = (name.len() == 16).then(|| u64::from_str_radix(&name, 16).ok()).flatten();
+                if let (Some((store, texture)), Some(dir)) = (stored.and_then(|stored| ttpf::global(game_root).get(stored)), png.parent()) {
+                    ttpf::write_png(store, texture, dir, false)?;
+                }
+            }
+            compressed(png, alpha, most)?
+        }
+    };
+    std::fs::create_dir_all(file.parent().context("no folder")?)?;
+    // Written aside and renamed: another thread may bake the same one.
+    let aside = file.with_extension(format!("{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+    std::fs::write(&aside, bytes)?;
+    if std::fs::rename(&aside, &file).is_err() {
+        let _ = std::fs::remove_file(&aside);
+    }
+    ensure!(file.is_file(), "the texture could not be written");
+    Ok(key)
+}
+
+fn header(block: Block, side: u32) -> Vec<u8> {
+    let side = SIDES.iter().position(|known| *known == side).unwrap_or(0);
+    vec![block as u8, side as u8, 0, 0]
+}
+
+/// How many mips a texture of `side` has, down to 16 pixels.
+pub fn mips(side: u32) -> u32 {
+    side.ilog2() - 3
+}
+
+/// A square texture of the store, in its own blocks.
+fn from_store(game_root: &Path, stored: u64, most: u32) -> Option<Vec<u8>> {
+    let (store, texture) = ttpf::global(game_root).get(stored)?;
+    let block = match Fmt::from_dxgi(texture.dxgi_format) {
+        Fmt::Bc1 => Block::Bc1,
+        Fmt::Bc3 => Block::Bc3,
+        Fmt::Bc7 => Block::Bc7,
+        _ => return None,
+    };
+    if texture.width != texture.height || texture.slices() != 1 {
+        return None;
+    }
+    let side = *SIDES.iter().rev().find(|side| **side <= most.min(texture.width))?;
+    if !texture.width.is_power_of_two() {
+        return None;
+    }
+    let first = (texture.width / side).ilog2();
+    let layout = texture.layout()?;
+    let last = first + mips(side);
+    // Every mip there, and none of them in the parts of the store that do not read.
+    if layout.mips.len() < last as usize || store.best_mip(texture)? > first {
+        return None;
+    }
+    let data = store.data(texture).ok()?;
+    let mut bytes = header(block, side);
+    for mip in first..last {
+        let level = layout.untile(&data, mip as usize);
+        let wanted = block.bytes(side >> (mip - first));
+        bytes.extend_from_slice(level.get(..wanted)?);
+    }
+    Some(bytes)
+}
+
+/// A picture, compressed here.
+fn compressed(png: &Path, alpha: bool, most: u32) -> Result<Vec<u8>> {
+    let picture = image::open(png)
+        .with_context(|| format!("reading {}", png.display()))?
+        .to_rgba8();
+    let largest = picture.width().max(picture.height());
+    let side = *SIDES
+        .iter()
+        .rev()
+        .find(|side| **side <= most.min(largest))
+        .unwrap_or(&SIDES[0]);
+    let block = if alpha { Block::Bc3 } else { Block::Bc1 };
+    let mut bytes = header(block, side);
+    let mut level = image::imageops::resize(&picture, side, side, image::imageops::FilterType::Triangle);
+    for mip in 0..mips(side) {
+        if mip > 0 {
+            level = image::imageops::resize(&level, side >> mip, side >> mip, image::imageops::FilterType::Triangle);
+        }
+        bytes.extend(blocks::compress(level.as_raw(), side >> mip, block));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A GLB of one triangle, its node moved ten metres up.
+    fn triangle(material: &Value) -> Vec<u8> {
+        let mut binary = Vec::new();
+        for value in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0] {
+            binary.extend_from_slice(&value.to_le_bytes());
+        }
+        for index in [0_u16, 1, 2, 0] {
+            binary.extend_from_slice(&index.to_le_bytes());
+        }
+        let json = serde_json::json!({
+            "scene": 0, "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "translation": [0, 10, 0], "children": [1] }, { "mesh": 0 }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 }] }],
+            "materials": [material],
+            "textures": [{ "source": 0 }], "images": [{ "uri": "textures/a.png" }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" },
+            ],
+            "bufferViews": [{ "byteLength": 36 }, { "byteOffset": 36, "byteLength": 6 }],
+        });
+        let json = serde_json::to_vec(&json).unwrap();
+        let mut glb = b"glTF".to_vec();
+        glb.extend_from_slice(&[0; 8]);
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&binary);
+        glb
+    }
+
+    #[test]
+    fn a_model_is_read_placed_and_packed() {
+        let material = serde_json::json!({
+            "doubleSided": true,
+            "pbrMetallicRoughness": { "baseColorFactor": [1, 0, 0, 1], "baseColorTexture": { "index": 0 } },
+        });
+        let found = parts(&triangle(&material), |uri, alpha| {
+            assert_eq!((uri, alpha), ("textures/a.png", false));
+            7
+        })
+        .unwrap();
+        assert_eq!(found.len(), 1);
+        let part = &found[0];
+        assert_eq!((part.kind, part.both_sides, part.texture), (Kind::Opaque, true, 7));
+        assert_eq!(part.vertices[1].position, [1.0, 10.0, 0.0]);
+        // No normals in the file: the face's own.
+        assert_eq!(part.vertices[0].normal, [0.0, 1.0, 0.0]);
+        assert_eq!(part.vertices[0].colour, [255, 0, 0, 255]);
+        let bytes = pack(&found);
+        assert_eq!(bytes.len(), 20 + 20 + 3 * VERTEX_BYTES + 3 * 4);
+        assert_eq!(f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 10.0);
+    }
+
+    #[test]
+    fn what_is_not_seen_is_left_out() {
+        let material = serde_json::json!({
+            "alphaMode": "BLEND", "pbrMetallicRoughness": { "baseColorFactor": [1, 1, 1, 0] },
+        });
+        assert!(parts(&triangle(&material), |_, _| 0).unwrap().is_empty());
+        assert!(parts(b"not a GLB", |_, _| 0).is_err());
+    }
+
+    #[test]
+    fn pictures_are_compressed_with_their_mips() {
+        let folder = std::env::temp_dir().join(format!("openvi-bake-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let png = folder.join("a.png");
+        image::RgbaImage::from_pixel(300, 150, image::Rgba([200, 10, 10, 255]))
+            .save(&png)
+            .unwrap();
+        let bytes = compressed(&png, false, 512).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        // 256 pixels a side: 256, 128, 64, 32, 16.
+        assert_eq!(bytes[..2], [Block::Bc1 as u8, 1]);
+        let whole: usize = [256, 128, 64, 32, 16].iter().map(|side| Block::Bc1.bytes(*side)).sum();
+        assert_eq!(bytes.len(), 4 + whole);
+        assert_eq!(mips(256), 5);
+    }
+}

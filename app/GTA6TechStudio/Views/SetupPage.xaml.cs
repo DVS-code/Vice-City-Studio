@@ -26,15 +26,31 @@ public sealed partial class SetupPage : Page
         var s = App.Settings;
         GameFolderBox.Text = s.GameFolder;
         CustomModsBox.Text = s.CustomModsFolder;
+        VodkaFolderBox.Text = s.VodkaFolder;
+        // an empty box uses the vodka.exe AmericasLauncher built, when there is one
+        if (AppSettings.LauncherVodka() is { } built) VodkaFolderBox.PlaceholderText = $"{built} (built by AmericasLauncher)";
         WorkFolderBox.Text = s.WorkFolder;
         ProjectsFolderBox.Text = s.ProjectsFolder;
+        OwnModelsTakeOverBox.IsChecked = s.OwnModelsTakeOverProps;
         HostChoice.SelectedIndex = (int)s.Host;
         _loading = false;
         VersionText.Text = $"Version {Updates.Current}";
         ShowSwatches();
         Refresh();
         _ = RefreshArchivesAsync();
+        _indexFolders = (s.GameFolder, s.WorkFolder);
+        ShowIndex();
+        GameIndex.Changed -= IndexChanged;
+        GameIndex.Changed += IndexChanged;
     }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        GameIndex.Changed -= IndexChanged;
+    }
+
+    private void IndexChanged() => DispatcherQueue.TryEnqueue(ShowIndex);
 
     private void Save()
     {
@@ -42,6 +58,50 @@ public sealed partial class SetupPage : Page
         App.Settings.Save();
         Refresh();
         ShellPage.Current.RefreshSetupBanner();
+        // another game or work folder: read it ahead, once the typing stops
+        var folders = (App.Settings.GameFolder, App.Settings.WorkFolder);
+        if (folders == _indexFolders) return;
+        _indexFolders = folders;
+        _indexTimer ??= DispatcherQueue.CreateTimer();
+        _indexTimer.Interval = TimeSpan.FromSeconds(2);
+        _indexTimer.IsRepeating = false;
+        _indexTimer.Tick -= IndexTimer_Tick;
+        _indexTimer.Tick += IndexTimer_Tick;
+        _indexTimer.Start();
+    }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _indexTimer;
+    private (string, string) _indexFolders;
+
+    private void IndexTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        GameIndex.Start();
+        ShowIndex();
+    }
+
+    private void Index_Click(object sender, RoutedEventArgs e)
+    {
+        GameIndex.Start();
+        ShowIndex();
+    }
+
+    /// <summary>Whether the game was read ahead for the folders set.</summary>
+    private void ShowIndex()
+    {
+        if (GameIndex.Running)
+        {
+            (IndexButton.IsEnabled, IndexText.Text) = (false, "Reading… (see the bar at the top)");
+            return;
+        }
+        IndexButton.IsEnabled = App.Settings.GameFolderValid;
+        if (!App.Settings.GameFolderValid) { IndexText.Text = ""; return; }
+        List<string> need;
+        try { need = GameIndex.Needed(App.Settings.GameFolder, App.Settings.WorkFolder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { IndexText.Text = ex.Message; return; }
+        IndexText.Text = need.Count == 0 ? "Read ahead." :
+            need.Count == 2 ? "Not read yet" :
+            $"Partly read ahead: not yet for the {(need[0] == GameIndex.Map ? "Map Editor" : "Character and Outfit editors")}.";
+        IndexButton.IsEnabled = need.Count > 0;
     }
 
     private async void Quick_Click(object sender, RoutedEventArgs e)
@@ -54,7 +114,8 @@ public sealed partial class SetupPage : Page
     private void Refresh()
     {
         var s = App.Settings;
-        QuickCard.Visibility = s.GameFolderValid && Vicerpf.LoaderInstalled ? Visibility.Collapsed : Visibility.Visible;
+        bool loaderReady = Vicerpf.LoaderInstalled;
+        QuickCard.Visibility = s.GameFolderValid && loaderReady ? Visibility.Collapsed : Visibility.Visible;
         if (s.GameFolderValid)
         {
             GameStatus.Severity = InfoBarSeverity.Success;
@@ -70,18 +131,27 @@ public sealed partial class SetupPage : Page
         }
 
         CustomModsRow.Visibility = s.Host == RuntimeHost.Custom ? Visibility.Visible : Visibility.Collapsed;
+        VodkaFolderRow.Visibility = s.Host == RuntimeHost.Vodka ? Visibility.Visible : Visibility.Collapsed;
         ModsFolderText.Text = $"Mods folder: {s.ModsFolder}\nRebuilt archives: {Path.Combine(s.ModsFolder, "rpf")}";
-        if (Vicerpf.LoaderInstalled)
+        if (loaderReady)
         {
             LoaderStatus.Severity = InfoBarSeverity.Success;
             LoaderStatus.Title = "Mod loader installed";
             LoaderStatus.Message = "Installed mods load when the game starts under " + s.Host + ".";
         }
+        else if (s.Host == RuntimeHost.Vodka && !s.VodkaFolderValid)
+        {
+            LoaderStatus.Severity = InfoBarSeverity.Warning;
+            LoaderStatus.Title = "VODKA folder needed";
+            LoaderStatus.Message = "Choose the folder containing vodka.exe. VODKA loads mods beside that runner.";
+        }
         else
         {
             LoaderStatus.Severity = InfoBarSeverity.Informational;
             LoaderStatus.Title = "Mod loader not installed";
-            LoaderStatus.Message = "Mods need it.";
+            LoaderStatus.Message = s.Host == RuntimeHost.Vodka && !s.VodkaFolderValid
+                ? "Choose the folder containing vodka.exe first; VODKA loads mods beside that runner."
+                : "Mods need it.";
         }
 
         static string State(string exe) => ToolRunner.Exists(exe) ? "found" : "MISSING";
@@ -119,7 +189,7 @@ public sealed partial class SetupPage : Page
     {
         if (_loading) return;
         App.Settings.GameFolder = GameFolderBox.Text.Trim().Trim('"');
-        if (GameDetection.DetectHost(App.Settings.GameFolder) is RuntimeHost host && App.Settings.Host != RuntimeHost.Custom)
+        if (GameDetection.DetectHost(App.Settings.GameFolder) is RuntimeHost host && App.Settings.Host == RuntimeHost.Darner)
         {
             App.Settings.Host = host;
             _loading = true;
@@ -152,6 +222,13 @@ public sealed partial class SetupPage : Page
         Save();
     }
 
+    private void OwnModelsTakeOver_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Settings.OwnModelsTakeOverProps = OwnModelsTakeOverBox.IsChecked == true;
+        Save();
+    }
+
     private void CustomModsBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loading) return;
@@ -159,10 +236,23 @@ public sealed partial class SetupPage : Page
         Save();
     }
 
+    private void VodkaFolderBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading) return;
+        App.Settings.VodkaFolder = VodkaFolderBox.Text.Trim().Trim('"');
+        Save();
+    }
+
     private async void BrowseMods_Click(object sender, RoutedEventArgs e)
     {
         var folder = await PickFolderAsync();
         if (folder != null) CustomModsBox.Text = folder;
+    }
+
+    private async void BrowseVodka_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = await PickFolderAsync();
+        if (folder != null) VodkaFolderBox.Text = folder;
     }
 
     private async void InstallLoader_Click(object sender, RoutedEventArgs e)
@@ -180,8 +270,9 @@ public sealed partial class SetupPage : Page
         }
     }
 
-    private void OpenMods_Click(object sender, RoutedEventArgs e)
+    private async void OpenMods_Click(object sender, RoutedEventArgs e)
     {
+        if (App.Settings.ModsFolderError is { } problem) { await App.ShowMessageAsync("Choose the mods folder", problem); return; }
         Directory.CreateDirectory(App.Settings.ModsFolder);
         Process.Start(new ProcessStartInfo("explorer.exe", App.Settings.ModsFolder) { UseShellExecute = true });
     }

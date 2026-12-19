@@ -44,6 +44,16 @@ pub(crate) struct Part {
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) uv: Option<Vec<[f32; 2]>>,
     pub(crate) idx: Vec<u32>,
+    /// a livery's picture (its file's bytes, PNG or JPEG): the base colour texture of a material named for a livery
+    pub(crate) picture: Option<Picture>,
+}
+
+/// A picture's file bytes, shared by the parts that use it.
+pub(crate) type Picture = std::sync::Arc<Vec<u8>>;
+
+/// Whether a material is a livery's: pictures printed on the car (Forza's `livery_sticker`, a converted car's "Livery").
+pub(crate) fn is_livery(material: &str) -> bool {
+    material.to_lowercase().contains("livery")
 }
 
 pub(crate) type Mat4 = [[f32; 4]; 4];
@@ -173,17 +183,31 @@ pub(crate) fn read_gltf(path: &Path, skipped: &mut Vec<String>) -> Result<Vec<Pa
                 Some(ns) => ns.map(|n| to_game(normalize(std::array::from_fn(|r| nm[r][0] * n[0] + nm[r][1] * n[1] + nm[r][2] * n[2])))).collect(),
                 None => smooth_normals(&pos, &idx),
             };
-            let uv = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+            let uv: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+            let picture = if is_livery(&mat_name) && uv.is_some() { base_picture(&prim.material(), &buffers, path.parent()) } else { None };
             let mut kind = classify(node.name().unwrap_or(""), &parent_name, mesh.name().unwrap_or(""), &mat_name);
             let (pbr, blend) = (prim.material().pbr_metallic_roughness(), prim.material().alpha_mode() == gltf::material::AlphaMode::Blend);
-            let colour = prim.material().index().map(|_| (pbr.base_color_factor(), pbr.metallic_factor()));
+            // a textured material of our own says what colour it is on the whole (write_glb)
+            let own = prim.material().extras().as_ref().and_then(|e| serde_json::from_str::<Value>(e.get()).ok()).and_then(|e| serde_json::from_value(e["colour"].clone()).ok());
+            let colour = prim.material().index().map(|_| (own.unwrap_or(pbr.base_color_factor()), pbr.metallic_factor()));
             if kind == Kind::Other && blend && pbr.base_color_factor()[3] < 0.7 {
                 kind = Kind::Glass;
             }
-            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx });
+            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx, picture });
         }
     }
     Ok(parts)
+}
+
+/// The file bytes of a material's base colour picture: in the .glb's buffers, or a file beside the glTF.
+fn base_picture(m: &gltf::Material, buffers: &[gltf::buffer::Data], folder: Option<&Path>) -> Option<Picture> {
+    let t = m.pbr_metallic_roughness().base_color_texture()?;
+    let bytes = match t.texture().source().source() {
+        gltf::image::Source::View { view, .. } => buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec(),
+        gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => std::fs::read(folder?.join(uri.replace("%20", " "))).ok()?,
+        _ => return None,
+    };
+    Some(std::sync::Arc::new(bytes))
 }
 
 pub(crate) fn read_obj(path: &Path) -> Result<Vec<Part>> {
@@ -205,7 +229,7 @@ pub(crate) fn read_obj(path: &Path) -> Result<Vec<Part>> {
         let uv = (mesh.texcoords.len() / 2 == pos.len() && !pos.is_empty()).then(|| mesh.texcoords.chunks_exact(2).map(|t| [t[0], 1.0 - t[1]]).collect());
         let mat_name = mesh.material_id.and_then(|i| materials.get(i)).map(|m| m.name.clone()).unwrap_or_default();
         let kind = classify(&m.name, "", "", &mat_name);
-        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx });
+        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx, picture: None });
     }
     Ok(parts)
 }
@@ -255,6 +279,21 @@ const OTHER_IN: &[&str] = &["light", "lamp", "interior", "chrome", "mirror", "gr
 
 fn other_word(ws: &[String]) -> bool {
     any_word(ws, OTHER) || ws.iter().any(|w| OTHER_IN.iter().any(|s| w.contains(s)))
+}
+
+/// The finish a mesh `node` with a material `material` gets from its names alone, or "wheel".
+pub(crate) fn names_say(node: &str, material: &str) -> &'static str {
+    let kind = classify(node, "", node, material);
+    if kind == Kind::Wheel {
+        return "wheel";
+    }
+    finish(&Part { name: format!("{node} |  | {node} | {material}"), kind, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None })
+}
+
+/// Whether a name has a word that says where on a car something is, or what it opens with.
+pub(crate) fn names_place(name: &str) -> bool {
+    let ws = words(name);
+    any_word(&ws, FRONT) || any_word(&ws, REAR) || any_word(&ws, &["door", "hatch", "tailgate", "bootlid"])
 }
 
 /// A primitive's kind from its names: its node's, its node's parent's, its mesh's and its material's.
@@ -686,10 +725,64 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
 pub struct Options {
     pub fit: Option<Fit>,
     pub yaw: Option<u32>,
+    /// a finish of the user's per material name, in place of the one `finish` gives; "none" leaves it out
+    pub finishes: HashMap<String, String>,
+}
+
+/// The finishes a material can be given (`finish`'s), and "none".
+/// "livery": printed with the material's own picture (it needs UVs and a base colour texture, or it goes as paint).
+pub const FINISHES: [&str; 9] = ["paint", "glass", "headlight", "taillight", "metal", "rubber", "plastic", "livery", "none"];
+
+impl Options {
+    /// The finish of `p`: the user's for its material, else `finish`'s.
+    fn finish_of<'a>(&'a self, p: &Part) -> &'a str {
+        self.finishes.get(&p.material).map_or_else(|| finish(p), String::as_str)
+    }
+}
+
+/// When nothing of the model is named as bodywork, the light or coloured parts are, or else everything; the warning
+/// says so.
+fn guess_paint(parts: &mut [Part], warnings: &mut Vec<String>) {
+    if parts.iter().any(|p| p.kind == Kind::Paint) {
+        return;
+    }
+    let bright = |p: &Part| p.colour.is_none_or(|(c, _)| c[..3].iter().cloned().fold(0.0, f32::max) > 0.1) && finish(p) == "plastic";
+    let any = parts.iter().any(|p| p.kind == Kind::Other && bright(p));
+    for p in parts.iter_mut().filter(|p| p.kind == Kind::Other) {
+        if !any || bright(p) {
+            p.kind = Kind::Paint;
+        }
+    }
+    warnings.push("No part of the model is named as bodywork: the finishes are guesses.".into());
+}
+
+/// Each material of `model` as `split` takes it: its triangles, the finish it gets, and whether it is a wheel (the
+/// donor's wheels stay).
+pub fn materials(model: &Path, opt: &Options) -> Result<Value> {
+    let mut f = load_and_fit(model, None, opt)?;
+    guess_paint(&mut f.parts, &mut f.fit.warnings);
+    let mut by: std::collections::BTreeMap<String, (usize, usize, &str, bool, Option<[f32; 4]>)> = Default::default();
+    for p in &f.parts {
+        let m = by.entry(p.material.clone()).or_insert((0, 0, finish(p), true, p.colour.map(|c| c.0)));
+        m.0 += 1;
+        m.1 += p.idx.len() / 3;
+        m.3 &= p.kind == Kind::Wheel;
+    }
+    let list: Vec<Value> = by
+        .into_iter()
+        .map(|(name, (parts, triangles, guess, wheel, colour))| {
+            let now = opt.finishes.get(&name).map_or(guess, String::as_str);
+            json!({ "name": name, "parts": parts, "triangles": triangles, "finish": now, "guess": guess, "wheel": wheel, "colour": colour })
+        })
+        .collect();
+    Ok(json!({ "materials": list, "finishes": FINISHES, "warnings": f.fit.warnings }))
 }
 
 /// What a primitive that is not a wheel should look like in the game.
 fn finish(p: &Part) -> &'static str {
+    if p.picture.is_some() && p.uv.is_some() {
+        return "livery";
+    }
     match p.kind {
         Kind::Paint => return "paint",
         Kind::Glass => return "glass",
@@ -744,25 +837,38 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
 pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, opt: &Options, out: &Path) -> Result<Value> {
     let donor = Donor { wheels: donor_wheels(&read_vicerpf_glb(&std::fs::read(donor_glb).with_context(|| format!("reading {}", donor_glb.display()))?)?), body };
     let mut f = load_and_fit(model, Some(&donor), opt)?;
-    if !f.parts.iter().any(|p| p.kind == Kind::Paint) {
-        // nothing is named as the body: the light or coloured materials are, or else everything
-        let bright = |p: &Part| p.colour.is_none_or(|(c, _)| c[..3].iter().cloned().fold(0.0, f32::max) > 0.1) && finish(p) == "plastic";
-        let any = f.parts.iter().any(|p| p.kind == Kind::Other && bright(p));
-        for p in f.parts.iter_mut().filter(|p| p.kind == Kind::Other) {
-            if !any || bright(p) {
-                p.kind = Kind::Paint;
-            }
-        }
-        f.fit.warnings.push("No part of the model is named as bodywork: the finishes are guesses.".into());
+    guess_paint(&mut f.parts, &mut f.fit.warnings);
+    for (m, look) in &opt.finishes {
+        ensure!(FINISHES.contains(&look.as_str()), "{m}: {look} is not a finish ({})", FINISHES.join(", "));
     }
     let mut groups: std::collections::BTreeMap<(Option<String>, &str), Group> = Default::default();
-    for p in f.parts.iter().filter(|p| p.kind != Kind::Wheel) {
-        let key = (opens_with(p, pieces), finish(p));
-        let g = groups.entry(key).or_insert_with(|| Group { name: String::new(), material: None, rgba: [0.6, 0.6, 0.6, 1.0], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new() });
+    // one picture for a car's livery: the game car's livery is one texture
+    let livery: Option<Picture> = f.parts.iter().filter(|p| opt.finish_of(p) == "livery").filter_map(|p| p.picture.clone()).next();
+    for p in f.parts.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
+        let mut look = opt.finish_of(p);
+        if look == "livery" {
+            match (&p.uv, &p.picture, &livery) {
+                (Some(_), Some(a), Some(b)) if a == b => {}
+                (Some(_), Some(_), _) => {
+                    f.fit.warnings.push(format!("{}: a second livery picture, left out (a car has one)", p.material));
+                    continue;
+                }
+                _ => {
+                    f.fit.warnings.push(format!("{}: no picture or UVs for a livery, so it is paint", p.material));
+                    look = "paint";
+                }
+            }
+        }
+        let key = (opens_with(p, pieces), look);
+        let g = groups.entry(key).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
         let base = g.pos.len() as u32;
         g.pos.extend_from_slice(&p.pos);
         g.nrm.extend_from_slice(&p.nrm);
         g.idx.extend(p.idx.iter().map(|i| i + base));
+        if look == "livery" {
+            g.uv.get_or_insert_with(Vec::new).extend_from_slice(p.uv.as_ref().unwrap());
+            g.picture = p.picture.clone();
+        }
     }
     std::fs::create_dir_all(out)?;
     let mut list = Vec::new();
@@ -793,7 +899,7 @@ impl Measures {
     }
     /// The model's own, in its file's units.
     pub fn of_model(model: &Path) -> Result<Self> {
-        let f = load_and_fit(model, None, &Options { fit: None, yaw: None })?;
+        let f = load_and_fit(model, None, &Options { fit: None, yaw: None, finishes: HashMap::new() })?;
         let w = f.wheels.context("its wheels were not found: no part is named wheel, tyre or rim")?;
         let body = bbox(f.parts.iter().filter(|p| p.kind != Kind::Wheel).flat_map(|p| p.pos.iter())).context("the model is only wheels")?;
         Ok(Self::of(w.map(|w| w.centre), body))
@@ -817,6 +923,15 @@ pub(crate) struct Group {
     pub(crate) pos: Vec<[f32; 3]>,
     pub(crate) nrm: Vec<[f32; 3]>,
     pub(crate) idx: Vec<u32>,
+    /// UVs and the picture they are on (a livery's), written into the .glb
+    pub(crate) uv: Option<Vec<[f32; 2]>>,
+    pub(crate) picture: Option<Picture>,
+}
+
+impl Group {
+    pub(crate) fn new(name: String, material: Option<String>, rgba: [f32; 4]) -> Group {
+        Group { name, material, rgba, pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: None, picture: None }
+    }
 }
 
 pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Result<()> {
@@ -826,6 +941,7 @@ pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Resul
     let mut meshes = Vec::new();
     let mut materials = Vec::new();
     let mut nodes = Vec::new();
+    let (mut images, mut textures) = (Vec::new(), Vec::new());
     for g in groups.iter().filter(|g| !g.idx.is_empty()) {
         let pos: Vec<[f32; 3]> = g.pos.iter().map(|v| to_gltf(*v)).collect();
         let nrm: Vec<[f32; 3]> = g.nrm.iter().map(|v| to_gltf(*v)).collect();
@@ -845,20 +961,45 @@ pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Resul
         accessors.push(json!({ "bufferView": nv, "componentType": 5126, "count": nrm.len(), "type": "VEC3" }));
         accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": g.idx.len(), "type": "SCALAR" }));
         let a = accessors.len();
-        materials.push(json!({ "name": g.material.as_ref().unwrap_or(&g.name), "doubleSided": true, "alphaMode": if g.rgba[3] < 1.0 { "BLEND" } else { "OPAQUE" }, "pbrMetallicRoughness": { "baseColorFactor": g.rgba, "metallicFactor": 0.1, "roughnessFactor": 0.6 } }));
-        meshes.push(json!({ "name": g.name, "primitives": [{ "attributes": { "POSITION": a - 3, "NORMAL": a - 2 }, "indices": a - 1, "material": materials.len() - 1 }] }));
+        let mut attributes = json!({ "POSITION": a - 3, "NORMAL": a - 2 });
+        let mut material = json!({ "name": g.material.as_ref().unwrap_or(&g.name), "doubleSided": true, "alphaMode": if g.rgba[3] < 1.0 { "BLEND" } else { "OPAQUE" }, "pbrMetallicRoughness": { "baseColorFactor": g.rgba, "metallicFactor": 0.1, "roughnessFactor": 0.6 } });
+        if let Some(uv) = g.uv.as_ref().filter(|uv| uv.len() == g.pos.len()) {
+            let uvv = view(&uv.iter().flat_map(|v| v.iter().flat_map(|x| x.to_le_bytes())).collect::<Vec<u8>>(), 34962);
+            accessors.push(json!({ "bufferView": uvv, "componentType": 5126, "count": uv.len(), "type": "VEC2" }));
+            attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
+            if let Some(p) = &g.picture {
+                while bin.len() % 4 != 0 {
+                    bin.push(0);
+                }
+                views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": p.len() }));
+                bin.extend_from_slice(p);
+                let mime = if p.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png" } else { "image/jpeg" };
+                images.push(json!({ "bufferView": views.len() - 1, "mimeType": mime }));
+                textures.push(json!({ "source": images.len() - 1 }));
+                material["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": textures.len() - 1 });
+                material["pbrMetallicRoughness"]["baseColorFactor"] = json!([1.0, 1.0, 1.0, 1.0]);
+                material["extras"] = json!({ "colour": g.rgba });
+                material["alphaMode"] = json!("MASK");
+            }
+        }
+        materials.push(material);
+        meshes.push(json!({ "name": g.name, "primitives": [{ "attributes": attributes, "indices": a - 1, "material": materials.len() - 1 }] }));
         nodes.push(json!({ "name": g.name, "mesh": meshes.len() - 1 }));
     }
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
-    let doc = json!({
+    let mut doc = json!({
         "asset": { "version": "2.0", "generator": generator },
         "scene": 0,
         "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>() }],
         "nodes": nodes, "meshes": meshes, "materials": materials, "accessors": accessors, "bufferViews": views,
         "buffers": [{ "byteLength": bin.len() }],
     });
+    if !images.is_empty() {
+        doc["images"] = json!(images);
+        doc["textures"] = json!(textures);
+    }
     let mut js = serde_json::to_vec(&doc)?;
     while js.len() % 4 != 0 {
         js.push(b' ');
@@ -886,6 +1027,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_materials_finish_can_be_chosen() {
+        let part = |material: &str| Part { name: "trim".into(), kind: Kind::Other, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None };
+        let mut opt = Options { fit: None, yaw: None, finishes: HashMap::new() };
+        assert_eq!(opt.finish_of(&part("Chrome")), "metal");
+        opt.finishes.insert("Chrome".into(), "paint".into());
+        opt.finishes.insert("Floor".into(), "none".into());
+        assert_eq!(opt.finish_of(&part("Chrome")), "paint");
+        assert_eq!(opt.finish_of(&part("Floor")), "none");
+        assert_eq!(opt.finish_of(&part("Rubber_seal")), "rubber");
+        assert!(FINISHES.contains(&"none") && FINISHES.iter().all(|f| *f == "none" || ["paint", "glass", "headlight", "taillight", "metal", "rubber", "plastic", "livery"].contains(f)));
+    }
+
+    #[test]
     fn names_tell_kinds() {
         assert_eq!(classify("WheelFrontLRim", "WheelFrontL", "", "Rim1"), Kind::Wheel);
         assert_eq!(classify("", "WheelFrontL", "", "Tireside"), Kind::Wheel);
@@ -901,6 +1055,29 @@ mod tests {
         assert_eq!(classify("BodyWindshieldWipers", "BodyUnderside", "", ""), Kind::Other);
     }
 
+    /// Doors, bonnet and boot open only when each is an object of its own: the converter hangs a part on the donor's
+    /// door, bonnet or boot by its name and its side. A car joined into one mesh (a common .obj export) has none,
+    /// and both doors joined in one object cross the middle and open with neither (reported by wrld, 2026-12-16).
+    #[test]
+    fn only_separate_parts_open() {
+        let part = |name: &str, min: [f32; 3], max: [f32; 3]| Part {
+            name: name.into(), kind: Kind::Paint, material: "Paint".into(), colour: None,
+            pos: vec![min, max], nrm: vec![[0.0, 0.0, 1.0]; 2], uv: None, idx: vec![0, 1, 0], picture: None,
+        };
+        let pieces: HashMap<String, [f32; 3]> = [
+            ("door_dside_f", [-0.9, 0.3, 0.6]), ("door_pside_f", [0.9, 0.3, 0.6]), ("door_dside_r", [-0.9, -0.6, 0.6]),
+            ("door_pside_r", [0.9, -0.6, 0.6]), ("bonnet", [0.0, 1.5, 0.8]), ("boot", [0.0, -1.8, 0.8]),
+        ].into_iter().map(|(n, at)| (n.to_string(), at)).collect();
+        let opens = |p: &Part| opens_with(p, &pieces);
+        assert_eq!(opens(&part("DoorFrontLeft", [-1.0, 0.0, 0.3], [-0.8, 0.8, 1.0])).as_deref(), Some("door_dside_f"));
+        assert_eq!(opens(&part("door_rr", [0.8, -1.0, 0.3], [1.0, -0.2, 1.0])).as_deref(), Some("door_pside_r"));
+        assert_eq!(opens(&part("Hood", [-0.8, 1.0, 0.7], [0.8, 2.0, 0.9])).as_deref(), Some("bonnet"));
+        assert_eq!(opens(&part("Trunk_Lid", [-0.8, -2.0, 0.7], [0.8, -1.5, 0.9])).as_deref(), Some("boot"));
+        // one joined mesh, or both doors in one object: nothing opens
+        assert_eq!(opens(&part("Car", [-1.0, -2.2, 0.0], [1.0, 2.2, 1.4])), None);
+        assert_eq!(opens(&part("Doors", [-1.0, 0.0, 0.3], [1.0, 0.8, 1.0])), None);
+    }
+
     #[test]
     fn matrices_compose() {
         let t: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1.0, 2.0, 3.0, 1.0]];
@@ -908,5 +1085,31 @@ mod tests {
         assert_eq!(apply(&mul(&t, &s), [1.0, 1.0, 1.0]), [3.0, 4.0, 5.0]);
         let (n, det) = normal_matrix(&s);
         assert!((det - 8.0).abs() < 1e-6 && (n[0][0] - 0.5).abs() < 1e-6);
+    }
+
+    /// A livery group's UVs and picture go into its .glb and come back out of it: the finish is "livery".
+    #[test]
+    fn a_livery_keeps_its_uvs_and_picture_through_a_glb() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 128])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let picture: Picture = std::sync::Arc::new(png);
+        let mut g = Group::new("Body".into(), Some("Livery".into()), [1.0; 4]);
+        g.pos = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        g.nrm = vec![[0.0, -1.0, 0.0]; 3];
+        g.idx = vec![0, 1, 2];
+        g.uv = Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
+        g.picture = Some(picture.clone());
+        let file = std::env::temp_dir().join(format!("vcs-livery-glb-{}.glb", std::process::id()));
+        write_glb(&file, &[g], "test").unwrap();
+        let parts = read_gltf(&file, &mut Vec::new()).unwrap();
+        std::fs::remove_file(&file).ok();
+        assert_eq!(parts.len(), 1);
+        let p = &parts[0];
+        assert_eq!(p.uv.as_deref(), Some(&[[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]][..]));
+        assert_eq!(p.picture.as_deref(), Some(&*picture));
+        assert_eq!(finish(p), "livery");
+        // without its picture it is the paint it was
+        let plain = Part { picture: None, ..Part { name: p.name.clone(), kind: Kind::Paint, material: p.material.clone(), colour: None, pos: p.pos.clone(), nrm: p.nrm.clone(), uv: p.uv.clone(), idx: p.idx.clone(), picture: None } };
+        assert_eq!(finish(&plain), "paint");
     }
 }

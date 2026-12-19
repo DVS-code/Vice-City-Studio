@@ -1,0 +1,645 @@
+using System.Globalization;
+using GTA6TechStudio.Models;
+using GTA6TechStudio.Services;
+using HelixToolkit.WinUI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+
+namespace GTA6TechStudio.Views;
+
+/// <summary>A kept run in the list: its name and what it made.</summary>
+public sealed record KeptRun(string Name, string Figures);
+
+/// <summary>
+/// A dyno for the game's cars (<see cref="Handling"/>): the car on the rollers (<see cref="DynoRoom"/>), a run the user starts (<see cref="DynoRun"/>)
+/// with its sound and its sheet, sliders for the torque and the gearing, the upgrades the game offers it, and kept runs to compare with. Saving writes the changed numbers into the mod's copy of the handling, for this vehicle's own entry only.
+/// </summary>
+public sealed partial class CarTuningPage : Page
+{
+    private List<VehicleInfo> _vehicles = new();
+    private VehicleInfo? _vehicle;
+    private VehicleHandling? _handling;
+    private List<UpgradeSlot> _upgrades = new();
+    private TuneProject? _project;
+    private TuneDraft _draft = new();
+    /// <summary>The run on the sheet (the one being made, or the last one), its tune until it is kept, and how long it pulled.</summary>
+    private List<DynoPoint> _live = new();
+    private TuneDraft? _liveDraft;
+    private float? _liveSeconds;
+    /// <summary>The kept run it is compared with.</summary>
+    private TuneSlot? _ghost;
+    /// <summary>The tyres' radius on the vehicle's model, in metres; null until it has loaded.</summary>
+    private float? _tyre;
+    private readonly List<Slider> _ratios = new();
+    private OrbitCamera? _orbit;
+    private Viewport3DX? _viewport;
+    private DynoRoom? _room;
+    private DynoRun? _run;
+    private EngineSynth? _synth;
+    private EnginePlayer? _player;
+    private readonly System.Diagnostics.Stopwatch _clock = new();
+    private double _last, _still;
+    private bool _ticking;
+    private bool _filling;
+    private bool _slotsChanged;
+    /// <summary>The engine or gearbox is shared with other vehicles, so it can't be changed here.</summary>
+    private bool _engineLocked, _gearsLocked;
+    /// <summary>The vehicle whose handling, upgrades and model have all been read.</summary>
+    private string? _opened;
+    /// <summary>Other vehicles' changes not saved yet: their handling drafts, and their runs.</summary>
+    private readonly Dictionary<string, (VehicleHandling Handling, TuneDraft Draft)> _drafts = new();
+    private readonly Dictionary<string, TuneProject> _projects = new();
+
+    public CarTuningPage()
+    {
+        InitializeComponent();
+        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
+        Mod.Bind(this, SaveAsync, ReloadAsync);
+        VoiceBox.ItemsSource = Voices.Select(v => v.Name).ToList();
+        VoiceBox.SelectedIndex = 0;
+        Loaded += async (_, _) => { EnsureDyno(); if (_vehicle != null) await ShowVehicleAsync(_vehicle); };
+        Unloaded += (_, _) => { if (!IsLoaded) { Quiet(); ReleaseDyno(); } };
+    }
+
+    protected override async void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (!App.Settings.GameFolderValid) { HintText.Text = "Set up the game first"; return; }
+        _ = Studio.PrepareAsync();
+        _vehicles = (await Vehicles.AllAsync()).Where(v => v.IsCar).ToList();
+        FillVehicles();
+    }
+
+    private void FillVehicles()
+    {
+        var words = SearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        VehicleList.ItemsSource = _vehicles.Where(v => words.All(w => v.Title.Contains(w, StringComparison.CurrentCultureIgnoreCase) || v.Name.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
+    private void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => FillVehicles();
+
+    /// <summary>Whether the sliders differ from what the mod has saved for the vehicle.</summary>
+    private bool HandlingChanged => _handling != null && _draft.Fits(_handling) && !_draft.Values(_handling).Same(_handling.Values);
+
+    private async void Vehicle_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || VehicleList.SelectedItem is not VehicleInfo vehicle || vehicle.Name == _vehicle?.Name) return;
+        Stash();
+        await OpenVehicleAsync(vehicle);
+    }
+
+    /// <summary>Keeps what is changed on the vehicle shown until the mod is saved.</summary>
+    private void Stash()
+    {
+        if (_vehicle == null) return;
+        if (_handling is { } h && HandlingChanged) _drafts[_vehicle.Name] = (h, _draft); else _drafts.Remove(_vehicle.Name);
+        if (_slotsChanged && _project != null) _projects[_vehicle.Name] = _project;
+    }
+
+    private async Task OpenVehicleAsync(VehicleInfo vehicle)
+    {
+        Quiet();
+        _vehicle = vehicle;
+        _opened = null;
+        _live = new();
+        _liveDraft = null;
+        _liveSeconds = null;
+        _problem = null;
+        _engineLocked = _gearsLocked = false;
+        _ghost = null;
+        _handling = null;
+        _upgrades = new();
+        _tyre = null;
+        Hint($"Loading {vehicle.Title}…", true);
+        _slotsChanged = _projects.TryGetValue(vehicle.Name, out var kept);
+        _project = kept ?? await TuneProject.LoadAsync(EditMod.Folder, vehicle.Name);
+        string? problem = null;
+        try { _handling = await Handling.OfAsync(vehicle.Name); }
+        catch (Exception ex) { problem = ex.Message; App.Log($"tuning: handling of {vehicle.Name}: {ex}"); }
+        try { _upgrades = await Handling.UpgradesAsync(vehicle.Name); }
+        catch (Exception ex) { App.Log($"tuning: upgrades of {vehicle.Name}: {ex}"); }
+        if (_vehicle?.Name != vehicle.Name) return;
+        _draft = _handling == null ? new TuneDraft()
+            : _drafts.TryGetValue(vehicle.Name, out var draft) && draft.Draft.Fits(_handling) ? draft.Draft : TuneDraft.Of(_handling);
+        SharedNote.Text = _handling == null ? "" : await SharedTextAsync(_handling);
+        SharedNote.Visibility = SharedNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FillControls();
+        FillUpgrades();
+        FillSlots();
+        FillGears();
+        UpdateSheet();
+        if (_handling == null) _problem = problem ?? $"The game has no engine data for {vehicle.Title}.";
+        UpdateButtons();
+        await ShowVehicleAsync(vehicle);
+        if (_vehicle?.Name == vehicle.Name) _opened = vehicle.Name;
+    }
+
+    /// <summary>
+    /// Says which blocks other vehicles share, and locks them: one taken from a parent entry, and one of this vehicle's own entry that other
+    /// vehicles' entries take from it. A change to either would change those vehicles too.
+    /// </summary>
+    private async Task<string> SharedTextAsync(VehicleHandling h)
+    {
+        var lines = new List<string>();
+        var names = (await Vehicles.AllAsync()).Select(v => v.Name).ToList();
+        async Task<bool> Say(bool engine, uint? from)
+        {
+            var others = await Handling.SharingAsync(h.Vehicle, names, engine);
+            if (from == null && others.Count == 0) return false;
+            string list = $"{string.Join(", ", others.Take(4))}{(others.Count > 4 ? $" and {others.Count - 4} more" : "")}";
+            lines.Add($"{(engine ? "Engine" : "Gearbox")} shared with {(others.Count == 0 ? "other vehicles" : list)}: locked.");
+            return true;
+        }
+        _engineLocked = await Say(true, h.EngineFrom);
+        _gearsLocked = await Say(false, h.GearsFrom);
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>Puts the draft into the sliders.</summary>
+    private void FillControls()
+    {
+        _filling = true;
+        var h = _handling;
+        TorqueSlider.IsEnabled = h != null && !_engineLocked;
+        FinalDriveSlider.IsEnabled = h != null && !_gearsLocked;
+        TorqueSlider.Value = Math.Round(_draft.TorqueScale * 100);
+        if (h != null)
+        {
+            FinalDriveSlider.Maximum = Math.Max(7, Math.Ceiling(Math.Max(_draft.FinalDrive, h.Game.FinalDrive) * 1.5));
+            FinalDriveSlider.Value = _draft.FinalDrive;
+        }
+        if (_ratios.Count != _draft.Ratios.Length)
+        {
+            RatioPanel.Children.Clear();
+            _ratios.Clear();
+            for (int i = 0; i < _draft.Ratios.Length; i++)
+            {
+                var slider = new Slider { Minimum = 0.3, Maximum = Math.Max(6, Math.Ceiling(_draft.Ratios[i] * 1.6)), StepFrequency = 0.01 };
+                slider.ValueChanged += Tune_ValueChanged;
+                _ratios.Add(slider);
+                RatioPanel.Children.Add(slider);
+            }
+        }
+        for (int i = 0; i < _ratios.Count; i++)
+        {
+            _ratios[i].IsEnabled = h != null && !_gearsLocked;
+            _ratios[i].Value = _draft.Ratios[i];
+        }
+        _filling = false;
+        UpdateHeaders();
+    }
+
+    private void UpdateHeaders()
+    {
+        string N(double v) => v.ToString("0.00", CultureInfo.CurrentCulture);
+        if (_handling is { } h)
+        {
+            float peak = h.Game.PeakTorque * _draft.TorqueScale;
+            TorqueSlider.Header = $"Torque: {_draft.TorqueScale * 100:0} % · {peak:0} N·m";
+            FinalDriveSlider.Header = $"Final drive: {N(_draft.FinalDrive)}";
+            var speeds = _tyre is { } tyre ? DynoCurves.GearSpeeds(h, _draft, tyre) : null;
+            for (int i = 0; i < _ratios.Count && i < h.Game.Ratios.Length; i++)
+                _ratios[i].Header = $"Gear {i + 1}: {N(_draft.Ratios[i])}" + (speeds != null ? $" · {speeds[i]:0} km/h" : "");
+        }
+        else
+        {
+            TorqueSlider.Header = "Torque";
+            FinalDriveSlider.Header = "Final drive";
+        }
+    }
+
+    private void Tune_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_filling || _handling == null) return;
+        _draft = _draft with
+        {
+            TorqueScale = (float)(TorqueSlider.Value / 100),
+            FinalDrive = (float)FinalDriveSlider.Value,
+            Ratios = _ratios.Select(s => (float)s.Value).ToArray()
+        };
+        UpdateHeaders();
+        UpdateButtons();
+    }
+
+    private void Stock_Click(object sender, RoutedEventArgs e)
+    {
+        if (_handling is not { } h) return;
+        _draft = _draft with { TorqueScale = 1, FinalDrive = h.Game.FinalDrive, Ratios = h.Game.Ratios.ToArray() };
+        FillControls();
+        UpdateButtons();
+    }
+
+    // ---- upgrades ----
+
+    private void FillUpgrades()
+    {
+        UpgradePanel.Children.Clear();
+        UpgradeCard.Visibility = _upgrades.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var slot in _upgrades)
+        {
+            var box = new ComboBox { Header = slot.Name, HorizontalAlignment = HorizontalAlignment.Stretch, Tag = slot.Kind };
+            box.Items.Add("Stock");
+            foreach (var level in slot.Levels) box.Items.Add(level.Modifiers.Count == 0 ? level.Name : $"{level.Name} · {level.Effect}");
+            box.SelectedIndex = _draft.Upgrades.TryGetValue(slot.Kind, out int l) && l >= 0 && l < slot.Levels.Count ? l + 1 : 0;
+            box.SelectionChanged += Upgrade_SelectionChanged;
+            UpgradePanel.Children.Add(box);
+        }
+    }
+
+    private void Upgrade_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || sender is not ComboBox { Tag: string kind } box) return;
+        var upgrades = new Dictionary<string, int>(_draft.Upgrades);
+        if (box.SelectedIndex <= 0) upgrades.Remove(kind); else upgrades[kind] = box.SelectedIndex - 1;
+        _draft = _draft with { Upgrades = upgrades };
+        UpdateButtons();
+    }
+
+    // ---- the run ----
+
+    private static readonly (string Name, EngineVoice? Voice)[] Voices =
+    {
+        ("By the car", null), ("Four cylinders", new(4, false, false, true)), ("Four cylinders, turbo", new(4, true, false, true)), ("Six cylinders", new(6, false, false, true)),
+        ("V8", new(8, false, false, true)), ("V10", new(10, false, false, true)), ("V12", new(12, false, false, true)), ("Diesel", new(6, true, true, false)),
+    };
+
+    private string? _problem;
+
+    private void Hint(string? text, bool busy = false)
+    {
+        DynoHint.Visibility = text == null ? Visibility.Collapsed : Visibility.Visible;
+        HintText.Text = text ?? "";
+        Busy.IsActive = busy;
+        RunBar.Visibility = LiveBox.Visibility = GaugeBox.Visibility = text == null && _handling != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The car as it would go on the rollers now; null while its handling isn't known.</summary>
+    private DynoCar? CarNow()
+    {
+        if (_handling is not { } h || !_draft.Fits(h) || h.Values.Curve.Length < 2 || DynoCurves.Range(h.Values.Curve).To <= 0) return null;
+        float tyre = _tyre ?? 0.33f;
+        var stock = new DynoCar(h.Game.Curve, h.Game.PeakTorque, h.Game.FinalDrive, h.Game.Ratios, tyre, 0);
+        return new(h.Values.Curve, DynoCurves.PeakTorque(h, _draft, DynoCurves.Fitted(_draft, _upgrades).ToList()), _draft.FinalDrive, _draft.Ratios, tyre, DynoCar.LoadFor(stock));
+    }
+
+    private void FillGears()
+    {
+        GearBox.ItemsSource = _draft.Ratios.Select((_, i) => $"Pull in gear {i + 1}").ToList();
+        if (_draft.Ratios.Length > 0) GearBox.SelectedIndex = DynoCar.PullGear(_handling?.Game.Ratios ?? _draft.Ratios);
+    }
+
+    private EngineSynth Synth(DynoCar car, float rpm) =>
+        new(Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque)) { Rpm = rpm, Redline = car.Redline, Volume = (float)VolumeSlider.Value / 100 };
+
+    private void Run_Click(object sender, RoutedEventArgs e)
+    {
+        if (_run is { Running: true } going && going.Phase != DynoPhase.SpinDown) going.Stop();
+        else StartRun();
+    }
+
+    private void StartRun()
+    {
+        if (CarNow() is not { } car || _room == null) return;
+        Quiet();
+        _run = new DynoRun(car, Math.Max(GearBox.SelectedIndex, 0));
+        _live = _run.Points;
+        _liveDraft = _draft;
+        _liveSeconds = null;
+        _synth = Synth(car, car.Idle);
+        _player = new EnginePlayer(_synth);
+        _run.Start();
+        _clock.Restart();
+        _last = _still = 0;
+        CompositionTarget.Rendering += Tick;
+        _ticking = true;
+        UpdateSheet();
+        UpdateButtons();
+    }
+
+    /// <summary>Ends the run at once, with its sound.</summary>
+    private void Quiet()
+    {
+        if (_ticking) CompositionTarget.Rendering -= Tick;
+        _ticking = false;
+        _player?.Dispose();
+        _player = null;
+        _synth = null;
+        _run = null;
+    }
+
+    private void Tick(object? sender, object e)
+    {
+        if (_run is not { } run || _room == null) return;
+        double now = _clock.Elapsed.TotalSeconds;
+        float dt = (float)Math.Clamp(now - _last, 0, 0.25);
+        _last = now;
+        var (before, complete) = (run.Phase, run.Complete);
+        run.Advance(dt);
+        float pull = run.Torque / Math.Max(run.Car.Torque(run.Rpm), 1);
+        if (_synth is { } synth) (synth.Rpm, synth.Throttle, synth.Load, synth.Speed) = (run.Rpm, run.Throttle, Math.Clamp(pull, 0, 1), run.Speed);
+        _room.Move(run.Distance, run.Rpm, run.Throttle > 0.1f ? pull : -0.2f * Math.Min(run.Speed / 20, 1), run.Speed, dt, run.Car.Idle);
+        Gauge.Show(run.Rpm, run.Gear, run.Speed * 3.6);
+        if (run.Phase == DynoPhase.Pull)
+        {
+            Chart.Extend();
+            Live(run.Horsepower, run.Torque);
+        }
+        if (run.Complete && !complete) { _liveSeconds = run.PullSeconds; Chart.Extend(); }
+        if (run.Phase != before) { Figures(); UpdateButtons(); }
+        // at rest again the engine idles a moment, then it is switched off
+        if (run.Running || (_still += dt) < 1.5) return;
+        Quiet();
+        _room.Move(0, 0, 0, 0, 0, 1);
+        Gauge.Show(0, 0, 0);
+        Figures();
+        UpdateButtons();
+    }
+
+    private void Live(float power, float torque) { LivePower.Text = $"{Math.Max(power, 0):0}"; LiveTorque.Text = $"{Math.Max(torque, 0):0}"; }
+
+    /// <summary>The run's figures once its pull is over, with the difference from the kept run it is compared with.</summary>
+    private void Figures()
+    {
+        var phase = _run?.Phase ?? DynoPhase.Idle;
+        bool done = _live.Count > 1 && phase is DynoPhase.SpinDown or DynoPhase.Idle && _live.Count > 1;
+        LiveTitle.Text = phase switch
+        {
+            DynoPhase.Launch or DynoPhase.Shift or DynoPhase.Settle => "Getting up to speed",
+            DynoPhase.Pull => "Full throttle",
+            _ => !done ? "Ready" : _liveSeconds is { } s ? $"Pulled in {s:0.0} s" : "Stopped early",
+        };
+        PowerAt.Text = TorqueAt.Text = "";
+        if (!done) { if (phase != DynoPhase.Pull) Live(0, 0); return; }
+        var (power, torque) = (_live.MaxBy(p => p.Horsepower)!, _live.MaxBy(p => p.Torque)!);
+        Live(power.Horsepower, torque.Torque);
+        static string Than(float now, float? then) => then is { } t && MathF.Round(now) - MathF.Round(t) is var d && d != 0 ? $" ({(d > 0 ? "+" : "−")}{MathF.Abs(d):0})" : "";
+        static string At(float rpm) => $"at {MathF.Round(rpm / 10) * 10:0} rpm";
+        PowerAt.Text = At(power.Rpm) + Than(power.Horsepower, _ghost?.Pull.Max(p => p.Horsepower));
+        TorqueAt.Text = At(torque.Rpm) + Than(torque.Torque, _ghost?.Pull.Max(p => p.Torque));
+    }
+
+    /// <summary>The sheet for the car as it is tuned now, with the last run and the one it is compared with.</summary>
+    private void UpdateSheet()
+    {
+        if (CarNow() is { } car)
+        {
+            var likely = DynoCurves.Sample(_handling!, _draft, DynoCurves.Fitted(_draft, _upgrades).ToList());
+            Chart.Range(car.Redline, likely.Count == 0 ? 100 : likely.Max(p => Math.Max(p.Horsepower, p.Torque)));
+            Gauge.Range(car.Redline);
+        }
+        Chart.Show(_live, _ghost?.Pull, _ghost?.Name ?? "");
+        Figures();
+    }
+
+    private void Volume_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_synth != null) _synth.Volume = (float)e.NewValue / 100;
+        if (SoundIcon != null) SoundIcon.Glyph = e.NewValue == 0 ? "\uE74F" : "\uE767";
+    }
+
+    /// <summary>Another engine sound: the one that plays changes over.</summary>
+    private void Voice_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_run is not { } run || _handling == null || _player == null) return;
+        _player.Dispose();
+        _synth = Synth(run.Car, run.Rpm);
+        _player = new EnginePlayer(_synth);
+    }
+
+    // ---- kept runs ----
+
+    private void FillSlots()
+    {
+        var kept = _project?.Slots.Select(s => new KeptRun(s.Name, s.Pull.Count == 0 ? "" : $"{s.Pull.Max(p => p.Horsepower):0} hp · {s.Pull.Max(p => p.Torque):0} N·m")).ToList() ?? new();
+        SlotList.ItemsSource = kept;
+        SlotList.SelectedItem = kept.FirstOrDefault(k => k.Name == _ghost?.Name);
+        NoRuns.Visibility = kept.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private TuneSlot? SlotOf(object? name) => _project?.Slots.FirstOrDefault(s => s.Name == name as string);
+
+    /// <summary>Compares with the run clicked; clicked again, with none.</summary>
+    private void Slot_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        var slot = SlotOf((e.ClickedItem as KeptRun)?.Name);
+        Compare(slot?.Name == _ghost?.Name ? null : slot);
+    }
+
+    private void Compare(TuneSlot? slot)
+    {
+        _ghost = slot is { Pull.Count: > 1 } ? slot : null;
+        // after the click, which selects the run itself
+        DispatcherQueue.TryEnqueue(() => SlotList.SelectedItem = (SlotList.ItemsSource as List<KeptRun>)?.FirstOrDefault(k => k.Name == _ghost?.Name));
+        UpdateSheet();
+    }
+
+    private void UseRun_Click(object sender, RoutedEventArgs e) => Use(SlotOf((sender as Button)?.Tag));
+
+    /// <summary>Puts a kept run's settings back into the sliders.</summary>
+    private void Use(TuneSlot? slot)
+    {
+        if (slot == null) return;
+        if (_handling == null || !slot.Draft.Fits(_handling)) { Mod.Show(InfoBarSeverity.Informational, "Its settings don't fit this car", ""); return; }
+        _draft = slot.Draft;
+        FillControls();
+        FillUpgrades();
+        Compare(slot);
+        UpdateButtons();
+    }
+
+    private void DeleteRun_Click(object sender, RoutedEventArgs e)
+    {
+        if (SlotOf((sender as Button)?.Tag) is not { } slot) return;
+        _project!.Slots.Remove(slot);
+        _slotsChanged = true;
+        if (_ghost?.Name == slot.Name) Compare(null);
+        FillSlots();
+        UpdateButtons();
+    }
+
+    private void Keep_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null || _vehicle == null || _liveDraft == null || _live.Count < 2) return;
+        int n = 1;
+        while (_project.Slots.Any(s => s.Name == $"Run {n}")) n++;
+        _project.Slots.Add(new TuneSlot($"Run {n}", _liveDraft, _live.ToList()));
+        _liveDraft = null;   // kept once
+        _slotsChanged = true;
+        FillSlots();
+        UpdateButtons();
+    }
+
+    // ---- the mod ----
+
+    private async Task SaveAsync()
+    {
+        Stash();
+        var saved = new List<string>();
+        if (_drafts.Count > 0)
+        {
+            await Handling.SaveAsync(_drafts.Select(d => (d.Key, (HandlingValues?)d.Value.Draft.Values(d.Value.Handling))).ToList());
+            saved.Add($"handling of {string.Join(", ", _drafts.Keys)}");
+            _drafts.Clear();
+            if (_vehicle != null) _handling = await Handling.OfAsync(_vehicle.Name);
+        }
+        foreach (var (vehicle, project) in _projects)
+        {
+            await new TuneProject { Vehicle = vehicle, Slots = project.Slots.ToList() }.SaveAsync(EditMod.Folder);
+            saved.Add($"runs of {vehicle}");
+        }
+        _projects.Clear();
+        _slotsChanged = false;
+        UpdateButtons();
+        if (saved.Count > 0) Mod.Show(InfoBarSeverity.Success, "Saved", string.Join("; ", saved));
+    }
+
+    /// <summary>Another mod is open: what was unsaved is dropped (the mod bar saved it first if asked).</summary>
+    private async Task ReloadAsync()
+    {
+        _drafts.Clear();
+        _projects.Clear();
+        _slotsChanged = false;
+        if (_vehicle != null) await OpenVehicleAsync(_vehicle);
+    }
+
+    private void UpdateButtons()
+    {
+        bool changed = HandlingChanged || _slotsChanged || _drafts.Keys.Any(k => k != _vehicle?.Name) || _projects.Keys.Any(k => k != _vehicle?.Name);
+        var phase = _run?.Phase ?? DynoPhase.Idle;
+        bool going = phase is not (DynoPhase.Idle or DynoPhase.SpinDown);
+        RunText.Text = going ? "Stop" : _live.Count > 1 ? "Run again" : "Start run";
+        RunIcon.Glyph = going ? "\uE71A" : "\uE768";
+        RunButton.IsEnabled = _room != null && CarNow() != null;
+        GearBox.IsEnabled = !going;
+        KeepButton.Visibility = !going && _live.Count > 1 && _liveDraft != null ? Visibility.Visible : Visibility.Collapsed;
+        StockButton.IsEnabled = _handling is { } h && (!_engineLocked || !_gearsLocked) && _draft.Fits(h) && !_draft.Values(h).Same(h.Game);
+        Mod.Unsaved = changed;
+    }
+
+    // ---- the dyno's room ----
+
+    private void EnsureDyno()
+    {
+        if (_viewport != null) return;
+        _viewport = SceneViewport.Create(false, out _);
+        _viewport.BackgroundColor = Windows.UI.Color.FromArgb(255, 22, 24, 28);
+        _viewport.ShowCoordinateSystem = _viewport.ShowViewCube = false;
+        DynoHost.Children.Insert(0, _viewport);
+        _orbit = new OrbitCamera(DynoInput);
+        _orbit.FrameRequested += FrameCar;
+        _viewport.SizeChanged += (_, _) => _orbit.Apply();
+        _viewport.Loaded += (_, _) => _orbit.Apply();
+        _orbit.Attach(_viewport);
+        _room = new DynoRoom(_viewport);
+    }
+
+    private void FrameCar()
+    {
+        if (_room != null) _orbit?.Frame(_room.Bounds, front: true, room: 0.86f);
+    }
+
+    private void ReleaseDyno()
+    {
+        if (_viewport == null) return;
+        var viewport = _viewport;
+        _viewport = null;
+        _room?.Clear();
+        _room = null;
+        _orbit?.Attach(null);
+        _orbit = null;
+        DynoHost.Children.Remove(viewport);
+        SceneViewport.Release(viewport);
+    }
+
+    private async Task ShowVehicleAsync(VehicleInfo vehicle)
+    {
+        Hint($"Loading {vehicle.Title}…", true);
+        try
+        {
+            var scene = await Vehicles.SceneAsync(vehicle);
+            if (_vehicle?.Name != vehicle.Name) return;
+            var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
+            await Studio.PrepareAsync();
+            if (_vehicle?.Name != vehicle.Name || !IsLoaded) return;
+            EnsureDyno();
+            Quiet();
+            _room!.Show(view);
+            Gauge.Show(0, 0, 0);
+            _tyre = _room.Tyre;
+            FrameCar();
+            UpdateHeaders();
+            UpdateSheet();
+            Hint(_problem);
+        }
+        catch (Exception ex)
+        {
+            Hint(ex.Message);
+            App.Log($"tuning preview {vehicle.Name}: {ex}");
+        }
+        UpdateButtons();
+    }
+
+#if DEBUG
+    internal async Task<string> TestAsync(string[] a)
+    {
+        string F(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+        switch (a.Length > 1 ? a[1] : "")
+        {
+            case "select" when a.Length > 2:
+            {
+                for (int i = 0; i < 900 && _vehicles.Count == 0; i++) await Task.Delay(100);
+                var vehicle = _vehicles.FirstOrDefault(v => v.Name.Equals(a[2], StringComparison.OrdinalIgnoreCase) || v.Title.Equals(a[2], StringComparison.OrdinalIgnoreCase))
+                    ?? throw new ToolException($"No vehicle named {a[2]}.");
+                VehicleList.SelectedItem = vehicle;
+                for (int i = 0; i < 900 && _opened != vehicle.Name; i++) await Task.Delay(100);
+                break;
+            }
+            case "open" when a.Length > 2:
+            {
+                // any vehicle, not only those the list shows (the cars): to see how shared handling is handled
+                var vehicle = (await Vehicles.AllAsync()).FirstOrDefault(v => v.Name.Equals(a[2], StringComparison.OrdinalIgnoreCase)) ?? throw new ToolException($"No vehicle named {a[2]}.");
+                Stash();
+                await OpenVehicleAsync(vehicle);
+                return $"{vehicle.Name}: torque {(TorqueSlider.IsEnabled ? "on" : "locked")}, gearing {(FinalDriveSlider.IsEnabled ? "on" : "locked")}; {SharedNote.Text}; {_problem}";
+            }
+            case "torque": TorqueSlider.Value = double.Parse(a[2], CultureInfo.InvariantCulture); break;
+            case "final": FinalDriveSlider.Value = double.Parse(a[2], CultureInfo.InvariantCulture); break;
+            case "gear": _ratios[int.Parse(a[2], CultureInfo.InvariantCulture) - 1].Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
+            case "upgrade":
+            {
+                var box = UpgradePanel.Children.OfType<ComboBox>().FirstOrDefault(b => (string)b.Tag == a[2]) ?? throw new ToolException($"No upgrade {a[2]} here.");
+                box.SelectedIndex = int.Parse(a[3], CultureInfo.InvariantCulture);
+                break;
+            }
+            case "upgrades":
+                return string.Join("\n", _upgrades.Select(s => $"{s.Kind}: {string.Join(" | ", s.Levels.Select(l => $"{l.Name} {l.Part:X8} {l.Effect}"))}"));
+            case "stock": Stock_Click(this, null!); break;
+            case "run":   // run | <seconds>: starts a run and lets it go that long (none: to its end)
+                StartRun();
+                if (a.Length > 2) await Task.Delay((int)(double.Parse(a[2], CultureInfo.InvariantCulture) * 1000));
+                else while (_run != null) await Task.Delay(100);
+                return $"{_run?.Phase.ToString() ?? "over"} gear {_run?.Gear} {_run?.Rpm:0} rpm {_run?.Speed * 3.6:0} km/h; {LiveTitle.Text}: {LivePower.Text} hp {PowerAt.Text}, {LiveTorque.Text} N·m {TorqueAt.Text}; {_live.Count} points; button {RunText.Text}";
+            case "stop": Run_Click(this, null!); break;
+            case "over": while (_run != null) await Task.Delay(100); break;
+            case "pull-gear": GearBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture) - 1; break;
+            case "voice": VoiceBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture); break;
+            case "keep": Keep_Click(this, null!); return string.Join(", ", (SlotList.ItemsSource as List<KeptRun>)!.Select(k => $"{k.Name}: {k.Figures}"));
+            case "slot": Compare(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;
+            case "use": Use(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;
+            case "read": Chart.Read(new(Chart.ActualWidth * double.Parse(a[2], CultureInfo.InvariantCulture), 50)); break;
+            case "look": _orbit!.TestLook(_room!.Bounds, float.Parse(a[2], CultureInfo.InvariantCulture), float.Parse(a[3], CultureInfo.InvariantCulture)); await Task.Delay(400); break;
+            case "save": await SaveAsync(); break;
+        }
+        await Task.Delay(200);
+        if (_handling is not { } h) return $"{_vehicle?.Name ?? "none"}: no handling; {_problem}";
+        return $"{h.Vehicle}: {LiveTitle.Text}: {LivePower.Text} hp {PowerAt.Text}, {LiveTorque.Text} N·m {TorqueAt.Text}\n" +
+            $"game: peak {F(h.Game.PeakTorque)} final {F(h.Game.FinalDrive)} gears {string.Join("/", h.Game.Ratios.Select(F))} reverse {(h.Game.Reverse is { } r ? F(r) : "-")} " +
+            $"curve {string.Join(" ", h.Game.Curve.Select(p => $"{F(p.Rpm)}:{F(p.Fraction)}"))}\n" +
+            $"mod: peak {F(h.Values.PeakTorque)} final {F(h.Values.FinalDrive)} gears {string.Join("/", h.Values.Ratios.Select(F))}; own engine {h.OwnEngine} own gears {h.OwnGears}\n" +
+            $"draft: torque x{F(_draft.TorqueScale)} final {F(_draft.FinalDrive)} gears {string.Join("/", _draft.Ratios.Select(F))} upgrades {string.Join(",", _draft.Upgrades.Select(u => $"{u.Key}={u.Value}"))}; unsaved {Mod.Unsaved}\n" +
+            $"tyre {(_tyre is { } tyre ? F(tyre) : "-")} m; sliders: {string.Join("; ", _ratios.Select(x => x.Header))}\nshared: {SharedNote.Text}\n" +
+            $"{_live.Count} dyno points; runs {string.Join(", ", _project?.Slots.Select(x => x.Name) ?? Enumerable.Empty<string>())}; 3D {(_room?.Tyre == null ? "not loaded" : "loaded")}";
+    }
+#endif
+}

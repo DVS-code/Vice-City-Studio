@@ -102,8 +102,15 @@ public sealed class UvModel
     public IReadOnlyList<string> Followers => _parts.Skip(1).Select(p => p.Entry[(p.Entry.LastIndexOf('/') + 1)..]).ToList();
     public ViewScene Scene { get; private init; } = null!;
     public IReadOnlyList<UvPiece> Pieces { get; private init; } = Array.Empty<UvPiece>();
+    /// <summary>
+    /// A model of the mod's own (a converted car, parts moved in the Part Editor), not the game's: its UVs as the mod
+    /// had them stand for the game's, and saving without changes leaves the mod's model as it was.
+    /// </summary>
+    public bool Own { get; private init; }
 
     private List<Part> _parts = new();
+    /// <summary>With <see cref="Own"/>: the mod's files as they were opened or last saved here.</summary>
+    private List<string?> _revisions = new();
     private string _glb = "";
     private GltfDocument _doc = null!;
     private readonly List<(UvPiece Piece, Vector2[] Uv)> _undo = new(), _redo = new();
@@ -165,18 +172,21 @@ public sealed class UvModel
             File.SetLastWriteTimeUtc(glb, DateTime.UtcNow);
         }
 
-        // the mod's own version, when it is this model with other UVs and nothing else
+        // the mod's own version: this model with other UVs and nothing else, or a model of the mod's own (a converted car,
+        // parts moved in the Part Editor), whose UVs are then edited in place of the game's
         var mod = parts.Select(p => In(EditMod.Folder, p.Entry)).ToList();
         var now = Path.Combine(root, "now.glb");
-        var read = await Backend.ReadUvsAsync(File.Exists(mod[0]) ? mod[0] : parts[0].Raw, parts[0].Virtual, glb, now, other: File.Exists(mod[0]));
-        for (int i = 0; i < parts.Count; i++)
+        bool own = false;
+        JsonNode read;
+        if (!File.Exists(mod[0])) read = await Backend.ReadUvsAsync(parts[0].Raw, parts[0].Virtual, glb, now);
+        else if (await OnlyUvsAsync(parts, mod, glb, now, root) is { } same) read = same;
+        else
         {
-            if (!File.Exists(mod[i])) continue;
-            var check = Path.Combine(root, "check.bin");
-            await Backend.WriteUvsAsync(parts[i].Raw, parts[i].Virtual, glb, now, check);
-            if (!await Task.Run(() => File.ReadAllBytes(check).AsSpan().SequenceEqual(File.ReadAllBytes(mod[i]))))
-                throw new ToolException(OtherChanges);
+            say?.Invoke("Reading the mod's own model…");
+            (parts, glb, read) = await OwnAsync(parts, mod, now);
+            own = true;
         }
+        var revisions = own ? parts.Select(p => GameFile.Revision(In(EditMod.Folder, p.Entry))).ToList() : new List<string?>();
 
         say?.Invoke("Laying it out…");
         return await Task.Run(() =>
@@ -202,11 +212,65 @@ public sealed class UvModel
                 pieces.Add(piece);
             }
             if (pieces.Count == 0) throw new ToolException("This model has no UVs.");
-            return new UvModel { Entry = parts[0].Entry, Scene = scene, Pieces = pieces, _parts = parts, _glb = glb, _doc = doc };
+            return new UvModel { Entry = parts[0].Entry, Scene = scene, Pieces = pieces, Own = own, _parts = parts, _glb = glb, _doc = doc, _revisions = revisions };
         });
     }
 
-    private const string OtherChanges = "This mod changes the shape of this model too. Edit its UVs in Blender with the rest, or here in another mod.";
+    /// <summary>
+    /// The UVs of the mod's files when they are the <paramref name="parts"/> with other UVs and nothing else; null when
+    /// they are other models.
+    /// </summary>
+    private static async Task<JsonNode?> OnlyUvsAsync(List<Part> parts, List<string> mod, string glb, string now, string root)
+    {
+        try
+        {
+            var read = await Backend.ReadUvsAsync(mod[0], parts[0].Virtual, glb, now, other: true);
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (!File.Exists(mod[i])) continue;
+                var check = Path.Combine(root, "check.bin");
+                await Backend.WriteUvsAsync(parts[i].Raw, parts[i].Virtual, glb, now, check);
+                if (!await Task.Run(() => File.ReadAllBytes(check).AsSpan().SequenceEqual(File.ReadAllBytes(mod[i])))) return null;
+            }
+            return read;
+        }
+        catch (ToolException ex)
+        {
+            App.Log($"uv: {mod[0]} is a model of its own: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The mod's own models, those it holds of <paramref name="stock"/>, as the ones whose UVs are edited. A copy of each
+    /// (the base) is kept in the work folder and stands for the game's file: what the UV Editor saved into the mod since is
+    /// told from it, and taking every change back writes it again. When the mod's files are more than the base with
+    /// other UVs (the car was saved again in the Part Editor), they become the new base.
+    /// </summary>
+    private static async Task<(List<Part> Parts, string Glb, JsonNode Read)> OwnAsync(List<Part> stock, List<string> mod, string now)
+    {
+        var root = Path.Combine(App.Settings.WorkFolder, "uv", "own", EditMod.Name);
+        var held = stock.Select((p, i) => (Part: p, Mod: mod[i])).Where(x => File.Exists(x.Mod)).ToList();
+        var parts = held.Select(x => x.Part with { Raw = In(Path.Combine(root, "base"), x.Part.Entry) }).ToList();
+        var files = held.Select(x => x.Mod).ToList();
+        var glbFolder = Path.Combine(root, "glb");
+        var glb = In(glbFolder, parts[0].Entry) + ".glb";
+        if (parts.All(p => File.Exists(p.Raw)) && File.Exists(glb) && await OnlyUvsAsync(parts, files, glb, now, root) is { } kept)
+            return (parts, glb, kept);
+
+        await Task.Run(() =>
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(parts[i].Raw)!);
+                File.Copy(files[i], parts[i].Raw);
+            }
+        });
+        var made = await Vicerpf.ConvertFromAsync(parts[0].Entry, parts[0].Raw, glbFolder);
+        if (!File.Exists(glb)) throw new ToolException($"The mod's own {Path.GetFileName(parts[0].Entry)} could not be read.\n{made.Combined}");
+        return (parts, glb, await Backend.ReadUvsAsync(parts[0].Raw, parts[0].Virtual, glb, now));
+    }
 
     private static Vector2[] Uvs(GltfDocument doc, int accessor)
     {
@@ -280,8 +344,13 @@ public sealed class UvModel
             await Backend.ReadUvsAsync(rounded, _parts[0].Virtual, _glb, edited);
             File.Delete(rounded);
         }
-        foreach (var part in _parts)
+        // a model of the mod's own that another editor wrote since it was opened is not written over
+        if (Own)
+            for (int i = 0; i < _parts.Count; i++)
+                GameFile.CheckRevision(In(EditMod.Folder, _parts[i].Entry), _revisions[i]);
+        for (int i = 0; i < _parts.Count; i++)
         {
+            var part = _parts[i];
             var to = In(EditMod.Folder, part.Entry);
             var made = edited + ".out";
             int changed = Changed ? (await Backend.WriteUvsAsync(part.Raw, part.Virtual, _glb, edited, made))["report"]!["changed"]!.GetValue<int>() : 0;
@@ -290,7 +359,10 @@ public sealed class UvModel
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 File.Move(made, to, true);
             }
+            // the mod's own model stays, with its own UVs; the game's needs no copy in the mod
+            else if (Own) File.Copy(part.Raw, to, true);
             else if (File.Exists(to)) File.Delete(to);
+            if (Own) _revisions[i] = GameFile.Revision(to);
         }
         _unsaved = false;
     }

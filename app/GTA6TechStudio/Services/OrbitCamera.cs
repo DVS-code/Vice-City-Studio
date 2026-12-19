@@ -79,12 +79,12 @@ public sealed class OrbitCamera : IViewCamera
     }
 
     /// <summary>Puts the whole of a box in view, from a little to the side: the side towards +z, or the one towards -z, which is a vehicle's front.</summary>
-    public void Frame(SharpDX.BoundingBox bounds, bool front = false)
+    public void Frame(SharpDX.BoundingBox bounds, bool front = false, float room = 1.15f)
     {
         _sceneRadius = Math.Max((bounds.Maximum - bounds.Minimum).Length() / 2f, 0.05f);
         _yaw = front ? (float)Math.PI - 0.69f : 0.69f;
         _pitch = 0.28f;
-        GoTo(bounds, 1.15f);
+        GoTo(bounds, room);
     }
 
     /// <summary>Goes to a part of the scene, looking the same way as now.</summary>
@@ -96,6 +96,16 @@ public sealed class OrbitCamera : IViewCamera
             * Math.Clamp(Height / Math.Max(Width, 1f), 1f, 3f);   // a view taller than wide sees less to the sides
         Apply();
     }
+
+#if DEBUG
+    /// <summary>Tests: looks at a box from a given side (radians around y, 0 towards +z) and nearly level.</summary>
+    internal void TestLook(SharpDX.BoundingBox bounds, float yaw, float room)
+    {
+        _yaw = yaw;
+        _pitch = 0.05f;
+        GoTo(bounds, room);
+    }
+#endif
 
     // ---------- for picking (the camera has 45 degrees from top to bottom) ----------
 

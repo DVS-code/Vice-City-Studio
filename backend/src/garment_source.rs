@@ -319,7 +319,7 @@ fn read_gltf(path: &Path) -> Result<Source> {
     Ok(out)
 }
 
-fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
+pub(crate) fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
     use gltf::image::Format::*;
     let (n, at): (usize, fn(&[u8]) -> [u8; 3]) = match i.format {
         R8 => (1, |p| [p[0]; 3]),

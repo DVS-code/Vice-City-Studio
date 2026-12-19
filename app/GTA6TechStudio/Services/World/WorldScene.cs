@@ -45,7 +45,7 @@ public sealed class WorldScene : IDisposable
     {
         public Buffer? Corners;
         public int Count;
-        public bool Asked;
+        public bool Asked, Old;
     }
 
     private sealed class PieceLayer
@@ -102,6 +102,8 @@ public sealed class WorldScene : IDisposable
     public WorldLayers Layers { get; } = new();
     /// <summary>What the editor has changed: drawn where it is now, and hidden where the game has it.</summary>
     public MapEdits? Edits { get; set; }
+    /// <summary>What the mod changes of collision and navigation, as the backend takes it; null when it changes nothing.</summary>
+    public Func<object?>? LayerEdits { get; set; }
 
     /// <summary>Something new is there to draw.</summary>
     public bool Dirty { get; set; } = true;
@@ -666,6 +668,40 @@ public sealed class WorldScene : IDisposable
         Dirty = true;
     }
 
+    /// <summary>The pieces drawn are read again, since the mod changes them now in another way: all, or those at a place of the game's space.</summary>
+    public void RenewPieces(int kind, Vector3? at = null)
+    {
+        var layer = _pieces[kind];
+        foreach (var (i, piece) in layer.Near)
+            if (at is not { } p || Vector3.Distance(p, Vector3.Clamp(p, layer.All![i].Min, layer.All[i].Max)) < 1) piece.Old = true;
+    }
+
+    /// <summary>What a ray of the view meets first of a layer that is shown (0 collision, 1 navigation), as the backend tells it.</summary>
+    public async Task<JsonElement?> LayerHitAsync(int kind, ViewRay ray)
+    {
+        var layer = _pieces[kind];
+        if (!layer.Shown || layer.All == null) return null;
+        Vector3 from = FlyCamera.ToGame(ray.Origin), along = FlyCamera.ToGame(ray.Direction);
+        bool Meets(int i)
+        {
+            float first = 0, last = 2000;
+            for (int k = 0; k < 3; k++)
+            {
+                float lo = layer.All[i].Min[k] - 1, hi = layer.All[i].Max[k] + 1;
+                if (MathF.Abs(along[k]) < 1e-6f) { if (from[k] < lo || from[k] > hi) return false; continue; }
+                float a = (lo - from[k]) / along[k], b = (hi - from[k]) / along[k];
+                first = MathF.Max(first, MathF.Min(a, b));
+                last = MathF.Min(last, MathF.Max(a, b));
+            }
+            return first <= last;
+        }
+        var offsets = layer.Near.Where(p => p.Value.Corners != null && Meets(p.Key)).Select(p => layer.All[p.Key].Offset).ToArray();
+        if (offsets.Length == 0) return null;
+        var answer = await _client.AskAsync("layer-hit", new { kind = Kinds[kind], offsets, from = new[] { from.X, from.Y, from.Z }, along = new[] { along.X, along.Y, along.Z }, edits = LayerEdits?.Invoke() ?? new object() });
+        var told = JsonDocument.Parse(answer).RootElement;
+        return told.ValueKind == JsonValueKind.Object ? told : null;
+    }
+
     private void StreamPieces(int kind, Vector3 eye)
     {
         var layer = _pieces[kind];
@@ -684,6 +720,8 @@ public sealed class WorldScene : IDisposable
             Dirty = true;
         }
         if (layer.Near.Values.Count(p => p.Asked) >= 3) return;
+        // drawn as they were until they are read again
+        foreach (int i in layer.Near.Where(p => p.Value is { Old: true, Asked: false }).Select(p => p.Key).OrderBy(Distance).Take(3).ToList()) _ = ReadPieceAsync(kind, i);
         foreach (int i in Enumerable.Range(0, layer.All.Length).Where(i => !layer.Near.ContainsKey(i) && Distance(i) < PiecesWithin).OrderBy(Distance).Take(3).ToList()) _ = ReadPieceAsync(kind, i);
     }
 
@@ -708,12 +746,23 @@ public sealed class WorldScene : IDisposable
     private async Task ReadPieceAsync(int kind, int i)
     {
         var layer = _pieces[kind];
-        var piece = layer.Near[i] = new Piece { Asked = true };
+        if (!layer.Near.TryGetValue(i, out var piece)) piece = layer.Near[i] = new Piece();
+        piece.Asked = true;
+        piece.Old = false;
         try
         {
-            var b = await _client.AskAsync("shape", new { kind = Kinds[kind], offset = layer.All![i].Offset });
+            var edits = LayerEdits?.Invoke();
+            ulong offset = layer.All![i].Offset;
+            var b = await _client.AskAsync("shape", edits == null ? (object)new { kind = Kinds[kind], offset } : new { kind = Kinds[kind], offset, edits });
             if (_gone) return;
-            piece.Corners = await Task.Run(() => _renderer.Fixed(b));
+            var corners = b.Length == 0 ? null : await Task.Run(() => _renderer.Fixed(b));
+            if (_gone || !layer.Near.TryGetValue(i, out var still) || still != piece)
+            {
+                corners?.Dispose();
+                return;
+            }
+            piece.Corners?.Dispose();
+            piece.Corners = corners;
             piece.Count = b.Length / 16;
         }
         catch (Exception ex) when (ex is ToolException or SharpDX.SharpDXException) { App.Log($"map piece: {ex.Message}"); }

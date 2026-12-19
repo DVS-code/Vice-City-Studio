@@ -33,6 +33,19 @@ public sealed record GameFile(string Entry, FileKind Kind, string Stock, string 
 
     /// <summary>The edited version in a mod's folder; a folder for pictures.</summary>
     public string In(string modFolder) => Path.Combine(modFolder, Entry.Replace('/', Path.DirectorySeparatorChar)) + (Form == "/" ? "" : Form);
+
+    internal static string? Revision(string path)
+    {
+        if (!System.IO.File.Exists(path)) return null;
+        using var stream = System.IO.File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    internal static void CheckRevision(string path, string? expected)
+    {
+        if (Revision(path) != expected)
+            throw new ToolException($"Another editor changed {Path.GetFileName(path)}. Reopen it to use the latest saved version.");
+    }
 }
 
 /// <summary>
@@ -230,7 +243,7 @@ public static class EditMod
         foreach (var f in Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories))
         {
             var path = Path.GetRelativePath(Folder, f).Replace('\\', '/');
-            if (!path.Contains('/') || path.StartsWith(ModActions.Folder + "/")) continue; // the manifest and the like, and scripts
+            if (!path.Contains('/') || ModActions.IsProjectDirectory(path.Split('/')[0])) continue;
             if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
             else if ((path.EndsWith(".xml") || path.EndsWith(".json")) && GameFiles.CanEdit(path[..path.LastIndexOf('.')])) path = path[..path.LastIndexOf('.')];
             list.Add(path);
@@ -244,7 +257,25 @@ public static class EditMod
     public static void Raise() => Changed?.Invoke();
 
     /// <summary>What the pages do when another mod is opened: save into the old one, then read what they show from the new one.</summary>
-    public static List<(Func<Task> Save, Func<Task> Reload)> Pages { get; } = new();
+    // Required pages stay alive when the frame evicts optional views. Keep one binding
+    // per editor, and snapshot before awaiting so navigation cannot invalidate a save.
+    private static readonly Dictionary<Type, (Func<Task> Save, Func<Task> Reload)> Pages = new();
+    internal static void Register(Type page, Func<Task> save, Func<Task> reload) => Pages[page] = (save, reload);
+
+    private static bool _busy;
+    internal static bool Busy => _busy;
+    internal static async Task RunAsync(Func<Task> operation)
+    {
+        if (_busy) throw new ToolException("Another editor is saving or opening this mod. Try again when it finishes.");
+        _busy = true;
+        try { await operation(); }
+        finally { _busy = false; }
+    }
+
+    internal static async Task SaveEditorsAsync()
+    {
+        foreach (var page in Pages.Values.ToArray()) await page.Save();
+    }
 
     public static bool Exists(string name) => Directory.Exists(ModInstaller.FolderOf(name));
 
@@ -252,7 +283,7 @@ public static class EditMod
     public static bool CopyTo(string name)
     {
         var from = Folder;
-        bool some = HasContent;
+        bool some = Directory.Exists(from) && Directory.EnumerateFileSystemEntries(from).Any();
         if (some)
             foreach (var f in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
             {
@@ -267,20 +298,33 @@ public static class EditMod
     }
 
     /// <summary>Opens another mod, or starts an empty one.</summary>
-    public static async Task OpenAsync(string name)
+    public static Task OpenAsync(string name) => RunAsync(async () =>
     {
-        foreach (var p in Pages) await p.Save();
-        if (HasContent) await ModInstaller.PackageAsync(Folder, Name);
+        if (!ModInstaller.IsValidName(name)) throw new ToolException("Invalid mod name.");
+        await SaveEditorsAsync();
+        if (HasContent && await ModInstaller.PackageAsync(Folder, Name) is { } error)
+            throw new ToolException(error);
         Name = name;
-        foreach (var p in Pages) await p.Reload();
+        await ReloadEditorsAsync();
+    });
+
+    private static async Task ReloadEditorsAsync()
+    {
+        var errors = new List<string>();
+        foreach (var (type, page) in Pages.ToArray())
+        {
+            try { await page.Reload(); }
+            catch (Exception ex) { errors.Add($"{type.Name}: {ex.Message}"); }
+        }
+        if (errors.Count != 0) throw new ToolException(string.Join("\n", errors));
     }
 
     /// <summary>Copies files laid out like the game into the mod <paramref name="name"/>, over what it has for them.</summary>
-    public static Task AddAsync(string name, string from, IReadOnlyCollection<string> files) => OnUi(async () =>
+    public static Task AddAsync(string name, string from, IReadOnlyCollection<string> files) => OnUi(() => RunAsync(async () =>
     {
         // what is open in the editors is saved first, or it would be written over the new files later
-        bool open = name == Name;
-        if (open) foreach (var p in Pages) await p.Save();
+        bool open = name.Equals(Name, StringComparison.OrdinalIgnoreCase);
+        if (open) await SaveEditorsAsync();
         var folder = ModInstaller.FolderOf(name);
         await Task.Run(() =>
         {
@@ -291,9 +335,9 @@ public static class EditMod
                 File.Copy(Path.Combine(from, f), to, true);
             }
         });
-        if (open) foreach (var p in Pages) await p.Reload();
+        if (open) await ReloadEditorsAsync();
         Changed?.Invoke();
-    });
+    }));
 
     private static Task OnUi(Func<Task> work)
     {

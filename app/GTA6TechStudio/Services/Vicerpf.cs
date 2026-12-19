@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
 using GTA6TechStudio.Models;
 
 namespace GTA6TechStudio.Services;
@@ -40,9 +42,25 @@ public static class Vicerpf
     public static Task<ToolResult> ConvertAsync(string entryPath, string outFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "-o", outFolder), S.GameFolder, log, log);
 
+    /// <summary>Converts one texture to DDS, with all its levels and its own format.</summary>
+    public static Task<ToolResult> ConvertDdsAsync(string entryPath, string outFolder) =>
+        ToolRunner.RunAsync(Exe, WithExe("convert", "--dds", entryPath, "-o", outFolder), S.GameFolder);
+
+    /// <summary>
+    /// Converts a mod's version of an entry: its contents come from <paramref name="file"/> (a <c>VCSVIRT</c> tag after them
+    /// included), the rest (its name, the textures it uses) from the game's archive.
+    /// </summary>
+    public static Task<ToolResult> ConvertFromAsync(string entryPath, string file, string outFolder) =>
+        ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "--from", file, "-o", outFolder), S.GameFolder);
+
     /// <summary>Converts only the wheels of a vehicle's model, as a recipe of these parts has them.</summary>
-    public static Task<ToolResult> WheelsAsync(string entryPath, IEnumerable<string> parts, string outFolder) =>
-        ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "--wheels", string.Join(",", parts), "-o", outFolder), S.GameFolder);
+    /// <param name="models">a folder of rims and tyres read in place of the game's (a mod's)</param>
+    public static Task<ToolResult> WheelsAsync(string entryPath, IEnumerable<string> parts, string outFolder, string? models = null)
+    {
+        var args = WithExe("convert", entryPath, "--wheels", string.Join(",", parts), "-o", outFolder);
+        if (models != null) args.AddRange(new[] { "--wheel-models", models });
+        return ToolRunner.RunAsync(Exe, args, S.GameFolder);
+    }
 
     /// <summary>Joins a ped's parts into one rigged glTF on the bones of <paramref name="skeleton"/>.</summary>
     public static Task<ToolResult> ConvertJoinAsync(string archive, IEnumerable<string> patterns, string skeleton, string outFolder,
@@ -86,20 +104,123 @@ public static class Vicerpf
     public static Task<ToolResult> ModInitAsync(string modFolder, string name, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, Tidy(log), Tidy(log));
 
+    /// <summary>vicerpf <c>mod addon</c>: an add-on car <paramref name="name"/>, a copy of <paramref name="donor"/>, written into
+    /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own.</summary>
+    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, Action<string>? log = null)
+    {
+        var args = WithExe("mod", "addon", S.GameFolder, "--like", donor, "--name", name, "-o", modFolder);
+        if (models != null) args.AddRange(new[] { "--models", models });
+        return ToolRunner.RunAsync(Exe, args, S.GameFolder, Tidy(log), Tidy(log));
+    }
+
     public static Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
 
     public static async Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
     {
+        if (S.ModsFolderError is { } error) return new ToolResult(1, "", error);
         RefreshLoader();
         // a mod can be scripts alone
         if (ModActions.HasGameFiles(modFolder) || !ModActions.Any(modFolder))
         {
+            // Reinstalling the exact package is common after opening a project to check it. Avoid asking vicerpf to
+            // rebuild every archive when the installed package, manifest and game build are byte-for-byte unchanged.
+            // Any sidecar actions, changed bytes, changed order/version, or an unknown game build falls through to the
+            // normal atomic install path.
+            if (!ModActions.Any(modFolder) && await Task.Run(() => SameInstalledPackage(modFolder)))
+                return new ToolResult(0, "already installed; nothing changed", "");
             var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
             if (!result.Ok) return result;
+            if (ModActions.HasGameFiles(modFolder) && !DeployedFilesPresent())
+                return new ToolResult(1, result.StdOut, $"vicerpf reported success, but no deployed archive is present in {Path.Combine(S.ModsFolder, "rpf")}. The selected host is {S.Host} and its mods folder is {S.ModsFolder}.");
             return Own(() => ModActions.Install(modFolder)) ?? result;
         }
         return Own(() => ModActions.Install(modFolder)) ?? new ToolResult(0, "", "");
+    }
+
+    private static bool SameInstalledPackage(string source)
+    {
+        try
+        {
+            var manifestPath = Path.Combine(source, "vicerpf-mod.json");
+            if (!File.Exists(manifestPath)) return false;
+            var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))?.AsObject();
+            if (manifest == null) return false;
+            var name = manifest?["name"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(name)) return false;
+
+            var statePath = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
+            var state = File.Exists(statePath) ? JsonNode.Parse(File.ReadAllText(statePath))?.AsObject() : null;
+            if (state?["built_for"]?.GetValue<string>() is not { Length: > 0 } built || GameBuild() is not { } current || built != current)
+                return false;
+            var installed = state["mods"]?.AsArray().FirstOrDefault(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase))?.AsObject();
+            if (installed == null || !JsonNode.DeepEquals(manifest, installed) || ModActions.IsInstalled(name)) return false;
+
+            var package = Path.Combine(S.ModsFolder, "vicerpf", "packages", name);
+            if (!Directory.Exists(package)) return false;
+            if (!DeployedFilesPresent(state)) return false;
+            foreach (var file in manifest!["files"]?.AsArray().Select(x => x?.GetValue<string>()).Where(x => x != null) ?? Enumerable.Empty<string>())
+            {
+                var from = Path.Combine(source, file!);
+                var there = Path.Combine(package, file!);
+                if (!File.Exists(from) || !File.Exists(there) || !SameBytes(from, there)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        {
+            App.Log($"mod no-op check: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool DeployedFilesPresent(JsonObject? state = null)
+    {
+        try
+        {
+            state ??= JsonNode.Parse(File.ReadAllText(Path.Combine(S.ModsFolder, "vicerpf", "mods.json")))?.AsObject();
+            var deployed = state?["deployed"]?.AsArray();
+            if (deployed == null || deployed.Count == 0) return false;
+            var root = Path.GetFullPath(Path.Combine(S.ModsFolder, "rpf"));
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            foreach (var item in deployed)
+            {
+                var relative = item?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(relative)) return false;
+                var file = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+                if (!file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(file)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        {
+            App.Log($"mod deployment check: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool SameBytes(string a, string b)
+    {
+        var left = new FileInfo(a);
+        var right = new FileInfo(b);
+        if (left.Length != right.Length) return false;
+        using var sha = SHA256.Create();
+        using var one = File.OpenRead(a);
+        using var two = File.OpenRead(b);
+        return sha.ComputeHash(one).AsSpan().SequenceEqual(sha.ComputeHash(two));
+    }
+
+    /// <summary>The game's version, from its manifest (1.0.2.1, say).</summary>
+    public static string? GameBuild()
+    {
+        var file = Path.Combine(S.GameFolder, "appxmanifest.xml");
+        if (!File.Exists(file)) return null;
+        try
+        {
+            var root = System.Xml.Linq.XDocument.Load(file).Root;
+            return root?.Element(root.Name.Namespace + "Identity")?.Attribute("Version")?.Value;
+        }
+        catch (System.Xml.XmlException) { return null; }
     }
 
     private static ToolResult? Own(Action work)
@@ -112,21 +233,26 @@ public static class Vicerpf
     private static Action<string>? Tidy(Action<string>? log) =>
         log == null ? null : line =>
         {
-            if (!line.Contains(PartProject.FileName, StringComparison.OrdinalIgnoreCase) && !(line.Contains("left out") && line.Contains($"\\{World.MapEdits.FileName}:")) && !(line.Contains("left out") && line.Contains($"\\{ModActions.Folder}\\"))) log(line);
+            if (!line.Contains(PartProject.FileName, StringComparison.OrdinalIgnoreCase) && !(line.Contains("left out") && (line.Contains($"\\{World.MapEdits.FileName}:") || line.Contains($"\\{World.LayerEdits.FileName}:"))) && !(line.Contains("left out") && line.Contains($"\\{ModActions.Folder}\\"))) log(line);
         };
 
     public static async Task<ToolResult> ModUninstallAsync(string name, Action<string>? log = null)
     {
-        if (Own(() => ModActions.Uninstall(name)) is { } failed) return failed;
+        if (S.ModsFolderError is { } error) return new ToolResult(1, "", error);
         var list = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
-        if (!File.Exists(list) || !File.ReadAllText(list).Contains($"\"{name}\"")) return new ToolResult(0, "", "");
-        return await ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
+        if (File.Exists(list) && JsonNode.Parse(File.ReadAllText(list))?["mods"]?.AsArray().Any(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
+            if (!result.Ok) return result;
+        }
+        return Own(() => ModActions.Uninstall(name)) ?? new ToolResult(0, "removed", "");
     }
 
     public static Task<ToolResult> ModListAsync() =>
         ToolRunner.RunAsync(Exe, WithExe("--json", "mod", "list", "--game", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder);
 
     public static Task<ToolResult> ModRedeployAsync(Action<string>? log = null) =>
+        S.ModsFolderError is { } error ? Task.FromResult(new ToolResult(1, "", error)) :
         ToolRunner.RunAsync(Exe, WithExe("mod", "redeploy", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
 
     public static Task<ToolResult> ModReadsAsync() =>
@@ -140,6 +266,7 @@ public static class Vicerpf
     /// </summary>
     public static string InstallLoader()
     {
+        if (S.ModsFolderError is { } error) throw new ToolException(error);
         var source = ToolRunner.ToolPath(LoaderDll);
         if (!File.Exists(source)) throw new ToolException($"{LoaderDll} is missing from {ToolRunner.ToolsFolder}.");
         Directory.CreateDirectory(S.ModsFolder);
@@ -164,6 +291,7 @@ public static class Vicerpf
     public static string DarnerStarterPath => Path.Combine(S.GameFolder, DarnerStarter);
 
     public static bool LoaderInstalled =>
+        (S.Host != RuntimeHost.Vodka || S.VodkaFolderValid) &&
         File.Exists(Path.Combine(S.ModsFolder, LoaderDll)) && (S.Host != RuntimeHost.Darner || File.Exists(DarnerStarterPath));
 
     /// <summary>
@@ -172,6 +300,7 @@ public static class Vicerpf
     /// </summary>
     public static void RefreshLoader()
     {
+        if (S.ModsFolderError != null) return;
         try
         {
             string source = ToolRunner.ToolPath(LoaderDll), target = Path.Combine(S.ModsFolder, LoaderDll);

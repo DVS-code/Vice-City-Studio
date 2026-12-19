@@ -26,8 +26,7 @@ public sealed partial class UvEditorPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, ReloadAsync));
+        Mod.Bind(this, SaveAsync, ReloadAsync);
         BuildButtons();
         BuildOverlay();
         _orbit = new OrbitCamera(InputSurface);
@@ -57,6 +56,39 @@ public sealed partial class UvEditorPage : Page
         // what is changed stays in the mod
         if (_model?.Unsaved == true && !await Mod.SaveAsync()) return;
         await OpenAsync(entry);
+    }
+
+    private async void OpenConverted_Click(object sender, RoutedEventArgs e)
+    {
+        if (_opening) return;
+        if (!App.Settings.GameFolderValid) { EmptyText.Text = "Set up the game first"; return; }
+        var cars = await Task.Run(SavedPartsMods.Conversions);
+        if (cars.Count == 0)
+        {
+            await App.ShowMessageAsync("No converted cars yet", "Convert a car in the Car Converter and save it in the Part Editor: it shows up here.");
+            return;
+        }
+        if (await SavedPartsModDialog.PickAsync(XamlRoot, "Open a converted car", cars) is { } car) await OpenConvertedAsync(car);
+    }
+
+    /// <summary>
+    /// A car of the Car Converter: its mod becomes the one edited, and its own model opens, so the UVs are those of the
+    /// converted body and are saved into that mod.
+    /// </summary>
+    private async Task OpenConvertedAsync(SavedPartsMod car)
+    {
+        if (car.ModelEntry() is not { } entry)
+        {
+            Mod.Show(InfoBarSeverity.Error, "No model in it", $"{car.Name} holds no model of the {car.Vehicle}. Save it again in the Part Editor.");
+            return;
+        }
+        if (_model?.Unsaved == true && !await Mod.SaveAsync()) return;
+        Take(null);
+        if (!await Mod.SwitchToAsync(car.Name)) return;
+        await OpenAsync(entry);
+        if (_model?.Own == true)
+            Mod.Show(InfoBarSeverity.Informational, "UVs of the converted car",
+                $"Changes are saved into {car.Name}. Saving the car again in the Part Editor builds it new and takes them out, so change UVs last.");
     }
 
     private async Task OpenAsync(string entry)
@@ -98,7 +130,7 @@ public sealed partial class UvEditorPage : Page
         _own.Clear();
         _dots.Clear();
         PieceList.Items.Clear();
-        ModelName.Text = model?.Name ?? "";
+        ModelName.Text = model == null ? "" : model.Own ? $"{model.Name} · the model of {EditMod.Name}" : model.Name;
         ToolTipService.SetToolTip(ModelName, model == null ? null : string.Join("\n", model.Followers.Select(f => "and " + f).Prepend(model.Entry)));
         if (model != null)
             foreach (var p in model.Pieces)
@@ -397,6 +429,16 @@ public sealed partial class UvEditorPage : Page
         switch (a[1])
         {
             case "open": { var t = System.Diagnostics.Stopwatch.StartNew(); await OpenAsync(a[2]); await Task.Delay(1500); return $"{t.ElapsedMilliseconds - 1500} ms {Say()}"; }
+            case "converted":
+            {
+                var cars = SavedPartsMods.Conversions();
+                if (a.Length < 3) return string.Join(", ", cars.Select(c => $"{c.Name}={c.ModelEntry()}"));
+                var t = System.Diagnostics.Stopwatch.StartNew();
+                await OpenConvertedAsync(cars.First(c => c.Name == a[2]));
+                await Task.Delay(1500);
+                return $"{t.ElapsedMilliseconds - 1500} ms own {_model?.Own} mod {EditMod.Name} {Say()}";
+            }
+            case "files": return string.Join(", ", EditMod.Files().Select(f => $"{f}={GameFile.Revision(Path.Combine(EditMod.Folder, f.Replace('/', Path.DirectorySeparatorChar)))?[..12]}"));
             case "piece": PieceList.SelectedIndex = int.Parse(a[2]); break;
             case "all": All(); break;
             case "click": Press(S(2), true, a.Length > 4); Release(S(2), a.Length > 4); break;

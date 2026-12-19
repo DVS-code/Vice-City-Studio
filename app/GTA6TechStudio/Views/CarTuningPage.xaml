@@ -1,0 +1,124 @@
+<Page
+    x:Class="GTA6TechStudio.Views.CarTuningPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views"
+    xmlns:models="using:GTA6TechStudio.Models">
+    <Grid Padding="16,8,16,12" RowSpacing="8">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <local:PageTitle Text="Car Tuning Shop" Topic="tuning"/>
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/><ColumnDefinition Width="320"/></Grid.ColumnDefinitions>
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search cars" QueryIcon="Find" TextChanged="Search_TextChanged"/>
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
+                    <ListView x:Name="VehicleList" SelectionMode="Single" SelectionChanged="Vehicle_SelectionChanged">
+                        <ListView.ItemTemplate><DataTemplate x:DataType="models:VehicleInfo"><StackPanel Padding="0,5"><TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Subtitle}" FontSize="12" Opacity="0.6" TextTrimming="CharacterEllipsis"/></StackPanel></DataTemplate></ListView.ItemTemplate>
+                    </ListView>
+                </Border>
+            </Grid>
+
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions><RowDefinition Height="11*"/><RowDefinition Height="9*"/></Grid.RowDefinitions>
+                <Grid x:Name="DynoHost" CornerRadius="8" Background="#16181C">
+                    <Border x:Name="DynoInput" Background="Transparent"/>
+                    <StackPanel x:Name="DynoHint" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" IsHitTestVisible="False">
+                        <ProgressRing x:Name="Busy" IsActive="False" Width="36" Height="36"/>
+                        <TextBlock x:Name="HintText" Text="Pick a car" Foreground="White" Opacity="0.75" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                    <Viewbox x:Name="GaugeBox" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,12,0" Width="160" Height="160" IsHitTestVisible="False" Visibility="Collapsed">
+                        <local:DynoGauge x:Name="Gauge"/>
+                    </Viewbox>
+                    <Border x:Name="LiveBox" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12" Padding="14,8,14,10" CornerRadius="8" Background="#CC121418" IsHitTestVisible="False" Visibility="Collapsed">
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="LiveTitle" FontSize="12" Foreground="White" Opacity="0.65"/>
+                            <StackPanel Orientation="Horizontal" Spacing="22">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <TextBlock x:Name="LivePower" Text="0" FontSize="32" FontWeight="SemiBold" Foreground="#64BEFF"/>
+                                        <TextBlock Text="hp" Foreground="#64BEFF" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="PowerAt" FontSize="12" Foreground="White" Opacity="0.65"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <TextBlock x:Name="LiveTorque" Text="0" FontSize="32" FontWeight="SemiBold" Foreground="#FFAA50"/>
+                                        <TextBlock Text="N·m" Foreground="#FFAA50" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TorqueAt" FontSize="12" Foreground="White" Opacity="0.65"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="RunBar" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12" Visibility="Collapsed">
+                        <Button x:Name="RunButton" Style="{StaticResource AccentButtonStyle}" Click="Run_Click" MinWidth="112" Height="38">
+                            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon x:Name="RunIcon" Glyph="&#xE768;" FontSize="14"/><TextBlock x:Name="RunText" Text="Start run"/></StackPanel>
+                        </Button>
+                        <ComboBox x:Name="GearBox" Height="38" ToolTipService.ToolTip="The gear to pull in"/>
+                        <Button x:Name="SoundButton" Height="38" ToolTipService.ToolTip="Engine sound">
+                            <FontIcon x:Name="SoundIcon" Glyph="&#xE767;" FontSize="14"/>
+                            <Button.Flyout>
+                                <Flyout Placement="Top">
+                                    <StackPanel Width="200" Spacing="10">
+                                        <Slider x:Name="VolumeSlider" Header="Volume" Minimum="0" Maximum="100" Value="70" ValueChanged="Volume_ValueChanged"/>
+                                        <ComboBox x:Name="VoiceBox" Header="Engine" HorizontalAlignment="Stretch" SelectionChanged="Voice_SelectionChanged"/>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="KeepButton" Content="Keep run" Height="38" Click="Keep_Click" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Grid>
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="6">
+                    <local:DynoChart x:Name="Chart"/>
+                </Border>
+            </Grid>
+
+            <Grid Grid.Column="2" RowSpacing="8">
+                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <ScrollViewer Padding="0,0,12,0">
+                    <StackPanel Spacing="10">
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="4">
+                                <Grid>
+                                    <TextBlock Text="Tune" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button x:Name="StockButton" Content="Reset" HorizontalAlignment="Right" Click="Stock_Click" IsEnabled="False" ToolTipService.ToolTip="The game's numbers"/>
+                                </Grid>
+                                <TextBlock x:Name="SharedNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                                <Slider x:Name="TorqueSlider" Header="Torque" Minimum="50" Maximum="200" StepFrequency="1" ValueChanged="Tune_ValueChanged" IsEnabled="False"/>
+                                <Slider x:Name="FinalDriveSlider" Header="Final drive" Minimum="1.5" Maximum="7" StepFrequency="0.01" ValueChanged="Tune_ValueChanged" IsEnabled="False"/>
+                                <StackPanel x:Name="RatioPanel" Spacing="2"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Kept runs" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="NoRuns" Text="None yet" Style="{StaticResource MutedTextStyle}"/>
+                                <ListView x:Name="SlotList" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Slot_ItemClick">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:KeptRun">
+                                            <Grid Padding="0,5" ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <StackPanel><TextBlock Text="{x:Bind Name}"/><TextBlock Text="{x:Bind Figures}" FontSize="12" Opacity="0.6"/></StackPanel>
+                                                <Button Grid.Column="1" Tag="{x:Bind Name}" Click="UseRun_Click" ToolTipService.ToolTip="Use its settings" Padding="8,6"><FontIcon Glyph="&#xE7A7;" FontSize="12"/></Button>
+                                                <Button Grid.Column="2" Tag="{x:Bind Name}" Click="DeleteRun_Click" ToolTipService.ToolTip="Delete" Padding="8,6"><FontIcon Glyph="&#xE74D;" FontSize="12"/></Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="UpgradeCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Upgrades to try" FontWeight="SemiBold"/>
+                                <StackPanel x:Name="UpgradePanel" Spacing="6"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+                <local:ModBar x:Name="Mod" Grid.Row="1"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

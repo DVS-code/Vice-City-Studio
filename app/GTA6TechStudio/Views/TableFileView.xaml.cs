@@ -34,6 +34,7 @@ public sealed partial class TableFileView : UserControl, IFileView
     private List<TextRow> _rows = new();
     private TextRow? _row;
     private bool _filling;
+    private string? _revision;
     private readonly Stack<(TextRow Row, string Was)> _undo = new(), _redo = new();
 
     public TableFileView(GameFile file)
@@ -46,6 +47,7 @@ public sealed partial class TableFileView : UserControl, IFileView
     {
         var stock = await GameFiles.ReadTableAsync(File.Stock);
         var mine = File.In(EditMod.Folder);
+        _revision = GameFile.Revision(mine);
         var edits = System.IO.File.Exists(mine) ? await GameFiles.ReadTableAsync(mine) : new();
         _rows = stock.Select(t => new TextRow { Label = t.Key, Stock = t.Value, Words = edits.GetValueOrDefault(t.Key, t.Value) }).ToList();
         Filter();
@@ -116,8 +118,11 @@ public sealed partial class TableFileView : UserControl, IFileView
     public async Task SaveAsync()
     {
         var changed = _rows.Where(r => r.Changed).ToList();
+        var path = File.In(EditMod.Folder);
+        GameFile.CheckRevision(path, _revision);
         if (changed.Count == 0) EditMod.Revert(File);
         else await GameFiles.WriteTableAsync(File.In(EditMod.Folder), changed.Select(r => KeyValuePair.Create(r.Label, r.Words)));
+        _revision = GameFile.Revision(path);
         Changed = false;
         StateChanged?.Invoke();
     }

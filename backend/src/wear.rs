@@ -19,6 +19,7 @@ use sixng_core::resource::Resource;
 use sixng_core::wardrobe::{self, PartTint};
 use sixng_core::{matlib, outfit, pedtint};
 
+use crate::decor::{self, Decorations, Sheet, Spare};
 use crate::kit::{self, Kit, Look, chain, look};
 use crate::people::{self, People};
 use crate::presets::{self, Presets};
@@ -139,14 +140,18 @@ impl People {
 
     /// Every model a character can have on: name and place, by its id.
     fn models(&self) -> HashMap<u64, (String, u64)> {
-        let named = self.index.entries.iter().filter(|e| e.rtype.as_deref() == Some("dr"));
-        named
-            .filter_map(|e| {
-                let name = e.name.as_ref()?.to_ascii_lowercase();
-                Some((asset_id(&name), (name, e.off)))
-            })
-            .collect()
+        self.best().into_iter().map(|(name, off)| (asset_id(&name), (name, off))).collect()
     }
+}
+
+/// Outfits give a character the head all of its body have, with its own face as the picture; the head in its own shape is
+/// stored beside it. `heads`: what is stored as this character's.
+fn own_head<'l>(heads: &'l [(String, u64)], model: &str) -> Option<(&'l String, &'l u64)> {
+    if !model.starts_with("head_") {
+        return None;
+    }
+    let mut own = heads.iter().filter(|h| !h.0.ends_with("_eyes") && !h.0.ends_with("_fp") && fit_of(&h.0) == fit_of(model));
+    own.next().filter(|_| own.next().is_none()).map(|h| (&h.0, &h.1))
 }
 
 fn fit_of(name: &str) -> Option<&str> {
@@ -318,7 +323,7 @@ fn flatten(sets: &HashMap<u32, kit::Outfit>, id: u32, seen: &mut Vec<u32>, out: 
 }
 
 /// A model's name for people: `jackettrack_mr1_004_slim_o_hl_long_full` is "Jacket track 4, slim, long".
-fn plain(model: &str) -> String {
+pub(crate) fn plain(model: &str) -> String {
     const STEMS: [&str; 32] = [
         "tshirt", "tanktop", "sweatshirt", "sweater", "shirt", "hoodie", "jacket", "coat", "blazer", "pants", "shorts", "skirt", "dress", "shoes", "boots", "fullbody", "swimsuit",
         "undies", "basetops", "basebottoms", "vest", "gilet", "bodysuit", "blouse", "leggings", "hat", "necklace", "watch", "shades", "specs", "belt", "hair",
@@ -457,9 +462,20 @@ pub struct Piece {
     /// its model is a garment from outside the game (garment.rs), which the item's own textures don't fit
     #[serde(default)]
     pub own: bool,
+    /// the garment of the user's it is (`OwnGarment.Id`), whose prints it has
+    #[serde(default)]
+    pub garment: Option<String>,
 }
 
-fn rgb(c: &str) -> Result<[u8; 3]> {
+/// Which clothes an item is laid out like, for prints; `of`: its chain.
+fn zone_of(of: &[&kit::Item]) -> Result<u32> {
+    of.iter().map(|i| i.zone).find(|z| *z != 0).context("the game has no pictures on clothes like this")
+}
+
+/// What is printed on the user's garments, by their ids.
+type Prints = BTreeMap<String, Vec<Sheet>>;
+
+pub(crate) fn rgb(c: &str) -> Result<[u8; 3]> {
     let digits = c.trim_start_matches('#');
     ensure!(digits.len() == 6, "{c} isn't a colour");
     let v = u32::from_str_radix(digits, 16).with_context(|| format!("{c} isn't a colour"))?;
@@ -489,6 +505,8 @@ pub struct Dressed {
     /// pictures of garments from outside the game (`garment::build`'s `preview`), by the model they replace
     #[serde(default)]
     pub garments: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    pub prints: Prints,
 }
 
 fn yes() -> bool {
@@ -505,9 +523,13 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
     let users = sixng_core::texusers::TexUsers::load(&work.join("index").join("texture_users.jsonl.gz")).map_err(|e| anyhow!("the textures' index: {e}"))?;
     let known = wardrobe::prefixes(people.index.entries.iter().filter_map(|e| e.name.as_deref()));
 
+    let own = format!("{}_head_", plan.name.to_ascii_lowercase());
+    let heads: Vec<(String, u64)> = models.values().filter(|m| m.0.starts_with(&own)).cloned().collect();
+
     let mut files: HashMap<String, Vec<wardrobe::Variation>> = HashMap::new();
     let mut parts: Vec<(u64, LookPart)> = Vec::new();
     let mut new: Vec<people::Garment> = Vec::new();
+    let mut prints: Vec<(String, Vec<Sheet>)> = Vec::new();
     for piece in &plan.pieces {
         let file = wear.file(&piece.kit)?;
         if !files.contains_key(&file.name) {
@@ -520,6 +542,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
         let all = || files[&file.name].iter().flat_map(|v| &v.parts).filter(|p| p.item == item);
         let part = all().find(|p| p.state == state).or_else(|| all().next()).with_context(|| format!("{} has no {}", piece.kit, piece.item))?;
         let Some((drawable, offset)) = part.guid.as_deref().and_then(|g| models.get(&u64::from_str_radix(g, 16).ok()?)) else { continue };
+        let (drawable, offset) = own_head(&heads, drawable).unwrap_or((drawable, offset));
         let mut worn = LookPart {
             strands: pedlook::is_strand_word(pedlook::item_word(drawable)),
             slot: pedlook::slot_of(drawable),
@@ -536,6 +559,15 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
             skins: part.skins.clone(),
             found_by: "asset id",
         };
+        if let Some(sheets) = piece.garment.as_ref().and_then(|g| plan.prints.get(g))
+            && !prints.iter().any(|p| p.0 == *drawable)
+        {
+            if !sheets.is_empty() {
+                let items: HashMap<u32, _> = wear.kit(file)?.items()?.into_iter().map(|i| (i.id, i)).collect();
+                zone_of(&chain(&items, unhex(&piece.item)?))?;
+            }
+            prints.push((drawable.clone(), sheets.clone()));
+        }
         if let Some(glb) = plan.garments.get(drawable) {
             if !new.iter().any(|g| g.name == *drawable) {
                 let mut colours = piece.materials()?.unwrap_or_default();
@@ -571,7 +603,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
         parts.retain(|p| !p.1.strands || !["brows", "lashes"].contains(&p.1.slot.as_str()) && people::style(links, &p.1, fit.as_deref()).is_some());
     }
     let (chosen, worn): (Vec<u64>, Vec<&LookPart>) = parts.iter().map(|p| (p.0, &p.1)).unzip();
-    people::assemble(&people, game, work, &plan.name.to_ascii_lowercase(), &chosen, &worn, fit.as_deref(), plan.hair, &new)
+    people::assemble(&people, game, work, &plan.name.to_ascii_lowercase(), &chosen, &worn, fit.as_deref(), plan.hair, &new, &prints)
 }
 
 /// A change to an outfit. `was`: the piece that goes; `wear`: the one that comes.
@@ -594,6 +626,8 @@ pub struct Plan {
 #[derive(Deserialize)]
 pub struct Plans {
     pub people: Vec<Plan>,
+    #[serde(default)]
+    pub prints: Prints,
 }
 
 /// Writes the outfit files of `plans` with their changes, and the presets when there are new colours in them, to their
@@ -601,6 +635,8 @@ pub struct Plans {
 pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, out: &Path) -> Result<Value> {
     let wear = Wear::open(game, work, names.clone())?;
     let mut shades: Option<Presets> = None;
+    let mut decorations: Option<(Decorations, Spare)> = None;
+    let mut pictures: Vec<(String, PathBuf)> = Vec::new();
     let mut made = HashSet::new();
     let mut files = Vec::new();
     let mut write = |path: &str, raw: &[u8]| -> Result<()> {
@@ -634,10 +670,29 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                     let src = &others[&from.name];
                     let (item, state) = (unhex(&piece.item)?, unhex(&piece.state)?);
                     let own = piece.materials()?;
-                    let anew = piece.own || piece.tint.is_some() || piece.colour.is_some() || own.is_some();
-                    let new_id = anew.then(|| joaat(&format!("vcs {} {item:08x} {:?} {:?} {:?} {}", from.name, piece.tint, piece.colour, piece.colours, piece.own)));
                     let items: HashMap<u32, _> = src.items()?.into_iter().map(|i| (i.id, i)).collect();
                     let of = chain(&items, item);
+                    // a decoration for each side with pictures
+                    let mut decor = Vec::new();
+                    for (garment, sheet) in piece.garment.iter().filter_map(|g| Some((g, plans.prints.get(g)?))).flat_map(|(g, s)| s.iter().map(move |s| (g, s))) {
+                        let zone = zone_of(&of)?;
+                        let bytes = std::fs::read(&sheet.picture).with_context(|| format!("reading {}", sheet.picture.display()))?;
+                        let name = joaat(&format!("vcs print {garment} {} {zone:08x} {:?} {}", sheet.side, sheet.matrix, decor::mark(&bytes)));
+                        if made.insert(name) {
+                            if decorations.is_none() {
+                                let all = Decorations::open(game, names.clone())?;
+                                let spare = Spare::open(game, names.clone(), &work.join("index"), &all)?;
+                                decorations = Some((all, spare));
+                            }
+                            let (all, spare) = decorations.as_mut().unwrap();
+                            let (store, picture) = spare.take(&format!("{garment} {}", sheet.side))?;
+                            all.add(name, zone, &sheet.matrix, picture)?;
+                            pictures.push((format!("{store}/{picture:016x}.png"), sheet.picture.clone()));
+                        }
+                        decor.push(name);
+                    }
+                    let anew = piece.own || piece.tint.is_some() || piece.colour.is_some() || own.is_some() || !decor.is_empty();
+                    let new_id = anew.then(|| joaat(&format!("vcs {} {item:08x} {:?} {:?} {:?} {} {decor:x?}", from.name, piece.tint, piece.colour, piece.colours, piece.own)));
                     // there is one shape of it: sleeves rolled up or tucked in, it is the same
                     let plain = piece.own.then(|| {
                         let shown: Vec<u32> = items.get(&item).map(|i| i.states.iter().map(|s| s.name).filter(|s| look(&of, *s).model != 0).collect()).unwrap_or_default();
@@ -673,6 +728,9 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                             k.set_colour(new, 0)?;
                             k.set_preset(new, 0)?;
                             k.set_tint(new, unhex(&t.palette)?, t.rows)?;
+                        }
+                        if !decor.is_empty() {
+                            k.set_tag(new, decor::TAG, &decor)?;
                         }
                         Ok(new)
                     };
@@ -718,7 +776,13 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
     if let Some(shades) = shades {
         write(&format!("{}/{}", presets::ARCHIVE, presets::FILE), &shades.finish())?;
     }
-    Ok(json!({ "files": files, "people": people, "colours": made.len(), "indexItems": index_items }))
+    if let Some((all, _)) = decorations {
+        write(&format!("{}/{}", presets::ARCHIVE, decor::FILE), &all.finish())?;
+    }
+    for (path, picture) in &pictures {
+        write(path, &std::fs::read(picture)?)?;
+    }
+    Ok(json!({ "files": files, "people": people, "colours": made.len() - pictures.len(), "prints": pictures.len(), "indexItems": index_items }))
 }
 
 /// Every file changed, written and read again: the rest has to be what it was.
@@ -734,6 +798,7 @@ pub fn check(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value> 
         let mut new = kit.clone();
         new.take(&kit, last.id, Some(NEW))?;
         new.set_colour(NEW, 0xFF10_2030)?;
+        new.set_tag(NEW, decor::TAG, &[0x1111_1111, 0x2222_2222])?;
         new.relink(set.id, link.0, Some((NEW, link.1)))?;
         let (bytes, virt) = new.finish()?;
         let back = Kit::read(bytes, virt)?;
@@ -744,7 +809,9 @@ pub fn check(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value> 
             ensure!(a.id == b.id && a.tags == b.tags && states, "item {:08x} changed", a.id);
         }
         let n = i2.last().unwrap();
-        ensure!(n.tags == last.tags && n.states.len() == last.states.len() && n.states.iter().all(|s| s.colour == 0xFF10_2030), "the copy isn't one");
+        let mut tags = last.tags.clone();
+        tags.insert(decor::TAG, vec![0x1111_1111, 0x2222_2222]);
+        ensure!(n.tags == tags && n.states.len() == last.states.len() && n.states.iter().all(|s| s.colour == 0xFF10_2030), "the copy isn't one");
         ensure!(s2.iter().find(|s| s.id == set.id).unwrap().links.contains(&(NEW, link.1)), "the link isn't set");
         Ok(())
     };

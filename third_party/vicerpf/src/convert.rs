@@ -429,7 +429,7 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>, wheels: &[String]) -> Result<()> {
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>, wheels: &[String], from: Option<&Path>) -> Result<()> {
     if !wheels.is_empty() {
         let parts = wheels.iter().map(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).with_context(|| format!("{w} is no part's hash"))).collect::<Result<Vec<_>>>()?;
         let _ = WHEELS.set(parts);
@@ -455,6 +455,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = Dict(&lookup);
     let (a, e) = ctx.open(path)?;
+    ensure!(from.is_none() || e.is_some(), "--from takes an entry: {path} is an archive");
     if let Some((patterns, skeleton)) = join {
         ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
         joined(ctx, &a, patterns, skeleton, out, &dict)?;
@@ -482,18 +483,29 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             if a.is_archive(e) {
                 continue;
             }
-            let Ok(data) = a.read(&ctx.exe, e) else { n.failed += 1; continue };
+            let (data, virt) = match from {
+                Some(file) => from_file(file, e.virt)?,
+                None => match a.read(&ctx.exe, e) { Ok(d) => (d, e.virt), Err(_) => { n.failed += 1; continue } },
+            };
             let name = ctx.name(e);
             let mut base = out.to_path_buf();
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n)) {
+            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, virt, &base, &dict, dds_too, &mut n)) {
                 n.miss(&format!("{}/{name}", a.label), err);
             }
         }
     }
     report(ctx, &n)
+}
+
+/// `--from`: an entry's contents from a file, and its virtual size: the one a `VCSVIRT` tag after them gives,
+/// else the archive's (a file of the entry's own length, as `extract` writes it).
+fn from_file(file: &Path, virt: u64) -> Result<(Vec<u8>, u64)> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let (bytes, tagged) = vicerpf_core::write::virtual_tag(bytes);
+    Ok((bytes, tagged.unwrap_or(virt)))
 }
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {

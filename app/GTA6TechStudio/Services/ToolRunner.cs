@@ -39,6 +39,14 @@ public static class ToolRunner
         if (!File.Exists(path))
             return new ToolResult(-1, "", $"{exe} is missing from {ToolsFolder}. Build it (see README) and rebuild the app.");
 
+        if (exe == "gta6ts-core.exe")
+        {
+            var list = args as IReadOnlyList<string> ?? args.ToList();
+            args = list;
+            // what the game is being read ahead for is not built twice at once
+            await GameIndex.BeforeAsync(list, onStdErrLine);
+        }
+
         var start = new ProcessStartInfo(path)
         {
             UseShellExecute = false,

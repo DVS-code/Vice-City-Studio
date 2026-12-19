@@ -23,6 +23,9 @@ public sealed partial class SaveEditorPage : Page
     private string _step = "connect", _tab = "summary";
     private int _tabRequest;
     private bool _syncing, _starting;
+    // A folder opened through "Open any save" is not the PC port's fixed Darner folder.
+    // Keep it with the open save so step 4 cannot silently write to another installation.
+    private string? _pickedPcFolder;
 
     private readonly DispatcherTimer _toastTimer = new();
 
@@ -44,6 +47,7 @@ public sealed partial class SaveEditorPage : Page
     {
         if (_starting) return;
         _starting = true;
+        _pickedPcFolder = null;
         _app = _info = null;
         _job = null;
         JobBar.Visibility = Visibility.Collapsed;
@@ -80,7 +84,7 @@ public sealed partial class SaveEditorPage : Page
     private bool IsPc => Platform == "pc";
     private bool IsXbox => Platform == "xbox";
 
-    private bool Connected => IsPc ? _app.At("pc").At("saves").Count() > 0
+    private bool Connected => IsPc ? SelectedRoot != null || UseDarnerList && _app.At("pc").At("saves").Count() > 0
         : IsXbox ? _app.At("xbox").At("signedIn").B()
         : _app.At("signedIn").B() && _app.At("paired").B();
 
@@ -100,6 +104,7 @@ public sealed partial class SaveEditorPage : Page
         SendStep.Text = IsPc ? "4 · Save to the PC port" : IsXbox ? "4 · Send back to Xbox" : "4 · Send back to PS5";
         if (IsPc)
         {
+            if (!UseDarnerList) { AccountText.Text = SelectedRoot ?? $"Choose a saves folder for {App.Settings.Host}"; return; }
             var saves = _app.At("pc").At("saves");
             var auto = saves.Each().FirstOrDefault(s => s.At("autosave").B());
             AccountText.Text = saves.Count() == 0 ? "No PC port saves found"
@@ -218,6 +223,7 @@ public sealed partial class SaveEditorPage : Page
     /// <summary>After a save was opened or replaced: read it and show it.</summary>
     private async Task OpenedAsync(string tab = "summary")
     {
+        _pickedPcFolder = null;
         await LoadSaveAsync();
         await RefreshAsync();
         _tab = tab;

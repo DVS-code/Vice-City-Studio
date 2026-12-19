@@ -28,9 +28,11 @@ public sealed partial class CodeFileView : UserControl, IFileView
         Code.ActualThemeChanged += (_, _) => { };
     }
 
+    private string? _revision;
     public async Task LoadAsync()
     {
         var mine = File.In(EditMod.Folder);
+        _revision = GameFile.Revision(mine);
         Load(await System.IO.File.ReadAllTextAsync(System.IO.File.Exists(mine) ? mine : File.Stock));
         E.UpdateUI += (_, _) => StateChanged?.Invoke();
         E.SavePointLeft += (_, _) => { Changed = true; StateChanged?.Invoke(); };
@@ -58,8 +60,10 @@ public sealed partial class CodeFileView : UserControl, IFileView
         var text = Text;
         if (_xml && Check(text) is { } bad) throw new ToolException(bad);
         var at = File.In(EditMod.Folder);
+        GameFile.CheckRevision(at, _revision);
         Directory.CreateDirectory(Path.GetDirectoryName(at)!);
         await System.IO.File.WriteAllTextAsync(at, text, new UTF8Encoding(false));
+        _revision = GameFile.Revision(at);
         E.SetSavePoint();
         Changed = false;
         StateChanged?.Invoke();

@@ -44,6 +44,9 @@ public static class WheelPictures
         return root;
     }
 
+    /// <summary>A picture of one model (a glTF of a rim or tyre) as the others are drawn.</summary>
+    public static Task<byte[]> PngOfAsync(string glb, bool tyre) => Pictures.PngAsync(Size, Size, Draw(GltfDocument.Load(glb), tyre));
+
     /// <summary>The model from a little beside its outer face, lit from the upper left. BGRA.</summary>
     private static byte[] Draw(GltfDocument doc, bool tyre)
     {

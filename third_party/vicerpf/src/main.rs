@@ -4,6 +4,7 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
+mod addon;
 mod awc;
 mod convert;
 mod dav;
@@ -100,6 +101,15 @@ enum Cmd {
         /// joaats of the parts' names, 0x..., with commas between)
         #[arg(long, value_name = "PARTS", value_delimiter = ',', conflicts_with = "join")]
         wheels: Vec<String>,
+        /// For a vehicle's fragment: read its rims and tyres from this folder where it has them (a mod's
+        /// `rim_street_035_hi.zdr`, as `extract` names them), else from the game
+        #[arg(long, value_name = "FOLDER", conflicts_with = "join")]
+        wheel_models: Option<PathBuf>,
+        /// With an entry: read its contents from this file instead (a mod's version of it, as `extract`
+        /// writes it, a `VCSVIRT` tag after its contents included). The archive still gives the rest:
+        /// the entry's name and the textures and names it refers to
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["join", "recursive"])]
+        from: Option<PathBuf>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -403,6 +413,25 @@ enum ModCmd {
         game: PathBuf,
         #[arg(long)]
         mods: Option<PathBuf>,
+    },
+    /// Write an add-on vehicle into a mod folder (Vice City Studio): a copy of a stock vehicle (the donor) under
+    /// a new model name, its files added beside the donor's so the donor stays as it is. The vehicle index and
+    /// the class manifest get <entry>.vcsadd files, which merge with other mods' at install
+    Addon {
+        /// The game folder
+        game: PathBuf,
+        /// The donor's model name (ambulance)
+        #[arg(long)]
+        like: String,
+        /// The new model name: lower-case letters, digits and _, at most as long as the donor's
+        #[arg(long)]
+        name: String,
+        /// A folder of built fragments of the donor (<donor>.zft, _mid, _hi) to use in place of its own
+        #[arg(long)]
+        models: Option<PathBuf>,
+        /// The mod folder to write into
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Rebuild the installed mods from the game as it is now (after a game update)
     Redeploy {
@@ -726,7 +755,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
-        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
+        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Addon { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -744,7 +773,12 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s)), &wheels),
+        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels, wheel_models, from } => {
+            if let Some(dir) = wheel_models {
+                let _ = vehicle::WHEEL_FILES.set(dir);
+            }
+            convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s)), &wheels, from.as_deref())
+        }
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }
@@ -800,6 +834,13 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
+        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, out } } => {
+            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), &out)?;
+            for f in &files {
+                if ctx.json { emit(&mut std::io::stdout(), serde_json::json!({ "file": f }))? } else { println!("{f}") }
+            }
+            Ok(())
+        }
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),

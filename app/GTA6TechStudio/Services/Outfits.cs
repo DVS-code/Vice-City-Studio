@@ -111,7 +111,34 @@ public sealed record OwnGarment
     public float Up { get; init; }
     public float Forward { get; init; }
     public float Turn { get; init; }
+    /// <summary>Pictures printed on its front or back, the first underneath (decor.rs).</summary>
+    public List<GarmentPicture> Pictures { get; init; } = new();
+    /// <summary>The pictures as they were made when the mod was saved, for a PC without the garment's file.</summary>
+    public List<GarmentSheet>? Prints { get; init; }
+    /// <summary>
+    /// A garment of the game (<see cref="Replaces"/>) with pictures on it: no model is made, and only the piece worn gets them.
+    /// </summary>
+    public bool InPlace { get; init; }
 }
+
+/// <summary>A front/back picture layer in a garment project, in centimetres where noted.</summary>
+public sealed record GarmentPicture
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..12];
+    public string File { get; init; } = "";
+    public string Side { get; init; } = "Front";
+    public string Mode { get; init; } = "Logo";
+    public bool Enabled { get; init; } = true;
+    public bool Mirror { get; init; }
+    public float SizeCm { get; init; } = 10;
+    public float LeftCm { get; init; }
+    public float UpCm { get; init; }
+    public float Turn { get; init; }
+    public float Strength { get; init; } = 1;
+}
+
+/// <summary>The pictures of one side of a garment as one, and how the garment's UVs lie on it (decor.rs <c>Sheet</c>).</summary>
+public sealed record GarmentSheet(string Side, float[] Matrix, string Picture);
 
 /// <summary>A mesh of a file with clothes.</summary>
 public sealed class GarmentPart
@@ -124,7 +151,7 @@ public sealed class GarmentPart
 }
 
 /// <summary>What a converted garment looks like, and where its files are.</summary>
-public sealed record MadeGarment(string Preview, string Folder, List<string> Colours, bool Posed);
+public sealed record MadeGarment(string Preview, string Folder, List<string> Colours, bool Posed, List<GarmentSheet> Prints, string? Layout = null);
 
 /// <summary>Who wears what, from gta6ts-core (wear.rs, garment.rs).</summary>
 public static class Outfits
@@ -137,7 +164,7 @@ public static class Outfits
 
     private static List<OutfitPerson>? _people;
     private static readonly Dictionary<string, List<Garment>> Closets = new();
-    private static readonly Dictionary<string, HashSet<string>> Places = new();
+    private static readonly Dictionary<string, Dictionary<string, int>> Places = new();
     private static readonly Dictionary<string, MadeGarment> Made = new();
 
     private static string Folder => System.IO.Path.Combine(App.Settings.WorkFolder, "outfits");
@@ -151,7 +178,8 @@ public static class Outfits
             {
                 var node = JsonNode.Parse(line);
                 if (node?["status"]?.GetValue<string>() is { } said) status(said + "…");
-                else if (node?["progress"] is JsonObject p && p["total"]?.GetValue<double>() is > 0 and var total) status($"Reading the game's files, only the first time… {100 * (p["done"]?.GetValue<double>() ?? 0) / total:0}%");
+                // "index": the game being read ahead, which its status line says already
+                else if (node?["progress"] is JsonObject p && p["phase"]?.GetValue<string>() != "index" && p["total"]?.GetValue<double>() is > 0 and var total) status($"Reading the game's files, only the first time… {100 * (p["done"]?.GetValue<double>() ?? 0) / total:0}%");
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
@@ -180,27 +208,38 @@ public static class Outfits
     {
         var closet = await ClosetAsync(fit, status);
         if (!Places.TryGetValue(fit, out var good))
-            Places[fit] = good = (await RunAsync("Looking which clothes can be replaced", status, "garment-places", "--fit", fit))["models"]!.AsArray().Select(m => m!.GetValue<string>()).ToHashSet();
+        {
+            var node = await RunAsync("Looking which clothes can be replaced", status, "garment-places", "--fit", fit);
+            var room = node["room"] as JsonObject;
+            Places[fit] = good = node["models"]!.AsArray().Select(m => m!.GetValue<string>()).Distinct()
+                .ToDictionary(m => m, m => room?[m]?.GetValue<int>() ?? 0);
+        }
         // a colour a material is only possible where the game has them too
-        return closet.Where(g => good.Contains(g.Model) && g.Looks.Any(l => l.Colours != null)).ToList();
+        return closet.Where(g => good.ContainsKey(g.Model) && g.Looks.Any(l => l.Colours != null)).ToList();
     }
 
+    /// <summary>
+    /// The triangles a garment from outside can have in place of this one, at its top level: the game makes room
+    /// for no more than the stock garment's, so the more there is, the more of the garment is kept.
+    /// </summary>
+    public static int Room(string fit, string model) => Places.TryGetValue(fit, out var good) && good.TryGetValue(model, out var room) ? room : 0;
+
     /// <summary>Someone wearing some pieces, as a GLB.</summary>
-    public static async Task<string> LookAsync(string name, IEnumerable<Wear> pieces, IReadOnlyDictionary<string, string> garments, Action<string>? status)
+    public static async Task<string> LookAsync(string name, IEnumerable<Wear> pieces, IReadOnlyDictionary<string, string> garments, IReadOnlyDictionary<string, List<GarmentSheet>> prints, Action<string>? status)
     {
         Directory.CreateDirectory(Folder);
         var plan = System.IO.Path.Combine(Folder, $"look-{Guid.NewGuid():N}.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { name, pieces, garments }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { name, pieces, garments, prints }, Json));
         try { return Backend.NormalizePath((await RunAsync("Dressing", status, "outfit-look", "--plan", plan))["glb"]!.GetValue<string>()); }
         finally { File.Delete(plan); }
     }
 
     /// <summary>The outfit files with changes in them, laid out like the game under <paramref name="output"/>.</summary>
-    public static async Task<List<string>> BuildAsync(IEnumerable<PersonChanges> people, string output)
+    public static async Task<List<string>> BuildAsync(IEnumerable<PersonChanges> people, IReadOnlyDictionary<string, List<GarmentSheet>> prints, string output)
     {
         Directory.CreateDirectory(output);
         var plan = System.IO.Path.Combine(output, "plan.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { people }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { people, prints }, Json));
         return (await RunAsync("Writing the outfits", null, "outfit-build", "--plan", plan, "--out", output))["files"]!.AsArray().Select(f => f!.GetValue<string>()).ToList();
     }
 
@@ -229,27 +268,70 @@ public static class Outfits
     }
 
     /// <summary>Converts a garment, unless that is done already.</summary>
-    /// <param name="files">also the game files of it, not only how it looks</param>
-    public static async Task<MadeGarment> MakeAsync(OwnGarment g, bool files, Action<string>? status = null)
+    /// <param name="files">also the game files of it, not only how it looks; one of the game's has none</param>
+    /// <param name="worn">the piece it is worn as: the colours of one of the game's, for the flat picture of it</param>
+    public static async Task<MadeGarment> MakeAsync(OwnGarment g, bool files, Action<string>? status = null, Wear? worn = null)
     {
-        var source = Source(g.Id) ?? throw new ToolException($"The file of {g.Title} isn't there any more.");
+        files &= !g.InPlace;
+        var source = g.InPlace ? null : Source(g.Id) ?? throw new ToolException($"The file of {g.Title} isn't there any more.");
+        var shown = !g.InPlace || worn == null ? null : Enumerable.Range(0, Math.Max(1, worn.Stock?.Count ?? 0))
+            .Select(i => worn.Colours?.ElementAtOrDefault(i) ?? worn.Colour ?? worn.Stock?.ElementAtOrDefault(i) ?? worn.StockColour ?? "#808080").ToList();
+        var pictures = g.Pictures.Where(p => p.Enabled && File.Exists(p.File)).ToList();
         var plan = new
         {
-            source, replaces = g.Replaces, parts = g.Parts, colours = g.Colours,
+            source, replaces = g.Replaces, parts = g.Parts, colours = g.Colours, pictures, inPlace = g.InPlace, shown,
             scale = new[] { g.Size * g.Width, g.Size, g.Size * g.Depth }, move = new[] { g.Side, g.Up, g.Forward }, turn = g.Turn
         };
         var text = JsonSerializer.Serialize(plan, Json);
         var core = new FileInfo(ToolRunner.ToolPath(Exe));
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{text}|{new FileInfo(source).LastWriteTimeUtc.Ticks}|{core.Length}|{core.LastWriteTimeUtc.Ticks}")))[..16].ToLowerInvariant();
-        if (Made.TryGetValue(key, out var made) && File.Exists(made.Preview) && (!files || Directory.Exists(made.Folder))) return made;
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{text}|{(source == null ? 0 : new FileInfo(source).LastWriteTimeUtc.Ticks)}|{string.Join(",", pictures.Select(p => new FileInfo(p.File).LastWriteTimeUtc.Ticks))}|{core.Length}|{core.LastWriteTimeUtc.Ticks}")))[..16].ToLowerInvariant();
+        bool Done(out MadeGarment m) => Made.TryGetValue(key, out m!) && (g.InPlace || File.Exists(m.Preview)) && m.Prints.All(p => File.Exists(p.Picture)) && (!files || Directory.Exists(m.Folder));
+        if (Done(out var made)) return made;
+        // the view and the layout ask at once when a garment is opened: two builds wrote the same files (os error 32)
+        while (true)
+        {
+            Task<MadeGarment>? running;
+            lock (Making) Making.TryGetValue(key, out running);
+            if (running == null) break;
+            try { await running; }
+            catch (Exception) { /* this one tries for itself */ }
+            if (Done(out made)) return made;
+        }
+        var build = BuildAsync(g, files, status, text, key, pictures.Count > 0);
+        lock (Making) Making[key] = build;
+        try { return await build; }
+        finally { lock (Making) if (Making.TryGetValue(key, out var b) && b == build) Making.Remove(key); }
+    }
+
+    /// <summary>Garments being converted, by their key: one build each at a time.</summary>
+    private static readonly Dictionary<string, Task<MadeGarment>> Making = new();
+
+    private static async Task<MadeGarment> BuildAsync(OwnGarment g, bool files, Action<string>? status, string text, string key, bool pictures)
+    {
         var folder = System.IO.Path.Combine(Folder, "garments", g.Id);
         string at = System.IO.Path.Combine(folder, key + ".json"), preview = System.IO.Path.Combine(folder, key + ".glb"), output = System.IO.Path.Combine(folder, key);
+        var layout = pictures ? System.IO.Path.Combine(folder, key + "-layout.png") : null;
         Directory.CreateDirectory(folder);
         await File.WriteAllTextAsync(at, text);
         var args = new List<string> { "garment-build", "--plan", at, "--preview", preview };
         if (files) args.AddRange(new[] { "--out", output });
-        var node = await RunAsync($"Converting {g.Title}", status, args.ToArray());
-        return Made[key] = new(preview, output, node["colours"]!.AsArray().Select(c => c!.GetValue<string>()).ToList(), node["posed"]?.GetValue<bool>() ?? false);
+        if (layout != null) args.AddRange(new[] { "--layout", layout, "--prints", output + "-prints" });
+        var node = await RunAsync(g.InPlace ? $"Printing on {g.Title}" : $"Converting {g.Title}", status, args.ToArray());
+        return Made[key] = new(preview, output, node["colours"]!.AsArray().Select(c => c!.GetValue<string>()).ToList(), node["posed"]?.GetValue<bool>() ?? false, node["prints"].Deserialize<List<GarmentSheet>>(Json) ?? new(), layout);
+    }
+
+    /// <summary>
+    /// A copy of a picture for a garment, as a PNG at most 1024 pixels a side (garment.rs reads PNG only), kept with the
+    /// garments being made: the picture chosen can then move or change.
+    /// </summary>
+    public static async Task<string> KeepPictureAsync(string garment, string file)
+    {
+        var (w, h) = await Pictures.SizeAsync(file);
+        var k = Math.Min(1.0, 1024.0 / Math.Max(w, h));
+        var to = System.IO.Path.Combine(Folder, "garments", garment, "pictures", Guid.NewGuid().ToString("N")[..12] + ".png");
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to)!);
+        await Pictures.FitAsync(file, to, Math.Max(1u, (uint)Math.Round(w * k)), Math.Max(1u, (uint)Math.Round(h * k)));
+        return to;
     }
 }
 
@@ -257,6 +339,20 @@ public static class Outfits
 public sealed class OutfitEdits
 {
     public const string FileName = "outfits.json";
+    private static readonly Dictionary<string, OutfitEdits> Projects = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>One edit/undo state per project so Character Editor handoffs cannot replace unsaved outfit edits.</summary>
+    public static OutfitEdits ForProject(string folder)
+    {
+        var key = Path.GetFullPath(folder);
+        if (!Projects.TryGetValue(key, out var edits))
+        {
+            edits = new OutfitEdits();
+            edits.Load(key);
+            Projects[key] = edits;
+        }
+        return edits;
+    }
 
     private sealed class Kept
     {
@@ -283,6 +379,17 @@ public sealed class OutfitEdits
     public IReadOnlyList<OutfitChange> Of(string person) => _now.People.GetValueOrDefault(person) ?? (IReadOnlyList<OutfitChange>)Array.Empty<OutfitChange>();
     public IEnumerable<OutfitChange> Of(string person, string outfit) => Of(person).Where(c => c.Outfit == outfit);
     public OwnGarment? Garment(string? id) => id == null ? null : _now.Garments.FirstOrDefault(g => g.Id == id);
+
+    /// <summary>
+    /// The garment of one's own worn in some outfit that takes the place of this model. One worn nowhere (after Reset or
+    /// Take off) is kept for undo, but isn't saved, so it takes no place.
+    /// </summary>
+    public OwnGarment? Replacing(string model) => _now.Garments.FirstOrDefault(g => !g.InPlace && g.Replaces == model && IsWorn(g));
+
+    /// <summary>The garment of the game worn in some outfit with pictures made for its own shape, so no other can take its place.</summary>
+    public OwnGarment? Printed(string model) => _now.Garments.FirstOrDefault(g => g.InPlace && g.Replaces == model && IsWorn(g));
+
+    private bool IsWorn(OwnGarment g) => _now.People.Values.Any(l => l.Any(c => c.Now?.Garment == g.Id));
 
     /// <summary>Puts other changes in place of those to one outfit.</summary>
     /// <param name="step">false while something is dragged: that is one step to undo, not a hundred</param>
@@ -353,7 +460,13 @@ public sealed class OutfitEdits
     public void Load(string folder)
     {
         var kept = Read(folder);
-        _now = new(kept.People.ToDictionary(p => p.Name, p => p.Changes), kept.Garments);
+        // pictures are kept in the mod beside outfits.json
+        string Here(string file) => Path.IsPathFullyQualified(file) ? file : Path.GetFullPath(Path.Combine(folder, file));
+        var garments = kept.Garments.Select(g => g with
+        {
+            Pictures = g.Pictures.Select(p => p with { File = Here(p.File) }).ToList(), Prints = g.Prints?.Select(p => p with { Picture = Here(p.Picture) }).ToList()
+        }).ToList();
+        _now = new(kept.People.ToDictionary(p => p.Name, p => p.Changes), garments);
         _undo.Clear();
         _redo.Clear();
         Unsaved = false;
@@ -368,14 +481,18 @@ public sealed class OutfitEdits
         var people = now.People.Where(p => p.Value.Count > 0).Select(p => new PersonChanges(p.Key, p.Value)).OrderBy(p => p.Name).ToList();
         var worn = people.SelectMany(p => p.Changes).Select(c => c.Now?.Garment).Where(g => g != null).ToHashSet();
         var garments = now.Garments.Where(g => worn.Contains(g.Id)).ToList();
-        var twice = garments.GroupBy(g => g.Replaces).FirstOrDefault(g => g.Count() > 1);
+        // any number can be one of the game's with pictures, but not while another takes its place
+        var twice = garments.GroupBy(g => g.Replaces).FirstOrDefault(g => g.Count() > 1 && g.Any(x => !x.InPlace));
         if (twice != null) throw new ToolException($"{string.Join(" and ", twice.Select(g => g.Title))} take the place of the same garment. Choose another for one of them.");
 
         var output = Path.Combine(App.Settings.WorkFolder, "outfits", $"build-{Guid.NewGuid():N}");
         var files = new List<string>();
+        var savedGarments = new List<OwnGarment>();
         try
         {
-            if (people.Count > 0) files.AddRange(await Outfits.BuildAsync(people, output));
+            var prints = new Dictionary<string, List<GarmentSheet>>();
+            foreach (var g in garments) prints[g.Id] = await PrintsAsync(g);
+            if (people.Count > 0) files.AddRange(await Outfits.BuildAsync(people, prints, output));
             foreach (var f in files) Copy(Path.Combine(output, Local(f)), Path.Combine(folder, Local(f)));
         }
         finally
@@ -386,28 +503,65 @@ public sealed class OutfitEdits
         {
             // made on another PC: its files are in the mod and stay as they are
             var theirs = before.Files.Where(f => Path.GetFileNameWithoutExtension(f).Split('+')[0] == g.Replaces && File.Exists(Path.Combine(folder, Local(f)))).ToList();
-            if (Outfits.Source(g.Id) == null && theirs.Count > 0) { files.AddRange(theirs); continue; }
+            if (!g.InPlace && Outfits.Source(g.Id) == null && theirs.Count > 0)
+            {
+                files.AddRange(theirs);
+                // its pictures stay where they are in the mod, named from it
+                var kept = g.Pictures.Select(p => Path.IsPathFullyQualified(p.File) && Path.GetRelativePath(folder, p.File) is var r && !r.StartsWith("..") && !Path.IsPathRooted(r) ? p with { File = r.Replace('\\', '/') } : p).ToList();
+                files.AddRange(kept.Where(p => !Path.IsPathRooted(p.File)).Select(p => p.File));
+                savedGarments.Add(g with { Pictures = kept.Where(p => !Path.IsPathRooted(p.File)).ToList(), Prints = Keep(g, g.Prints) });
+                continue;
+            }
             var made = await Outfits.MakeAsync(g, files: true);
-            foreach (var f in Directory.EnumerateFiles(made.Folder, "*", SearchOption.AllDirectories))
+            foreach (var f in g.InPlace ? Array.Empty<string>() : Directory.EnumerateFiles(made.Folder, "*", SearchOption.AllDirectories))
             {
                 var path = Path.GetRelativePath(made.Folder, f);
                 Copy(f, Path.Combine(folder, path));
                 files.Add(path.Replace('\\', '/'));
             }
+            var pictures = new List<GarmentPicture>();
+            foreach (var picture in g.Pictures)
+            {
+                if (Path.IsPathFullyQualified(picture.File) && File.Exists(picture.File))
+                {
+                    var target = Path.Combine(folder, "pictures", g.Id, picture.Id + Path.GetExtension(picture.File));
+                    Copy(picture.File, target);
+                    var relative = Path.GetRelativePath(folder, target).Replace('\\', '/');
+                    files.Add(relative);
+                    pictures.Add(picture with { File = relative });
+                }
+                // a picture that is gone isn't named, with where it was on this PC
+                else if (!Path.IsPathRooted(picture.File)) pictures.Add(picture);
+            }
+            savedGarments.Add(g with { Pictures = pictures, Prints = g.InPlace ? null : Keep(g, made.Prints) });
         }
+
+        // the sheets of a garment, copied into the mod and named from it
+        List<GarmentSheet>? Keep(OwnGarment g, List<GarmentSheet>? sheets) => sheets?.Where(p => File.Exists(p.Picture)).Select(p =>
+        {
+            var relative = $"pictures/{g.Id}/print-{p.Side.ToLowerInvariant()}.png";
+            Copy(p.Picture, Path.Combine(folder, Local(relative)));
+            files.Add(relative);
+            return p with { Picture = relative };
+        }).ToList();
         foreach (var old in before.Files.Except(files, StringComparer.OrdinalIgnoreCase))
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
-        if (people.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { People = people, Garments = garments, Files = files }, Outfits.Json));
+        if (people.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { People = people, Garments = savedGarments, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
         Unsaved = !ReferenceEquals(now, _now);
     }
+
+    /// <summary>What is printed on a garment; on a PC without its file, what was when the mod was saved.</summary>
+    private static async Task<List<GarmentSheet>> PrintsAsync(OwnGarment g) =>
+        !g.InPlace && Outfits.Source(g.Id) == null ? g.Prints?.Where(p => File.Exists(p.Picture)).ToList() ?? new() : (await Outfits.MakeAsync(g, files: !g.InPlace)).Prints;
 
     private static string Local(string path) => path.Replace('/', Path.DirectorySeparatorChar);
 
     private static void Copy(string from, string to)
     {
+        if (string.Equals(Path.GetFullPath(from), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);
         File.Copy(from, to, true);
     }

@@ -735,6 +735,140 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// The boxes of a map file, hash names as the XML has them: where they start, where they end, and the one of a batch, which
+/// holds both.
+const STARTS: [&str; 2] = ["_0x1C75BCF1", "_0xDD22821F"];
+const ENDS: [&str; 2] = ["_0x6D074437", "_0xA22EA335"];
+const CORNERS: &str = "_0x6ECEBA6E";
+/// What a map file needs loaded, and the list of ids beside it, one for each.
+const NEEDS: &str = "_0x75D16ADF";
+
+/// One XML of several, each the entry's own as `to_xml` wrote it and edited (in load order, with what each is called): every
+/// value one of them changed, the last one's where more than one did, and the items each adds. Only where `lists` (map
+/// and type files, whose objects nothing finds by number) may more than one add items.
+pub fn merge(d: &[u8], virt: u64, files: &[(String, String)], lists: bool) -> Result<String> {
+    let mut docs = Vec::new();
+    for (label, xml) in files {
+        // each on its own: what is wrong with one is said of that one
+        apply(d, virt, xml).with_context(|| format!("reading {label}"))?;
+        docs.push(roxmltree::Document::parse(xml)?);
+    }
+    let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
+    let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
+    let none = |_: u32| None;
+    let dict = Dict(&none);
+    let tn = xml_name(&dict, t);
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+    doc.walk_struct(t, at, 0, &mut out)?;
+    let (mut own, _) = out.xml.unwrap();
+    own.push_str(&format!("</{tn}>\n"));
+    let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
+    let nodes = value_nodes(&own);
+    ensure!(nodes.len() == out.leaves.len(), "the entry's own XML has {} values, the entry {}", nodes.len(), out.leaves.len());
+    let mut m = Merge { doc: &doc, leaves: nodes.iter().map(|n| n.id()).zip(&out.leaves).collect(), adds: vec![false; docs.len()], twice: vec![Vec::new(); docs.len()] };
+    m.needs(own.root_element(), &docs);
+    let mut x = String::from("<?xml version=\"1.0\"?>\n");
+    m.node(own.root_element(), &docs.iter().map(|d| d.root_element()).collect::<Vec<_>>(), &mut x)?;
+    let who: Vec<&str> = files.iter().zip(&m.adds).filter(|f| *f.1).map(|f| f.0.0.as_str()).collect();
+    ensure!(lists || who.len() < 2, "more than one .xml file adds items to this entry ({}), and the game finds these by number: install only one of the mods, or make both changes in one", who.join(", "));
+    Ok(x)
+}
+
+struct Merge<'a> {
+    doc: &'a Doc<'a>,
+    leaves: HashMap<roxmltree::NodeId, &'a Leaf>,
+    /// which of the files add items
+    adds: Vec<bool>,
+    /// of each file: which of the needs it adds are there already, by a file before it
+    twice: Vec<Vec<bool>>,
+}
+
+impl Merge<'_> {
+    /// Whether a value is another than the entry's.
+    fn changed(&self, l: &Leaf, text: &str) -> Result<bool> {
+        let t = text.trim();
+        if self.doc.show(l.at, l.ty, l.len, l.extra, None) == t || self.doc.shown_before(l).is_some_and(|s| s == t) {
+            return Ok(false);
+        }
+        Ok(self.doc.parse_value(text, l)? != self.doc.d[l.at..l.at + l.len])
+    }
+
+    /// Two files may need the same of what they add: a map file has each once, with its id beside it.
+    fn needs(&mut self, own: roxmltree::Node, docs: &[roxmltree::Document]) {
+        let elements = |n: roxmltree::Node| n.children().filter(|c| c.is_element()).count();
+        let Some(i) = own.children().filter(|c| c.is_element()).position(|c| c.tag_name().name() == NEEDS) else { return };
+        let Some(had) = own.children().filter(|c| c.is_element()).nth(i).map(elements) else { return };
+        let mut seen = std::collections::HashSet::new();
+        for (d, twice) in docs.iter().zip(&mut self.twice) {
+            let Some(list) = d.root_element().children().filter(|c| c.is_element()).nth(i) else { continue };
+            *twice = list.children().filter(|c| c.is_element()).skip(had).map(|c| !seen.insert(c.text().unwrap_or("").trim().to_ascii_lowercase())).collect();
+        }
+    }
+
+    fn node(&mut self, own: roxmltree::Node, given: &[roxmltree::Node], x: &mut String) -> Result<()> {
+        fn kids<'a, 'b>(n: roxmltree::Node<'a, 'b>) -> Vec<roxmltree::Node<'a, 'b>> {
+            n.children().filter(|c| c.is_element()).collect()
+        }
+        let tag = given[0].tag_name().name();
+        let (had, lists) = (kids(own), given.iter().map(|g| kids(*g)).collect::<Vec<_>>());
+        let name = own.tag_name().name();
+        let mut more = Vec::new();
+        for (i, list) in lists.iter().enumerate() {
+            self.adds[i] |= list.len() > had.len();
+            more.extend(list[had.len().min(list.len())..].iter().enumerate().filter(|(k, _)| name != NEEDS || !self.twice[i].get(*k).is_some_and(|t| *t)).map(|(_, n)| *n));
+        }
+        x.push('<');
+        x.push_str(tag);
+        for a in given[0].attributes() {
+            let value = match a.name() {
+                "n" if !more.is_empty() => (had.len() + more.len()).to_string(),
+                "items" => {
+                    // ids go with the needs, in the same order
+                    let count = own.attribute("items").map_or(0, |v| v.split_whitespace().count());
+                    let mut ids: Vec<&str> = given[0].attribute("items").unwrap_or("").split_whitespace().take(count).collect();
+                    for (i, g) in given.iter().enumerate() {
+                        let new = g.attribute("items").unwrap_or("").split_whitespace().skip(count).enumerate();
+                        ids.extend(new.filter(|(k, _)| !self.twice[i].get(*k).is_some_and(|t| *t)).map(|(_, id)| id));
+                    }
+                    ids.join(" ")
+                }
+                _ => a.value().to_string(),
+            };
+            let _ = write!(x, " {}=\"{}\"", a.name(), esc(&value));
+        }
+        x.push('>');
+        if let Some(l) = self.leaves.get(&own.id()).copied() {
+            let texts: Vec<&str> = given.iter().map(|g| g.text().unwrap_or("")).collect();
+            let mut new = Vec::new();
+            if own.attribute("items").is_none() {
+                for t in &texts {
+                    if self.changed(l, t)? {
+                        new.push(*t);
+                    }
+                }
+            }
+            // a box is as large as any of them has it
+            let corner = own.parent().filter(|p| p.tag_name().name() == CORNERS).map(|p| kids(p).first().map(|f| f.id()) == Some(own.id()));
+            let side = corner.or(STARTS.contains(&name).then_some(true)).or(ENDS.contains(&name).then_some(false));
+            let wide = side.filter(|_| new.len() > 1).and_then(|low| {
+                let all: Vec<Vec<f32>> = new.iter().map(|t| t.split(',').map(|v| v.trim().parse().ok()).collect::<Option<_>>()).collect::<Option<_>>()?;
+                let n = all[0].len();
+                all.iter().all(|v| v.len() == n).then(|| (0..n).map(|k| all.iter().map(|v| v[k]).reduce(if low { f32::min } else { f32::max }).unwrap().to_string()).collect::<Vec<_>>().join(", "))
+            });
+            x.push_str(&esc(&wide.unwrap_or_else(|| new.last().unwrap_or(&texts[0]).to_string())));
+        } else {
+            for (k, o) in had.into_iter().enumerate() {
+                self.node(o, &lists.iter().map(|l| l[k]).collect::<Vec<_>>(), x)?;
+            }
+            for n in more {
+                x.push_str(&n.document().input_text()[n.range()]);
+            }
+        }
+        let _ = writeln!(x, "</{tag}>");
+        Ok(())
+    }
+}
+
 /// The elements whose values `values` puts in, in the order of the leaves.
 fn value_nodes<'a, 'b>(x: &'a roxmltree::Document<'b>) -> Vec<roxmltree::Node<'a, 'b>> {
     x.descendants().filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a))).collect()
@@ -1045,7 +1179,7 @@ fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::N
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
 /// joaat over signed bytes, seeded 0x3FAC7125, of the whole file with those two fields zeroed (the
 /// reader 0x14407E700 checks it when asked to, hashing with 0x144DD1900).
-fn checksum(d: &mut [u8]) {
+pub(crate) fn checksum(d: &mut [u8]) {
     let Some(i) = d.windows(4).rposition(|w| w == b"CHKS") else { return };
     if i + 16 > d.len() {
         return;
@@ -1281,6 +1415,27 @@ mod tests {
         let named = psin(&[(0xC1, u32s(&[5]))], &[(0xC1, 4, &[(h, 0, 21, 0, 0)])], 1);
         let y = to_xml(&named, 0, &Dict(&none)).unwrap().unwrap().replace(&format!("_0x{h:08X}>5<"), "Colour>6<").replace(&format!("/_0x{h:08X}>"), "/Colour>");
         assert_eq!(apply(&named, 0, &y).unwrap(), psin(&[(0xC1, u32s(&[6]))], &[(0xC1, 4, &[(h, 0, 21, 0, 0)])], 1));
+    }
+
+    /// Edits of several mods: each keeps what it changed, a value that is only written another way isn't a change, and of
+    /// two that changed one value the later is taken.
+    #[test]
+    fn the_changes_of_several_files_are_put_together() {
+        let h = joaat("speed");
+        let d = psin(&[(0xC1, u32s(&[7, 8, 9]))], &[(0xC1, 12, &[(0x61, 0, 21, 0, 0), (0x62, 4, 21, 0, 0), (h, 8, 21, 0, 0)])], 1);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        let file = |n: &str, y: String| (n.to_string(), y);
+        let a = file("a", x.replace(">7<", ">70<"));
+        let b = file("b", x.replace(">7<", "> 7 <").replace(">8<", ">80<").replace(&format!("_0x{h:08X}>"), "speed>"));
+        let c = file("c", x.replace(">8<", ">81<"));
+        let of = |f: &[(String, String)]| apply(&d, 0, &merge(&d, 0, f, false).unwrap()).unwrap();
+        let want = |v: &[u32]| psin(&[(0xC1, u32s(v))], &[(0xC1, 12, &[(0x61, 0, 21, 0, 0), (0x62, 4, 21, 0, 0), (h, 8, 21, 0, 0)])], 1);
+        assert_eq!(of(&[a.clone(), b.clone()]), want(&[70, 80, 9]));
+        assert_eq!(of(&[b.clone(), c.clone(), a.clone()]), want(&[70, 81, 9]));
+        assert_eq!(of(&[c, b, a.clone()]), want(&[70, 80, 9]));
+        let err = format!("{:#}", merge(&d, 0, &[a, file("bad", x.replace(">8<", ">x<"))], false).unwrap_err());
+        assert!(err.contains("reading bad"), "{err}");
     }
 
     /// Type 48 is two floats (8 bytes), 50 three (12 bytes): the game swaps them as two and three u32

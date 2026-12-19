@@ -166,8 +166,18 @@ public sealed class MapEdits
     /// <summary>Writes the changes into the mod's map files. What was changed before and isn't now becomes the game's again.</summary>
     public async Task SaveAsync(string folder)
     {
-        var before = Read(folder).Where(e => e.IsChanged).ToList();
-        var now = _all.Where(e => e.IsChanged).ToList();
+        await ProjectFolder.ReplaceAsync(folder, true, WriteAsync);
+        Unsaved = false;
+    }
+
+    private async Task WriteAsync(string folder)
+    {
+        var saved = Read(folder).Where(e => e.IsChanged).ToList();
+        var ours = _all.Where(e => e.IsChanged).ToList();
+        var (donors, freed) = await OwnModels.AssignAsync(folder, ours);
+        // the donors' own placements go (and a freed one's come back: it was among the edits before)
+        var before = saved.Concat(OwnModels.Removals(freed.Concat(donors.Values))).ToList();
+        var now = ours.Concat(OwnModels.Removals(donors.Values)).ToList();
         foreach (var path in before.Concat(now).SelectMany(e => e.Targets).Select(t => t.File).Distinct().ToList())
         {
             var file = await GameFiles.OpenAsync(path);
@@ -182,7 +192,21 @@ public sealed class MapEdits
                 }
             foreach (var e in now)
                 foreach (var t in e.Targets.Where(t => t.File == path))
-                    if (e.IsNew && e.Own != null) map.AddOwn(e.Mark, e.Name, GameMatrix(e.Now), e.Far);
+                    if (e.IsNew && e.Own != null)
+                    {
+                        if (donors.TryGetValue(e.Name, out var donor))
+                        {
+                            // A donor can be known only in the map sectors that load its metadata archive. Copy that
+                            // map's resource dependencies along with the donor model identity, or the game drops the
+                            // new entity in a sector that doesn't otherwise load the donor's type file.
+                            var donorTarget = donor.Placements.SelectMany(p => p.Targets).FirstOrDefault()
+                                ?? throw new ToolException($"No original map placement is available for own model donor {donor.Name}.");
+                            var like = new MapFile((await GameFiles.OpenAsync(donorTarget.File)).Stock);
+                            App.Log($"own model {e.Name}: adding donor {donor.Name} using map dependencies from {donorTarget.File}");
+                            map.Add(e.Mark, Vehicles.Joaat(donor.Name), GameMatrix(e.Now), e.Far, like);
+                        }
+                        else map.AddOwn(e.Mark, e.Name, GameMatrix(e.Now), e.Far);
+                    }
                     else if (e.IsNew)
                     {
                         var like = new MapFile((await GameFiles.OpenAsync(e.Like ?? path)).Stock);
@@ -205,15 +229,14 @@ public sealed class MapEdits
                 map.Save(mine);
             }
         }
-        await OwnModels.SaveAsync(folder, before, now);
+        await OwnModels.SaveAsync(folder, saved, ours, donors, freed);
         var list = Path.Combine(folder, FileName);
-        if (now.Count > 0)
+        if (ours.Count > 0)
         {
             Directory.CreateDirectory(folder);
-            await File.WriteAllTextAsync(list, JsonSerializer.Serialize(now, Json));
+            await File.WriteAllTextAsync(list, JsonSerializer.Serialize(ours, Json));
         }
         else if (File.Exists(list)) File.Delete(list);
-        Unsaved = false;
     }
 
     /// <summary>Where something goes that stands with what went from one place to another.</summary>

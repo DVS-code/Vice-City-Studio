@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using GTA6TechStudio.Models;
 
 namespace GTA6TechStudio.Services;
@@ -31,6 +32,12 @@ public sealed record WheelLook(uint? Rim, uint? Tyre, uint[] Paints, uint[] Fini
     public bool Same(WheelLook o) => Rim == o.Rim && Tyre == o.Tyre && Paints.SequenceEqual(o.Paints) && Finishes.SequenceEqual(o.Finishes) && Sizes.Count == o.Sizes.Count && Sizes.All(s => o.Of(s.Key.Id, s.Key.Axle) == s.Value);
 }
 
+/// <summary>A rim or tyre from outside the game, in the place of the game's model <paramref name="Model"/> (one few or no vehicles of the game have).</summary>
+/// <param name="From">the name of the file it was made from</param>
+/// <param name="Source">that file's full path, to build it again turned round (null in mods made before)</param>
+/// <param name="Flip">whether it was built turned round</param>
+public sealed record ImportedWheel(string Model, bool Tyre, string From, string? Source = null, bool Flip = false);
+
 /// <summary>
 /// The wheels of the vehicles. The game builds every vehicle from a recipe, a list of parts, among them its rim, its tyre and their sizes. Most vehicles
 /// have several recipes, and a change goes into all of them. The game reads them from one file for all vehicles (the files in each vehicle's own folder
@@ -53,6 +60,112 @@ public sealed class WheelMod
     private Dictionary<string, WheelLook> _read = new();
 
     public WheelCatalog Catalog { get; private set; } = null!;
+
+    // ---- rims and tyres from outside the game ----
+
+    /// <summary>In the mod's folder: the rims and tyres imported into it.</summary>
+    public const string ImportsFile = "imported-wheels.json";
+
+    /// <summary>The rims and tyres of the mod being edited that come from outside the game.</summary>
+    public List<ImportedWheel> Imported { get; private set; } = new();
+
+    /// <summary>The vehicles whose recipes have each model, by the joaat of their names. An import takes the place of one no vehicle has where there is one.</summary>
+    private readonly Dictionary<string, HashSet<uint>> _usedModels = new(StringComparer.Ordinal);
+
+    /// <summary>The vehicles of the game that have a model, by the joaat of their names.</summary>
+    public IReadOnlySet<uint> VehiclesWith(string model) => _usedModels.GetValueOrDefault(model) ?? new HashSet<uint>();
+
+    /// <summary>Where a mod keeps its wheel models.</summary>
+    public static string ModelsIn(string mod) => Path.Combine(mod, "levels.rpf", "levels", "americas", "vehicles", "vehicles_wheels.rpf");
+
+    private static List<ImportedWheel> ReadImports(string mod)
+    {
+        var file = Path.Combine(mod, ImportsFile);
+        try { return File.Exists(file) ? JsonSerializer.Deserialize<List<ImportedWheel>>(File.ReadAllText(file)) ?? new() : new(); }
+        catch (JsonException ex) { App.Log($"wheels: {file}: {ex.Message}"); return new(); }
+    }
+
+    private static void WriteImports(string mod, List<ImportedWheel> list)
+    {
+        var file = Path.Combine(mod, ImportsFile);
+        if (list.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
+        Directory.CreateDirectory(mod);
+        File.WriteAllText(file, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    public ImportedWheel? ImportOf(string model) => Imported.FirstOrDefault(i => i.Model == model);
+
+    /// <summary>
+    /// A model an import can take the place of, where <paramref name="like"/> goes: one that fits there, that no vehicle of this mod has
+    /// otherwise, and that isn't imported already; of those, one no recipe of the game has, else (every tyre of the game is some vehicle's) the
+    /// one the fewest vehicles have, which they then all get. Null when there is none left.
+    /// </summary>
+    public WheelModel? FreeSlot(WheelModel like)
+    {
+        var taken = Looks.Values.SelectMany(l => new[] { l.Rim, l.Tyre }).OfType<uint>().Select(p => Catalog.ModelParts.GetValueOrDefault(p)?.Model).OfType<string>().ToHashSet();
+        return Catalog.Fitting(like).Where(m => !taken.Contains(m.Model) && ImportOf(m.Model) == null)
+            .OrderBy(m => VehiclesWith(m.Model).Count).ThenBy(m => m.Model, StringComparer.Ordinal).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Builds the rim (or tyre) of <paramref name="file"/> into the mod being edited, in the place of <paramref name="slot"/>: a .glb, or the
+    /// zip of a Forza car (its left front wheel). The model is in the mod at once; the vehicles that take it are saved as other changes are.
+    /// </summary>
+    public async Task<(ImportedWheel Wheel, List<string> Notes)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say)
+    {
+        string glb = file;
+        string? face = null;
+        if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            // a Forza rim's or car's zip: its wheel model, at +x the face as all of Forza's
+            say("Reading the Forza wheel…");
+            glb = await Task.Run(() => Forza.WheelToGlb(file));
+            face = "high";
+        }
+        say(slot.Tyre ? "Building the tyre…" : "Building the rim…");
+        var mod = EditMod.Folder;
+        var r = await Backend.WheelBuildAsync(glb, slot.Model, slot.Tyre, null, flip, mod, face);
+        var notes = r["notes"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
+        foreach (var n in notes) App.Log($"wheel import {slot.Model}: {n}");
+        var w = new ImportedWheel(slot.Model, slot.Tyre, Path.GetFileName(file), file, flip);
+        Imported = Imported.Where(i => i.Model != slot.Model).Append(w).ToList();
+        WriteImports(mod, Imported);
+        return (w, notes);
+    }
+
+    /// <summary>Takes an import out of the mod: the game's own model is back in its place, and no vehicle of the mod has it any more.</summary>
+    public void Unimport(ImportedWheel w)
+    {
+        var mod = EditMod.Folder;
+        foreach (var d in new[] { "", "_mid", "_hi" })
+            if (Path.Combine(ModelsIn(mod), w.Model + d + ".zdr") is var f && File.Exists(f)) File.Delete(f);
+        Imported = Imported.Where(i => i.Model != w.Model).ToList();
+        WriteImports(mod, Imported);
+        foreach (var (vehicle, look) in Looks.ToList())
+        {
+            bool Is(uint? p) => p is { } x && Catalog.ModelParts.GetValueOrDefault(x)?.Model == w.Model;
+            if (Is(look.Rim) || Is(look.Tyre)) Set(vehicle, look with { Rim = Is(look.Rim) ? null : look.Rim, Tyre = Is(look.Tyre) ? null : look.Tyre });
+        }
+    }
+
+    /// <summary>A picture of an import, drawn as the game's rims are; null while its model isn't there.</summary>
+    public static async Task<string?> PictureAsync(ImportedWheel w)
+    {
+        var file = Path.Combine(ModelsIn(EditMod.Folder), w.Model + "_mid.zdr");
+        if (!File.Exists(file)) return null;
+        var root = Path.Combine(App.Settings.WorkFolder, "vehicles", "wheel-pictures", "imported");
+        var png = Path.Combine(root, $"{EditMod.Name}-{w.Model}-{File.GetLastWriteTimeUtc(file).Ticks:x}.png");
+        if (File.Exists(png)) return png;
+        var models = Path.Combine(root, "models");
+        var entry = Path.Combine(App.Settings.GameFolder, WheelCatalog.Archive.Replace('/', Path.DirectorySeparatorChar), w.Model + "_mid.zdr");
+        var result = await Vicerpf.ConvertFromAsync(entry, file, models);
+        var glb = Directory.Exists(models) ? Directory.EnumerateFiles(models, w.Model + "_mid.zdr.glb", SearchOption.AllDirectories).FirstOrDefault() : null;
+        if (glb == null) throw new ToolException(result.Combined);
+        Directory.CreateDirectory(root);
+        await File.WriteAllBytesAsync(png, await WheelPictures.PngOfAsync(glb, w.Tyre));
+        try { Directory.Delete(models, true); } catch (IOException) { }
+        return png;
+    }
 
     /// <summary>What is changed, by the vehicle's name.</summary>
     public Dictionary<string, WheelLook> Looks { get; private set; } = new();
@@ -163,6 +276,14 @@ public sealed class WheelMod
     {
         _stock = Read(File.ReadAllBytes(_file.Stock), _ownTyres);
         if (_stock.Count == 0) throw new ToolException("The game's vehicle recipes were not found. A game update may have changed them.");
+        foreach (var r in _stock)
+            foreach (var part in r.Parts)
+                if (Catalog.ModelParts.TryGetValue(part, out var model))
+                {
+                    if (!_usedModels.TryGetValue(model.Model, out var set)) _usedModels[model.Model] = set = new();
+                    set.Add(r.Vehicle);
+                }
+        Imported = ReadImports(EditMod.Folder);
         for (int i = 0; i < _stock.Count; i++)
         {
             if (!_of.TryGetValue(_stock[i].Vehicle, out var l)) _of[_stock[i].Vehicle] = l = new();
@@ -397,7 +518,9 @@ public sealed class WheelMod
     {
         var entry = vehicle.Models.First();
         var root = Path.Combine(App.Settings.WorkFolder, "vehicles", "wheels");
-        var result = await Vicerpf.WheelsAsync(entry, parts.Select(p => $"0x{p:X8}"), root);
+        // the mod's own rims and tyres, where it has them
+        var models = WheelMod.ModelsIn(EditMod.Folder);
+        var result = await Vicerpf.WheelsAsync(entry, parts.Select(p => $"0x{p:X8}"), root, Directory.Exists(models) ? models : null);
         var glb = Path.Combine(root, Backend.NormalizePath(entry)) + ".glb";
         if (!result.Ok || !File.Exists(glb)) throw new ToolException(result.Combined);
         return glb;

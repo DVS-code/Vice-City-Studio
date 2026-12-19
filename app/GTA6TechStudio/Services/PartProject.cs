@@ -265,16 +265,49 @@ public sealed class PartProject
     public const string FileName = "vcs-parts.json";
     private static readonly JsonSerializerOptions Options = new() { IncludeFields = true, WriteIndented = true };
 
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts);
+    /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null);
 
-    public void Save(string path, string? paint) =>
-        File.WriteAllText(path, JsonSerializer.Serialize(new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).ToArray()), Options));
+    // Split GLBs are normally in the disposable converter cache. Keep the exact
+    // inputs beside the project so converting a second car cannot change this one.
+    public void Save(string path, string? paint, string? addOn = null)
+    {
+        var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        PartState Keep(PartState part)
+        {
+            if (part.Source is not { FromGame: false } source || !part.Whole) return part;
+            if (!kept.TryGetValue(source.From, out var relative))
+            {
+                relative = $"vcs-sources/{kept.Count:D4}.glb";
+                var to = Path.Combine(Path.GetDirectoryName(path)!, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(source.From, to);
+                kept.Add(source.From, relative);
+            }
+            return part with { Source = source with { From = relative } };
+        }
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn);
+        File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
+    }
 
     public static (string Vehicle, string? Paint, PartState[] Parts) Read(string path)
     {
         var s = JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.");
+        for (int i = 0; i < s.Parts.Length; i++)
+        {
+            var part = s.Parts[i];
+            if (part.Source is not { FromGame: false } source || !source.From.StartsWith("vcs-sources/", StringComparison.Ordinal)) continue;
+            string file = source.From["vcs-sources/".Length..];
+            if (file != Path.GetFileName(file) || !file.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Invalid saved part path: {source.From}");
+            s.Parts[i] = part with { Source = source with { From = Path.Combine(Path.GetDirectoryName(path)!, "vcs-sources", file) } };
+        }
         return (s.Vehicle, s.Paint, s.Parts);
     }
+
+    /// <summary>The model name of the new car a saved mod makes, or null when it changes the vehicle itself.</summary>
+    public static string? AddOnOf(string path) =>
+        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).AddOn;
 
     /// <summary>Puts saved edits on this freshly opened vehicle. Returns how many stock pieces weren't found.</summary>
     public int Restore(PartState[] saved)

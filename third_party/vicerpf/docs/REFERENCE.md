@@ -130,6 +130,7 @@ vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture st
 vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of a store (name or hash)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
+vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft --from mymod/picador_hi.zft -o out   # a mod's version of it
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
@@ -756,7 +757,9 @@ effect; where two change the same thing, or replace the same raw file, the later
 and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement
 and converted edits (png, json, xml, opus, wav), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
-dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so are two
+dropped. The conflict report says which. `.xml` files of several mods merge too: each value a mod changed is kept,
+the later mod's where two changed one. In map and type files each mod's added items are kept; for other entries only one
+mod may add items. Two `.xml` files for one RBF0 entry are an error, and so are two
 `.opus` or `.wav` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
 whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown

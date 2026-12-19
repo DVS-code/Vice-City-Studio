@@ -34,7 +34,8 @@ public sealed partial class HomePage : Page
 
     private void Tile_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tag }) ShellPage.Current.Navigate(ShellPage.Pages[tag]);
+        if (sender is FrameworkElement { Tag: "Wheels" }) ShellPage.Current.OpenWheels();
+        else if (sender is FrameworkElement { Tag: string tag }) ShellPage.Current.Navigate(ShellPage.Pages[tag]);
     }
 
     private void Setup_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(SetupPage));

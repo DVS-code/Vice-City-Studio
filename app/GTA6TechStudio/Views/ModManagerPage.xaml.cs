@@ -11,6 +11,10 @@ public sealed class ModRow
     public string Order { get; init; } = "";
     public string Name { get; init; } = "";
     public string Detail { get; init; } = "";
+    /// <summary>The files other installed mods change too, in short, and what comes of each.</summary>
+    public string Shared { get; init; } = "";
+    public string SharedDetail { get; init; } = "";
+    public Visibility SharedVisibility => Shared.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 
 public sealed partial class ModManagerPage : Page
@@ -70,7 +74,18 @@ public sealed partial class ModManagerPage : Page
         var own = ModActions.AllInstalled();
         static string OwnText((string Name, int Actions, int Scripts) m) => string.Join("  ·  ", new[] { m.Actions > 0 ? $"{m.Actions} button actions" : null, m.Scripts > 0 ? $"{m.Scripts} scripts" : null }.Where(x => x != null));
         int order = 1;
-        foreach (var obj in ToolRunner.ParseJsonLines(result.StdOut))
+        var told = ToolRunner.ParseJsonLines(result.StdOut).ToList();
+        var shared = told.Where(o => o["conflict"] != null).Select(o => (File: o["conflict"]!.ToString(), Mods: o["mods"]!.AsArray().Select(m => m!.ToString()).ToList(), Outcome: o["outcome"]!.ToString())).ToList();
+        (string, string) SharedOf(string name)
+        {
+            var mine = shared.Where(c => c.Mods.Contains(name)).ToList();
+            if (mine.Count == 0) return ("", "");
+            var others = string.Join(", ", mine.SelectMany(c => c.Mods).Where(m => m != name).Distinct());
+            var lines = mine.Take(12).Select(c => $"{c.File}: {c.Outcome}").ToList();
+            if (mine.Count > lines.Count) lines.Add($"… and {mine.Count - lines.Count} more");
+            return ($"{(mine.Count == 1 ? Path.GetFileName(mine[0].File) : $"{mine.Count} files")} also changed by {others}", string.Join("\n", lines));
+        }
+        foreach (var obj in told)
         {
             // One object per mod; conflicts and notes come as other objects.
             var name = obj["name"]?.GetValue<string>();
@@ -88,7 +103,8 @@ public sealed partial class ModManagerPage : Page
             var build = obj["build"]?.ToString();
             var detail = string.Join("  ·  ", new[] { version != null ? $"v{version}" : null, files, archives,
                 own.FirstOrDefault(m => m.Name == name) is { Name: not null } mine ? OwnText(mine) : null, build != null ? $"for {build}" : null }.Where(x => !string.IsNullOrEmpty(x)));
-            rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail });
+            var (also, outcomes) = SharedOf(name);
+            rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail, Shared = also, SharedDetail = outcomes });
             order++;
         }
         foreach (var m in own.Where(m => rows.All(r => r.Name != m.Name))) rows.Add(new ModRow { Order = $"{order++}", Name = m.Name, Detail = OwnText(m) });
@@ -135,8 +151,9 @@ public sealed partial class ModManagerPage : Page
             return;
         }
         SetBusy(true, "Installing (rebuilding archives)…");
-        var result = await Vicerpf.ModInstallAsync(folder, Log);
-        SetBusy(false, result.Ok ? "Installed." : "Install failed: nothing was changed.");
+        var error = await ModInstaller.InstallAsync(folder, Log);
+        if (error != null) Log(error);
+        SetBusy(false, error ?? "Installed.");
         await RefreshAsync();
     }
 

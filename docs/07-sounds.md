@@ -1,0 +1,33 @@
+# Sound Editor (beta)
+
+**Beta: expect bugs.** The Sound Editor is new and hasn't been tested in the game yet. Please report what works and what doesn't.
+
+Changes what a vehicle sounds like: engine, exhaust, turbo, gears, horn, doors and more.
+
+1. Pick a vehicle on the left.
+2. Play its sounds in the middle.
+3. Change one, or the whole vehicle.
+4. **Save**, then **Install in game**.
+
+## Changing sounds
+
+- **Sound like another…** takes every sound of another vehicle.
+- **Take from another…** does that for one sound, such as the engine alone.
+- **Replace with a file…** puts in a recording of your own: `.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` or `.aiff`.
+- **Loudness** makes a recording louder or quieter.
+- **Reset** and **Its own again** bring the game's sounds back.
+
+## Your own engine
+
+The game doesn't play an engine recording from start to end. It cuts it into single turns of the engine and puts them together for the speed the engine has at the moment. So it needs to know the speed at every place of your file.
+
+- Best is one recording in which the engine **speeds up** evenly from idle to its limit, 5 to 20 seconds long, without wind, music or gear changes. Type the speeds at its start and end in **From** and **To**.
+- If you only have an engine that **stays at one speed**, type that speed. It is then played faster or slower for the others, which sounds less real.
+- **Start** and **End** cut off what doesn't belong.
+
+An engine is several recordings: pulling and coasting, at the engine and at the exhaust. Replace all of them, or the old engine is still heard through the new one.
+
+## What to know
+
+- Some vehicles share their recordings. A new file is then heard on all of them; the page says which. **Take from another…** only changes the vehicle you picked.
+- The sounds' archive is 28 GB. Installing makes a second, changed copy of it, so that much must be free on the drive of the mods folder.

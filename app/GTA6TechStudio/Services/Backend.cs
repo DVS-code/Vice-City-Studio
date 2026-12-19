@@ -19,7 +19,7 @@ public static class Backend
     private static List<string> Common(string command) =>
         new() { command, "--game", S.GameFolder, "--work", S.WorkFolder };
 
-    private static Action<string>? ProgressSink(IProgress<ScanProgress>? progress)
+    internal static Action<string>? ProgressSink(IProgress<ScanProgress>? progress)
     {
         if (progress == null) return null;
         return line =>
@@ -44,7 +44,11 @@ public static class Backend
     {
         var result = await ToolRunner.RunAsync(Exe, Common("characters"), onStdErrLine: ProgressSink(progress));
         var node = ToolRunner.ParseJson(result, "Listing characters");
-        return node["characters"].Deserialize<List<CharacterInfo>>(Json) ?? new();
+        var all = node["characters"].Deserialize<List<CharacterInfo>>(Json) ?? new();
+        // the two one plays have no name in their own files, and come first
+        foreach (var (name, display) in new[] { ("player_story000_00", "Lucia"), ("player_story000_01", "Jason") })
+            if (all.Find(c => c.Name == name) is { } one) { one.Display ??= display; all.Remove(one); all.Insert(0, one); }
+        return all;
     }
 
     public static async Task<CharacterParts> CharacterPartsAsync(string name)
@@ -90,6 +94,19 @@ public static class Backend
     }
 
     /// <summary>
+    /// Saves a map model, a member of a drawable dictionary too (its place from 1 in the key's upper 24 bits), with its
+    /// pictures in <c>textures/</c> beside it. Gives the file, the member's own name (null for a whole drawable) and how
+    /// many pictures came with it.
+    /// </summary>
+    public static async Task<(string Glb, string? Member, int Textures)> SaveMapModelAsync(string archive, ulong key, string folder, string name)
+    {
+        var args = Common("save-model");
+        args.AddRange(new[] { archive, key.ToString(CultureInfo.InvariantCulture), "--out", folder, "--name", name });
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Saving the model");
+        return (NormalizePath(node["out"]!.GetValue<string>()), node["member"]?.GetValue<string>(), node["textures"]?.GetValue<int>() ?? 0);
+    }
+
+    /// <summary>
     /// Writes an edited glTF of a model (vicerpf's of the same entry) into the decoded entry. Where only points were
     /// moved all else of the model stays; a rebuilt mesh takes the place of the old one ("rebuilt").
     /// </summary>
@@ -97,10 +114,44 @@ public static class Backend
     /// Builds a .glb of the user's own into a copy of <paramref name="carrier"/> (a drawable of levels.rpf), written beside it
     /// in <paramref name="folder"/> as <paramref name="name"/>.zdr. Tells its box in the game's space and its ids.
     /// </summary>
-    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder)
+    /// <summary>Builds a .glb into a copy of <paramref name="carrier"/>, written as <paramref name="instead"/>'s drawable (a prop no map places).</summary>
+    /// <param name="look">a store's texture the .glb's picture goes into (<c>--texture</c>), its size, and that picture's file</param>
+    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder, string? instead, (string Texture, uint Width, uint Height, string Picture)? look = null)
     {
         var args = new List<string> { "map-own", "--game", S.GameFolder, "--gltf", glb, "--name", name, "--carrier", carrier, "--out", folder };
+        if (instead != null) args.AddRange(new[] { "--as", instead });
+        if (look is { } l) args.AddRange(new[] { "--texture", l.Texture, "--size", $"{l.Width}x{l.Height}", "--picture", l.Picture });
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), $"Building {name}");
+    }
+
+    /// <summary>The rim (or the tyre) of a model in the place of the game's wheel model <paramref name="model"/>, written into the mod <paramref name="folder"/> (see <c>wheel-build</c>).</summary>
+    /// <param name="mesh">only the meshes of this name (a converted Forza car's WheelLF)</param>
+    /// <param name="face">"low" or "high": the end of the model's axle its face is at, when that is known (Forza's: high); null finds it</param>
+    public static async Task<JsonNode> WheelBuildAsync(string glb, string model, bool tyre, string? mesh, bool flip, string folder, string? face = null)
+    {
+        var args = new List<string> { "wheel-build", "--game", S.GameFolder, "--model", glb, "--as", model, "--out", folder };
+        if (tyre) args.Add("--tyre");
+        if (flip) args.Add("--flip");
+        if (mesh != null) args.AddRange(new[] { "--mesh", mesh });
+        if (face != null) args.AddRange(new[] { "--face", face });
+        return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), tyre ? "Building the tyre" : "Building the rim");
+    }
+
+    /// <summary>Base colour maps only props no map places use (see <c>map-textures</c>): own models' pictures go there.</summary>
+    public static async Task<List<string>> MapTexturesAsync(string under)
+    {
+        var args = Common("map-textures");
+        args.AddRange(new[] { "--under", under });
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Finding textures no one sees");
+        return node["textures"]!.AsArray().Select(t => t!["texture"]!.GetValue<string>()).ToList();
+    }
+
+    /// <summary>The props of an archive in levels.rpf placed a few times, with their placements (see <c>map-donors</c>).</summary>
+    public static async Task<JsonNode> MapDonorsAsync(string archive)
+    {
+        var args = Common("map-donors");
+        args.AddRange(new[] { "--archive", archive });
+        return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Finding props no map places");
     }
 
     public static async Task<JsonNode> ModelEditAsync(string entry, ulong virt, string glb, string output)

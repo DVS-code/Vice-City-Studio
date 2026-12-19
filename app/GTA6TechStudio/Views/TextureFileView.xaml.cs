@@ -42,6 +42,8 @@ public sealed partial class TextureFileView : UserControl, IFileView
     public event Action? StateChanged;
 
     private readonly List<TextureTile> _tiles = new();
+    private readonly HashSet<TextureTile> _edited = new();
+    private readonly Dictionary<TextureTile, string?> _revisions = new();
     private readonly Stack<(TextureTile Tile, string? Was)> _undo = new(), _redo = new();
 
     /// <summary>A texture store holds thousands of pictures without their names: each is opened by its name.</summary>
@@ -71,6 +73,7 @@ public sealed partial class TextureFileView : UserControl, IFileView
         var mine = Path.Combine(File.In(EditMod.Folder), name + ".png");
         var tile = new TextureTile { Name = name, Stock = stock, Width = w, Height = h, Edit = System.IO.File.Exists(mine) ? mine : null };
         _tiles.Add(tile);
+        _revisions[tile] = GameFile.Revision(mine);
         return tile;
     }
 
@@ -142,6 +145,7 @@ public sealed partial class TextureFileView : UserControl, IFileView
         _undo.Push((tile, tile.Edit));
         _redo.Clear();
         tile.Edit = edit;
+        _edited.Add(tile);
         Changed = true;
         UpdateButtons();
         StateChanged?.Invoke();
@@ -182,17 +186,23 @@ public sealed partial class TextureFileView : UserControl, IFileView
     public async Task SaveAsync()
     {
         var folder = File.In(EditMod.Folder);
+        var edits = _edited.Select(tile => (Tile: tile, tile.Edit, Path: Path.Combine(folder, tile.Name + ".png"))).ToList();
+        foreach (var edit in edits) GameFile.CheckRevision(edit.Path, _revisions[edit.Tile]);
         await Task.Run(() =>
         {
-            foreach (var t in _tiles)
+            foreach (var (_, source, at) in edits)
             {
-                var at = Path.Combine(folder, t.Name + ".png");
-                if (t.Edit == null) { if (System.IO.File.Exists(at)) System.IO.File.Delete(at); }
-                else if (!t.Edit.Equals(at, StringComparison.OrdinalIgnoreCase)) { Directory.CreateDirectory(folder); System.IO.File.Copy(t.Edit, at, true); }
+                if (source == null) { if (System.IO.File.Exists(at)) System.IO.File.Delete(at); }
+                else if (!source.Equals(at, StringComparison.OrdinalIgnoreCase)) { Directory.CreateDirectory(folder); System.IO.File.Copy(source, at, true); }
             }
         });
         if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
-        Changed = false;
+        foreach (var edit in edits)
+        {
+            _revisions[edit.Tile] = GameFile.Revision(edit.Path);
+            if (edit.Tile.Edit == edit.Edit) _edited.Remove(edit.Tile);
+        }
+        Changed = _edited.Count != 0;
         StateChanged?.Invoke();
     }
 
@@ -201,6 +211,7 @@ public sealed partial class TextureFileView : UserControl, IFileView
         if (!from.TryPop(out var s)) return;
         to.Push((s.Tile, s.Tile.Edit));
         s.Tile.Edit = s.Was;
+        _edited.Add(s.Tile);
         Changed = true;
         UpdateButtons();
         StateChanged?.Invoke();

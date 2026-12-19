@@ -7,6 +7,8 @@
 #![no_std]
 extern crate alloc;
 
+mod types;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -16,11 +18,15 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use zrox::commands::Args;
 use zrox::{Flow, Game, Mod, Model, ScriptHandle, Vec3, Vehicle, Weapon};
 
+// The DLL supplies a panic handler. Rust's test harness already links one from std.
+#[cfg(not(test))]
 zrox::register!(register);
 
 /// The loader's tick (`extern "C" fn()`), and the game as long as it runs.
 static TICK: AtomicUsize = AtomicUsize::new(0);
 static GAME: AtomicUsize = AtomicUsize::new(0);
+/// The script camera `camera.look` shows, as the game's handle + 1 (0: none).
+static CAMERA: AtomicUsize = AtomicUsize::new(0);
 
 fn register(m: &mut Mod) {
     m.author("Vice City Studio").description("Lua scripts");
@@ -183,6 +189,11 @@ fn vehicle_model(g: &Game<'_>, v: &In<'_>, i: usize) -> Result<Model, String> {
     g.find_vehicle_models(name).first().map(|m| m.model).ok_or_else(|| format!("there is no vehicle called {name}"))
 }
 
+/// Any model by its hash or its name in the files.
+fn any_model(v: &In<'_>, i: usize) -> Result<Model, String> {
+    Ok(Model::from_hash(if v.at(i).kind == INT { v.at(i).a } else { name64(v.text(i)?) }))
+}
+
 fn vehicle<'g>(g: &'g Game<'_>, v: &In<'_>, i: usize) -> Result<Vehicle<'g>, String> {
     if !v.has(i) {
         return g.player().map_err(e)?.ped_vehicle(g);
@@ -321,6 +332,8 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
         "vehicle_repair" => { vehicle(g, v, 0)?.repair().map_err(e)?; return none }
         "vehicle_flip" => { vehicle(g, v, 0)?.flip_upright().map_err(e)?; return none }
         "vehicle_boost" => { vehicle(g, v, 1)?.boost(v.num(0)?).map_err(e)?; return none }
+        // how fast it goes, in metres a second
+        "vehicle_speed" => alloc::vec![Out::Num(vehicle(g, v, 0)?.speed().map_err(e)?.into())],
         "vehicle_names" => {
             let names: Vec<String> = g.vehicle_models().iter().map(|m| m.label()).collect();
             alloc::vec![Out::Text(names.join("\n"))]
@@ -328,6 +341,82 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
         "weapon_names" => {
             let names: Vec<String> = g.weapons().iter().map(|m| m.label()).collect();
             alloc::vec![Out::Text(names.join("\n"))]
+        }
+        // ---- models and objects (props) ----
+        // known (the game has the model), loaded (its data is in memory), kind
+        "model_info" => {
+            use zrox::__private::rt::engine;
+            match engine::lookup_model(any_model(v, 0)?.hash()) {
+                Some(m) => alloc::vec![Out::Bool(true), Out::Bool(engine::model_loaded(m.id)), Out::Int(m.kind.into())],
+                None => alloc::vec![Out::Bool(false), Out::Bool(false), Out::Int(-1)],
+            }
+        }
+        "object_spawn" => {
+            let model = any_model(v, 0)?;
+            match g.spawn_object(model, v.vec(1)?, if v.has(4) { v.num(4)?.to_radians() } else { 0.0 }) {
+                Ok(o) => alloc::vec![Out::Entity(o.entity().handle().map_err(e)?)],
+                Err(zrox::Error::ModelNotLoaded) => alloc::vec![Out::Bool(false)],
+                Err(error) => return Err(e(error)),
+            }
+        }
+        // a type file (.ztyp) of the game's store, by name without folder or extension: found, loaded, kept
+        "types_info" => {
+            let name = v.text(0)?;
+            match types::find(name, name64(name)).map_err(|w| w.to_string())? {
+                Some(s) => alloc::vec![Out::Bool(true), Out::Bool(s.loaded()), Out::Bool(s.flags().is_some_and(|f| f & 1 != 0))],
+                None => alloc::vec![Out::Bool(false), Out::Bool(false), Out::Bool(false)],
+            }
+        }
+        // asks for a type file to be loaded and kept, so that the game knows all its models; true if this asked
+        "types_keep" => {
+            let name = v.text(0)?;
+            let slot = types::find(name, name64(name)).map_err(|w| w.to_string())?.ok_or_else(|| format!("the game has no type file {name}"))?;
+            alloc::vec![Out::Bool(slot.keep().ok_or("the game refused the request")?)]
+        }
+        // what stands within a radius of a point, a line each: "object|building|vehicle model x y z drawn"
+        // (drawn: whether it has its drawable)
+        "object_near" => {
+            let (at, r) = (v.vec(0)?, v.num(3)?);
+            let mut lines = Vec::new();
+            for (word, kind) in [("object", zrox::EntityKind::Object), ("building", zrox::EntityKind::Building), ("vehicle", zrox::EntityKind::Vehicle)] {
+                for one in g.entities_near(kind, at, r).map_err(e)? {
+                    let (Ok(m), Ok(p)) = (one.model(), one.position()) else { continue };
+                    // SAFETY: `entities_near` lists live pool slots; the drawable pointer is a plain field.
+                    let drawn = unsafe { *((one.address() + zrox::__private::rt::layout::game::ENTITY_DRAWABLE) as *const usize) } != 0;
+                    lines.push(format!("{word} {:016x} {:.1} {:.1} {:.1} {}", m.hash(), p.x, p.y, p.z, drawn));
+                }
+            }
+            alloc::vec![Out::Text(lines.join("\n"))]
+        }
+        // ---- a camera of the script's own ----
+        "camera_look" => {
+            let (from, to) = (v.vec(0)?, v.vec(3)?);
+            let fov = if v.has(6) { v.num(6)? } else { 50.0 };
+            let rotation = zrox::camera::look_at(from, to);
+            let held = CAMERA.load(Ordering::Acquire);
+            let cam = match held.checked_sub(1).map(|id| zrox::Camera::from_id(id as i32)).filter(|c| c.exists()) {
+                Some(cam) => {
+                    cam.set_view(zrox::CameraView { position: from, rotation, fov }).map_err(e)?;
+                    cam.set_fov(fov).map_err(e)?; // the view's own fov did not take (game run wi9)
+                    cam
+                }
+                None => {
+                    let cam = g.create_camera(from, rotation, fov).map_err(e)?;
+                    CAMERA.store(cam.id() as usize + 1, Ordering::Release);
+                    cam
+                }
+            };
+            g.keep_cameras_on_screen(true).map_err(e)?;
+            g.render_cameras(&cam, 0).map_err(e)?;
+            return none;
+        }
+        "camera_off" => {
+            let _ = g.keep_cameras_on_screen(false);
+            g.stop_rendering_cameras(0).map_err(e)?;
+            if let Some(id) = CAMERA.swap(0, Ordering::AcqRel).checked_sub(1) {
+                zrox::Camera::from_id(id as i32).destroy();
+            }
+            return none;
         }
         // ---- anything placed ----
         "position" => three(g.entity_from_handle(v.entity(0)?).map_err(e)?.position().map_err(e)?),

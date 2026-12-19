@@ -1,0 +1,627 @@
+//! Vice City Studio: add-on vehicles, a new car that keeps its donor (docs/FORMAT.md has no section yet;
+//! Vice City Studio's agents/KNOWLEDGE.md "Add-on cars" has the game runs).
+//!
+//! An add-on is a copy of a stock vehicle (the donor) under a new name, every file of it added to the archives
+//! the donor's are in, so the donor stays as it is:
+//!
+//! - `vehicle_metadata.rpf/<new>/vehicleinfo.zmt`: the donor's, with the model name (both strings: the model's and
+//!   the one field 0xC07308CA names, written in place, so the new name is at most as long as the donor's), the
+//!   model's 64-bit key (12 places in ambulance's), the joaats of the paths of its own files (member 0x42A27F04 of
+//!   record 0xE59AA857: `<model>/vehicleinfostr`, `/hullinfo`, `/handlinginfo`; with the donor's paths the game
+//!   reads the donor's files and draws no body) and its records' names (members `name`: they are the vehicle's
+//!   own, and two vehicles with one name crash the game when the second spawns) changed;
+//! - `vehicleinfostr`, `hullinfo`, `handlinginfo`, `lights` (those the donor has): the donor's, its model key
+//!   changed (each holds it once at most);
+//! - the donor's fragments (`<donor>.zft`, `_mid`, `_hi`), or built ones, as `<new>.zft`...; built add-on parts of the
+//!   donor (`<donor>_<part>`) as `<new>_<part>`, their keys changed in the vehicleinfo;
+//! - `vehiclecontent.zmt.vcsadd`: the new vehicleinfo added to the index's root file list (member 0xBDA5F9F5),
+//!   without which the game never loads it;
+//! - `vehicles_<class>.zmt.vcsadd`: copies of the donor's two records in its class's manifest (0x06B510A2 and the
+//!   LOD set 0x35113883), named for the new model, the LOD set naming the new fragments.
+//!
+//! The two `.vcsadd` files are a converted form (unconvert.rs): every installed mod's are applied in load order to
+//! the game's entry, so two add-on cars do not undo each other's. Tested in game with ambulance as the donor:
+//! the add-on draws whole beside the donor, both spawned in one run, and after a restart (runs ad16 to ad19).
+
+use crate::Ctx;
+use anyhow::{bail, ensure, Context, Result};
+use std::path::{Path, PathBuf};
+use vicerpf_core::hash::{joaat, name64};
+use vicerpf_core::rpf::Archive;
+use vicerpf_core::write;
+
+/// The converted form's extension: `<entry>.vcsadd`.
+pub const EXT: &str = "vcsadd";
+
+const METADATA: &str = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf";
+const CLASSES: &str = "levels/americas/vehicles/vehicles_";
+/// The vehicle index's root struct (vehiclecontent.zmt) and its list of root files.
+const INDEX_ROOT: u32 = 0x3021_E8C0;
+const ROOT_FILES: usize = 0x80;
+/// The char block of a PSIN: long strings' text.
+const CHARS: u32 = 0x10;
+/// A class manifest's root (vehicles_<class>.zmt), its list of records, and the two record types a vehicle has.
+const MANIFEST_ROOT: u32 = 0x70A0_6C31;
+const RECORDS: usize = 0x28;
+const MODEL_RECORD: (u32, usize) = (0x06B5_10A2, 0x38);
+const LOD_RECORD: (u32, usize) = (0x3511_3883, 0xB0);
+/// Fragments by detail, as the game names them.
+const DETAILS: [&str; 3] = ["", "_mid", "_hi"];
+/// The files of a vehicle's folder in the metadata besides vehicleinfo; the first three are named in its
+/// vehicleinfo by the joaat of their path.
+const OWN_FILES: [&str; 4] = ["vehicleinfostr", "hullinfo", "handlinginfo", "lights"];
+
+/// What a `.vcsadd` file adds: `{"root_files": [...]}` to vehiclecontent.zmt (`<model>/vehicleinfo`), `{"models":
+/// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt.
+#[derive(Default)]
+pub struct Add {
+    pub root_files: Vec<String>,
+    pub models: Vec<Model>,
+}
+
+impl Add {
+    fn parse(text: &str) -> Result<Add> {
+        let v: serde_json::Value = serde_json::from_str(text)?;
+        let o = v.as_object().context("not a JSON object")?;
+        let mut add = Add::default();
+        for (k, x) in o {
+            let list = x.as_array().with_context(|| format!("{k} is not a list"))?;
+            match k.as_str() {
+                "root_files" => {
+                    for f in list {
+                        add.root_files.push(f.as_str().context("a root file is not a string")?.to_string());
+                    }
+                }
+                "models" => {
+                    for m in list {
+                        let m = m.as_object().context("a model is not an object")?;
+                        ensure!(m.keys().all(|k| k == "like" || k == "name"), "a model holds more than like and name");
+                        let get = |k: &str| m.get(k).and_then(|x| x.as_str()).map(str::to_string).with_context(|| format!("a model has no {k}"));
+                        add.models.push(Model { like: get("like")?, name: get("name")? });
+                    }
+                }
+                _ => bail!("{k}: not root_files or models"),
+            }
+        }
+        Ok(add)
+    }
+}
+
+pub struct Model {
+    /// the donor
+    pub like: String,
+    /// the new model
+    pub name: String,
+}
+
+/// A PSIN file in parts: everything before the first block (header, block table, padding), the blocks, and
+/// the sections after them.
+struct Psin {
+    head: Vec<u8>,
+    types: Vec<u32>,
+    blocks: Vec<Vec<u8>>,
+    tail: Vec<u8>,
+}
+
+fn u32_at(d: &[u8], o: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(d.get(o..o + 4).context("past the end")?.try_into().unwrap()))
+}
+fn u64_at(d: &[u8], o: usize) -> Result<u64> {
+    Ok(u64::from_le_bytes(d.get(o..o + 8).context("past the end")?.try_into().unwrap()))
+}
+/// A reference: the block (from 1) in the low 20 bits, the offset in the next 36.
+fn deref(r: u64) -> Result<(usize, usize)> {
+    let b = (r & 0xF_FFFF) as usize;
+    ensure!(b > 0, "a null reference");
+    Ok((b - 1, ((r >> 20) & ((1 << 36) - 1)) as usize))
+}
+fn mkref(b: usize, o: usize) -> u64 {
+    (b as u64 + 1) | ((o as u64) << 20)
+}
+
+impl Psin {
+    fn read(d: &[u8]) -> Result<Psin> {
+        ensure!(d.len() >= 16 && d.starts_with(b"PSIN"), "not a PSIN file");
+        let plen = u32::from_be_bytes(d[4..8].try_into().unwrap()) as usize;
+        ensure!(plen <= d.len(), "the PSIN section is longer than the file");
+        let (mut o, mut types, mut sizes) = (8, Vec::new(), Vec::new());
+        while o + 16 <= plen && d[o + 8..o + 16] == [0xAA; 8] {
+            types.push(u32_at(d, o)?);
+            sizes.push(u32_at(d, o + 4)? as usize);
+            o += 16;
+        }
+        let first = (o + 15) & !15;
+        let (mut p, mut blocks) = (first, Vec::new());
+        for s in sizes {
+            ensure!(p + s <= plen, "a block runs past the PSIN section");
+            blocks.push(d[p..p + s].to_vec());
+            p = (p + s + 15) & !15;
+        }
+        Ok(Psin { head: d[..first].to_vec(), types, blocks, tail: d[plen..].to_vec() })
+    }
+
+    /// The file again: blocks 16-aligned with zeros between them (as the game's are), the lengths and the
+    /// checksum written again.
+    fn write(&self) -> Vec<u8> {
+        let mut o = self.head.clone();
+        for (i, b) in self.blocks.iter().enumerate() {
+            o[8 + 16 * i + 4..8 + 16 * i + 8].copy_from_slice(&(b.len() as u32).to_le_bytes());
+        }
+        for b in &self.blocks {
+            o.extend_from_slice(b);
+            o.resize((o.len() + 15) & !15, 0);
+        }
+        let n = o.len() as u32;
+        o[4..8].copy_from_slice(&n.to_be_bytes());
+        o.extend_from_slice(&self.tail);
+        crate::pso::checksum(&mut o);
+        o
+    }
+
+    fn block_of(&self, ty: u32) -> Result<usize> {
+        let mut it = self.types.iter().enumerate().filter(|t| *t.1 == ty).map(|t| t.0);
+        let b = it.next().with_context(|| format!("no block of type {ty:08x}"))?;
+        ensure!(it.next().is_none(), "more than one block of type {ty:08x}");
+        Ok(b)
+    }
+
+    /// An array { u32 count, u32 capacity, u64 reference } at `at` of block `b`.
+    fn array(&self, b: usize, at: usize) -> Result<(usize, u64)> {
+        Ok((u32_at(&self.blocks[b], at)? as usize, u64_at(&self.blocks[b], at + 8)?))
+    }
+    fn set_array(&mut self, b: usize, at: usize, count: usize, r: u64) {
+        let d = &mut self.blocks[b];
+        d[at..at + 4].copy_from_slice(&(count as u32).to_le_bytes());
+        d[at + 4..at + 8].copy_from_slice(&(count as u32).to_le_bytes());
+        d[at + 8..at + 16].copy_from_slice(&r.to_le_bytes());
+    }
+
+    /// `bytes` at the end of block `b`, at a multiple of `align`; where they went.
+    fn append(&mut self, b: usize, bytes: &[u8], align: usize) -> usize {
+        let d = &mut self.blocks[b];
+        d.resize((d.len() + align - 1) / align * align, 0);
+        let o = d.len();
+        d.extend_from_slice(bytes);
+        o
+    }
+
+    /// An array's items moved to the end of their block when they are not there already, so items can be
+    /// added after them; its reference after that.
+    fn at_end(&mut self, holder: usize, at: usize, stride: usize, align: usize) -> Result<(usize, usize, usize)> {
+        let (count, r) = self.array(holder, at)?;
+        let (b, o) = deref(r)?;
+        ensure!(o + stride * count <= self.blocks[b].len(), "an array runs past its block");
+        if o + stride * count == self.blocks[b].len() {
+            return Ok((count, b, o));
+        }
+        let items = self.blocks[b][o..o + stride * count].to_vec();
+        let no = self.append(b, &items, align);
+        self.set_array(holder, at, count, mkref(b, no));
+        Ok((count, b, no))
+    }
+
+    /// A 16-byte string: inline (flag byte 0x80 | length at +15) or { reference into the char block, u16 length, ... }.
+    fn string(&self, b: usize, o: usize) -> Result<String> {
+        let x = self.blocks[b].get(o..o + 16).context("a string past its block")?;
+        if x[15] & 0x80 != 0 {
+            let n = (x[15] & 0x7F) as usize;
+            ensure!(n <= 15, "an inline string of {n} bytes");
+            return Ok(String::from_utf8_lossy(&x[..n]).into_owned());
+        }
+        let (cb, co) = deref(u64_at(x, 0)?)?;
+        let n = u16::from_le_bytes([x[8], x[9]]) as usize;
+        let t = self.blocks.get(cb).and_then(|c| c.get(co..co + n)).context("a string's text past its block")?;
+        Ok(String::from_utf8_lossy(t).into_owned())
+    }
+}
+
+/// Applies `.vcsadd` files (their texts, in load order) to an entry's data.
+pub fn apply(data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+    let mut p = Psin::read(data)?;
+    for (text, path) in adds {
+        let add = Add::parse(text).with_context(|| format!("reading {}", path.display()))?;
+        for f in &add.root_files {
+            add_root_file(&mut p, f).with_context(|| format!("{}: root file {f}", path.display()))?;
+        }
+        for m in &add.models {
+            add_model(&mut p, m).with_context(|| format!("{}: model {}", path.display(), m.name))?;
+        }
+    }
+    Ok(p.write())
+}
+
+/// `text` added to vehiclecontent.zmt's root files, unless it is there (in any letter case).
+fn add_root_file(p: &mut Psin, text: &str) -> Result<()> {
+    ensure!(!text.is_empty() && text.is_ascii() && !text.contains('\0'), "not a file name");
+    let root = p.block_of(INDEX_ROOT).context("not the vehicle index (vehiclecontent.zmt)")?;
+    let (count, r) = p.array(root, ROOT_FILES)?;
+    let (sb, off) = deref(r)?;
+    for k in 0..count {
+        if p.string(sb, off + 16 * k)?.eq_ignore_ascii_case(text) {
+            return Ok(());
+        }
+    }
+    let (count, sb, off) = p.at_end(root, ROOT_FILES, 16, 16)?;
+    let rec = if text.len() <= 14 {
+        let mut r = text.as_bytes().to_vec();
+        r.resize(15, 0);
+        r.push(0x80 | text.len() as u8);
+        r
+    } else {
+        let cb = p.block_of(CHARS)?;
+        let mut t = text.as_bytes().to_vec();
+        t.push(0);
+        let so = p.append(cb, &t, 1);
+        let mut r = mkref(cb, so).to_le_bytes().to_vec();
+        r.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        r.extend_from_slice(&(text.len() as u16 + 1).to_le_bytes());
+        r.extend_from_slice(&1u32.to_le_bytes());
+        r
+    };
+    p.blocks[sb].extend_from_slice(&rec);
+    p.set_array(root, ROOT_FILES, count + 1, mkref(sb, off));
+    Ok(())
+}
+
+/// The model `m.name` added to a class manifest as copies of `m.like`'s records, unless it is there.
+fn add_model(p: &mut Psin, m: &Model) -> Result<()> {
+    let (like, new) = (name64(&m.like), name64(&m.name));
+    let root = p.block_of(MANIFEST_ROOT).context("not a vehicle class manifest (vehicles_<class>.zmt)")?;
+    let (count, r) = p.array(root, RECORDS)?;
+    let (rb, ro) = deref(r)?;
+    let mut recs = std::collections::BTreeMap::new();
+    for k in 0..count {
+        let (b, o) = deref(u64_at(&p.blocks[rb], ro + 8 * k)?)?;
+        match u64_at(&p.blocks[b], o + 8)? {
+            n if n == new => return Ok(()),
+            n if n == like => {
+                recs.insert(p.types[b], (b, o));
+            }
+            _ => {}
+        }
+    }
+    // a vehicle has both records, an add-on part of it (a bonnet, a spoiler) the LOD set alone
+    ensure!(!recs.is_empty(), "{} has no record here", m.like);
+    // the names of the LOD set: the donor's fragments, each made the new model's
+    let renamed = |n: u64| DETAILS.iter().find(|d| name64(&format!("{}{d}", m.like)) == n).map_or(n, |d| name64(&format!("{}{d}", m.name)));
+    let mut added = Vec::new();
+    if let Some(&(tb, to)) = recs.get(&MODEL_RECORD.0) {
+        let mut tr = p.blocks[tb].get(to..to + MODEL_RECORD.1).context("a record past its block")?.to_vec();
+        tr[8..16].copy_from_slice(&new.to_le_bytes());
+        let o1 = p.append(tb, &tr, 8);
+        added.push(mkref(tb, o1));
+    }
+    if let Some(&(lb, lo)) = recs.get(&LOD_RECORD.0) {
+        let (hb, ho) = deref(u64_at(&p.blocks[lb], lo + 0x18)?)?;
+        let (c, nr) = p.array(hb, ho + 8)?;
+        let (nb, no) = deref(nr)?;
+        let names = (0..c).map(|k| u64_at(&p.blocks[nb], no + 8 * k).map(renamed)).collect::<Result<Vec<u64>>>()?;
+        let bytes: Vec<u8> = names.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let on = p.append(nb, &bytes, 8);
+        let mut holder = p.blocks[hb].get(ho..ho + 24).context("a holder past its block")?.to_vec();
+        holder[8..12].copy_from_slice(&(c as u32).to_le_bytes());
+        holder[12..16].copy_from_slice(&(c as u32).to_le_bytes());
+        holder[16..24].copy_from_slice(&mkref(nb, on).to_le_bytes());
+        let oh = p.append(hb, &holder, 8);
+        let mut rec = p.blocks[lb].get(lo..lo + LOD_RECORD.1).context("a record past its block")?.to_vec();
+        rec[8..16].copy_from_slice(&new.to_le_bytes());
+        rec[0x18..0x20].copy_from_slice(&mkref(hb, oh).to_le_bytes());
+        let o4 = p.append(lb, &rec, 16);
+        added.push(mkref(lb, o4));
+    }
+    let (count, rb, ro) = p.at_end(root, RECORDS, 8, 8)?;
+    for a in &added {
+        p.blocks[rb].extend_from_slice(&a.to_le_bytes());
+    }
+    p.set_array(root, RECORDS, count + added.len(), mkref(rb, ro));
+    Ok(())
+}
+
+/// Every occurrence of `old` in `d` made `new`; how many. `aligned`: only at offsets that are multiples of
+/// the length.
+fn swap(d: &mut [u8], old: &[u8], new: &[u8], aligned: bool) -> usize {
+    debug_assert_eq!(old.len(), new.len());
+    let (n, mut i, mut c) = (old.len(), 0, 0);
+    while i + n <= d.len() {
+        if (!aligned || i % n == 0) && &d[i..i + n] == old {
+            d[i..i + n].copy_from_slice(new);
+            c += 1;
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    c
+}
+
+fn count(d: &[u8], x: &[u8]) -> usize {
+    d.windows(x.len()).filter(|w| *w == x).count()
+}
+
+/// The tags an added resource ends with: `VCSLIKE` (the entry it is like) and `VCSVIRT`.
+fn tagged(mut bytes: Vec<u8>, like: u64, virt: u64) -> Vec<u8> {
+    bytes.extend_from_slice(write::LIKE_TAG);
+    bytes.extend_from_slice(&like.to_le_bytes());
+    if virt > 0 {
+        bytes.extend_from_slice(write::VIRTUAL_TAG);
+        bytes.extend_from_slice(&virt.to_le_bytes());
+    }
+    bytes
+}
+
+/// Is `name` usable as a vehicle's model name?
+pub fn check_name(name: &str, donor: &str) -> Result<()> {
+    ensure!(!name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "{name}: a model name is lower-case letters, digits and _");
+    ensure!(name.as_bytes()[0].is_ascii_lowercase(), "{name}: a model name starts with a letter");
+    ensure!(!name.ends_with("_hi") && !name.ends_with("_mid"), "{name}: _hi and _mid are the endings of a model's other details");
+    // the model name is written over the donor's in its vehicleinfo
+    ensure!(name.len() <= donor.len(), "{name}: at most {} letters, as many as the donor's name ({donor}) has", donor.len());
+    ensure!(name != donor, "{name} is the donor's own name");
+    Ok(())
+}
+
+/// Writes the files of add-on vehicle `name`, a copy of `like`, into the mod folder `out` (laid out as for
+/// `mod pack`). `models`: a folder holding built fragments of the donor (`<like>.zft`, `_mid`, `_hi`, as the
+/// Part Editor writes them, tags kept) to use in place of the donor's own. Returns the files written,
+/// relative to `out`.
+pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, out: &Path) -> Result<Vec<String>> {
+    let like = like.to_ascii_lowercase();
+    check_name(name, &like)?;
+    let g = game.to_string_lossy().replace('\\', "/");
+    let g = g.trim_end_matches('/');
+    let meta = format!("{g}/{METADATA}");
+    let read = |path: &str| -> Result<Option<(Vec<u8>, u64)>> {
+        match ctx.open(path) {
+            Ok((a, Some(e))) => Ok(Some((a.read(&ctx.exe, &e)?, e.virt))),
+            Ok((_, None)) => bail!("{path} is an archive"),
+            Err(err) if err.downcast_ref::<crate::NoEntry>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    };
+    ensure!(read(&format!("{meta}/{name}/vehicleinfo.zmt"))?.is_none(), "the game has a vehicle named {name}");
+    let (vi, vi_virt) = read(&format!("{meta}/{like}/vehicleinfo.zmt"))?.with_context(|| format!("the game has no vehicle {like} (no {like}/vehicleinfo.zmt)"))?;
+
+    // the donor's class: the vehicle archive its base fragment is in
+    let (levels, _) = ctx.open(&format!("{g}/levels.rpf"))?;
+    let class = class_of(ctx, &levels, &like)?.with_context(|| format!("no vehicle archive holds {like}.zft"))?;
+    let class_dir = format!("levels.rpf/{class}.rpf");
+    let class_name = class.rsplit('/').next().unwrap().to_string();
+
+    let mut written = Vec::new();
+    let mut put = |rel: String, bytes: &[u8]| -> Result<()> {
+        let p = out.join(&rel);
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+        written.push(rel);
+        Ok(())
+    };
+    let (old_key, new_key) = (name64(&like).to_le_bytes(), name64(name).to_le_bytes());
+
+    // the donor's add-on parts among the built models (`<donor>_<part>`: the Part Editor writes those it hides or
+    // changes), made the new car's own (`<new>_<part>`) so that the donor's stay as they are; its vehicleinfo names
+    // them by their keys, its class manifest has a LOD set each
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(m) = models {
+        for f in std::fs::read_dir(m).with_context(|| format!("reading {}", m.display()))? {
+            let p = f?.path();
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zft")) || !stem.starts_with(&format!("{like}_")) {
+                continue;
+            }
+            let base = stem.strip_suffix("_hi").or(stem.strip_suffix("_mid")).unwrap_or(&stem).to_string();
+            if !parts.contains(&base) {
+                parts.push(base);
+            }
+        }
+    }
+    parts.sort();
+    let part_name = |p: &str| format!("{name}{}", &p[like.len()..]);
+
+    // vehicleinfo
+    let mut v = vi.clone();
+    let names = record_names(&v, vi_virt)?;
+    let mut old_s = like.as_bytes().to_vec();
+    old_s.push(0);
+    let mut new_s = name.as_bytes().to_vec();
+    new_s.resize(old_s.len(), 0);
+    let mut strings = 0;
+    let mut i = 0;
+    while let Some(k) = v[i..].windows(old_s.len()).position(|w| w == old_s.as_slice()) {
+        let at = i + k;
+        // a whole string: at a block's start or after another's end
+        if at == 0 || v[at - 1] == 0 {
+            v[at..at + old_s.len()].copy_from_slice(&new_s);
+            strings += 1;
+        }
+        i = at + old_s.len();
+    }
+    ensure!(strings > 0, "{like}/vehicleinfo.zmt does not hold its model's name");
+    let keys = swap(&mut v, &old_key, &new_key, false);
+    ensure!(keys > 0, "{like}/vehicleinfo.zmt does not hold its model's key");
+    for f in &OWN_FILES[..3] {
+        let (o, n) = (joaat(&format!("{like}/{f}")).to_le_bytes(), joaat(&format!("{name}/{f}")).to_le_bytes());
+        let c = count(&v, &o);
+        ensure!(c <= 1, "{like}/vehicleinfo.zmt holds joaat({like}/{f}) {c} times");
+        swap(&mut v, &o, &n, false);
+    }
+    for &n in &names {
+        let m = joaat(&format!("{name}_{n:08x}"));
+        ensure!(count(&v, &m.to_le_bytes()) == 0, "a record name of {name} is in {like}'s vehicleinfo already");
+        swap(&mut v, &n.to_le_bytes(), &m.to_le_bytes(), true);
+    }
+    for p in &parts {
+        swap(&mut v, &name64(p).to_le_bytes(), &name64(&part_name(p)).to_le_bytes(), false);
+    }
+    put(format!("{METADATA}/{name}/vehicleinfo.zmt"), &tagged(v, name64(&format!("{like}/vehicleinfo")), vi_virt))?;
+
+    // the vehicle's other files
+    for f in OWN_FILES {
+        let Some((mut b, virt)) = read(&format!("{meta}/{like}/{f}.zmt"))? else { continue };
+        let c = count(&b, &old_key);
+        ensure!(c <= 1, "{like}/{f}.zmt holds the model's key {c} times");
+        swap(&mut b, &old_key, &new_key, false);
+        put(format!("{METADATA}/{name}/{f}.zmt"), &tagged(b, name64(&format!("{like}/{f}")), virt))?;
+    }
+
+    // fragments: each detail the game has of the model, built or the game's own
+    let mut fragments = |from: &str, to: &str| -> Result<()> {
+        let mut any = false;
+        for d in DETAILS {
+            let stock = read(&format!("{g}/{class_dir}/{from}{d}.zft"))?;
+            let built = models.map(|m| m.join(format!("{from}{d}.zft"))).filter(|p| p.is_file());
+            let (bytes, virt) = match (built, stock) {
+                (Some(p), Some((_, stock_virt))) => {
+                    let (b, virt) = write::virtual_tag(std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
+                    let (b, _) = write::like_tag(b);
+                    (b, virt.unwrap_or(stock_virt))
+                }
+                (None, Some(s)) => s,
+                (Some(p), None) => bail!("{}: the game has no {from}{d}.zft in {class} for it to stand in for", p.display()),
+                (None, None) => continue,
+            };
+            put(format!("{class_dir}/{to}{d}.zft"), &tagged(bytes, name64(&format!("{from}{d}")), virt))?;
+            any = true;
+        }
+        ensure!(any, "the game has no {from}.zft in {class}");
+        Ok(())
+    };
+    fragments(&like, name)?;
+    for p in &parts {
+        fragments(p, &part_name(p))?;
+    }
+
+    let json = |v: serde_json::Value| serde_json::to_vec_pretty(&v).unwrap();
+    let mut models_added = vec![serde_json::json!({ "like": like, "name": name })];
+    models_added.extend(parts.iter().map(|p| serde_json::json!({ "like": p, "name": part_name(p) })));
+    put(format!("{METADATA}/vehiclecontent.zmt.{EXT}"), &json(serde_json::json!({ "root_files": [format!("{name}/vehicleinfo")] })))?;
+    put(format!("{class_dir}/{class_name}.zmt.{EXT}"), &json(serde_json::json!({ "models": models_added })))?;
+    Ok(written)
+}
+
+/// The vehicle archive (`levels/americas/vehicles/vehicles_<class>`) that holds `like.zft`.
+fn class_of(ctx: &Ctx, levels: &Archive, like: &str) -> Result<Option<String>> {
+    for e in &levels.entries {
+        if !levels.is_archive(e) {
+            continue;
+        }
+        let shown = ctx.name(e);
+        let Some(stem) = shown.strip_suffix(".rpf") else { continue };
+        if !stem.starts_with(CLASSES) {
+            continue;
+        }
+        let inner = levels.nested(&ctx.exe, e, &shown)?;
+        if inner.entries.iter().any(|m| ctx.names_entry(&format!("{like}.zft"), m)) {
+            return Ok(Some(stem.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// The names of a vehicleinfo's records: the values of its members `name` (joaat), as convert shows them.
+fn record_names(d: &[u8], virt: u64) -> Result<Vec<u32>> {
+    let name = joaat("name");
+    let lookup = move |h: u32| (h == name).then(|| "name".to_string());
+    let xml = crate::pso::to_xml(d, virt, &crate::psin::Dict(&lookup))?.context("the vehicleinfo does not read as a PSO resource")?;
+    let mut out = Vec::new();
+    for part in xml.split("<name>").skip(1) {
+        let text = part.split("</name>").next().unwrap_or("");
+        let h = match text.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16).with_context(|| format!("a record name {text}"))?,
+            None => joaat(text),
+        };
+        if h != 0 && !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small vehicle index: block 1 strings (two root files), block 2 chars, block 3 the root.
+    fn index() -> Vec<u8> {
+        let mut strings = Vec::new();
+        for s in ["common_vehicle", "lights_and_veh"] {
+            let mut r = s.as_bytes()[..s.len().min(14)].to_vec();
+            r.resize(15, 0);
+            r.push(0x80 | s.len().min(14) as u8);
+            strings.extend(r);
+        }
+        let chars = b"x\0".to_vec();
+        let mut root = vec![0u8; 0x90];
+        root[ROOT_FILES..ROOT_FILES + 4].copy_from_slice(&2u32.to_le_bytes());
+        root[ROOT_FILES + 4..ROOT_FILES + 8].copy_from_slice(&2u32.to_le_bytes());
+        root[ROOT_FILES + 8..ROOT_FILES + 16].copy_from_slice(&mkref(0, 0).to_le_bytes());
+        let blocks = [(0x44u32, strings), (CHARS, chars), (INDEX_ROOT, root)];
+        let mut d = b"PSIN\0\0\0\0".to_vec();
+        for (t, b) in &blocks {
+            d.extend(t.to_le_bytes());
+            d.extend((b.len() as u32).to_le_bytes());
+            d.extend([0xAA; 8]);
+        }
+        d.resize((d.len() + 15) & !15, b'p');
+        for (_, b) in &blocks {
+            d.extend(b);
+            d.resize((d.len() + 15) & !15, 0);
+        }
+        let n = d.len() as u32;
+        d[4..8].copy_from_slice(&n.to_be_bytes());
+        d.extend(b"CHKS\0\0\0\x10\0\0\0\0\0\0\0\0");
+        crate::pso::checksum(&mut d);
+        d
+    }
+
+    #[test]
+    fn a_psin_reads_and_writes_back_the_same() {
+        let d = index();
+        assert_eq!(Psin::read(&d).unwrap().write(), d);
+    }
+
+    #[test]
+    fn root_files_are_added_once_by_each_mod() {
+        let d = index();
+        let a = (r#"{"root_files":["vcsamb/vehicleinfo"]}"#.to_string(), PathBuf::from("a.vcsadd"));
+        let b = (r#"{"root_files":["vcsother/vehicleinfo","VCSAMB/vehicleinfo"]}"#.to_string(), PathBuf::from("b.vcsadd"));
+        let out = apply(&d, &[a, b]).unwrap();
+        let p = Psin::read(&out).unwrap();
+        let (count, r) = p.array(2, ROOT_FILES).unwrap();
+        let (sb, off) = deref(r).unwrap();
+        let names: Vec<String> = (0..count).map(|k| p.string(sb, off + 16 * k).unwrap()).collect();
+        assert_eq!(names, ["common_vehicle", "lights_and_veh", "vcsamb/vehicleinfo", "vcsother/vehicleinfo"]);
+        // long names went into the char block, the checksum was written again
+        assert!(p.blocks[1].windows(19).any(|w| w == b"vcsamb/vehicleinfo\0"));
+        let mut z = out.clone();
+        crate::pso::checksum(&mut z);
+        assert_eq!(z, out);
+    }
+
+    /// The game's vehicle index and ambulance class manifest with vcsamb added give what the game ran in Vice City
+    /// Studio's runs ad16 to ad19. VCS_ADDON_TEST: a folder of vc.bin and vamb.zmt (the game's), vc_ad18.zmt and
+    /// vamb_ad18.zmt (what ran).
+    #[test]
+    #[ignore]
+    fn the_additions_the_game_ran() {
+        let dir = PathBuf::from(std::env::var("VCS_ADDON_TEST").expect("VCS_ADDON_TEST"));
+        let rd = |f: &str| std::fs::read(dir.join(f)).unwrap();
+        let vc = apply(&rd("vc.bin"), &[(r#"{"root_files":["vcsamb/vehicleinfo"]}"#.into(), "a".into())]).unwrap();
+        assert!(vc == rd("vc_ad18.zmt"), "vehiclecontent differs");
+        let m = apply(&rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into())]).unwrap();
+        assert!(m == rd("vamb_ad18.zmt"), "manifest differs");
+        // a second mod's car goes on after the first
+        let twice = apply(&rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into()), (r#"{"models":[{"like":"ambulance","name":"vcsam2"},{"like":"ambulance","name":"vcsamb"}]}"#.into(), "b".into())]).unwrap();
+        let p = Psin::read(&twice).unwrap();
+        let root = p.block_of(MANIFEST_ROOT).unwrap();
+        assert_eq!(p.array(root, RECORDS).unwrap().0, 65);
+    }
+
+    #[test]
+    fn names_that_cannot_be_written_in_place_are_refused() {
+        assert!(check_name("vcsamb", "ambulance").is_ok());
+        assert!(check_name("vcs_ambulance", "ambulance").is_err());
+        assert!(check_name("VCS", "ambulance").is_err());
+        assert!(check_name("vcs_hi", "ambulance").is_err());
+        assert!(check_name("ambulance", "ambulance").is_err());
+    }
+}

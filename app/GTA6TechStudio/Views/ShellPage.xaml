@@ -58,6 +58,15 @@
                         <NavigationViewItem Content="Car Converter" Tag="Cars">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE804;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Livery Editor" Tag="Liveries">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE790;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Car Tuning Shop" Tag="Tuning">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE7EE;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Sound Editor (beta)" Tag="Sounds">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE767;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                     </NavigationViewItem.MenuItems>
                 </NavigationViewItem>
 
@@ -67,8 +76,14 @@
                         <NavigationViewItem Content="Character Browser" Tag="Characters">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE716;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Character Editor" Tag="CharacterEditor">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE70F;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="Outfit Editor" Tag="Outfits">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7B8;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
+                        <NavigationViewItem Content="Animation Editor" Tag="Animations">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE805;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItem Content="Character Converter" Tag="Converter">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE8AB;"/></NavigationViewItem.Icon>
@@ -82,6 +97,9 @@
                         <NavigationViewItem Content="File Editor" Tag="Files">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE943;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Texture Editor" Tag="Textures">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE91B;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="Menu Editor" Tag="Menus">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
@@ -93,9 +111,6 @@
                         </NavigationViewItem>
                         <NavigationViewItem Content="Lighting Editor" Tag="Lighting">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE706;"/></NavigationViewItem.Icon>
-                        </NavigationViewItem>
-                        <NavigationViewItem Content="Wheel Editor" Tag="Wheels">
-                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE958;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItem Content="UV Editor" Tag="Uvs">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xF0E2;"/></NavigationViewItem.Icon>
@@ -131,17 +146,36 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <InfoBar x:Name="SetupInfoBar"
-                         Grid.Row="0"
-                         IsOpen="False"
-                         IsClosable="True"
-                         Severity="Warning"
-                         Title="Game not set up"
-                         Message="Choose your game folder.">
-                    <InfoBar.ActionButton>
-                        <Button Content="Game Setup" Click="OpenSetup_Click"/>
-                    </InfoBar.ActionButton>
-                </InfoBar>
+                <StackPanel Grid.Row="0">
+                    <InfoBar x:Name="SetupInfoBar"
+                             IsOpen="False"
+                             IsClosable="True"
+                             Severity="Warning"
+                             Title="Game not set up"
+                             Message="Choose your game folder.">
+                        <InfoBar.ActionButton>
+                            <Button Content="Game Setup" Click="OpenSetup_Click"/>
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+
+                    <!-- Reading the game ahead (Services/GameIndex.cs) -->
+                    <InfoBar x:Name="IndexInfoBar"
+                             IsOpen="False"
+                             IsClosable="True"
+                             Severity="Informational"
+                             Title="Reading the game ahead">
+                        <InfoBar.Content>
+                            <StackPanel Spacing="6" Margin="0,0,0,12">
+                                <TextBlock TextWrapping="Wrap" Opacity="0.8"
+                                           Text="You can go on working meanwhile."/>
+                                <ProgressBar x:Name="IndexProgress" IsIndeterminate="True"/>
+                            </StackPanel>
+                        </InfoBar.Content>
+                        <InfoBar.ActionButton>
+                            <Button x:Name="IndexStopButton" Content="Stop" Click="IndexStop_Click"/>
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                </StackPanel>
 
                 <Frame x:Name="ContentFrame" Grid.Row="1"/>
             </Grid>

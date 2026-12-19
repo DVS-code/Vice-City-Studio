@@ -41,8 +41,7 @@ public sealed partial class LightingPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, ReloadAsync));
+        Mod.Bind(this, SaveAsync, ReloadAsync);
     }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)

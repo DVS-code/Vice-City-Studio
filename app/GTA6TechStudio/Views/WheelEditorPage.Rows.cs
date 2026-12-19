@@ -177,9 +177,9 @@ public sealed partial class WheelEditorPage
         if (_at != null)
         {
             var name = _at.Info.Name;
-            _title.Text = !_mod!.Catalog.ModelParts.TryGetValue(look.Rim ?? _mod.RimOf(name) ?? 0, out var rim) ? "A rim of its own" : rim.Style == "Factory" ? $"Factory, {rim.Name}" : rim.Name;
+            _title.Text = !_mod!.Catalog.ModelParts.TryGetValue(look.Rim ?? _mod.RimOf(name) ?? 0, out var rim) ? "A rim of its own" : _mod.ImportOf(rim.Model) is { } own ? "Your rim: " + Path.GetFileNameWithoutExtension(own.From) : rim.Style == "Factory" ? $"Factory, {rim.Name}" : rim.Name;
             int n = _mod.Versions(name);
-            _about.Text = $"The game has {n} versions of this one. Changes go on all of them.";
+            _about.Text = $"{n} versions, all changed together";
             _about.Visibility = If(n > 1);
             var colors = _mod.ColorsOf(name);
             for (int l = 0; l < 3; l++)
@@ -212,6 +212,8 @@ public sealed partial class WheelEditorPage
     }
 
 #if DEBUG
+    private ForzaCarDialog? _testDialog;
+
     internal async Task<string> TestAsync(string[] a)
     {
         float F(int i) => float.Parse(a[i], System.Globalization.CultureInfo.InvariantCulture);
@@ -236,6 +238,12 @@ public sealed partial class WheelEditorPage
             case "redo": Redo_Click(this, null!); break;
             case "reset": Reset_Click(this, null!); break;
             case "view": _orbit.GoTo(new SharpDX.BoundingBox(new(F(2), F(3), F(4)), new(F(5), F(6), F(7)))); break;
+            case "import": { string? asked = null; var why = await ImportAsync(a[2], a.Contains("flip"), t => { asked = t; return Task.FromResult(a.Contains("share")); }); if (asked != null) App.Log($"test: asked: {asked}"); await Settle(); if (why != null) return "import failed: " + why + (asked != null ? $" (asked: {asked})" : ""); if (asked != null) return "asked: " + asked; break; }
+            case "unimport": Unimport(_mod!.ImportOf(a[2])!); break;
+            case "forza-wheels": { var all = Forza.Wheels(Forza.CarsFolder(App.Settings.ForzaFolder) ?? Forza.FindCars() ?? ""); var hit = all.Where(w => w.Title.Contains(a[2], StringComparison.CurrentCultureIgnoreCase)).ToList(); return $"{all.Count} wheels, {all.Count(w => w.Detail.StartsWith("Rim"))} rims; '{a[2]}': {string.Join(", ", hit.Take(5).Select(w => $"{w.Title} [{w.Detail}]"))}"; }
+            case "forza-dialog": if (a[2] == "open") { _testDialog = new ForzaCarDialog(wheels: true); _ = _testDialog.ShowAsync(); await Task.Delay(2500); return "open"; } else { _testDialog?.Hide(); _testDialog = null; return "closed"; }
+            case "turn": { var why = await TurnAsync(_mod!.ImportOf(a[2])!); await Settle(); if (why != null) return "turn failed: " + why; break; }
+            case "imports": return string.Join("; ", _mod!.Imported.Select(i => $"{i.Model} {(i.Tyre ? "tyre" : "rim")} from {i.From}{(i.Flip ? " turned round" : "")}, picture {_importPictures.GetValueOrDefault(i.Model)}"));
             case "save": { var t = System.Diagnostics.Stopwatch.StartNew(); await Mod.SaveAsync(); return $"{t.ElapsedMilliseconds} ms; {string.Join(", ", EditMod.Files())}"; }
         }
         await Settle();

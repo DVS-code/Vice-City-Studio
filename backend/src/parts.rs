@@ -39,7 +39,7 @@ pub(crate) struct Bone {
     hash: u32,
     parent: Option<usize>,
     /// its place in the model (game axes)
-    world: Mat4,
+    pub world: Mat4,
 }
 
 /// The bones of the first drawable with a skeleton (docs/FORMAT.md of vicerpf, "Skeleton").
@@ -101,30 +101,30 @@ fn flat(m: &Mat4) -> Vec<f32> {
 }
 
 /// A decoded model, its layout and bones.
-struct Model {
-    d: Vec<u8>,
-    virt: usize,
-    l: ge::Layout,
-    bones: Vec<Bone>,
+pub(crate) struct Model {
+    pub d: Vec<u8>,
+    pub virt: usize,
+    pub l: ge::Layout,
+    pub bones: Vec<Bone>,
     /// per drawable, its shaders' name hashes
-    shaders: Vec<Vec<u32>>,
+    pub shaders: Vec<Vec<u32>>,
 }
 
 impl Model {
-    fn new(d: Vec<u8>, virt: usize) -> Result<Self> {
+    pub(crate) fn new(d: Vec<u8>, virt: usize) -> Result<Self> {
         let l = ge::layout(&d, virt)?;
         ensure!(!l.buffers.is_empty(), "the model has no mesh that can be edited");
         let bones = skeleton(&d, virt, &l);
         let shaders = vehicle::shader_names(&d, virt);
         Ok(Model { d, virt, l, bones, shaders })
     }
-    fn open(reader: &Reader, game: &Path, entry: &str) -> Result<Self> {
+    pub(crate) fn open(reader: &Reader, game: &Path, entry: &str) -> Result<Self> {
         let (id, inner) = split_entry(entry)?;
         let (d, virt) = toc::read_resource(reader, &game.join(id), &inner).with_context(|| entry.to_owned())?;
         Self::new(d, virt).with_context(|| entry.to_owned())
     }
     /// The geometries of detail list `level`, each with the hash of its shader.
-    fn level(&self, level: usize) -> Vec<(usize, u32)> {
+    pub(crate) fn level(&self, level: usize) -> Vec<(usize, u32)> {
         let mut seen = HashSet::new();
         self.l
             .models
@@ -134,10 +134,10 @@ impl Model {
             .filter(|x| seen.insert(x.0))
             .collect()
     }
-    fn mesh(&self, bi: usize) -> Result<Mesh> {
+    pub(crate) fn mesh(&self, bi: usize) -> Result<Mesh> {
         ms::read(&self.d, self.virt, self.l.buffers[bi].g)
     }
-    fn bone_name(&self, b: Option<u16>) -> String {
+    pub(crate) fn bone_name(&self, b: Option<u16>) -> String {
         match b.and_then(|b| self.bones.get(b as usize)) {
             Some(b) if !b.name.is_empty() => b.name.clone(),
             Some(b) => format!("{:08x}", b.hash),
@@ -399,6 +399,8 @@ struct Piece {
     /// the colour streams (24, 25) of each vertex
     colours: Option<Vec<[u8; 8]>>,
     name: String,
+    /// a livery part's picture
+    picture: Option<cc::Picture>,
 }
 
 /// Reads a part: a model file (.glb, .gltf, .obj), or the pieces named `bones` (all, when none) of a game entry.
@@ -412,7 +414,7 @@ fn source(reader: &Reader, game: &Path, from: &str, bones: &[String]) -> Result<
             "fbx" | "blend" | "stl" | "dae" | "max" | "3ds" => bail!("a .{ext} file can't be read: export it as .glb or .obj first (Blender: File > Export > glTF 2.0)"),
             _ => bail!("{}: a .glb, .gltf or .obj file is needed", path.display()),
         };
-        let v: Vec<Piece> = parts.into_iter().filter(|p| !p.idx.is_empty()).map(|p| Piece { name: p.name, pos: p.pos, nrm: p.nrm, uv: p.uv, idx: p.idx, shader: None, colours: None }).collect();
+        let v: Vec<Piece> = parts.into_iter().filter(|p| !p.idx.is_empty()).map(|p| Piece { name: p.name, pos: p.pos, nrm: p.nrm, uv: p.uv, idx: p.idx, shader: None, colours: None, picture: p.picture }).collect();
         ensure!(!v.is_empty(), "{from} has no triangles");
         return Ok(v);
     }
@@ -441,7 +443,7 @@ fn source(reader: &Reader, game: &Path, from: &str, bones: &[String]) -> Result<
             }
             _ => None,
         };
-        out.push(Piece { name: format!("geometry {bi}"), uv: x.uvs(), nrm, colours, shader: Some(shader), idx: x.idx, pos: x.pos });
+        out.push(Piece { name: format!("geometry {bi}"), uv: x.uvs(), nrm, colours, shader: Some(shader), idx: x.idx, pos: x.pos, picture: None });
     }
     ensure!(!out.is_empty(), "{from} has no piece {}", bones.join(", "));
     Ok(out)
@@ -480,7 +482,29 @@ pub struct Plan {
     /// models with nothing left in them, at every distance: the add-ons of a vehicle that has a whole new body
     #[serde(default)]
     pub empty: Vec<String>,
+    /// where the picture of parts with the look `livery` goes: they are printed with it (a converted car's livery)
+    #[serde(default)]
+    pub livery: Option<LiveryTexture>,
 }
+
+/// A store texture that nothing in the world shows, which a converted car's livery picture takes the place of.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveryTexture {
+    /// its hash (16 hex digits)
+    pub texture: String,
+    #[serde(default = "texture_size")]
+    pub size: u32,
+    /// the picture's file in the mod
+    pub texture_out: PathBuf,
+}
+
+fn texture_size() -> u32 {
+    1024
+}
+
+/// The look of a part printed with its own picture, the car's livery: drawn by the stickers' shader (livery.rs).
+const LIVERY: &str = "livery";
 
 /// The edits of one model, made in each of its detail models.
 #[derive(Deserialize)]
@@ -521,7 +545,8 @@ pub struct Add {
     /// the bone it goes on (none: the first of the edit's)
     #[serde(default)]
     pub bone: Option<String>,
-    /// the piece whose finish it takes, or `#` and a surface's number in hex (none: the piece it replaces)
+    /// the piece whose finish it takes, or `#` and a surface's number in hex, or `livery` (its own picture, by its
+    /// UVs: the plan's `livery`) (none: the piece it replaces)
     #[serde(default)]
     pub look: Option<String>,
     /// keeps the finish it has on its own vehicle (parts of game vehicles)
@@ -543,6 +568,8 @@ struct EntryDone {
     bytes: usize,
     grown: usize,
     notes: Vec<String>,
+    /// the triangles printed with the livery picture
+    livery: usize,
 }
 
 /// Where a new part's streams come from: a geometry and the vertex of it to copy.
@@ -552,11 +579,182 @@ struct Look {
     vertex: usize,
 }
 
-/// The shaders of a vehicle's body, up close and from far away. Their UV sets 30 and 31 lie on the car's pattern
-/// (stripes, a second colour); what has no pattern is at (0, 1) in all of the game's cars.
-const BODY: [u32; 2] = [0x4aa3_8282, 0x476a_c73a];
+/// The shaders of a vehicle's body, up close and from far away. Their UV sets 30 and 31 lie on the store's dirt and
+/// mud masks; paint without wear is at (0, 1) in all of the game's cars.
+pub(crate) const BODY: [u32; 2] = [0x4aa3_8282, 0x476a_c73a];
 
 type Sources = HashMap<(String, Vec<String>), Vec<Piece>>;
+
+/// Where UV sets 30 and 31 lie on paint without wear.
+const NO_PATTERN: [f32; 2] = [0.0, 1.0];
+
+/// The stock surfaces of one detail level by shader, with UV sets 30 and 31. They lie on the shared wear masks of
+/// the vehicle texture store: dirt and mud splashes for paint (8c2357fdd6632efa on bogan), rain spots and the two
+/// wiper sweeps for glass (59e37243cf3994bc).
+struct Wear(HashMap<u32, Surface>);
+
+/// One shader's stock triangles, in a grid of the cells each one passes through, to find the nearest quickly.
+#[derive(Default)]
+struct Surface {
+    pos: Vec<[f32; 3]>,
+    nrm: Vec<[f32; 3]>,
+    uv: Vec<[[f32; 2]; 2]>,
+    tris: Vec<[u32; 3]>,
+    grid: HashMap<[i32; 3], Vec<u32>>,
+}
+
+/// How far from a stock surface a new part still takes its wear, in metres; it is the grid's cell too.
+const REACH: f32 = 0.25;
+const CELL: f32 = REACH;
+
+fn cell(p: [f32; 3]) -> [i32; 3] {
+    p.map(|c| (c / CELL).floor() as i32)
+}
+
+impl Wear {
+    fn of(geoms: &[(usize, u32)], meshes: &HashMap<usize, Mesh>) -> Self {
+        let mut all: HashMap<u32, Surface> = HashMap::new();
+        for &(g, shader) in geoms {
+            let m = &meshes[&g];
+            // a geometry that follows one bone has its points where that bone is, not where they are on the car
+            if m.follows.is_some() || m.stream(30).is_none() || m.stream(31).is_none() {
+                continue;
+            }
+            let s = all.entry(shader).or_default();
+            let mut index: HashMap<u32, u32> = HashMap::new();
+            for t in m.idx.chunks_exact(3) {
+                let tri: [u32; 3] = std::array::from_fn(|k| {
+                    *index.entry(t[k]).or_insert_with(|| {
+                        let v = t[k] as usize;
+                        s.pos.push(m.pos[v]);
+                        s.nrm.push(m.normal(v).unwrap_or([0.0; 3]));
+                        s.uv.push([m.uv_at(v, 30).unwrap_or(NO_PATTERN), m.uv_at(v, 31).unwrap_or(NO_PATTERN)]);
+                        (s.pos.len() - 1) as u32
+                    })
+                });
+                s.tris.push(tri);
+            }
+        }
+        for s in all.values_mut() {
+            s.index();
+        }
+        all.retain(|_, s| s.uv.iter().any(|u| u.iter().any(|&x| x != NO_PATTERN)));
+        Wear(all)
+    }
+}
+
+impl Surface {
+    /// Puts each triangle in the cells its box passes through.
+    fn index(&mut self) {
+        self.grid.clear();
+        for (i, t) in self.tris.iter().enumerate() {
+            let (lo, hi) = t.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), &k| {
+                let p = self.pos[k as usize];
+                (std::array::from_fn(|j| lo[j].min(p[j])), std::array::from_fn(|j| hi[j].max(p[j])))
+            });
+            let (a, b) = (cell(lo), cell(hi));
+            // a sliver across the whole car would fill the grid: such a triangle is left out
+            if (0..3).any(|j| b[j] - a[j] > 64) {
+                continue;
+            }
+            for x in a[0]..=b[0] {
+                for y in a[1]..=b[1] {
+                    for z in a[2]..=b[2] {
+                        self.grid.entry([x, y, z]).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The wear UVs at `p` (normal `n`): of the nearest stock triangle facing the same way, within reach.
+    fn at(&self, p: [f32; 3], n: [f32; 3]) -> Option<[[f32; 2]; 2]> {
+        let c = cell(p);
+        let mut best: Option<(f32, [f32; 3], u32)> = None;
+        let mut seen = HashSet::new();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for &t in self.grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).into_iter().flatten() {
+                        if !seen.insert(t) {
+                            continue;
+                        }
+                        let tri = self.tris[t as usize];
+                        let (d, w) = closest(p, tri.map(|k| self.pos[k as usize]));
+                        let facing: [f32; 3] = std::array::from_fn(|j| tri.iter().map(|&k| self.nrm[k as usize][j]).sum());
+                        // a panel's inside and outside are close together: the side facing the same way wins
+                        let score = d + if ms::dot(n, ms::unit(facing)) < 0.2 { REACH } else { 0.0 };
+                        if d <= REACH && best.is_none_or(|b| score < b.0) {
+                            best = Some((score, w, t));
+                        }
+                    }
+                }
+            }
+        }
+        let (_, w, t) = best?;
+        let tri = self.tris[t as usize];
+        let corner = tri[(0..3).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap()];
+        Some(std::array::from_fn(|set| {
+            let uvs = tri.map(|k| self.uv[k as usize][set]);
+            // across the edge of the worn part the corners don't belong together: the nearest corner's
+            if uvs.contains(&NO_PATTERN) {
+                return self.uv[corner as usize][set];
+            }
+            std::array::from_fn(|k| w[0] * uvs[0][k] + w[1] * uvs[1][k] + w[2] * uvs[2][k])
+        }))
+    }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+
+/// How far `p` is from triangle `t`, and the weights of its corners at the nearest point (Ericson, Real-Time
+/// Collision Detection, 5.1.5).
+fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
+    let (a, b, c) = (t[0], t[1], t[2]);
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (ms::dot(ab, ap), ms::dot(ac, ap));
+    let w = 'w: {
+        if d1 <= 0.0 && d2 <= 0.0 {
+            break 'w [1.0, 0.0, 0.0];
+        }
+        let bp = sub(p, b);
+        let (d3, d4) = (ms::dot(ab, bp), ms::dot(ac, bp));
+        if d3 >= 0.0 && d4 <= d3 {
+            break 'w [0.0, 1.0, 0.0];
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            let v = d1 / (d1 - d3);
+            break 'w [1.0 - v, v, 0.0];
+        }
+        let cp = sub(p, c);
+        let (d5, d6) = (ms::dot(ab, cp), ms::dot(ac, cp));
+        if d6 >= 0.0 && d5 <= d6 {
+            break 'w [0.0, 0.0, 1.0];
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            let w = d2 / (d2 - d6);
+            break 'w [1.0 - w, 0.0, w];
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            break 'w [0.0, 1.0 - w, w];
+        }
+        let den = va + vb + vc;
+        if den.abs() < 1e-20 {
+            break 'w [1.0, 0.0, 0.0];
+        }
+        let (v, w) = (vb / den, vc / den);
+        [1.0 - v - w, v, w]
+    };
+    let q: [f32; 3] = std::array::from_fn(|k| w[0] * a[k] + w[1] * b[k] + w[2] * c[k]);
+    let e = sub(p, q);
+    (ms::dot(e, e).sqrt(), w)
+}
 
 /// Makes the plan's edits and writes every model it changes to `out`, at the model's entry path.
 pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Value> {
@@ -568,6 +766,26 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let s = source(reader, game, &a.from, &a.from_bones)?;
             sources.insert(key, s);
         }
+    }
+    // the livery's picture, once for every model: at the texture's size, with a clear spot the stock stickers of its
+    // shader are moved onto (they are not drawn)
+    let livery_parts: Vec<&Piece> = plan.models.iter().flat_map(|m| &m.edits).flat_map(|e| &e.add).filter(|a| a.look.as_deref() == Some(LIVERY)).flat_map(|a| &sources[&(a.from.clone(), a.from_bones.clone())]).collect();
+    let mut livery: Option<(u64, [f32; 2])> = None;
+    let mut livery_notes = Vec::new();
+    if !livery_parts.is_empty() {
+        let t = plan.livery.as_ref().context("parts printed with a livery picture need a texture for it (the plan's livery)")?;
+        let hash = u64::from_str_radix(&t.texture, 16).context("the livery texture is 16 hex digits")?;
+        let mut pictures = livery_parts.iter().filter_map(|p| p.picture.as_ref());
+        let first = pictures.next().context("a livery part has no picture")?;
+        ensure!(pictures.all(|p| p == first), "a car's livery is one picture: its parts have more than one");
+        let picture = image::load_from_memory(first).context("reading the livery picture")?.to_rgba8();
+        let mut picture = image::imageops::resize(&picture, t.size, t.size, image::imageops::FilterType::Lanczos3);
+        let spot = clear_spot(&mut picture, &mut livery_notes);
+        if let Some(p) = t.texture_out.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        picture.save(&t.texture_out).with_context(|| format!("writing {}", t.texture_out.display()))?;
+        livery = Some((hash, spot));
     }
     let mut empty = Vec::new();
     for path in &plan.empty {
@@ -587,6 +805,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let mut r = EntryDone { entry: entry.clone(), ..Default::default() };
             let mut meshes: HashMap<usize, Mesh> = HashMap::new();
             let mut changed: HashSet<usize> = HashSet::new();
+            let mut stickers: HashMap<usize, (usize, usize)> = HashMap::new();
             for level in 0..4 {
                 let geoms = x.level(level);
                 for &(b, _) in &geoms {
@@ -602,7 +821,8 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 if ei == 0 && level == 0 {
                     near_used = used.clone();
                 }
-                let mut work = Level { idle: near_used.difference(&used).cloned().collect(), only: used.difference(&near_used).cloned().collect(), left: (all as f32 / near_all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, level, nearest: ei == 0 && level == 0 };
+                let wear = Wear::of(&geoms, &meshes);
+                let mut work = Level { idle: near_used.difference(&used).cloned().collect(), only: used.difference(&near_used).cloned().collect(), left: (all as f32 / near_all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, stickers: &mut stickers, level, nearest: ei == 0 && level == 0, wear: &wear };
                 // the finishes and the pieces' sizes, read before any edit takes a piece away
                 let known: Vec<(Vec<Option<Look>>, usize)> = m.edits.iter().map(|e| work.known(e)).collect();
                 if ei == 0 && level == 0 {
@@ -615,6 +835,28 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             if changed.is_empty() {
                 continue;
             }
+            // the livery's shaders: their stock stickers look at the picture's clear spot, as the livery takes them over
+            let mut livery_shaders: Vec<usize> = Vec::new();
+            if let Some((_, spot)) = livery.filter(|_| !stickers.is_empty()) {
+                let index_of = |level: usize, g: usize| x.l.models.iter().filter(|(lv, m)| *lv == level && m.drawable == 0).find_map(|(_, m)| m.geoms.iter().position(|&gg| gg == g).map(|i| m.shaders[i]));
+                livery_shaders = stickers.iter().filter_map(|(&g, &(level, _))| index_of(level, g)).collect();
+                livery_shaders.sort_unstable();
+                livery_shaders.dedup();
+                for level in 0..4 {
+                    for (g, _) in x.level(level).into_iter().filter(|g| g.1 == crate::livery::DECAL) {
+                        if !index_of(level, g).is_some_and(|si| livery_shaders.contains(&si)) {
+                            continue;
+                        }
+                        let m = meshes.get_mut(&g).unwrap();
+                        let stock = stickers.get(&g).map_or(m.pos.len(), |s| s.1);
+                        for v in 0..stock.min(m.pos.len()) {
+                            m.set_uv(v, spot, 28..=29);
+                        }
+                        changed.insert(g);
+                    }
+                }
+                r.notes.extend(livery_notes.iter().cloned());
+            }
             let mut order: Vec<usize> = changed.into_iter().collect();
             order.sort_unstable();
             for b in order {
@@ -625,10 +867,24 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 mesh.compact();
                 ms::write(&mut x.d, x.virt, x.l.buffers[b].g, mesh).with_context(|| format!("{entry}, geometry {b}"))?;
             }
+            if let Some((hash, _)) = livery.filter(|_| !livery_shaders.is_empty()) {
+                for &si in &livery_shaders {
+                    crate::livery::point(&mut x.d, x.virt, si, hash).with_context(|| format!("{entry}: shader {si}"))?;
+                }
+            }
             let l = ge::layout(&x.d, x.virt)?;
             ge::grow_bounds(&mut x.d, &l);
             r.grown = x.d.len() - before;
-            let bytes = ms::finish(x.d, x.virt, before);
+            let mut bytes = ms::finish(x.d, x.virt, before);
+            if let Some((hash, _)) = livery.filter(|_| !livery_shaders.is_empty()) {
+                // the texture the model now uses, for the mod's install (as livery.rs)
+                let (mut d, grown) = ms::open(bytes);
+                d.extend_from_slice(b"VCSDEP\0\0");
+                d.extend_from_slice(&hash.to_le_bytes());
+                d.extend_from_slice(b"VCSVIRT\0");
+                d.extend_from_slice(&(grown.unwrap_or(x.virt) as u64).to_le_bytes());
+                bytes = d;
+            }
             r.bytes = bytes.len();
             r.out = entry.split(['/', '\\']).fold(out.to_path_buf(), |p, s| p.join(s));
             std::fs::create_dir_all(r.out.parent().unwrap())?;
@@ -655,6 +911,10 @@ struct Level<'a> {
     idle: HashSet<String>,
     /// the bones that carry something here but nothing up close
     only: HashSet<String>,
+    /// the stock surfaces' wear UVs at this level, read before any edit
+    wear: &'a Wear,
+    /// the geometries a livery is printed into: their level and how many vertices they had before
+    stickers: &'a mut HashMap<usize, (usize, usize)>,
 }
 
 impl Level<'_> {
@@ -769,6 +1029,9 @@ impl Level<'_> {
             _ => 0.06,
         };
         let budget = if self.nearest { 60_000 } else { ((total.min(if a.whole { 60_000 } else { 40_000 }) as f32 * share) as usize).clamp(60, if a.whole { 30_000 } else { 8_000 }) };
+        if a.look.as_deref() == Some(LIVERY) {
+            return self.print(e, a, parts, budget, total, r);
+        }
         let Some(look) = look.or_else(|| self.look(|_| true)) else { return Ok(()) };
         let name = a.bone.as_ref().or(e.bones.first());
         let bone = name.and_then(|n| (0..x.bones.len() as u16).find(|&i| x.bone_name(Some(i)).eq_ignore_ascii_case(n)));
@@ -822,7 +1085,9 @@ impl Level<'_> {
                     to = Look { geometry: g.0, vertex: 0 };
                 }
             }
-            let body = self.geoms.iter().any(|g| g.0 == to.geometry && BODY.contains(&g.1));
+            let shader = self.geoms.iter().find(|g| g.0 == to.geometry).map(|g| g.1);
+            let body = shader.is_some_and(|s| BODY.contains(&s));
+            let worn = shader.and_then(|s| self.wear.0.get(&s));
             let m = self.meshes.get_mut(&to.geometry).unwrap();
             let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
             let room = ms::MAX_VERTICES.saturating_sub(m.pos.len()).min(60_000);
@@ -833,20 +1098,27 @@ impl Level<'_> {
             }
             let from = m.pos.len();
             for &v in &pos {
-                let at = m.push_copy(to.vertex, cc::apply(&t, p.pos[v])) as usize;
+                let place = cc::apply(&t, p.pos[v]);
+                let at = m.push_copy(to.vertex, place) as usize;
                 for (slot, format, bytes) in &dress {
                     if let Some(s) = m.streams.iter_mut().find(|s| s.slot == *slot && s.format == *format && s.size == bytes.len()) {
                         s.data[bytes.len() * at..bytes.len() * (at + 1)].copy_from_slice(bytes);
                     }
                 }
-                m.set_normal(at, ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v]))));
+                let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v])));
+                m.set_normal(at, normal);
                 // a file's UVs are for its own pictures, which the car doesn't have: its part keeps the one place on the
                 // car's textures that the finish was taken from, so it is plain
                 if let (Some(uv), Some(_)) = (&p.uv, &p.colours) {
                     m.set_uv(at, uv[v], 28..=29);
                 }
-                if body {
-                    m.set_uv(at, [0.0, 1.0], 30..=31);
+                // the wear (UV sets 30 and 31: mud and dirt on paint, rain spots and the wipers' sweep on glass) of the
+                // stock surface the part covers, so it is where the game draws it on this car; off it, none on paint
+                if let Some([u30, u31]) = worn.and_then(|s| s.at(place, normal)) {
+                    m.set_uv(at, u30, 30..=30);
+                    m.set_uv(at, u31, 31..=31);
+                } else if body {
+                    m.set_uv(at, NO_PATTERN, 30..=31);
                 }
                 if let (true, Some(c)) = (own.is_some(), &p.colours) {
                     for (slot, c) in [(24, &c[v][..4]), (25, &c[v][4..])] {
@@ -870,6 +1142,81 @@ impl Level<'_> {
             m.remake_tangents(from..end);
             r.added += idx.len() / 3;
             self.changed.insert(to.geometry);
+        }
+        Ok(())
+    }
+
+    /// Puts a livery part on: into a geometry of the stickers' shader that can follow its bone, at its own UVs on the
+    /// livery picture, a little out from the surface it lies on (as livery.rs). A level without that shader has none.
+    fn print(&mut self, e: &Edit, a: &Add, parts: &[Piece], budget: usize, total: usize, r: &mut EntryDone) -> Result<()> {
+        let x = self.x;
+        let name = a.bone.as_ref().or(e.bones.first());
+        let bone = name.and_then(|n| (0..x.bones.len() as u16).find(|&i| x.bone_name(Some(i)).eq_ignore_ascii_case(n)));
+        let bone = bone.map(|b| std::iter::successors(Some(b as usize), |&b| x.bones[b].parent).take(x.bones.len()).map(|b| b as u16).find(|&b| !self.idle.contains(&x.bone_name(Some(b)))).unwrap_or(b));
+        let chassis = (0..x.bones.len()).find(|&b| x.bone_name(Some(b as u16)) == "chassis").map(|b| b as u16);
+        let t = to_model(&matrix(&a.matrix)?);
+        let (nm, det) = cc::normal_matrix(&t);
+        ensure!(det.abs() > 1e-18, "a part can't be scaled to nothing");
+        let lift = if self.nearest { 0.004 } else { 0.012 };
+        for p in parts {
+            let Some(uv) = &p.uv else {
+                r.notes.push(format!("level {}: {} has no UVs for the livery", self.level, plain(&p.name)));
+                continue;
+            };
+            // a sticker geometry with room: one whose vertices name their bones (a door's livery opens with the door)
+            let need = p.pos.len().min(60_000);
+            let free = |m: &Mesh| ms::MAX_VERTICES.saturating_sub(m.pos.len());
+            let named = |m: &Mesh| m.follows.is_none() && m.stream(20).is_some_and(|s| matches!(s.size, 1 | 2 | 4 | 8 | 16));
+            let Some(g) = self
+                .geoms
+                .iter()
+                .filter(|g| g.1 == crate::livery::DECAL && !self.meshes[&g.0].pos.is_empty())
+                .max_by_key(|g| {
+                    let m = &self.meshes[&g.0];
+                    (free(m) >= need.min(1000), m.follows.is_none_or(|f| Some(f) == bone), named(m), free(m))
+                })
+                .map(|g| g.0)
+            else {
+                let note = format!("level {}: no geometry of the stickers' shader: no livery at this distance", self.level);
+                if !r.notes.contains(&note) {
+                    r.notes.push(note);
+                }
+                return Ok(());
+            };
+            let level = self.level;
+            let m = self.meshes.get_mut(&g).unwrap();
+            self.stickers.entry(g).or_insert((level, m.pos.len()));
+            let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
+            let room = free(m).min(60_000);
+            let (pos, idx) = lighten(p, want, room, ms::MAX_TRIANGLES.saturating_sub(m.idx.len() / 3));
+            if idx.is_empty() {
+                r.notes.push(format!("level {level}: no room left for {}", plain(&p.name)));
+                continue;
+            }
+            let from = m.pos.len();
+            for &v in &pos {
+                let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v])));
+                let place: [f32; 3] = std::array::from_fn(|k| cc::apply(&t, p.pos[v])[k] + normal[k] * lift);
+                let at = m.push_copy(0, place) as usize;
+                m.set_normal(at, normal);
+                m.set_uv(at, uv[v], 28..=29);
+                if let Some(b) = bone {
+                    if m.follows.is_none() && !m.tie(at, b) {
+                        // a bone past what the mesh's numbers hold: numbered to the chassis, still bound to its own
+                        ensure!(chassis.is_some_and(|c| m.tie(at, c)), "bone {b} is past what the stickers' mesh can name");
+                    }
+                    m.bind(at, b);
+                }
+            }
+            for t in idx.chunks_exact(3) {
+                let t = if det < 0.0 { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] };
+                m.idx.extend(t.map(|i| i + from as u32));
+            }
+            let end = m.pos.len();
+            m.remake_tangents(from..end);
+            r.added += idx.len() / 3;
+            r.livery += idx.len() / 3;
+            self.changed.insert(g);
         }
         Ok(())
     }
@@ -921,6 +1268,29 @@ impl Level<'_> {
     }
 }
 
+/// A place on the livery picture that is clear (no alpha) in a square of a 32nd of its size, the stock stickers of
+/// its shader are moved onto, as UV. A picture with none gets one cleared in its bottom right corner.
+fn clear_spot(picture: &mut image::RgbaImage, notes: &mut Vec<String>) -> [f32; 2] {
+    let (w, h) = picture.dimensions();
+    let cell = (w / 32).max(4);
+    let clear = |x0: u32, y0: u32| (y0..y0 + cell).all(|y| (x0..x0 + cell).all(|x| picture.get_pixel(x, y)[3] < 8));
+    for y0 in (0..h.saturating_sub(cell) + 1).step_by(cell as usize).rev() {
+        for x0 in (0..w.saturating_sub(cell) + 1).step_by(cell as usize).rev() {
+            if clear(x0, y0) {
+                return [(x0 as f32 + cell as f32 / 2.0) / w as f32, (y0 as f32 + cell as f32 / 2.0) / h as f32];
+            }
+        }
+    }
+    let (x0, y0) = (w - cell, h - cell);
+    for y in y0..h {
+        for x in x0..w {
+            picture.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+        }
+    }
+    notes.push(format!("the livery picture has no clear place: {cell} x {cell} pixels of its bottom right corner were cleared"));
+    [(x0 as f32 + cell as f32 / 2.0) / w as f32, (y0 as f32 + cell as f32 / 2.0) / h as f32]
+}
+
 /// A piece's name once: a glTF's is `material | texture | node | mesh`, often the same word over and over.
 fn plain(name: &str) -> String {
     let mut words: Vec<&str> = Vec::new();
@@ -942,7 +1312,7 @@ fn holds(m: &Mesh, bone: Option<u16>) -> bool {
     }
 }
 
-fn colours_of(m: &Mesh, v: usize) -> Option<[u8; 4]> {
+pub(crate) fn colours_of(m: &Mesh, v: usize) -> Option<[u8; 4]> {
     let s = m.stream(24).filter(|s| s.size == 4)?;
     s.data.get(4 * v..4 * v + 4)?.try_into().ok()
 }
@@ -1079,6 +1449,43 @@ impl Glb {
 mod tests {
     use super::*;
 
+    /// A window 1 m square facing +y with its wear mask over all of it (UV set 30 from (0,0) to (1,1)), and 5 cm
+    /// behind it the inside of a panel facing -y, without wear.
+    fn window() -> Surface {
+        let mut s = Surface::default();
+        let quad = |s: &mut Surface, y: f32, n: f32, uv: &dyn Fn(f32, f32) -> [[f32; 2]; 2]| {
+            let base = s.pos.len() as u32;
+            for (x, z) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                s.pos.push([x, y, z]);
+                s.nrm.push([0.0, n, 0.0]);
+                s.uv.push(uv(x, z));
+            }
+            for t in [[0, 1, 2], [0, 2, 3]] {
+                s.tris.push(t.map(|c| base + c));
+            }
+        };
+        quad(&mut s, 0.0, 1.0, &|x, z| [[x, z], [0.5, 0.5]]);
+        quad(&mut s, -0.05, -1.0, &|_, _| [NO_PATTERN; 2]);
+        s.index();
+        s
+    }
+
+    #[test]
+    fn a_new_part_takes_the_wear_of_the_surface_it_covers() {
+        let s = window();
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+        // a new window 2 cm out from the old one, near a corner: the mask where it is, not one corner's
+        let at = s.at([0.9, 0.02, 0.1], [0.0, 1.0, 0.0]).unwrap();
+        assert!(near(at[0], [0.9, 0.1]) && near(at[1], [0.5, 0.5]), "{at:?}");
+        // facing inward, it is the panel's inside
+        assert_eq!(s.at([0.9, -0.03, 0.1], [0.0, -1.0, 0.0]).unwrap(), [NO_PATTERN; 2]);
+        // too far from any stock surface: none
+        assert!(s.at([0.5, 0.6, 0.5], [0.0, 1.0, 0.0]).is_none());
+        // past the window's edge it takes the edge's
+        let edge = s.at([1.1, 0.0, 0.5], [0.0, 1.0, 0.0]).unwrap();
+        assert!(near(edge[0], [1.0, 0.5]), "{edge:?}");
+    }
+
     /// A grille or a set of bolts: loose pieces that each are less than what a simplifier may take away.
     #[test]
     fn a_part_of_loose_pieces_never_vanishes() {
@@ -1089,7 +1496,7 @@ mod tests {
                 pos.extend([[x, y, 0.0], [x + 0.01, y, 0.0], [x, y + 0.01, 0.0], [x, y, 0.01]]);
                 idx.extend([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2].map(|i| i + n));
             }
-            let p = Piece { nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, shader: None, colours: None, name: "bolts".into() };
+            let p = Piece { nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, shader: None, colours: None, name: "bolts".into(), picture: None };
             for want in [12, 30, 60, 300] {
                 let (keep, idx) = lighten(&p, want, 60_000, 60_000);
                 assert!(!idx.is_empty() && idx.iter().all(|&i| (i as usize) < keep.len()), "{across} across, {want} wanted");
@@ -1133,7 +1540,30 @@ mod tests {
                 idx.extend([i, i + 1, i + w, i + 1, i + w + 1, i + w]);
             }
         }
-        let (keep, idx) = lighten(&Piece { pos, nrm: Vec::new(), uv: None, idx, shader: None, colours: None, name: String::new() }, usize::MAX, 500, usize::MAX);
+        let (keep, idx) = lighten(&Piece { pos, nrm: Vec::new(), uv: None, idx, shader: None, colours: None, name: String::new(), picture: None }, usize::MAX, 500, usize::MAX);
         assert!(keep.len() <= 500 && idx.len() >= 300 && idx.iter().all(|&i| (i as usize) < keep.len()));
+    }
+
+    /// A converted car's livery picture: the stock stickers of its shader go to a clear place of it, or to a corner
+    /// cleared for them when it has none, so they are not drawn.
+    #[test]
+    fn the_livery_picture_has_a_clear_spot_for_the_stock_stickers() {
+        let mut notes = Vec::new();
+        let mut opaque = image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 0, 0, 255]));
+        for y in 0..8 {
+            for x in 8..16 {
+                opaque.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+            }
+        }
+        let spot = clear_spot(&mut opaque.clone(), &mut notes);
+        assert!(notes.is_empty());
+        let at = |s: [f32; 2]| ((s[0] * 64.0) as u32, (s[1] * 64.0) as u32);
+        assert_eq!(opaque.get_pixel(at(spot).0, at(spot).1)[3], 0, "{spot:?}");
+
+        let mut full = image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 0, 0, 255]));
+        let spot = clear_spot(&mut full, &mut notes);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(full.get_pixel(at(spot).0, at(spot).1)[3], 0);
+        assert_eq!(full.get_pixel(0, 0)[3], 255);
     }
 }

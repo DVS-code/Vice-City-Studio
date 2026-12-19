@@ -83,6 +83,35 @@ public static partial class Forza
         .Select(f => new ForzaCar { Path = f, Title = Title(Path.GetFileNameWithoutExtension(f)), Detail = Path.GetFileNameWithoutExtension(f) })
         .OrderBy(c => c.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
 
+    /// <summary>
+    /// The wheels to take from: the aftermarket rims (<c>_library/scene/wheels</c> beside the cars), then the cars' own,
+    /// each a zip with a <c>*_WheelLF.modelbin</c> (a car's is looked for only when it is picked).
+    /// </summary>
+    public static List<ForzaCar> Wheels(string folder)
+    {
+        var library = Path.Combine(folder, "_library", "scene", "wheels");
+        var rims = Directory.Exists(library)
+            ? Directory.EnumerateFiles(library, "*.zip").Select(f => Path.GetFileNameWithoutExtension(f))
+                .Select(n => (n, words: n.Split('_', 2)))
+                .Select(x => new ForzaCar { Path = Path.Combine(library, x.n + ".zip"), Title = x.words.Length == 2 ? $"{x.words[0]} {Humps().Replace(x.words[1], " ").Replace('_', ' ')}" : x.n, Detail = $"Rim · {x.n}" })
+                .OrderBy(c => c.Title, StringComparer.CurrentCultureIgnoreCase)
+            : Enumerable.Empty<ForzaCar>();
+        return rims.Concat(Cars(folder).Select(c => new ForzaCar { Path = c.Path, Title = c.Title, Detail = $"The car's own wheel · {c.Detail}" })).ToList();
+    }
+
+    /// <summary>The left front wheel in a rim's or a car's zip as a glTF in the work folder, its face at +x. Not for the UI thread.</summary>
+    public static string WheelToGlb(string zip)
+    {
+        var info = new FileInfo(zip);
+        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza-wheels", $"{Path.GetFileNameWithoutExtension(zip)}-{info.Length:x}-{Version}.glb");
+        if (File.Exists(glb)) return glb;
+        Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
+        var part = glb + ".part";
+        ToolRunner.ParseJson(Task.Run(() => ToolRunner.RunAsync(Vehicles.Core, new[] { "forza-wheel", zip, "--out", part })).GetAwaiter().GetResult(), $"Reading {Path.GetFileName(zip)}");
+        File.Move(part, glb, overwrite: true);
+        return glb;
+    }
+
     private static readonly (string Folder, string Category)[] Clothes =
     {
         ("UpperBodyLayer1", "Tops"), ("UpperBodyLayer2", "Jackets and coats"), ("LowerBody", "Trousers and skirts"), ("Footwear", "Shoes"), ("Outfit", "Full outfits"), ("hat", "Hats"), ("Hands", "Gloves")

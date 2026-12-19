@@ -473,15 +473,18 @@ pub fn scale(d: &mut [u8], virt: usize, k: [f32; 3], pivot: Pivot) -> Result<Sca
 // ---- glTF in ----
 
 /// A primitive of a glTF: positions and normals in the game's axes (z up), UVs, triangles.
-struct Prim {
+pub(crate) struct Prim {
     /// its mesh in the file, and which primitive of it
     from: (usize, usize),
     /// The (drawable, shader) its material is named after: `drawable0_shader3`, as vicerpf names them.
     piece: Option<(usize, usize)>,
-    positions: Vec<[f32; 3]>,
-    normals: Option<Vec<[f32; 3]>>,
-    uvs: Option<Vec<[f32; 2]>>,
-    indices: Vec<u32>,
+    /// the names of its material and of its mesh, as the file has them
+    pub(crate) material: Option<String>,
+    pub(crate) mesh: Option<String>,
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) normals: Option<Vec<[f32; 3]>>,
+    pub(crate) uvs: Option<Vec<[f32; 2]>>,
+    pub(crate) indices: Vec<u32>,
     /// where its UVs are in the file, and how far apart
     uvs_at: Option<(usize, usize)>,
 }
@@ -552,6 +555,12 @@ fn placed_meshes(json: &serde_json::Value) -> Result<Vec<(usize, Option<M4>)>> {
 }
 
 impl Prim {
+    /// A primitive of these places and triangles, without names, normals or UVs.
+    #[cfg(test)]
+    pub(crate) fn plain(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Self {
+        Self { from: (0, 0), piece: None, material: None, mesh: None, positions, normals: None, uvs: None, indices, uvs_at: None }
+    }
+
     /// Moves it as its node says (a matrix in the glTF's axes).
     fn place(&mut self, m: &M4) {
         let a: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| m[r][c]));
@@ -612,7 +621,7 @@ impl Prim {
 
 /// The primitives of a glTF binary (`.glb`), where its nodes put them. Float accessors only, as vicerpf and Blender
 /// write them.
-fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
+pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     ensure!(bytes.len() >= 20 && &bytes[0..4] == b"glTF", "not a glTF binary (.glb)");
     let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
     let json_len = u32_at(12);
@@ -679,6 +688,8 @@ fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
             let mut prim = Prim {
                 from: (mesh, number),
                 piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
+                material: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).map(String::from),
+                mesh: json["meshes"][mesh]["name"].as_str().map(String::from),
                 positions,
                 indices,
                 normals: attrs["NORMAL"].as_u64().map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
@@ -1174,6 +1185,9 @@ pub(crate) struct GeomMesh {
     pub(crate) nrm: Vec<Option<[f32; 3]>>,
     pub(crate) uv: Vec<Option<[f32; 2]>>,
     pub(crate) idx: Vec<u32>,
+    /// a vertex's number for the vehicle's paints (the last byte of its first colour), where it is not the nearest
+    /// old vertex's; may be shorter than `pos`
+    pub(crate) paint: Vec<Option<u8>>,
 }
 
 impl Layout {
@@ -1251,6 +1265,9 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
         }
         if let Some(Some(t)) = m.uv.get(i) {
             new.set_uv(v, *t, 28..=28);
+        }
+        if let Some(Some(p)) = m.paint.get(i) {
+            new.set_paint(v, *p);
         }
     }
     new.idx = m.idx.iter().map(|i| i + old as u32).collect();
@@ -1543,7 +1560,7 @@ mod tests {
             { "children": [0], "translation": [1.0, 0.0, 0.0] } ] });
         let placed = placed_meshes(&json).unwrap();
         assert_eq!(placed.len(), 1);
-        let mut p = Prim { from: (0, 0), piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![] };
+        let mut p = Prim { from: (0, 0), piece: None, material: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![] };
         p.place(&placed[0].1.unwrap());
         // the glTF's (1, 0, 0) turns to (0, 0, -1), in the game's axes (0, 1, 0)
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
@@ -1554,7 +1571,7 @@ mod tests {
     #[test]
     fn mirrored_meshes_keep_their_outside() {
         let json = serde_json::json!({ "nodes": [{ "mesh": 0, "scale": [-1.0, 1.0, 1.0] }] });
-        let mut p = Prim { from: (0, 0), piece: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![0, 1, 2] };
+        let mut p = Prim { from: (0, 0), piece: None, material: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![0, 1, 2] };
         p.place(&placed_meshes(&json).unwrap()[0].1.unwrap());
         assert_eq!((p.positions[0], p.normals.unwrap()[0], p.indices), ([-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], vec![0, 2, 1]));
     }
@@ -1562,7 +1579,7 @@ mod tests {
     #[test]
     fn islands_weld_seams() {
         let p = |x: f32| [x, 0.0, 0.0];
-        let p = Prim { from: (0, 0), piece: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, uvs_at: None, indices: (0..9).collect() };
+        let p = Prim { from: (0, 0), piece: None, material: None, mesh: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, uvs_at: None, indices: (0..9).collect() };
         assert_eq!(p.islands(), vec![vec![0, 1], vec![2]]);
     }
 

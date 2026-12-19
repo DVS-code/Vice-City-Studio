@@ -20,6 +20,14 @@ public partial class App : Application
         UnhandledException += (_, e) =>
         {
             Log($"UI error: {e.Exception}");
+#if DEBUG
+            if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 } test)
+            {
+                File.AppendAllText(test + ".log", $"FAILED UI: {e.Exception}\n");
+                e.Handled = true;
+                return;
+            }
+#endif
             MessageBox(IntPtr.Zero, $"{e.Message}\n\n{e.Exception?.StackTrace}", "Vice City Studio: UI error", 0x10);
             e.Handled = true;
             if (MainWindow == null) Environment.Exit(1);   // without a window nobody could close it
@@ -66,8 +74,15 @@ public partial class App : Application
         {
             SaveTool.Stop();
             PluginRun.StopAll();
+            Services.GameIndex.Stop();
         };
         MainWindow.Activate();
+        // after the first frame: reading the game ahead never holds up the window
+#if DEBUG
+        // a test that times the editors without it
+        if (Environment.GetEnvironmentVariable("VCS_NO_INDEX") is not { Length: > 0 })
+#endif
+        MainWindow.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Services.GameIndex.Start);
     }
 
     public static async Task ShowMessageAsync(string title, string message)

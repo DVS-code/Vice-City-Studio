@@ -31,6 +31,8 @@ public sealed partial class MapPage : Page
     private sealed class ChangeRow
     {
         public Guid Id { get; init; }
+        /// <summary>Of a change to a layer: where it is, in the game's space.</summary>
+        public Vector3? Place { get; init; }
         public string Text { get; init; } = "";
         public override string ToString() => Text;
     }
@@ -47,6 +49,15 @@ public sealed partial class MapPage : Page
     private readonly GizmoPaint _paint = new(), _gizmoPaint = new();
     private readonly TransformGizmo _gizmo;
     private readonly MapEdits _edits = new();
+    private readonly RoadNodes _roads = new();
+    private readonly LayerEdits _layers = new();
+    // what was clicked in the Collision or the Navigation layer
+    private LayerPick? _layerPick;
+    private bool _layerWhole;
+    private int _layerAsked;
+    private RoadNode? _node;
+    private int _roadTile = int.MinValue;
+    private bool _fillingNode;
     private readonly HashSet<VirtualKey> _down = new();
     private readonly List<(WorldModel, Matrix4x4)> _picked = new();
 
@@ -58,6 +69,7 @@ public sealed partial class MapPage : Page
     private float[]? _ground;
     private int _groundWidth;
     private bool _open, _opening, _roadsRead, _lightsRead;
+    private bool _keepSceneForNavigation;
     private float _speed = 60;
     private TimeSpan _last;
     private DateTime _updated;
@@ -87,8 +99,9 @@ public sealed partial class MapPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;
         _gizmo = new TransformGizmo { Paint = _gizmoPaint, Mode = GizmoMode.Move };
         _edits.Altered += EditsAltered;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, () => { Load(); return Task.CompletedTask; }));
+        _roads.Altered += RoadsAltered;
+        _layers.Altered += LayersAltered;
+        Mod.Bind(this, SaveAsync, () => { Load(); return Task.CompletedTask; });
         Load();
         foreach (var p in Places)
         {
@@ -101,7 +114,11 @@ public sealed partial class MapPage : Page
         TurnMode.Tag = GizmoMode.Turn;
         SizeMode.Tag = GizmoMode.Size;
         ShowMode();
-        Unloaded += (_, _) => Close();
+        Title.HelpRequested += (_, _) =>
+        {
+            _keepSceneForNavigation = true;
+            ShellPage.Current.Navigate(typeof(DocsPage), "map");
+        };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -110,10 +127,38 @@ public sealed partial class MapPage : Page
         if (_open && _scene == null) _ = OpenAsync();   // back on the page
     }
 
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        // The help button navigates to DocsPage and back. Keep the loaded scene for that
+        // short detour; other pages still release the graphics resources as before.
+        if (_keepSceneForNavigation && e.SourcePageType == typeof(DocsPage))
+        {
+            _keepSceneForNavigation = false;
+            _down.Clear();
+            Frame.Navigated += AfterHelp;
+        }
+        else Close();
+    }
+
+    private void AfterHelp(object sender, NavigationEventArgs e)
+    {
+        if (e.SourcePageType == typeof(DocsPage)) return;
+        ((Frame)sender).Navigated -= AfterHelp;
+        if (!ReferenceEquals(e.Content, this)) Close();
+        else { _last = default; _redraw = true; }
+    }
+
     private void Load()
     {
         Select(null, null);
         _edits.Load(EditMod.Folder);
+        _layers.Load(EditMod.Folder);
+        ShowNotes(null);
+        SelectLayer(null);
+        SelectNode(null);
+        _roads.Clear();
+        _roadTile = int.MinValue;
         ShowOwn();
         Mod.Unsaved = false;
     }
@@ -145,15 +190,17 @@ public sealed partial class MapPage : Page
         WorldClient? client = null;
         try
         {
+            // being read ahead: wait for it instead of reading the same beside it
+            await GameIndex.WaitAsync(GameIndex.Map, t => DispatcherQueue.TryEnqueue(() => { if (_opening && _scene == null) BusyText.Text = t; }));
             client = _client = new WorldClient();
             client.Progress += t => DispatcherQueue.TryEnqueue(() =>
             {
                 if (_client != client) return;
                 if (_scene != null) Say(t);
-                else BusyText.Text = t + (t.Contains("levels.rpf") ? "\n\nThe first time, the whole map is read. That takes 10 to 20 minutes, and again only after an update of the game." : "");
+                else BusyText.Text = t + (t.Contains("levels.rpf") ? "\n\nOnly the first time: 10 to 20 minutes" : "");
             });
             _renderer = new WorldRenderer(Panel);
-            var scene = new WorldScene(client, _renderer) { Edits = _edits };
+            var scene = new WorldScene(client, _renderer) { Edits = _edits, LayerEdits = () => _layers.Request(_edits, EditMod.Folder) };
             _info = await scene.OpenAsync();
             if (_client != client) return;
             _scene = scene;
@@ -204,6 +251,7 @@ public sealed partial class MapPage : Page
         _renderer = null;
         _down.Clear();
         GoButton.IsEnabled = AddButton.IsEnabled = false;
+        ExportButton.IsEnabled = false;
         MiniHost.Visibility = HintHost.Visibility = StatusHost.Visibility = Visibility.Collapsed;
         StatusText.Text = "";
         EmptyPanel.Visibility = Visibility.Visible;
@@ -240,7 +288,7 @@ public sealed partial class MapPage : Page
 
     private void Tick(object? sender, object e)
     {
-        if (_scene == null || _renderer == null) return;
+        if (!IsLoaded || _scene == null || _renderer == null) return;
         var now = e is RenderingEventArgs r ? r.RenderingTime : TimeSpan.Zero;
         float dt = _last == default ? 0 : Math.Clamp((float)(now - _last).TotalSeconds, 0, 0.1f);
         _last = now;
@@ -276,6 +324,7 @@ public sealed partial class MapPage : Page
         {
             _updated = now;
             scene.Update(_camera.Position);
+            if (TrafficBox.IsChecked == true) LoadTraffic();
             Say(null);
             if (moved) ShowPlace();
         }
@@ -297,6 +346,8 @@ public sealed partial class MapPage : Page
             _paint.Corners.AddRange(_gizmoPaint.Corners);
         }
         else _gizmo.Update(null, _camera);
+        if (TrafficBox.IsChecked == true) PaintTraffic();
+        PaintLayer();
         _renderer!.Draw(_camera, scene.InSight(_camera), _picked, scene.Layers, _paint, picture);
     }
 
@@ -399,7 +450,11 @@ public sealed partial class MapPage : Page
         l.Sea = SeaBox.IsChecked == true;
         _scene.ShowPieces(0, CollisionBox.IsChecked == true);
         _scene.ShowPieces(1, NavigationBox.IsChecked == true);
+        FitPanel.Visibility = NavigationBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (_layerPick is { } picked && (picked.Walking ? NavigationBox : CollisionBox).IsChecked != true) SelectLayer(null);
         if (l.Roads && !_roadsRead) { _roadsRead = true; _ = Try(_scene.LoadRoadsAsync()); }
+        if (TrafficBox.IsChecked != true) SelectNode(null);
+        else _roadTile = int.MinValue;
         if (l.Lights && !_lightsRead) { _lightsRead = true; _ = Try(_scene.LoadLightsAsync()); }
         _redraw = true;
     }
@@ -548,7 +603,21 @@ public sealed partial class MapPage : Page
     private async Task PickAsync(Vector2 pixel)
     {
         if (_scene is not { } scene) return;
-        if (scene.Pick(_camera.Ray(pixel)) is not { } hit)
+        if (TrafficBox.IsChecked == true)
+        {
+            if (NodeAt(pixel) is { } node)
+            {
+                Select(null, null);
+                SelectNode(node);
+                return;
+            }
+            SelectNode(null);
+        }
+        var ray = _camera.Ray(pixel);
+        var met = scene.Pick(ray);
+        if ((NavigationBox.IsChecked == true || CollisionBox.IsChecked == true) && await PickLayerAsync(ray, met?.Distance)) return;
+        SelectLayer(null);
+        if (met is not { } hit)
         {
             Select(null, null);
             return;
@@ -628,6 +697,7 @@ public sealed partial class MapPage : Page
         NothingText.Visibility = edit == null ? Visibility.Visible : Visibility.Collapsed;
         ThingPanel.Visibility = edit == null ? Visibility.Collapsed : Visibility.Visible;
         ModeBar.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
+        ExportButton.IsEnabled = edit != null && model is { IsNothing: false };
         if (edit == null) return;
         ThingName.Text = edit.Name;
         EditPanel.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
@@ -638,6 +708,80 @@ public sealed partial class MapPage : Page
             : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File) + (edit.Targets.Count > 1 ? "\nIts distant versions change with it." : "");
         ToolTipService.SetToolTip(ThingDetail, edit.Targets.Count > 0 ? string.Join("\n", edit.Targets.Select(t => t.File).Distinct()) : null);
         Fill();
+    }
+
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selected is null || _selectedModel is not { IsNothing: false }) return;
+        var folder = await SetupPage.PickFolderAsync();
+        if (folder == null) return;
+        ExportButton.IsEnabled = false;
+        try
+        {
+            var (glb, textures) = await ExportAsync(folder);
+            await App.ShowMessageAsync("Model exported", $"Saved {glb}{(textures > 0 ? $" with {textures} pictures in textures" : "")} and its map details (.map.json) to {folder}.");
+        }
+        catch (Exception ex) { await App.ShowMessageAsync("Could not export the model", ex.Message); }
+        finally { ExportButton.IsEnabled = _selected is not null && _selectedModel is { IsNothing: false }; }
+    }
+
+    /// <summary>Saves the selected model as a .glb with its pictures, and where this one stands as .map.json.</summary>
+    private async Task<(string Glb, int Textures)> ExportAsync(string folder)
+    {
+        if (_selected is not { } edit || _selectedModel is not { IsNothing: false } model) throw new ToolException("Nothing is selected.");
+        {
+            string name = new string((model.Name.Length == 0 ? "map-model" : model.Name).Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? c : '_').ToArray());
+            if (name.Length == 0) name = "map-model";
+            string glb;
+            string? member = null;
+            int textures = 0;
+            bool own = _selectedLevel == 0 && edit.Own != null;
+            if (own)
+            {
+                // the mod's own model: the user's file as they gave it, not the game's
+                var source = Path.Combine(EditMod.Folder, edit.Own!);
+                if (!File.Exists(source)) throw new ToolException($"The map's own model is missing: {edit.Own}");
+                glb = Path.Combine(folder, name + ".glb");
+                File.Copy(source, glb, true);
+            }
+            else
+            {
+                // always the game's stock model from levels.rpf (a member of a drawable dictionary too), never the
+                // page's preview of it
+                (glb, member, textures) = await Backend.SaveMapModelAsync("levels.rpf", model.Key, folder, name);
+            }
+            static float[] Game(Vector3 v) { var g = FlyCamera.ToGame(v); return new[] { g.X, g.Y, g.Z }; }
+            static float[] Row(Matrix4x4 m) => new[] { m.M11, m.M12, m.M13, m.M14, m.M21, m.M22, m.M23, m.M24, m.M31, m.M32, m.M33, m.M34, m.M41, m.M42, m.M43, m.M44 };
+            var info = new
+            {
+                // the model: what was saved
+                model = model.Name,
+                source = own ? "own model of the mod" : "levels.rpf",
+                key = $"0x{model.Key:X16}",
+                drawable = $"0x{model.Key & 0xFF_FFFF_FFFF:X10}",
+                member,
+                level = _selectedLevel == 0 ? "high" : LevelName(_selectedLevel),
+                textures,
+                // the instance: where this one object stands in the map (the model above is shared by every copy)
+                instance = new
+                {
+                    name = edit.Name,
+                    isNew = edit.IsNew,
+                    // game axes (Z up), metres
+                    position = Game(edit.Now.Translation),
+                    stockPosition = edit.Stock is { } sp ? Game(sp.Translation) : null,
+                    // row-major, in the .glb's own axes (Y up): places the saved model where this one stands
+                    matrixYUp = Row(edit.Now),
+                    stockMatrixYUp = edit.Stock is { } st ? Row(st) : null,
+                    drawnWithin = edit.Far > 0 ? edit.Far : (float?)null,
+                },
+                mapFile = edit.Targets.Select(t => t.File).Distinct().ToArray(),
+                kind = edit.Targets.Select(t => t.Kind).Distinct().ToArray(),
+                targets = edit.Targets
+            };
+            await File.WriteAllTextAsync(Path.Combine(folder, name + ".map.json"), JsonSerializer.Serialize(info, Web));
+            return (glb, textures);
+        }
     }
 
     private static string LevelName(int level) => level == 1 ? "LOD" : $"SLOD {level - 1}";
@@ -709,20 +853,33 @@ public sealed partial class MapPage : Page
     private void EditsAltered()
     {
         if (_quiet) return;
-        Mod.Unsaved = _edits.Unsaved;
-        UndoButton.IsEnabled = _edits.CanUndo;
-        RedoButton.IsEnabled = _edits.CanRedo;
-        var list = _edits.Changed.ToList();
-        ChangesCard.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ChangesTitle.Text = list.Count == 1 ? "1 change" : $"{list.Count} changes";
-        ChangesList.ItemsSource = list.Select(e => new ChangeRow { Id = e.Id, Text = $"{(e.Deleted ? "Deleted" : e.IsNew ? "New" : "Changed")}: {e.Name}" }).ToList();
+        ShowChanges();
         _scene?.EditsChanged();
+        if (_layers.Fit) _scene?.RenewPieces(1);
         _updated = default;
         _redraw = true;
     }
 
+    private void ShowChanges()
+    {
+        Mod.Unsaved = _edits.Unsaved || _roads.Unsaved || _layers.Unsaved;
+        UndoButton.IsEnabled = _edits.CanUndo || _roads.CanUndo || _layers.CanUndo;
+        RedoButton.IsEnabled = _edits.CanRedo || _roads.CanRedo || _layers.CanRedo;
+        var list = _edits.Changed.Select(e => new ChangeRow { Id = e.Id, Text = $"{(e.Deleted ? "Deleted" : e.IsNew ? "New" : "Changed")}: {e.Name}" })
+            .Concat(_layers.Blocked.Select(b => new ChangeRow { Place = new Vector3(b[0], b[1], b[2]), Text = string.Create(CultureInfo.InvariantCulture, $"Nobody walks at {b[0]:0}, {b[1]:0}") }))
+            .Concat(_layers.Holes.Select(h => new ChangeRow { Place = h.Place, Text = $"Collision taken out: {h.Name}" })).ToList();
+        ChangesCard.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChangesTitle.Text = list.Count == 1 ? "1 change" : $"{list.Count} changes";
+        ChangesList.ItemsSource = list;
+    }
+
     private async void ChangesList_ItemClick(object sender, ItemClickEventArgs e)
     {
+        if (e.ClickedItem is ChangeRow { Place: { } place })
+        {
+            GoTo(place.X, place.Y, place.Z);
+            return;
+        }
         if (_scene is not { } scene || e.ClickedItem is not ChangeRow row || _edits.Find(row.Id) is not { } edit) return;
         await Try(Show());
         async Task Show()
@@ -739,8 +896,20 @@ public sealed partial class MapPage : Page
         }
     }
 
-    private void Undo_Click(object sender, RoutedEventArgs e) { _edits.Undo(); AfterUndo(); }
-    private void Redo_Click(object sender, RoutedEventArgs e) { _edits.Redo(); AfterUndo(); }
+    // with the traffic nodes shown (or nothing else to undo), undo and redo are theirs
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layers.CanUndo && (LayersShown || !_edits.CanUndo && !_roads.CanUndo)) _layers.Undo();
+        else if (_roads.CanUndo && (TrafficBox.IsChecked == true || !_edits.CanUndo)) { _roads.Undo(); SelectNode(_node); }
+        else { _edits.Undo(); AfterUndo(); }
+    }
+
+    private void Redo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layers.CanRedo && (LayersShown || !_edits.CanRedo && !_roads.CanRedo)) _layers.Redo();
+        else if (_roads.CanRedo && (TrafficBox.IsChecked == true || !_edits.CanRedo)) { _roads.Redo(); SelectNode(_node); }
+        else { _edits.Redo(); AfterUndo(); }
+    }
 
     private void AfterUndo()
     {
@@ -936,9 +1105,274 @@ public sealed partial class MapPage : Page
 
     private async Task SaveAsync()
     {
-        if (!_edits.Unsaved) return;
-        await _edits.SaveAsync(EditMod.Folder);
+        if (_roads.Unsaved) await _roads.SaveAsync(EditMod.Folder);
+        bool edited = _edits.Unsaved || OwnModels.Stale(EditMod.Folder, _edits.All) || await OwnModels.OtherWayAsync(EditMod.Folder, _edits.All);
+        if (edited) await _edits.SaveAsync(EditMod.Folder);
+        if (_layers.Unsaved || _layers.Fit && edited)
+        {
+            // saved from another page the map is closed
+            using var own = _client == null ? new WorldClient() : null;
+            ShowNotes(await _layers.SaveAsync(EditMod.Folder, _edits, _client ?? own!));
+        }
         Mod.Unsaved = false;
+    }
+
+    // ---------- the Collision and Navigation layers ----------
+
+    /// <summary>What was clicked in a layer, as the backend tells it.</summary>
+    private sealed record LayerPick(bool Walking, JsonElement Told)
+    {
+        public JsonElement First => Told.GetProperty("layers")[0];
+        public Vector3 Middle => Point(Told.GetProperty("middle"));
+        /// <summary>The place it is blocked by, when it is.</summary>
+        public float[]? Blocked => Told.TryGetProperty("blocked", out var b) && b.ValueKind == JsonValueKind.Array ? b.EnumerateArray().Select(v => v.GetSingle()).ToArray() : null;
+
+        public static Vector3 Point(JsonElement e) => new(e[0].GetSingle(), e[1].GetSingle(), e[2].GetSingle());
+    }
+
+    private bool LayersShown => NavigationBox.IsChecked == true || CollisionBox.IsChecked == true;
+
+    /// <summary>Asks what a click meets of the layers shown. Something that stands before it is clicked itself.</summary>
+    private async Task<bool> PickLayerAsync(ViewRay ray, float? thing)
+    {
+        if (_scene is not { } scene) return false;
+        int asked = ++_layerAsked;
+        LayerPick? best = null;
+        float away = float.MaxValue;
+        try
+        {
+            foreach (int kind in new[] { 1, 0 })
+                if (await scene.LayerHitAsync(kind, ray) is { } told && told.GetProperty("away").GetSingle() is var d && d < away)
+                    (best, away) = (new LayerPick(kind == 1, told), d);
+        }
+        catch (ToolException ex)
+        {
+            App.Log($"map layers: {ex.Message}");
+            Say(ex.Message);
+            return false;
+        }
+        if (asked != _layerAsked || scene != _scene) return true;   // clicked again since
+        // the layers lie on what is seen, a little before or behind it
+        if (best == null || thing < away - 0.5f) return false;
+        Select(null, null);
+        SelectLayer(best);
+        return true;
+    }
+
+    private void SelectLayer(LayerPick? pick)
+    {
+        _layerPick = pick;
+        _layerWhole = false;
+        _redraw = true;
+        LayerCard.Visibility = pick == null ? Visibility.Collapsed : Visibility.Visible;
+        if (pick == null) return;
+        if (pick.Walking)
+        {
+            bool blocked = pick.Blocked != null;
+            LayerName.Text = blocked ? "Nobody walks here" : $"People walk here: {pick.Told.GetProperty("kind").GetString()!.ToLowerInvariant()}";
+            LayerDetail.Text = string.Create(CultureInfo.InvariantCulture, $"navmesh[{pick.Told.GetProperty("tile")[0]}][{pick.Told.GetProperty("tile")[1]}].znv · {pick.Told.GetProperty("area").GetDouble():0.0} m²");
+            LayerFirst.Content = blocked ? "Let people walk here" : "Block it";
+            LayerSecond.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var first = pick.First;
+        bool taken = first.GetProperty("taken").GetBoolean();
+        int level = first.GetProperty("level").GetProperty("surfaces").GetInt32(), whole = first.GetProperty("whole").GetProperty("surfaces").GetInt32();
+        LayerName.Text = taken ? "Collision taken out" : $"Collision: {first.GetProperty("kind").GetString()!.ToLowerInvariant()}";
+        LayerDetail.Text = $"{Path.GetFileName(first.GetProperty("file").GetString())}{(pick.Told.GetProperty("layers").GetArrayLength() > 1 ? " and its twin" : "")}\nThis surface: {Size(first.GetProperty("level"))}{(whole > level ? $"\nAll joined to it: {Size(first.GetProperty("whole"))}" : "")}";
+        LayerFirst.Content = taken ? "Put it back" : "Take this surface out";
+        LayerSecond.Visibility = !taken && whole > level ? Visibility.Visible : Visibility.Collapsed;
+        LayerSecond.Content = "Take out all joined to it";
+    }
+
+    private static string Size(JsonElement part)
+    {
+        var size = LayerPick.Point(part.GetProperty("max")) - LayerPick.Point(part.GetProperty("min"));
+        return string.Create(CultureInfo.InvariantCulture, $"{size.X:0.0} × {size.Y:0.0} × {size.Z:0.0} m");
+    }
+
+    private void LayerFirst_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layerPick is not { } pick) return;
+        if (pick.Walking)
+        {
+            if (pick.Blocked is { } place) _layers.Allow(place);
+            else _layers.Block(pick.Middle);
+        }
+        else if (pick.First.GetProperty("taken").GetBoolean())
+        {
+            var f = pick.First;
+            if (_layers.HoleOf(f.GetProperty("file").GetString()!, f.GetProperty("part").GetInt32(), f.GetProperty("surface").GetInt32()) is { } hole) _layers.PutBack(hole);
+        }
+        else TakeOut(pick, "level");
+    }
+
+    private void LayerSecond_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layerPick is { Walking: false } pick) TakeOut(pick, "whole");
+    }
+
+    // shows how much the second button takes
+    private void LayerSecond_PointerEntered(object sender, PointerRoutedEventArgs e) => (_layerWhole, _redraw) = (true, true);
+    private void LayerSecond_PointerExited(object sender, PointerRoutedEventArgs e) => (_layerWhole, _redraw) = (false, true);
+
+    private void TakeOut(LayerPick pick, string what)
+    {
+        var cuts = pick.Told.GetProperty("layers").EnumerateArray().Select(l => new CollisionCut(l.GetProperty("file").GetString()!, l.GetProperty("part").GetInt32(),
+            l.GetProperty(what).GetProperty("runs").EnumerateArray().Select(r => new[] { r[0].GetInt32(), r[1].GetInt32() }).ToList(),
+            l.GetProperty("place").EnumerateArray().Select(v => v.GetSingle()).ToArray())).ToList();
+        _layers.TakeOut(new CollisionHole(Path.GetFileNameWithoutExtension(cuts[0].File), cuts));
+    }
+
+    private void LayersAltered()
+    {
+        FitBox.IsChecked = _layers.Fit;
+        ShowChanges();
+        _scene?.RenewPieces(0);
+        _scene?.RenewPieces(1);
+        SelectLayer(null);
+        _updated = default;
+        _redraw = true;
+    }
+
+    private void Fit_Click(object sender, RoutedEventArgs e) => _layers.SetFit(FitBox.IsChecked == true);
+
+    private void ShowNotes(List<string>? notes)
+    {
+        FitNotes.Visibility = notes is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        FitNotes.Text = notes == null ? "" : string.Join("\n", notes.Take(6)) + (notes.Count > 6 ? $"\nand {notes.Count - 6} more, in the log" : "");
+    }
+
+    /// <summary>The outline of what was clicked.</summary>
+    private void PaintLayer()
+    {
+        if (_layerPick is not { } pick) return;
+        var up = new Vector3(0, 0, 0.05f);
+        if (pick.Walking)
+        {
+            var c = pick.Told.GetProperty("corners").EnumerateArray().Select(p => FlyCamera.FromGame(LayerPick.Point(p) + up)).ToArray();
+            for (int i = 0; i < c.Length; i++) _paint.Line(c[i], c[(i + 1) % c.Length], PickedColour, 3);
+            return;
+        }
+        // a wall of very many surfaces as the box around it
+        var part = pick.First.GetProperty(_layerWhole ? "whole" : "level");
+        if (part.GetProperty("surfaces").GetInt32() > 400)
+        {
+            Vector3 a = FlyCamera.FromGame(LayerPick.Point(part.GetProperty("min"))), b = FlyCamera.FromGame(LayerPick.Point(part.GetProperty("max")));
+            _paint.Box(Vector3.Min(a, b), Vector3.Max(a, b), Matrix4x4.Identity, PickedColour);
+            return;
+        }
+        var v = part.GetProperty("corners").EnumerateArray().Select(x => x.GetSingle()).ToArray();
+        for (int i = 0; i + 8 < v.Length; i += 9)
+        {
+            Vector3 P(int k) => FlyCamera.FromGame(new Vector3(v[i + k], v[i + k + 1], v[i + k + 2]));
+            var (a, b, c) = (P(0), P(3), P(6));
+            _paint.Line(a, b, PickedColour, 2);
+            _paint.Line(b, c, PickedColour, 2);
+            _paint.Line(c, a, PickedColour, 2);
+        }
+    }
+
+    // ---------- traffic nodes ----------
+
+    /// <summary>Reads the road tiles around the camera when it comes into another.</summary>
+    private void LoadTraffic()
+    {
+        var at = FlyCamera.ToGame(_camera.Position);
+        int tile = RoadNodes.TileAt(at.X, at.Y);
+        if (tile == _roadTile) return;
+        _roadTile = tile;
+        _ = Try(_roads.LoadAroundAsync(at.X, at.Y, EditMod.Folder));
+    }
+
+    private static readonly Windows.UI.Color LinkColour = Windows.UI.Color.FromArgb(255, 60, 200, 255), NodeColour = Windows.UI.Color.FromArgb(255, 255, 255, 255),
+        MovedColour = Windows.UI.Color.FromArgb(255, 255, 120, 60), PickedColour = Windows.UI.Color.FromArgb(255, 255, 214, 64);
+
+    /// <summary>The links as lines and the nodes as small marks, within 400 m of the camera, a little above the road.</summary>
+    private void PaintTraffic()
+    {
+        var eye = FlyCamera.ToGame(_camera.Position);
+        var up = new Vector3(0, 0, 0.6f);
+        bool Near(Vector3 p) => Vector2.DistanceSquared(new(p.X, p.Y), new(eye.X, eye.Y)) < 400 * 400;
+        foreach (var link in _roads.Links)
+            if (_roads.Find(link.From.Tile, link.From.Index) is { } a && _roads.Find(link.To.Tile, link.To.Index) is { } b && (Near(a.Position) || Near(b.Position)))
+                _paint.Line(FlyCamera.FromGame(a.Position + up), FlyCamera.FromGame(b.Position + up), a.Position != a.Stock || b.Position != b.Stock ? MovedColour : LinkColour, 1.5);
+        foreach (var node in _roads.Nodes.Where(n => Near(n.Position)))
+        {
+            bool picked = node == _node;
+            float r = picked ? 1.2f : 0.5f;
+            var c = FlyCamera.FromGame(node.Position + up);
+            var colour = picked ? PickedColour : node.Position != node.Stock ? MovedColour : NodeColour;
+            _paint.Line(c - Vector3.UnitX * r, c + Vector3.UnitX * r, colour, picked ? 3 : 2);
+            _paint.Line(c - Vector3.UnitZ * r, c + Vector3.UnitZ * r, colour, picked ? 3 : 2);
+            if (picked) _paint.Line(c, c + Vector3.UnitY * 4, colour, 3);
+        }
+    }
+
+    /// <summary>The node drawn nearest a point of the view, within 14 pixels.</summary>
+    private RoadNode? NodeAt(Vector2 pixel)
+    {
+        RoadNode? best = null;
+        float bestD = 14 * 14;
+        foreach (var node in _roads.Nodes)
+            if (_camera.Project(FlyCamera.FromGame(node.Position + new Vector3(0, 0, 0.6f))) is { } p && Vector2.DistanceSquared(p, pixel) is var d && d < bestD)
+                (best, bestD) = (node, d);
+        return best;
+    }
+
+    private void SelectNode(RoadNode? node)
+    {
+        _node = node;
+        TrafficCard.Visibility = node == null ? Visibility.Collapsed : Visibility.Visible;
+        if (node != null)
+        {
+            TrafficName.Text = $"Traffic node {node.Name}";
+            int links = _roads.Links.Count(l => l.From == (node.Tile, node.Index));
+            var moved = Vector3.Distance(node.Position, node.Stock);
+            TrafficDetail.Text = string.Create(CultureInfo.InvariantCulture, $"nodes{node.Tile}.zmt · {links} links from it") + (moved > 0.005f ? string.Create(CultureInfo.InvariantCulture, $" · moved {moved:0.0} m") : "");
+            _fillingNode = true;
+            (NX.Value, NY.Value, NZ.Value) = (Math.Round(node.Position.X, 2), Math.Round(node.Position.Y, 2), Math.Round(node.Position.Z, 2));
+            _fillingNode = false;
+            NodeResetButton.IsEnabled = node.Position != node.Stock;
+        }
+        _redraw = true;
+    }
+
+    private async void Node_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_fillingNode || _node is not { } node || double.IsNaN(sender.Value)) return;
+        // the field changed only: the others show the place rounded
+        var to = node.Position;
+        if (sender == NX) to.X = (float)NX.Value;
+        else if (sender == NY) to.Y = (float)NY.Value;
+        else to.Z = (float)NZ.Value;
+        await MoveNodeAsync(node, to);
+    }
+
+    private void NodeReset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_node is { } node) _ = MoveNodeAsync(node, node.Stock);
+    }
+
+    private async Task MoveNodeAsync(RoadNode node, Vector3 to)
+    {
+        try
+        {
+            // a link from the next tile may end at it
+            await _roads.LoadAroundAsync(node.Position.X, node.Position.Y, EditMod.Folder);
+            _roads.Move(node, to);
+            SelectNode(node);
+        }
+        catch (Exception ex) when (ex is ToolException or IOException or System.Xml.XmlException)
+        {
+            App.Log($"map: traffic: {ex.Message}");
+            Say(ex.Message);
+        }
+    }
+
+    private void RoadsAltered()
+    {
+        EditsAltered();
     }
 
 #if DEBUG
@@ -975,7 +1409,7 @@ public sealed partial class MapPage : Page
                 return $"{60000.0 / w.ElapsedMilliseconds:0} frames/s";
             }
             case "layer":
-                foreach (var b in new[] { RoadsBox, LightsBox, SeaBox, CollisionBox, NavigationBox }) if ((string)b.Content == a[2]) b.IsChecked = a[3] == "on";
+                foreach (var b in new[] { RoadsBox, LightsBox, SeaBox, CollisionBox, NavigationBox, TrafficBox }) if ((string)b.Content == a[2]) b.IsChecked = a[3] == "on";
                 ApplyLayers();
                 return "ok";
             case "level": LevelBox.SelectedIndex = int.Parse(a[2]); return LevelBox.SelectedIndex.ToString();
@@ -983,6 +1417,7 @@ public sealed partial class MapPage : Page
                 await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[2]), (float)Panel.ActualHeight * F(a[3])));
                 return $"{ThingName.Text}: {ThingDetail.Text}; {(_editable ? "can be edited" : "not editable")}; {string.Join(" + ", _selected?.Targets.Select(t => $"{t.Kind} {t.Archetype:x8} {Path.GetFileName(t.File)}") ?? Array.Empty<string>())}";
             case "field": Fields[int.Parse(a[2])].Value = F(a[3]); await Task.Delay(100); return $"{_selected!.Now}";
+            case "fields": return string.Join(" ", Fields.Select(f => f.Value.ToString(CultureInfo.InvariantCulture)));
             case "mode": SetMode(Enum.Parse<GizmoMode>(a[2])); return "ok";
             case "drag":
             {
@@ -1006,12 +1441,94 @@ public sealed partial class MapPage : Page
             case "undo": Undo_Click(this, null!); return ChangesTitle.Text;
             case "redo": Redo_Click(this, null!); return ChangesTitle.Text;
             case "own": await AddOwnAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, own {_selected?.Own}";
+            case "resave-own":
+            {
+                var own = _edits.All.FirstOrDefault(e => e.Own != null)
+                    ?? throw new InvalidOperationException("The current map mod has no own model to resave.");
+                _edits.Set(own);
+                EditMod.Name = a.Length > 2 ? a[2] : EditMod.Name;
+                return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
+            }
             case "add": await AddAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, like {_selected?.Like}";
             case "place": GoTo(F(a[2]), F(a[3]), a.Length > 4 ? F(a[4]) : null); return "ok";
             case "closer": Closer_Click(this, null!); return $"{FlyCamera.ToGame(_camera.Position)}";
             case "save": EditMod.Name = a[2]; return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
+            case "traffic":
+                switch (a[2])
+                {
+                    case "load":
+                        await _roads.LoadAroundAsync(F(a[3]), F(a[4]), EditMod.Folder);
+                        return $"{_roads.Nodes.Count()} nodes, {_roads.Links.Count()} links; tile {RoadNodes.TileAt(F(a[3]), F(a[4]))}";
+                    case "pick":
+                    {
+                        // the node drawn nearest the middle of the view
+                        Step();
+                        await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[3]), (float)Panel.ActualHeight * F(a[4])));
+                        return _node == null ? "no node there" : $"{TrafficName.Text}: {TrafficDetail.Text}";
+                    }
+                    case "select":
+                        SelectNode(_roads.Find(int.Parse(a[3]), int.Parse(a[4])) ?? throw new InvalidOperationException("no such node read"));
+                        return $"{TrafficName.Text}: {TrafficDetail.Text}; {NX.Value} {NY.Value} {NZ.Value}";
+                    case "by":
+                    {
+                        var n = _node ?? throw new InvalidOperationException("no node selected");
+                        foreach (var (box, by) in new[] { (NX, F(a[3])), (NY, F(a[4])), (NZ, F(a[5])) })
+                            if (by != 0) { box.Value += by; await Task.Delay(50); }
+                        await Task.Delay(200);
+                        return $"{TrafficName.Text}: {TrafficDetail.Text}; at {n.Position}";
+                    }
+                    case "links":
+                    {
+                        var key = (int.Parse(a[3]), int.Parse(a[4]));
+                        return string.Join("; ", _roads.Links.Where(l => l.From == key || l.To == key).Select(l => $"{l.From.Item1}:{l.From.Item2}>{l.To.Item1}:{l.To.Item2} {l.Length.Value} m"));
+                    }
+                    case "reset": NodeReset_Click(this, null!); await Task.Delay(200); return $"{TrafficName.Text}: {TrafficDetail.Text}";
+                    case "moved": return $"{_roads.Moved.Count()} moved; unsaved {_roads.Unsaved}; undo {_roads.CanUndo}";
+                }
+                return "?";
+            case "walk":
+                switch (a[2])
+                {
+                    case "pick":
+                        Step();
+                        await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[3]), (float)Panel.ActualHeight * F(a[4])));
+                        return _layerPick == null ? $"no layer there; {ThingName.Text}" : $"{LayerName.Text}: {LayerDetail.Text} [{LayerFirst.Content}]{(LayerSecond.Visibility == Visibility.Visible ? $" [{LayerSecond.Content}]" : "")}";
+                    case "first": LayerFirst_Click(this, null!); return $"{ChangesTitle.Text}: {string.Join("; ", ((List<ChangeRow>)ChangesList.ItemsSource).Select(r => r.Text))}; unsaved {Mod.Unsaved}";
+                    case "second": LayerSecond_Click(this, null!); return $"{ChangesTitle.Text}: {string.Join("; ", ((List<ChangeRow>)ChangesList.ItemsSource).Select(r => r.Text))}; unsaved {Mod.Unsaved}";
+                    case "whole": (_layerWhole, _redraw) = (a[3] == "on", true); return "ok";
+                    case "fit": FitBox.IsChecked = a[3] == "on"; Fit_Click(this, null!); return $"fit {_layers.Fit}";
+                    case "notes": return $"{FitNotes.Text} ({_layers.Blocked.Count} blocked, {_layers.Holes.Count} taken out, fit {_layers.Fit}, undo {UndoButton.IsEnabled}, redo {RedoButton.IsEnabled}, unsaved {Mod.Unsaved})";
+                }
+                return "?";
             case "reload": Load(); return ChangesTitle.Text;
             case "minimap": MiniSize_Click(this, null!); return "ok";
+            case "pick-shown":
+            {
+                // the first thing drawn that is a dictionary member ("member") or at a distance level ("level N")
+                var d = _scene!.Shown.Where(x => !x.Model.IsNothing && (a[2] == "member" ? x.Model.Key >> 40 != 0 : _scene.LevelOf(x.Node) == int.Parse(a[3]))).Select(x => (Drawn?)x).FirstOrDefault()
+                    ?? throw new InvalidOperationException("nothing like that is drawn");
+                var draft = new MapEdit { Name = d.Model.Name, Model = d.Model.Key, Archetype = HashOf(d.Model.Name), Stock = d.Place, Now = d.Place, Node = d.Node };
+                Select(draft, d.Model, _scene.LevelOf(d.Node));
+                return $"{d.Model.Name} key 0x{d.Model.Key:x} level {_selectedLevel}; export {ExportButton.IsEnabled}";
+            }
+            case "export":
+            {
+                var (glb, n) = await ExportAsync(a[2]);
+                return $"{glb} with {n} pictures";
+            }
+            case "help":
+            {
+                var before = _scene;
+                var position = _camera.Position;
+                Title.OpenHelp(new RoutedEventArgs());
+                await Task.Delay(700);
+                if (ShellPage.Current.TestPage is not DocsPage) throw new InvalidOperationException("Help did not open");
+                ShellPage.Current.TestBack();
+                await Task.Delay(700);
+                if (before == null || !ReferenceEquals(before, _scene) || !ReferenceEquals(ShellPage.Current.TestPage, this) || position != _camera.Position)
+                    throw new InvalidOperationException("Map scene or position changed");
+                return $"help kept map scene at {position}, {_renderer!.Placed} drawn";
+            }
         }
         return "?";
     }

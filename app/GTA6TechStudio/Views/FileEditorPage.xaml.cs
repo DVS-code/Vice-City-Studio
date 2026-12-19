@@ -22,9 +22,8 @@ public sealed partial class FileEditorPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        Mod.Save = SaveAllAsync;
         EditMod.Changed += ListFiles;
-        EditMod.Pages.Add((SaveAllAsync, ReloadAsync));
+        Mod.Bind(this, SaveAllAsync, ReloadAsync);
     }
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)

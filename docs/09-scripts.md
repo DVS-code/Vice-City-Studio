@@ -66,12 +66,25 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 - `vehicle.spawn("italirsx")`: puts a car in front of you. With `x, y, z, heading` after the name, it goes there
 - `vehicle.repair(car)`, `vehicle.flip(car)`: without a car, the one you are in
 - `vehicle.boost(20)`: a push, in metres a second
+- `vehicle.speed(car)`: how fast a car goes, in metres a second (times 3.6 for km/h)
 - `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.delete(car)`: where a thing is
+- `model.info("prop_am_utilitypole_02a")`: whether the game has that model, whether it is loaded, and its kind
+- `object.spawn("prop_am_utilitypole_02a", x, y, z, heading)`: puts a prop there. It works only while a prop of that
+  model is already loaded nearby; otherwise it gives back `false`
+- `object.near(x, y, z, 10)`: what stands within 10 m, one line each: `object`, `building` or `vehicle`, the model's number,
+  where it is, and whether it is drawn
+
+**Camera**
+
+- `camera.look(x, y, z, tx, ty, tz)`: shows the game from a camera at `x, y, z` looking at `tx, ty, tz`. A seventh
+  number is the field of view in degrees (50 without it). Calling it again moves the same camera
+- `camera.off()`: back to the game's own camera
 
 `native(hash, ...)` calls any function of the game's own scripts and gives back four whole numbers; `to_float(n)` turns one into a decimal number. Nothing checks the values: a wrong one can crash the game.
 
 ## What to know
 
 - The functions of the game work with version 1.0.2.1 of the Xbox build. With another, scripts run without them, and the log says so.
+- `camera.look` and `camera.off` have been checked in the game. `vehicle.speed` has not been tested in the game yet.
 - Scripts can't read or write files of the PC, or start programs.
 - Story mode only.

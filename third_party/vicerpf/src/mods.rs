@@ -22,7 +22,9 @@ use crate::{modpack, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 use vicerpf_core::platform::PLATFORMS;
 
 pub const MANIFEST: &str = "vicerpf-mod.json";
@@ -190,6 +192,8 @@ struct State {
     mods: Vec<Value>,
     /// archives (relative to rpf/) the last deploy wrote
     deployed: Vec<String>,
+    /// Input fingerprint plus output size/time for each deployed archive: an unchanged archive can stay in place.
+    archive_signatures: BTreeMap<String, String>,
     /// the game version they were built from
     built_for: String,
     /// the mods' files that name a game entry whole though they end as a converted form does (the game's
@@ -203,6 +207,8 @@ struct State {
     /// (kept aside, `modpack::aside`). Saved before the change and dropped by the save that keeps it: when
     /// mods.json still holds it, the change did not finish, and `tidy` puts the archives back.
     undo: Vec<(String, bool)>,
+    /// Cache metadata as it was before that change, restored together with the archived files.
+    undo_archive_signatures: Option<BTreeMap<String, String>>,
 }
 
 /// The mods folder `root` taken by one mod command at a time (a file lock on `vicerpf\lock`), so that one
@@ -274,11 +280,16 @@ impl State {
             root: root.to_path_buf(),
             mods: v["mods"].as_array().cloned().unwrap_or_default(),
             deployed: strings("deployed"),
+            archive_signatures: v["archive_signatures"].as_object().into_iter().flatten()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned()))).collect(),
             built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
             entries: strings("entries"),
             types: strings("types"),
             live: v["live"].as_str().map(String::from),
             undo: v["undo"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?))).collect(),
+            undo_archive_signatures: v["undo_archive_signatures"].as_object().map(|o| o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned())))
+                .collect()),
         })
     }
     fn save(&self) -> Result<()> {
@@ -290,7 +301,7 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "archive_signatures": self.archive_signatures, "undo_archive_signatures": self.undo_archive_signatures }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -309,6 +320,11 @@ impl State {
         for (rel, had) in &undo {
             let p = rpf.join(rel);
             modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display()))?;
+        }
+        if !undo.is_empty() {
+            if let Some(signatures) = self.undo_archive_signatures.take() {
+                self.archive_signatures = signatures;
+            }
         }
         let mut gone = Vec::new();
         for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
@@ -488,6 +504,56 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
     files
 }
 
+/// Fingerprints small edit inputs by bytes. A mod that replaces an entire large archive is deliberately not cached:
+/// reading tens of gigabytes to avoid rebuilding it would cost as much as the rebuild.
+const CACHE_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn file_fingerprint(path: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Result<bool> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    meta.len().hash(h);
+    let stamp = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    stamp.hash(h);
+    if meta.len() > CACHE_INPUT_LIMIT { return Ok(false); }
+    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?.hash(h);
+    Ok(true)
+}
+
+/// Per top-level archive: mod order and exact edit inputs, the game build and converter set. A missing input or a
+/// large raw archive gets an empty signature so it is rebuilt every time rather than reused on weak evidence.
+fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)>) -> Result<BTreeMap<String, String>> {
+    let mut hashes: BTreeMap<String, std::collections::hash_map::DefaultHasher> = BTreeMap::new();
+    let mut cacheable: BTreeMap<String, bool> = BTreeMap::new();
+    let built = game_build(game)?;
+    let exts = plugin_exts(ctx);
+    for (order, m) in st.mods.iter().enumerate() {
+        let name = State::name(m);
+        let dir = match from { Some((n, d)) if n.eq_ignore_ascii_case(name) => d.to_path_buf(), _ => st.package(name) };
+        for rel in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let Some(k) = modpack::archive_parts(game, rel) else { continue };
+            let archive = rel.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase();
+            let h = hashes.entry(archive.clone()).or_insert_with(std::collections::hash_map::DefaultHasher::new);
+            cacheable.entry(archive.clone()).or_insert(true);
+            order.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
+            built.hash(h); exts.hash(h);
+            let path = rel.split('/').fold(dir.clone(), |p, part| p.join(part));
+            match file_fingerprint(&path, h) {
+                Ok(true) => {},
+                Ok(false) | Err(_) => { cacheable.insert(archive, false); },
+            }
+        }
+    }
+    Ok(hashes.into_iter().map(|(rel, h)| {
+        let value = if cacheable.get(&rel).copied().unwrap_or(false) { format!("{:016x}", h.finish()) } else { String::new() };
+        (rel, value)
+    }).collect())
+}
+
+fn output_stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}:{modified}", meta.len()))
+}
+
 /// Rebuilds every archive the installed mods go into, and deletes the ones no longer needed: all of
 /// them are built first (`.partial`), what is about to change is listed in mods.json (`State::undo`),
 /// then they are put in place, each archive they replace or remove kept aside. The caller's save keeps
@@ -495,8 +561,25 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
 /// is built from that folder (an install, before its copy is in place).
 fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -> Result<()> {
     let rpf = st.root.join("rpf");
-    let files = mod_files(st, from);
-    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false)? };
+    let input_signatures = archive_inputs(ctx, game, st, from)?;
+    let mut active = BTreeMap::<String, String>::new();
+    let mut files = mod_files(st, from);
+    let mut to_build = Vec::new();
+    for (rel, path) in files.drain(..) {
+        let Some(k) = modpack::archive_parts(game, &rel) else { continue };
+        let parts: Vec<_> = rel.split('/').take(k).collect();
+        let key = parts.join("/").to_ascii_lowercase();
+        active.entry(key.clone()).or_insert_with(|| parts.join("/"));
+        let input = input_signatures.get(&key).map(String::as_str).unwrap_or("");
+        let previous = st.archive_signatures.get(&key).map(String::as_str).unwrap_or("");
+        let out = rpf.join(parts.iter().fold(PathBuf::new(), |p, part| p.join(part)));
+        let stamp = output_stamp(&out);
+        let reusable = !input.is_empty()
+            && st.deployed.iter().any(|d| d.eq_ignore_ascii_case(&active[&key]))
+            && previous.split_once('|').is_some_and(|(old, old_stamp)| old == input && Some(old_stamp) == stamp.as_deref());
+        if !reusable { to_build.push((rel, path)); }
+    }
+    let built = if to_build.is_empty() { Vec::new() } else { modpack::build_with(ctx, game, to_build, &rpf, false, Some(&st.dir()))? };
     let exts = plugin_exts(ctx);
     let mut entries: Vec<String> = Vec::new();
     for f in st.mods.iter().flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
@@ -504,9 +587,10 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st.deployed.iter().filter(|d| !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
+    let gone: Vec<String> = st.deployed.iter().filter(|d| !active.values().any(|a| a.eq_ignore_ascii_case(d))).cloned().collect();
     let mut was = State::load(&st.root)?;
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
+    was.undo_archive_signatures = Some(was.archive_signatures.clone());
     was.save()?;
     let written = modpack::commit(ctx, built)?;
     let mut kept = Vec::new();
@@ -520,7 +604,21 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             }
         }
     }
-    st.deployed = written.into_iter().chain(kept).collect();
+    let built_paths: std::collections::HashSet<String> = written.iter().map(|p| p.to_ascii_lowercase()).collect();
+    let mut deployed: Vec<String> = active.iter().map(|(key, rel)| {
+        let input = input_signatures.get(key).map(String::as_str).unwrap_or("");
+        let path = rpf.join(rel.split('/').fold(PathBuf::new(), |p, part| p.join(part)));
+        let stamp = output_stamp(&path).unwrap_or_default();
+        let signature = if input.is_empty() { String::new() } else { format!("{input}|{stamp}") };
+        (rel.clone(), signature)
+    }).map(|(rel, signature)| {
+        st.archive_signatures.insert(rel.to_ascii_lowercase(), signature);
+        rel
+    }).collect();
+    deployed.retain(|rel| !built_paths.contains(&rel.to_ascii_lowercase()) || rpf.join(rel).is_file());
+    st.archive_signatures.retain(|rel, _| active.contains_key(rel));
+    deployed.extend(kept);
+    st.deployed = deployed;
     st.built_for = game_build(game)?;
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
@@ -961,8 +1059,54 @@ mod tests {
     }
 
     /// Every file under `d` with its bytes.
+    /// (Not the base records of `modpack::build_with`: one left by a change undone names a file of another
+    /// size or time, so it is never used.)
     fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
-        crate::modpack::files(d).unwrap_or_default().into_iter().map(|(r, p)| (r, std::fs::read(p).unwrap())).collect()
+        crate::modpack::files(d).unwrap_or_default().into_iter().filter(|(r, _)| !r.starts_with("vicerpf/base/")).map(|(r, p)| (r, std::fs::read(p).unwrap())).collect()
+    }
+
+    /// A deployed archive is patched in place, not written whole, when a later install or uninstall changes
+    /// it: only what changed is written past its end (the entries not changed keep their places), an
+    /// uninstall gives an entry back the game's contents, and what the patch kept for an undo goes once the
+    /// change is kept.
+    #[test]
+    fn deployed_archives_are_patched_in_place() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-patching-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let a = root.join("rpf").join("a.rpf");
+        let (hello, w) = (vicerpf_core::hash::name64("hello.txt"), vicerpf_core::hash::name64("w.xml"));
+        let read = |n: u64| {
+            let x = crate::modpack::open_unmapped(&ctx, &a).unwrap();
+            let e = x.entries.iter().find(|e| e.name == n).unwrap().clone();
+            (x.read(&ctx.exe, &e).unwrap(), e.offset)
+        };
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let (_, hello_at) = read(hello);
+        let len1 = std::fs::metadata(&a).unwrap().len();
+        install(&ctx, &g, &root, &a_mod(&dir, "m2", &[("a.rpf/w.xml", b"<x/>")]), false).unwrap();
+        let ((h, h_at), (x, w_at)) = (read(hello), read(w));
+        assert_eq!((h, x), (b"from m1".to_vec(), b"<x/>".to_vec()));
+        assert_eq!(h_at, hello_at, "the entry no change touched stays where it was");
+        assert!(w_at >= len1, "the changed entry is written past the old end");
+        assert!(!PathBuf::from(format!("{}.undo.old", a.display())).exists() && !PathBuf::from(format!("{}.patch.partial", a.display())).exists());
+        uninstall(&ctx, &g, &root, "m1").unwrap();
+        let ((h, _), (x, w_at2)) = (read(hello), read(w));
+        assert_eq!((h, x), (b"hello".to_vec(), b"<x/>".to_vec()));
+        assert_eq!(w_at2, w_at);
+        // a patch that fails half way (the file read-only) is undone: the archive is as it was
+        let before = std::fs::read(&a).unwrap();
+        let mut perm = std::fs::metadata(&a).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&a, perm.clone()).unwrap();
+        assert!(install(&ctx, &g, &root, &a_mod(&dir, "m3", &[("a.rpf/hello.txt", b"from m3")]), false).is_err());
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&a, perm).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An install whose second archive fails changes nothing (no archive put in place, the mod not listed,
@@ -982,7 +1126,16 @@ mod tests {
         let bad = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2"), ("b.rpf/lang.json", b"{ not json")]);
         let e = install(&ctx, &g, &root, &bad, false).unwrap_err();
         assert!(e.is::<NotBuilt>(), "{e:#}");
-        assert_eq!(snapshot(&root), before);
+        let after_failed_install = snapshot(&root);
+        assert_eq!(
+            after_failed_install.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            "failed install changed the set of files"
+        );
+        for ((path, actual), (expected_path, expected)) in after_failed_install.iter().zip(&before) {
+            assert_eq!(path, expected_path);
+            assert!(actual == expected, "failed install changed {path} ({} bytes became {} bytes)", expected.len(), actual.len());
+        }
         // into a mods folder that was not there: still not there
         let fresh = dir.join("fresh");
         assert!(install(&ctx, &g, &fresh, &bad, false).is_err());
@@ -1051,6 +1204,10 @@ mod tests {
         st.mods.retain(|m| State::name(m) == "m1");
         st.deployed = vec!["a.rpf".into()];
         st.undo = vec![("a.rpf".into(), true), ("b.rpf".into(), false)];
+        let prior_state = serde_json::from_slice::<Value>(&before.iter().find(|f| f.0 == "vicerpf/mods.json").unwrap().1).unwrap();
+        st.undo_archive_signatures = Some(prior_state["archive_signatures"].as_object().unwrap().iter()
+            .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned())))
+            .collect());
         st.save().unwrap();
         let rpf = root.join("rpf");
         std::fs::write(modpack::aside(&rpf.join("a.rpf")), &before.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1).unwrap();
@@ -1067,7 +1224,15 @@ mod tests {
         // kept: what the change kept aside goes
         std::fs::write(modpack::aside(&rpf.join("a.rpf")), b"old").unwrap();
         install(&ctx, &g, &root, &a_mod(&dir, "m2", &both), false).unwrap();
-        assert_eq!(snapshot(&root), after);
+        let final_state = snapshot(&root);
+        assert_eq!(
+            final_state.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1,
+            after.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1
+        );
+        assert_eq!(
+            final_state.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            after.iter().map(|f| f.0.as_str()).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

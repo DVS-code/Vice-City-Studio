@@ -57,6 +57,7 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -99,7 +100,7 @@
                         <FontIcon Glyph="&#xE958;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
                             <TextBlock Text="Wheel Editor" FontWeight="SemiBold" FontSize="17"/>
-                            <TextBlock Text="Rims, tyres and stance" FontSize="13" Opacity="0.7"/>
+                            <TextBlock Text="Rims, tyres and stance, in the Part Editor" FontSize="13" Opacity="0.7"/>
                         </StackPanel>
                     </StackPanel>
                 </Button>
@@ -154,7 +155,37 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="0" Tag="Menus" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="3" Grid.Column="0" Tag="Animations" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE805;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Animation Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Change how people move" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="1" Tag="CharacterEditor" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE70F;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Character Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Skin, face and tattoos" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="3" Grid.Column="2" Tag="Liveries" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="20">
+                        <FontIcon Glyph="&#xE790;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="Livery Editor" FontWeight="SemiBold" FontSize="17"/>
+                            <TextBlock Text="Pictures on cars" FontSize="13" Opacity="0.7"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Row="4" Grid.Column="0" Tag="Menus" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE7F4;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -164,7 +195,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="1" Tag="Scripts" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="4" Grid.Column="1" Tag="Scripts" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE756;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -174,7 +205,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="3" Grid.Column="2" Tag="Uvs" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="4" Grid.Column="2" Tag="Uvs" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xF0E2;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -184,7 +215,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="4" Grid.Column="0" Tag="Viewer" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="5" Grid.Column="0" Tag="Viewer" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xF158;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -194,7 +225,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="4" Grid.Column="1" Tag="Files" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="5" Grid.Column="1" Tag="Files" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE943;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -204,7 +235,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="4" Grid.Column="2" Tag="Archives" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="5" Grid.Column="2" Tag="Archives" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xF012;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -214,7 +245,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="5" Grid.Column="0" Tag="ModelSwap" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="6" Grid.Column="0" Tag="ModelSwap" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE8EE;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -224,7 +255,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="5" Grid.Column="1" Tag="Saves" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="6" Grid.Column="1" Tag="Saves" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE74E;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">
@@ -234,7 +265,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Grid.Row="5" Grid.Column="2" Tag="Mods" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
+                <Button Grid.Row="6" Grid.Column="2" Tag="Mods" Style="{StaticResource StaticTileStyle}" Click="Tile_Click">
                     <StackPanel Orientation="Horizontal" Spacing="20">
                         <FontIcon Glyph="&#xE74C;" FontSize="30" Foreground="{ThemeResource SystemAccentColorLight2}"/>
                         <StackPanel VerticalAlignment="Center" Spacing="2">

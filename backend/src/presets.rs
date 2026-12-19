@@ -30,33 +30,47 @@ const COLOUR: usize = 12;
 /// Blocks are kept under a megabyte.
 const BLOCK: usize = 0x10_0000;
 
-pub struct Presets {
-    d: Vec<u8>,
+/// A PSIN file by its blocks: lists of one kind of structure, which references name by number and place.
+pub struct Blocks {
+    pub d: Vec<u8>,
     /// where each block starts, and its length
-    blocks: Vec<(usize, usize)>,
+    pub blocks: Vec<(usize, usize)>,
+    /// what each is a list of
+    pub kinds: Vec<u32>,
 }
 
-fn u32_at(d: &[u8], o: usize) -> Result<u32> {
+pub struct Presets(Blocks);
+
+impl std::ops::Deref for Presets {
+    type Target = Blocks;
+    fn deref(&self) -> &Blocks {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Presets {
+    fn deref_mut(&mut self) -> &mut Blocks {
+        &mut self.0
+    }
+}
+
+pub fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(d.get(o..o + 4).context("the presets end too early")?.try_into()?))
 }
 
-fn u64_at(d: &[u8], o: usize) -> Result<u64> {
+pub fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("the presets end too early")?.try_into()?))
 }
 
 type Colour = (u32, [u8; 4], u8, u8);
 
-impl Presets {
-    pub fn open(game: &Path, names: Option<PathBuf>) -> Result<Self> {
-        let reader = toc::Reader::new(game, names)?;
-        Self::read(toc::read(&reader, &game.join(ARCHIVE), FILE)?)
-    }
-
+impl Blocks {
     pub fn read(d: Vec<u8>) -> Result<Self> {
         ensure!(d.starts_with(b"PSIN"), "the presets aren't a PSIN file");
-        let mut sizes = Vec::new();
+        let (mut sizes, mut kinds) = (Vec::new(), Vec::new());
         let mut p = 8;
         while d.get(p + 8..p + 16) == Some(&[0xAA; 8]) {
+            kinds.push(u32_at(&d, p)?);
             sizes.push(u32_at(&d, p + 4)? as usize);
             p += 16;
         }
@@ -67,20 +81,60 @@ impl Presets {
             blocks.push((at, n));
             at = (at + n).next_multiple_of(16);
         }
-        let new = Self { d, blocks };
+        Ok(Self { d, blocks, kinds })
+    }
+
+    /// Where a reference leads: block and place.
+    pub fn place(&self, r: u64) -> Result<(usize, usize)> {
+        let (block, off) = ((r & 0xF_FFFF) as usize, (r >> 20) as usize);
+        let (at, n) = *block.checked_sub(1).and_then(|b| self.blocks.get(b)).context("a reference to no block")?;
+        ensure!(off <= n, "a reference past its block");
+        Ok((block - 1, at + off))
+    }
+
+    /// A reference to what `grow` would add to a block next.
+    pub fn end(&self, block: usize) -> u64 {
+        ((self.blocks[block].1 as u64) << 20) | (block as u64 + 1)
+    }
+
+    /// Adds `raw` to the end of a block. References count from the start of their block, so what lies behind only moves.
+    pub fn grow(&mut self, block: usize, raw: &[u8]) -> Result<()> {
+        let (at, n) = self.blocks[block];
+        let (end, new_end) = ((at + n).next_multiple_of(16), (at + n + raw.len()).next_multiple_of(16));
+        let mut tail = raw.to_vec();
+        tail.resize(new_end - at - n, 0);
+        self.d.splice(at + n..end, tail);
+        self.blocks[block].1 += raw.len();
+        for b in &mut self.blocks[block + 1..] {
+            b.0 += new_end - end;
+        }
+        let size = 8 + 16 * block + 4;
+        self.d[size..size + 4].copy_from_slice(&((n + raw.len()) as u32).to_le_bytes());
+        let len = u32::from_be_bytes(self.d[4..8].try_into()?) + (new_end - end) as u32;
+        self.d[4..8].copy_from_slice(&len.to_be_bytes());
+        Ok(())
+    }
+
+    /// The file, its checksum made anew.
+    pub fn finish(mut self) -> Vec<u8> {
+        checksum(&mut self.d);
+        self.d
+    }
+}
+
+impl Presets {
+    pub fn open(game: &Path, names: Option<PathBuf>) -> Result<Self> {
+        let reader = toc::Reader::new(game, names)?;
+        Self::read(toc::read(&reader, &game.join(ARCHIVE), FILE)?)
+    }
+
+    pub fn read(d: Vec<u8>) -> Result<Self> {
+        let new = Self(Blocks::read(d)?);
         let (groups, at) = new.table()?;
         ensure!(groups.is_power_of_two() && at + groups * GROUP <= new.d.len(), "the presets are laid out in another way");
         // the first preset has to be where its key says
         ensure!((0..groups).any(|g| new.d[at + g * GROUP] != FREE), "there are no presets");
         Ok(new)
-    }
-
-    /// Where a reference leads: block and place.
-    fn place(&self, r: u64) -> Result<(usize, usize)> {
-        let (block, off) = ((r & 0xF_FFFF) as usize, (r >> 20) as usize);
-        let (at, n) = *block.checked_sub(1).and_then(|b| self.blocks.get(b)).context("a reference to no block")?;
-        ensure!(off <= n, "a reference past its block");
-        Ok((block - 1, at + off))
     }
 
     fn table(&self) -> Result<(usize, usize)> {
@@ -165,11 +219,12 @@ impl Presets {
 
         // written before anything moves: the table may be behind the lists
         let block = self.lists()?;
-        let place = ((self.blocks[block].1 as u64) << 20) | (block as u64 + 1);
+        let place = self.end(block);
         preset[COLOURS..COLOURS + 4].copy_from_slice(&(list.len() as u32).to_le_bytes());
         preset[COLOURS + 4..COLOURS + 8].copy_from_slice(&(list.len() as u32).to_le_bytes());
         preset[COLOURS + 8..COLOURS + 16].copy_from_slice(&place.to_le_bytes());
         self.d[slot + 8..slot + SLOT].copy_from_slice(&preset);
+        ensure!(self.blocks[block].1 + raw.len() <= BLOCK, "there is no room for more colours");
         self.grow(block, &raw)
     }
 
@@ -189,28 +244,9 @@ impl Presets {
         last.context("no preset has colours")
     }
 
-    fn grow(&mut self, block: usize, raw: &[u8]) -> Result<()> {
-        let (at, n) = self.blocks[block];
-        ensure!(n + raw.len() <= BLOCK, "there is no room for more colours");
-        let (end, new_end) = ((at + n).next_multiple_of(16), (at + n + raw.len()).next_multiple_of(16));
-        let mut tail = raw.to_vec();
-        tail.resize(new_end - at - n, 0);
-        self.d.splice(at + n..end, tail);
-        self.blocks[block].1 += raw.len();
-        for b in &mut self.blocks[block + 1..] {
-            b.0 += new_end - end;
-        }
-        let size = 8 + 16 * block + 4;
-        self.d[size..size + 4].copy_from_slice(&((n + raw.len()) as u32).to_le_bytes());
-        let len = u32::from_be_bytes(self.d[4..8].try_into()?) + (new_end - end) as u32;
-        self.d[4..8].copy_from_slice(&len.to_be_bytes());
-        Ok(())
-    }
-
     /// The file, its checksum made anew.
-    pub fn finish(mut self) -> Vec<u8> {
-        checksum(&mut self.d);
-        self.d
+    pub fn finish(self) -> Vec<u8> {
+        self.0.finish()
     }
 }
 

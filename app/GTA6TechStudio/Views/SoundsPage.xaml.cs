@@ -56,13 +56,12 @@ public sealed partial class SoundsPage : Page
     public SoundsPage()
     {
         InitializeComponent();
-        NavigationCacheMode = NavigationCacheMode.Enabled;
+        NavigationCacheMode = NavigationCacheMode.Required;
         _player.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(Stop);
         _player.MediaFailed += (_, e) => DispatcherQueue.TryEnqueue(() => { Stop(); Wrong($"It can't be played: {e.ErrorMessage}"); });
         Unloaded += (_, _) => { if (!IsLoaded) Stop(); };
         _edits.Altered += Altered;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, () => { _edits.Load(EditMod.Folder); return Task.CompletedTask; }));
+        Mod.Bind(this, SaveAsync, () => { _edits.Load(EditMod.Folder); return Task.CompletedTask; });
         _edits.Load(EditMod.Folder);
     }
 

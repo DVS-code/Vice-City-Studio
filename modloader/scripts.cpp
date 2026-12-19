@@ -327,8 +327,12 @@ local function group(prefix, names)
 end
 game = group("", "notify help subtitle message time freeze_time weather slow_motion traffic explosion waypoint set_waypoint vehicle_names weapon_names")
 player = group("player_", "position heading teleport to_waypoint heal invincible wanted weapon vehicle ped enter outfit wears")
-vehicle = group("vehicle_", "repair flip boost")
+vehicle = group("vehicle_", "repair flip boost speed")
 entity = group("", "position move turn delete")
+model = group("model_", "info")
+types = group("types_", "info keep")
+object = group("object_", "spawn near")
+camera = group("camera_", "look off")
 function native(hash, ...) return call("native", hash, ...) end
 function vehicle.spawn(...)
   for _ = 1, 400 do
@@ -471,8 +475,66 @@ void step() {
     g_scripts.erase(std::remove_if(g_scripts.begin(), g_scripts.end(), [](auto& s) { return !s->co; }), g_scripts.end());
 }
 
+// ---- type files the game must load whole ----
+// The game only knows the models of a type file (.ztyp) that it loaded, and it loads one when a map needs it, or at
+// start for the ones its data lists; it knows the models maps place without that. A model a mod adds to a type file
+// (an own model of the Map Editor) would stay unknown, and the map entity that uses it would be dropped. So the type
+// files of the installed mods are asked for and kept, as the game's loader of listed type files does (gamelink's
+// types_keep; runs g14 to g17).
+
+std::mutex g_keepLock;
+std::vector<std::string> g_keep;  // names without folder or extension, still to be asked for
+
+void findTypeFiles(const std::wstring& dir, std::vector<std::string>& out) {
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            findTypeFiles(dir + L"\\" + name, out);
+            continue;
+        }
+        std::string n(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nullptr, 0, nullptr, nullptr)), '\0');
+        if (n.empty()) continue;
+        WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, n.data(), static_cast<int>(n.size()), nullptr, nullptr);
+        n.pop_back();  // its NUL
+        for (auto& c : n) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        for (const char* end : {".ztyp", ".ztyp.xml"}) {
+            size_t e = strlen(end);
+            if (n.size() > e && n.compare(n.size() - e, e, end) == 0) {
+                std::string stem = n.substr(0, n.size() - e);
+                if (std::find(out.begin(), out.end(), stem) == out.end()) out.push_back(stem);
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// On the game's thread. Tries again on later ticks while the game's store of type files isn't made yet.
+void keepTypes() {
+    std::lock_guard<std::mutex> lock(g_keepLock);
+    if (g_keep.empty() || !g_call) return;
+    for (size_t i = 0; i < g_keep.size();) {
+        const std::string& name = g_keep[i];
+        Value v{TEXT, static_cast<uint32_t>(name.size()), reinterpret_cast<uint64_t>(name.data()), 0}, out[4]{};
+        int got = g_call("types_keep", 10, &v, 1, out, 4);
+        if (got == -2) return;
+        if (got == -1) {
+            std::string why(reinterpret_cast<const char*>(out[0].a), out[0].len);
+            if (why.find("isn't ready") != std::string::npos) return;
+            vcsLog(L"type file %s: not kept: %s", wide(name).c_str(), wide(why).c_str());
+        } else {
+            vcsLog(L"type file %s: loaded and kept%s", wide(name).c_str(), got > 0 && out[0].a ? L"" : L" (it was already)");
+        }
+        g_keep.erase(g_keep.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 extern "C" void gameTick() {
     g_lastTick = GetTickCount64();
+    keepTypes();
     step();
 }
 
@@ -612,7 +674,11 @@ void start(uint8_t* base, const std::wstring& exe, const std::wstring& dir) {
     if (started.exchange(true)) return;
     g_dir = dir + L"\\vcs";
     auto folders = modFolders();
-    if (folders.empty()) return;  // no menu with actions, no scripts: the game is left as it is
+    // VCS_KEEP_TYPES=0: not asked for (to test own models that take over placed props without it)
+    wchar_t keep[4] = L"";
+    if (GetEnvironmentVariableW(L"VCS_KEEP_TYPES", keep, 4) != 1 || keep[0] != L'0') findTypeFiles(dir + L"\\vicerpf\\packages", g_keep);
+    if (folders.empty() && g_keep.empty()) return;  // no menu with actions, no scripts, no type files: the game is left as it is
+    for (auto& name : g_keep) vcsLog(L"type file %s: to be loaded whole", wide(name).c_str());
     HMODULE mapped = LoadLibraryExW(exe.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!mapped) {
         vcsLog(L"scripts: the game's executable wasn't read (%lu)", GetLastError());

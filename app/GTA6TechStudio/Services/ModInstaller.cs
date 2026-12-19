@@ -23,6 +23,8 @@ public static class ModInstaller
     /// <summary>Installs a mod folder, and the mod loader with it when it is not there yet. Null when done, else what went wrong.</summary>
     public static async Task<string?> InstallAsync(string folder, Action<string>? log = null)
     {
+        log?.Invoke($"Installing for {App.Settings.Host}: {App.Settings.ModsFolder}");
+        if (App.Settings.ModsFolderError is { } problem) return problem;
         if (!Vicerpf.LoaderInstalled)
         {
             if (!await App.ConfirmAsync("Install the mod loader too?", $"Mods need it to load. It goes into {App.Settings.ModsFolder}.", "Install loader"))
@@ -34,12 +36,17 @@ public static class ModInstaller
         return result.Ok ? null : result.Combined;
     }
 
-    /// <summary>Each changed archive is written anew, whole, into the mods folder. What to say when that doesn't fit.</summary>
+    /// <summary>A changed archive is written anew, whole, into the mods folder the first time; one already there is
+    /// patched in place (vicerpf writes only what changed, at its end), so only archives not there yet count.
+    /// What to say when they don't fit.</summary>
     private static string? NoRoom(string folder)
     {
         try
         {
-            long need = Directory.EnumerateDirectories(folder, "*.rpf").Select(d => new FileInfo(Path.Combine(App.Settings.GameFolder, Path.GetFileName(d)))).Where(f => f.Exists).Sum(f => f.Length);
+            var rpf = Path.Combine(App.Settings.ModsFolder, "rpf");
+            long need = Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName)
+                .Where(n => !File.Exists(Path.Combine(rpf, n!)))
+                .Select(n => new FileInfo(Path.Combine(App.Settings.GameFolder, n!))).Where(f => f.Exists).Sum(f => f.Length);
             var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(App.Settings.ModsFolder))!);
             if (need == 0 || drive.AvailableFreeSpace > need + (1L << 30)) return null;
             return $"Error: {drive.Name} needs {Math.Ceiling(need / 1e9) + 1:0} GB of free space, and has {drive.AvailableFreeSpace / 1e9:0}. The game's archives with changes in them are copied there.";

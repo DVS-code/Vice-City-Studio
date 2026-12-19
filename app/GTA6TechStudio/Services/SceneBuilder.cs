@@ -34,6 +34,10 @@ public sealed class ViewMaterial
     public SDX.Color4 Factor { get; init; } = new(1f, 1f, 1f, 1f);
     public byte[]? BaseColorImage { get; init; }
     public byte[]? NormalImage { get; init; }
+    /// <summary>glTF's roughness (green) and metal (blue) picture, and the two numbers it is multiplied with.</summary>
+    public byte[]? RoughImage { get; init; }
+    public float Roughness { get; init; } = 1;
+    public float Metal { get; init; } = 1;
     public bool DoubleSided { get; init; }
     public string AlphaMode { get; init; } = "OPAQUE";
 }
@@ -272,8 +276,14 @@ public static class SceneBuilder
         byte[]? normalImage = null;
         if (m["normalTexture"]?["index"] is JsonNode nt && doc.TextureImage(nt.GetValue<int>()) is int ni)
             normalImage = doc.ImageBytes(ni);
+        byte[]? roughImage = null;
+        if (pbr?["metallicRoughnessTexture"]?["index"] is JsonNode rt && doc.TextureImage(rt.GetValue<int>()) is int ri)
+            roughImage = doc.ImageBytes(ri);
         return new ViewMaterial
         {
+            RoughImage = roughImage,
+            Roughness = pbr?["roughnessFactor"]?.GetValue<float>() ?? 1,
+            Metal = pbr?["metallicFactor"]?.GetValue<float>() ?? 1,
             Name = m["name"]?.GetValue<string>() ?? "material",
             BaseColor = baseImage != null ? factor
                 : factor == new SDX.Color4(1f, 1f, 1f, 1f) ? new SDX.Color4(0.8f, 0.8f, 0.8f, 1f)

@@ -7,7 +7,7 @@
 //! which file of the game holds an object (`who`), which is what editing needs. Positions in answers are the game's (Z
 //! up) unless something else is said.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -24,6 +24,7 @@ use sixng_core::resource::Resource;
 use sixng_core::scan::Entry;
 use sixng_core::{batches, bounds, heightmap, meta7a, navmesh};
 
+use crate::layers::{Edits, Layers};
 use crate::toc;
 
 const LEVELS: &str = "levels.rpf";
@@ -86,6 +87,17 @@ pub fn serve(game: PathBuf, work: PathBuf, names: Option<PathBuf>) -> Result<()>
     for worker in workers {
         let _ = worker.join();
     }
+    Ok(())
+}
+
+/// What opening the Map Editor builds the first time (`index.rs`): the world's index and tree, the models' names,
+/// and the ground, its heights and its picture.
+pub fn warm(game: &Path, work: &Path, names: Option<PathBuf>, say: impl Fn(String) + Send + Sync + Clone + 'static) -> Result<()> {
+    let world = World { game: game.to_path_buf(), work: work.to_path_buf(), names };
+    world.open(&say)?;
+    world.ground(&say)?;
+    say("Drawing the ground".into());
+    ovf::ground::ground_png(&world.game, &world.work)?;
     Ok(())
 }
 
@@ -171,7 +183,17 @@ impl World {
             }
             "textures" => Ok(area::world_textures(&self.work, &field::<Vec<String>>(with, "keys")?)),
             "shapes" => self.shapes(field(with, "kind")?, &say),
-            "shape" => self.shape(field(with, "kind")?, field(with, "offset")?),
+            "shape" => self.shape(field(with, "kind")?, field(with, "offset")?, with.get("edits").map(|_| field(with, "edits")).transpose()?),
+            // what a ray meets of the pieces shown, as the mod changes them
+            "layer-hit" => {
+                let kind: ShapeKind = field(with, "kind")?;
+                let walking = matches!(kind, ShapeKind::Navigation);
+                Ok(serde_json::to_vec(&self.layers().hit(walking, &field::<Vec<u64>>(with, "offsets")?, field(with, "from")?, field(with, "along")?, &field(with, "edits")?)?)?)
+            }
+            "layer-save" => {
+                self.scan(ShapeKind::Navigation.archive(), &say)?;
+                Ok(serde_json::to_vec(&self.layers().save(&field(with, "edits")?, Path::new(&field::<String>(with, "out")?), &field::<Vec<String>>(with, "known")?)?)?)
+            }
             "who" => self.who(field(with, "position")?, with.get("archetype").and_then(Value::as_u64).map(|a| a as u32), &say),
             "model-key" => self.model_key(&field::<String>(with, "name")?),
             "home" => self.home(&field::<String>(with, "name")?, &say),
@@ -300,8 +322,24 @@ impl World {
         Ok(out)
     }
 
-    /// One piece as triangles: corners (3 f32 and a colour, u32 RGBA), three to a triangle.
-    fn shape(&self, kind: ShapeKind, offset: u64) -> Result<Vec<u8>> {
+    fn layers(&self) -> Layers<'_> {
+        Layers { game: &self.game, work: &self.work, names: self.names.clone() }
+    }
+
+    /// One piece as triangles: corners (3 f32 and a colour, u32 RGBA), three to a triangle. As the mod changes it, when
+    /// `edits` says how.
+    fn shape(&self, kind: ShapeKind, offset: u64, edits: Option<Edits>) -> Result<Vec<u8>> {
+        // a colour of its own for each material or kind of ground
+        let of = |h: u32| {
+            let h = h.wrapping_mul(2_654_435_761);
+            let part = |s: u32| ((h >> s) & 255) * 150 / 255 + 90;
+            part(0) | part(8) << 8 | part(16) << 16 | 0xFF00_0000
+        };
+        if let Some(edits) = edits {
+            if let Some(changed) = self.layers().shape(matches!(kind, ShapeKind::Navigation), offset, &edits, of)? {
+                return Ok(changed);
+            }
+        }
         let scan = ovf::index_cache::load(&self.work.join("index"), kind.archive())?;
         let entry = scan.entries.iter().find(|e| e.off == offset).context("no such piece")?;
         let resource = Resource::load_sys(&self.game.join(kind.archive()), entry)?;
@@ -311,12 +349,6 @@ impl World {
                 out.extend_from_slice(&v.to_le_bytes());
             }
             out.extend_from_slice(&colour.to_le_bytes());
-        };
-        // a colour of its own for each material or kind of ground
-        let of = |h: u32| {
-            let h = h.wrapping_mul(2_654_435_761);
-            let part = |s: u32| ((h >> s) & 255) * 150 / 255 + 90;
-            part(0) | part(8) << 8 | part(16) << 16 | 0xFF00_0000
         };
         match kind {
             ShapeKind::Collision => {
@@ -385,6 +417,11 @@ impl World {
 
     /// The objects that stand at a place (within 5 cm), the nearest first: which file holds each.
     fn who(&self, at: [f32; 3], archetype: Option<u32>, say: &impl Fn(String)) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&self.found_at(at, archetype, say)?)?)
+    }
+
+    /// What the map files place within 5 cm of `at` (of one archetype, or any), nearest first, at most 16.
+    fn found_at(&self, at: [f32; 3], archetype: Option<u32>, say: &impl Fn(String)) -> Result<Vec<Found>> {
         const NEAR: f32 = 0.05;
         let index = self.index()?;
         let files = self.files(say)?;
@@ -408,7 +445,7 @@ impl World {
             .collect();
         found.sort_by(|a, b| a.away.total_cmp(&b.away));
         found.truncate(16);
-        Ok(serde_json::to_vec(&found)?)
+        Ok(found)
     }
 
     /// A map file that places a model: what the model needs is loaded with it.
@@ -479,8 +516,15 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
 /// (an entry of levels.rpf, a prop's `.zdr`) with the glb's mesh in place of its own at every level of detail, so it
 /// draws with the carrier's material. It is written to `out` beside the carrier, as `<name>.zdr`; the game finds it by
 /// that name (vicerpf adds the entry). What is returned: where it went, and the box about it in the game's space.
-pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path) -> Result<Value> {
+///
+/// With `instead` (a prop of the carrier's archive that no map places, see [`donors`]) the model is written in that
+/// prop's place, as `<instead>.zdr`, and the game finds it as it finds the prop: an added entry was never seen loaded
+/// in game (runs r20 to r23, g1 and g2), a replaced one always was.
+pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path, instead: Option<&str>, texture: Option<&Picture>) -> Result<Value> {
     anyhow::ensure!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "a model's name is small letters, digits and _");
+    if let Some(donor) = instead {
+        anyhow::ensure!(!donor.is_empty() && !donor.contains(['/', '\\', '.']), "--as names a prop, without folder or extension");
+    }
     let inner = carrier.strip_prefix("levels.rpf/").context("the carrier is an entry of levels.rpf")?;
     anyhow::ensure!(inner.ends_with(".zdr"), "the carrier is a drawable (.zdr)");
     let glb = std::fs::read(glb_path).with_context(|| format!("reading {}", glb_path.display()))?;
@@ -488,6 +532,16 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     let (stock, virt) = toc::read_resource(&reader, &game.join(LEVELS), inner)?;
     let before = stock.len();
     let mut d = stock;
+    let (min, max) = crate::geometry_edit::glb_box(&glb)?;
+    let collision = fit_collision(&mut d, virt, min, max);
+    // its own look: the glb's picture (or colour) in the place of a texture no one sees, which the model then shows
+    let textured = match texture {
+        Some(t) if write_picture(glb_path, t)? => {
+            set_diffuse(&mut d, virt, t.hash)?;
+            Some(format!("{:016x}", t.hash))
+        }
+        _ => None,
+    };
     let mut levels = Vec::new();
     for lod in 0..4 {
         match crate::geometry_edit::replace(&mut d, virt, &glb, lod, true) {
@@ -506,16 +560,327 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     // (vicerpf `like_tag`). Without them the game never read the new entry.
     let (mut d, grown) = crate::mesh_store::open(d);
     let (dir, file) = carrier.rsplit_once('/').context("the carrier has no folder")?;
-    d.extend_from_slice(b"VCSLIKE\0");
-    d.extend_from_slice(&vicerpf_core::hash::name64(file.trim_end_matches(".zdr")).to_le_bytes());
+    // its own texture is streamed only for an entry that lists it (chunk 4 of the archive, vicerpf `dep_tags`;
+    // run g23: without it the model drew black)
+    if let Some(t) = texture.filter(|_| textured.is_some()) {
+        d.extend_from_slice(b"VCSDEP\0\0");
+        d.extend_from_slice(&t.hash.to_le_bytes());
+    }
+    if instead.is_none() {
+        d.extend_from_slice(b"VCSLIKE\0");
+        d.extend_from_slice(&vicerpf_core::hash::name64(file.trim_end_matches(".zdr")).to_le_bytes());
+    }
     d.extend_from_slice(b"VCSVIRT\0");
     d.extend_from_slice(&(grown.unwrap_or(virt) as u64).to_le_bytes());
-    let entry = format!("{dir}/{name}.zdr");
+    let entry = format!("{dir}/{}.zdr", instead.unwrap_or(name));
     let at = out.join(entry.split('/').collect::<PathBuf>());
     std::fs::create_dir_all(at.parent().unwrap())?;
     std::fs::write(&at, &d).with_context(|| format!("writing {}", at.display()))?;
-    let (min, max) = crate::geometry_edit::glb_box(&glb)?;
     // as the map and type files have them: the 64-bit id's bytes in hex, the 32-bit one as a number
-    let id = meta7a::asset_id(name).to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    Ok(json!({ "entry": entry, "file": at, "min": min, "max": max, "modelId": id, "archetype": meta7a::joaat(name), "levels": levels }))
+    let called = instead.unwrap_or(name);
+    let id = meta7a::asset_id(called).to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let collision = match collision {
+        Ok(()) => json!("a box about the model"),
+        Err(e) => json!(format!("the carrier's own: {e:#}")),
+    };
+    Ok(json!({ "entry": entry, "file": at, "min": min, "max": max, "modelId": id, "archetype": meta7a::joaat(called), "levels": levels, "collision": collision, "texture": textured }))
+}
+
+/// joaat("DiffuseTex"): the shader parameter of the base colour map.
+const DIFFUSE: &str = "c8e8c282";
+/// A shader's "no texture".
+const NO_TEXTURE: &str = "5d7a3a87cc19967d";
+
+/// A texture of the game's stores that an own model's picture goes into: its hash, its size, and the file the
+/// picture is written to (in the mod: `<store>.ttpf/<hash>.png`).
+pub struct Picture {
+    pub hash: u64,
+    pub width: u32,
+    pub height: u32,
+    pub out: PathBuf,
+}
+
+/// Writes the glb's look as a picture of `t`'s size: the base colour map of its first material that has one, else
+/// that material's base colour, plain. False when it has neither (no material, or plain white): the model then
+/// keeps the carrier's look.
+fn write_picture(glb: &Path, t: &Picture) -> Result<bool> {
+    let (doc, _, images) = gltf::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
+    let pbr = doc.materials().map(|m| m.pbr_metallic_roughness()).collect::<Vec<_>>();
+    let mapped = pbr.iter().find_map(|p| {
+        let i = images.get(p.base_color_texture()?.texture().source().index())?;
+        let px = crate::garment_source::rgba(i)?;
+        let tint = p.base_color_factor();
+        let px: Vec<u8> = px.chunks_exact(4).flat_map(|c| [0, 1, 2].map(|k| (c[k] as f32 * tint[k]).round().clamp(0.0, 255.0) as u8).into_iter().chain([255])).collect();
+        image::RgbaImage::from_raw(i.width, i.height, px)
+    });
+    let img = match mapped {
+        Some(img) => image::imageops::resize(&img, t.width, t.height, image::imageops::FilterType::Lanczos3),
+        None => {
+            let Some(c) = pbr.iter().map(|p| p.base_color_factor()).find(|c| c[..3].iter().any(|v| *v < 0.99)) else { return Ok(false) };
+            // the factor is linear; the texture holds sRGB
+            let srgb = |v: f32| (if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } * 255.0).round().clamp(0.0, 255.0) as u8;
+            image::RgbaImage::from_pixel(t.width, t.height, image::Rgba([srgb(c[0]), srgb(c[1]), srgb(c[2]), 255]))
+        }
+    };
+    if let Some(p) = t.out.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    img.save(&t.out).with_context(|| format!("writing {}", t.out.display()))?;
+    Ok(true)
+}
+
+/// Points every DiffuseTex of the drawable's shaders at the texture `hash`. A shader's texture entry: its parameter
+/// slots at +0x10, each to its texture at +0x30, which holds the hash at +8 (as garment.rs `flatten`).
+fn set_diffuse(d: &mut [u8], virt: usize, hash: u64) -> Result<()> {
+    let r = Resource { sys: d[..virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+    let ptr = |o: usize| -> Option<usize> {
+        let p = u64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
+        (0x5000_0000..0x5000_0000 + virt as u64).contains(&p).then(|| (p - 0x5000_0000) as usize)
+    };
+    let mut at = Vec::new();
+    for s in sixng_core::drawable::find_shaders(&r) {
+        for t in s.textures.iter().filter(|t| t.param_hash == DIFFUSE && t.hash64 != NO_TEXTURE) {
+            let x = ptr(s.record_off as usize + 0x10).and_then(|a| ptr(a + 8 * t.param)).and_then(|t| ptr(t + 0x30));
+            if let Some(x) = x.filter(|&x| format!("{:016x}", u64::from_le_bytes(d[x + 8..x + 16].try_into().unwrap())) == t.hash64) {
+                at.push(x);
+            }
+        }
+    }
+    anyhow::ensure!(!at.is_empty(), "the carrier has no base colour map to point elsewhere");
+    for x in at {
+        d[x + 8..x + 16].copy_from_slice(&hash.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Base colour maps (their hashes) that only props no map places use, of the archives under `under` (a folder of
+/// levels.rpf, `levels.rpf/levels/americas/props/`), each with one such prop: the game never loads those props (runs
+/// g14 to g16), so what such a map shows is seen there nowhere, and an own model's picture can take its place (a
+/// store's textures can be replaced, not added to). A map any other model there uses is left out. Read once, then
+/// kept in the work folder.
+pub fn texture_donors(game: &Path, work: &Path, names: Option<PathBuf>, under: &str) -> Result<Value> {
+    use rayon::prelude::*;
+    #[derive(Serialize, serde::Deserialize)]
+    struct Free(Vec<(String, String)>);
+    let key = format!("texture_donors_{:08x}_", meta7a::joaat(under));
+    let free: Free = crate::wear::kept(game, work, &key, || {
+        eprintln!("{}", json!({ "status": "Looking for textures no one sees (once)" }));
+        let reader = toc::Reader::new(game, names)?;
+        let index = ovf::map::map_index(game, work, |_, _, _| {}, |_, _| {})?;
+        let placed: HashSet<u32> = index.models.iter().map(|m| match u32::from_str_radix(m, 16) {
+            Ok(h) if m.len() == 8 => h,
+            _ => meta7a::joaat(m),
+        }).chain(index.placed_otherwise.iter().copied()).collect();
+        let zdrs: Vec<(String, bool)> = toc::list(&reader, &game.join(LEVELS), LEVELS)?
+            .into_iter()
+            .map(|(e, _)| e)
+            .filter(|e| e.ext.as_deref() == Some("zdr") && e.path.starts_with(under))
+            .map(|e| (e.path.clone(), e.named))
+            .collect();
+        let read: Vec<(bool, String, Vec<String>)> = zdrs
+            .par_iter()
+            .filter_map(|(path, named)| {
+                let inner = path.strip_prefix("levels.rpf/")?;
+                let (d, virt) = toc::read_resource(&reader, &game.join(LEVELS), inner).ok()?;
+                let r = Resource { sys: d[..virt.min(d.len())].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+                let maps = sixng_core::drawable::find_shaders(&r).into_iter().flat_map(|s| s.textures).filter(|t| t.param_hash == DIFFUSE && t.hash64 != NO_TEXTURE).map(|t| t.hash64).collect();
+                let stem = path.rsplit('/').next()?.trim_end_matches(".zdr").to_string();
+                let unseen = *named && !placed.contains(&meta7a::joaat(&stem));
+                Some((unseen, stem, maps))
+            })
+            .collect();
+        let used: HashSet<&String> = read.iter().filter(|r| !r.0).flat_map(|r| &r.2).collect();
+        let mut seen = HashSet::new();
+        Ok(Free(read.iter().filter(|r| r.0).flat_map(|r| r.2.iter().map(move |m| (m.clone(), r.1.clone()))).filter(|(m, _)| !used.contains(m) && seen.insert(m.clone())).collect()))
+    })?;
+    let list: Vec<Value> = free.0.iter().map(|(m, p)| json!({ "texture": m, "prop": p })).collect();
+    Ok(json!({ "under": under, "textures": list }))
+}
+
+/// Makes the carrier's collision a box about the model (`min`, `max`, in the drawable's space, metres). A prop's
+/// drawable holds its collision (a bound, like GTA V's): its pointer at +0xC8 leads to a composite bound with one
+/// child, a box (type 3), in `prefab_am_concrete_base_01` (the block itself). The box's size is in several places,
+/// all written here: the box's own header (half sizes about its middle, the radius about it, then at +0x60 its
+/// inertia per mass, (y²+z²)/3, (x²+z²)/3, (x²+y²)/3 of the half sizes, and its volume), the composite's header (the
+/// box in the model, its middle twice, the same inertia and volume), the child's place (the translation of its
+/// transform; its turn, 180° about x, keeps a box about its middle), the box's bounds (+0xB0) and the composite's
+/// tree of bounds (+0x90, +0x28, +0x18; min and max each with x again in the fourth place).
+fn fit_collision(d: &mut [u8], virt: usize, min: [f32; 3], max: [f32; 3]) -> Result<()> {
+    let ptr = |d: &[u8], o: usize| -> Result<usize> {
+        let p = u64::from_le_bytes(d.get(o..o + 8).context("past the end")?.try_into()?);
+        let at = (p & 0x0FFF_FFFF) as usize;
+        anyhow::ensure!(p >> 28 == 5 && at + 0x20 <= virt, "no pointer at {o:#x}");
+        Ok(at)
+    };
+    let put = |d: &mut [u8], o: usize, v: &[f32]| {
+        for (k, x) in v.iter().enumerate() {
+            d[o + 4 * k..o + 4 * k + 4].copy_from_slice(&x.to_le_bytes());
+        }
+    };
+    let b = ptr(d, 0xC8).context("the carrier has no collision")?;
+    anyhow::ensure!(d[b + 0x10] == 6 && d[b + 0x98..b + 0x9C] == [1, 0, 1, 0], "its collision isn't one piece");
+    let k = ptr(d, ptr(d, b + 0x70)?)?;
+    anyhow::ensure!(b + 0x70 <= virt && k + 0x70 <= virt, "its collision runs past the page");
+    anyhow::ensure!(d[k + 0x10] == 3, "its collision isn't a box");
+    let tree = ptr(d, ptr(d, ptr(d, b + 0x90)? + 0x28)? + 0x18)?;
+    let edges = ptr(d, k + 0xB0)?;
+    let transforms = [ptr(d, b + 0x78)?, ptr(d, b + 0x80)?];
+
+    let c: [f32; 3] = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
+    // not thinner than 10 cm
+    let h: [f32; 3] = std::array::from_fn(|i| ((max[i] - min[i]) / 2.0).max(0.05));
+    let radius = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+    let sq = h.map(|v| v * v);
+    let mass = [(sq[1] + sq[2]) / 3.0, (sq[0] + sq[2]) / 3.0, (sq[0] + sq[1]) / 3.0, 8.0 * h[0] * h[1] * h[2]];
+    let lo: [f32; 3] = std::array::from_fn(|i| c[i] - h[i]);
+    let hi: [f32; 3] = std::array::from_fn(|i| c[i] + h[i]);
+
+    put(d, k + 0x14, &[radius]);
+    put(d, k + 0x20, &h);
+    put(d, k + 0x30, &h.map(|v| -v));
+    put(d, k + 0x60, &mass);
+    put(d, b + 0x14, &[radius]);
+    put(d, b + 0x20, &hi);
+    put(d, b + 0x30, &lo);
+    put(d, b + 0x40, &c);
+    put(d, b + 0x50, &c);
+    put(d, b + 0x60, &mass);
+    for t in transforms {
+        put(d, t + 48, &c);
+    }
+    put(d, edges, &lo.map(|v| v - 5e-4));
+    put(d, edges + 0x10, &hi.map(|v| v + 5e-4));
+    // the tree's are a little wider, on a grid of 1/512 m
+    let (down, up) = (lo.map(|v| (v * 512.0).floor() / 512.0), hi.map(|v| (v * 512.0).ceil() / 512.0));
+    put(d, tree, &[down[0], down[1], down[2], down[0]]);
+    put(d, tree + 0x10, &[up[0], up[1], up[2], up[0]]);
+    Ok(())
+}
+
+/// Props of `archive` (an archive in levels.rpf, `levels.rpf/...`) that an own model can take the place of: named
+/// `.zdr` entries whose model the map files place as entities, at most [`MOST_PLACED`] times and never otherwise (in
+/// an interior or a batch of copies), fewest first, each with its placements and the map-file entries that make them
+/// (what the Map Editor's "who" finds there, with the model's `_batchlod`/`_imposter` copies). The game only knows
+/// models that some map places (runs g14 to g16: an unplaced prop's model was unknown to it, and an entity of it was
+/// dropped), so an own model takes over a placed one and the mod removes that one's placements.
+pub fn donors(game: &Path, work: &Path, names: Option<PathBuf>, archive: &str) -> Result<Value> {
+    const MOST_PLACED: usize = 16;
+    const LISTED: usize = 30;
+    let inner = archive.strip_prefix("levels.rpf/").context("the archive is in levels.rpf")?;
+    let reader = toc::Reader::new(game, names.clone())?;
+    let shown = toc::entries_in(&reader, &game.join(LEVELS), inner)?;
+    let index = ovf::map::map_index(game, work, |_, _, _| {}, |_, _| {})?;
+    let hash_of = |model: &str| match u32::from_str_radix(model, 16) {
+        // an unnamed one is its hash in 8 hex digits
+        Ok(hash) if model.len() == 8 => hash,
+        _ => meta7a::joaat(model),
+    };
+    let mut placed: HashMap<u32, Vec<[f32; 3]>> = HashMap::new();
+    for (position, model) in &index.entities {
+        if let Some(model) = index.models.get(*model as usize) {
+            placed.entry(hash_of(model)).or_default().push(*position);
+        }
+    }
+    let mut candidates: Vec<(usize, String, u32)> = shown
+        .iter()
+        .filter_map(|s| s.strip_suffix(".zdr"))
+        .filter(|stem| !(stem.len() == 16 && stem.chars().all(|c| c.is_ascii_hexdigit())))
+        .map(|stem| (stem.to_string(), meta7a::joaat(stem)))
+        .filter(|(_, hash)| !index.placed_otherwise.contains(hash))
+        .filter_map(|(stem, hash)| placed.get(&hash).map(|p| (p.len(), stem, hash)))
+        .filter(|(n, _, _)| *n <= MOST_PLACED)
+        .collect();
+    candidates.sort();
+    let world = World { game: game.to_path_buf(), work: work.to_path_buf(), names };
+    let quiet = |_: String| {};
+    let mut list = Vec::new();
+    for (_, stem, hash) in candidates {
+        if list.len() == LISTED {
+            break;
+        }
+        let copies = [format!("{stem}_batchlod"), format!("{stem}_imposter")];
+        let mut placements = Vec::new();
+        for position in &placed[&hash] {
+            let found = world.found_at(*position, None, &quiet)?;
+            let targets: Vec<Value> = found
+                .iter()
+                .filter(|f| f.archetype == format!("{hash:08x}") || copies.iter().any(|c| f.name.eq_ignore_ascii_case(c)))
+                .map(|f| json!({ "file": f.file, "kind": f.kind, "archetype": u32::from_str_radix(&f.archetype, 16).unwrap_or(0), "position": f.position }))
+                .collect();
+            if !targets.iter().any(|t| t["archetype"] == json!(hash)) {
+                break;
+            }
+            placements.push(json!({ "position": position, "targets": targets }));
+        }
+        // only a prop whose every placement can be removed
+        if placements.len() == placed[&hash].len() {
+            list.push(json!({ "name": stem, "archetype": format!("0x{hash:08X}"), "entry": format!("{archive}/{stem}.zdr"), "placements": placements }));
+        }
+    }
+    Ok(json!({ "archive": archive, "placedModels": index.models.len(), "donors": list }))
+}
+
+/// A member of a drawable dictionary of `archive` as a .glb with its textures beside it, exported by SixNG into the
+/// work folder: `key` is a map model's key (the dictionary's offset, and above 40 bits the member's place from 1).
+/// Returns the .glb and the member's name.
+pub fn member_glb(game: &Path, work: &Path, archive: &str, key: u64) -> Result<(PathBuf, String)> {
+    let space = Workspace::new(game, work);
+    let a = space.resolve(archive)?;
+    let index = space.load_index(&a)?;
+    let off = key & ((1 << 40) - 1);
+    let e = index.entries.iter().find(|e| e.off == off).with_context(|| format!("{archive} has no entry at {off:#x}: open the map again"))?;
+    let place = (key >> 40) as usize;
+    let member = e.members.get(place.wrapping_sub(1)).with_context(|| format!("{} has no member {place}", e.id))?.clone();
+    let selected = sixng_core::export::member_entry(e, &member)?;
+    let dir = work.join("exports").join("members");
+    let options = sixng_core::export::ExportOptions {
+        out: dir.clone(), png: true, dds: false, raw: false, force: true, skip_embedded_textures: false, body_shape: Vec::new(), head_skin: 0, paint: None,
+        tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(),
+        link_store: false,
+    };
+    let item = sixng_core::export::export_entry(&a, &selected, &options)?;
+    anyhow::ensure!(item.error.is_none(), "{member}: {}", item.error.unwrap_or_default());
+    let glb = item.files.iter().find(|f| f.to_ascii_lowercase().ends_with(".glb")).with_context(|| format!("{member}: no model was written"))?;
+    let glb = if Path::new(glb).is_absolute() { PathBuf::from(glb) } else { dir.join(glb) };
+    anyhow::ensure!(glb.is_file(), "{member}: {} is missing", glb.display());
+    Ok((glb, member))
+}
+
+/// `glb` written into `out` as `<name>.glb`, the pictures it links to copied into `out/textures` and its links
+/// pointed there, so the folder holds all of it. Returns the .glb written and how many pictures went with it.
+pub fn place_glb(glb: &Path, out: &Path, name: &str) -> Result<(PathBuf, usize)> {
+    let bytes = std::fs::read(glb)?;
+    anyhow::ensure!(bytes.len() >= 20 && &bytes[..4] == b"glTF", "{} is not a .glb", glb.display());
+    let n = u32::from_le_bytes(bytes[12..16].try_into()?) as usize;
+    let mut j: serde_json::Value = serde_json::from_slice(&bytes[20..20 + n])?;
+    let rest = &bytes[20 + n..];
+    let from = glb.parent().context("a .glb without a folder")?;
+    let mut copied = std::collections::HashSet::new();
+    std::fs::create_dir_all(out)?;
+    for image in j["images"].as_array_mut().into_iter().flatten() {
+        let Some(uri) = image["uri"].as_str().map(str::to_string) else { continue };
+        let source = from.join(uri.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let file = Path::new(&uri).file_name().context("a picture without a name")?.to_string_lossy().into_owned();
+        if source.is_file() && copied.insert(file.clone()) {
+            std::fs::create_dir_all(out.join("textures"))?;
+            std::fs::copy(&source, out.join("textures").join(&file))?;
+        }
+        image["uri"] = json!(format!("textures/{file}"));
+    }
+    let mut chunk = serde_json::to_vec(&j)?;
+    while chunk.len() % 4 != 0 {
+        chunk.push(b' ');
+    }
+    let mut b = Vec::with_capacity(20 + chunk.len() + rest.len());
+    b.extend_from_slice(b"glTF");
+    b.extend_from_slice(&2u32.to_le_bytes());
+    b.extend_from_slice(&((20 + chunk.len() + rest.len()) as u32).to_le_bytes());
+    b.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"JSON");
+    b.extend_from_slice(&chunk);
+    b.extend_from_slice(rest);
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let target = out.join(format!("{safe}.glb"));
+    std::fs::write(&target, b)?;
+    Ok((target, copied.len()))
 }

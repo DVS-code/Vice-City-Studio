@@ -13,6 +13,28 @@ public sealed partial class SaveEditorPage
     private string _foundPs5 = "";
     private JsonNode? _ps5Entries;
     private bool _ps5Power;
+    private string? _saveRoot;
+    private RuntimeHost? _rootHost;
+    private string? SelectedRoot => _rootHost == App.Settings.Host ? _saveRoot : null;
+    private bool UseDarnerList => SelectedRoot == null && App.Settings.Host == RuntimeHost.Darner;
+
+    private static List<string> Containers(string root)
+    {
+        if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"Save folder is missing: {root}");
+        root = Path.GetFullPath(root);
+        if (File.Exists(Path.Combine(root, "manifest"))) root = Directory.GetParent(root)!.FullName;
+        var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 4, IgnoreInaccessible = false };
+        return Directory.EnumerateDirectories(root, "SARC*~*", options).Prepend(root)
+            .Where(p => System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(p), @"^SARC\d{4}~[a-fA-F0-9]{16}$"))
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void SelectRoot(string path)
+    {
+        _saveRoot = Path.GetFullPath(path);
+        _rootHost = App.Settings.Host;
+        Go("get");
+    }
 
     private void DrawStep()
     {
@@ -32,6 +54,12 @@ public sealed partial class SaveEditorPage
     private IEnumerable<UIElement> PcConnect()
     {
         var pc = _app.At("pc");
+        yield return Btn("Choose PC saves folder…", async () => { if (await PickFolderAsync() is { } path) SelectRoot(path); });
+        if (!UseDarnerList)
+        {
+            yield return Text(SelectedRoot ?? $"Choose the saves folder for {App.Settings.Host}.");
+            yield break;
+        }
         int n = pc.At("saves").Count();
         yield return Text("Nothing to sign in to");
         var (card, body) = Card("PC port save folder", Pill(n > 0 ? "Found" : "Not found", n > 0 ? "Ok" : ""));
@@ -50,6 +78,23 @@ public sealed partial class SaveEditorPage
 
     private IEnumerable<UIElement> PcGet()
     {
+        if (!UseDarnerList)
+        {
+            yield return Btn("Choose PC saves folder…", async () => { if (await PickFolderAsync() is { } path) SelectRoot(path); });
+            if (SelectedRoot is { } root)
+            {
+                List<string> paths = new();
+                string message = root;
+                try { paths = Containers(root); if (paths.Count == 0) message = $"No supported story save containers in {root}"; }
+                catch (Exception ex) { message = ex.Message; }
+                yield return Text(message);
+                foreach (var path in paths)
+                    yield return Btn(Path.GetRelativePath(root, path) == "." ? Path.GetFileName(path) : Path.GetRelativePath(root, path),
+                        () => OpenAsync("/api/pc/open", new { path }, path));
+            }
+            yield return OpenAnyCard("Open any save file or folder", "Open an individual save version or a decrypted save.");
+            yield break;
+        }
         yield return Text("Pick the save to edit");
         var (card, body) = Card("PC port saves on this PC");
         var saves = _app.At("pc").At("saves").Each().ToList();
@@ -73,9 +118,9 @@ public sealed partial class SaveEditorPage
         if (!_app.At("loaded").B() || _app.At("loadedPlatform").S() != "pc")
             body.Children.Add(Muted("Open a PC port save and edit it first. To bring a PS5 save over, open it and use Edit › Convert."));
         else
-            body.Children.Add(Row(true, Text($"Open now: {SlotName(_app.At("loadedSlot").S())}"), Btn("Save to the PC port", () => WritePcAsync("install", null, "send"), true)));
+            body.Children.Add(Row(true, Text($"Open now: {SlotName(_app.At("loadedSlot").S())}"), Btn(_pickedPcFolder == null ? "Save to the PC port" : "Save to the picked folder", () => WritePcAsync("install", null, "send"), true)));
         body.Children.Add(Log("send"));
-        body.Children.Add(Steps("Close the game and darner.", "Save. The PC port's save folder is backed up first.", "Start the game through darner and load the save."));
+        body.Children.Add(Steps("Close the game and its launcher.", _pickedPcFolder == null ? "Save. The PC port's save folder is backed up first." : "Save. The picked PC port save folder is backed up first.", "Start the game through the same launcher and load the save."));
         body.Children.Add(Muted("To undo: close the game and delete the new version folder"));
         yield return card;
     }
@@ -83,13 +128,30 @@ public sealed partial class SaveEditorPage
     private Task WritePcAsync(string where, string? dest, string log) => Try(async () =>
     {
         bool install = where == "install";
+        string? picked = install ? _pickedPcFolder : null;
+        if (install && picked == null && App.Settings.Host != RuntimeHost.Darner)
+            throw new ToolException("Open the target PC save from its own folder first, or export to a folder.");
+        if (install && picked != null)
+        {
+            var slot = _info.At("slot").S();
+            var matches = Containers(picked).Where(p => Path.GetFileName(p).StartsWith(slot + "~", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (matches.Count != 1) throw new ToolException($"Choose the specific {slot} container before saving. Found {matches.Count} in {picked}.");
+            picked = matches[0];
+        }
+        string writeWhere = picked == null ? where : "export";
+        string? writeDest = picked ?? dest;
         if (install && !await App.ConfirmAsync("Save to the PC port?",
-            "Adds this save to the PC port as a new version.\n\nClose the game and darner first. The PC port's save folder is backed up before anything is written.", "Save")) return;
-        var r = await SaveTool.PostAsync("/api/pc/write", new { where, dest });
-        var message = $"{(install ? "Added to the PC port" : "Saved")} as version {r.At("number").S()} of {(r.At("slot").S() == "SARC0015" ? "the autosave" : r.At("slot").S())}.";
+            picked == null
+                ? "Adds this save to the PC port as a new version.\n\nClose the game and its launcher first. The PC port's save folder is backed up before anything is written."
+                : $"Saves this version into the picked folder:\n{picked}\n\nClose the game and its launcher first. That folder is backed up before anything is written.", "Save")) return;
+        string? backup = picked == null ? null : BackupPcFolder(picked);
+        var r = await SaveTool.PostAsync("/api/pc/write", new { where = writeWhere, dest = writeDest });
+        var message = $"{(picked == null ? (install ? "Added to the PC port" : "Saved") : "Saved to the picked PC port folder")} as version {r.At("number").S()} of {(r.At("slot").S() == "SARC0015" ? "the autosave" : r.At("slot").S())}.";
         var text = message + "\n" + r.At("folder").S() +
-            (r.At("backup").S() is { Length: > 0 } b ? $"\nBackup of the PC port save: {b}" : "") +
+            (backup is { Length: > 0 } ? $"\nBackup of the picked PC port save: {backup}" : r.At("backup").S() is { Length: > 0 } b ? $"\nBackup of the PC port save: {b}" : "") +
             (install ? "\nTo undo: close the game and delete that version folder." : "");
+        if (picked != null && r.At("folder").S() is { Length: > 0 } exported)
+            await SaveTool.PostAsync("/api/pc/open", new { path = exported });
         await LoadSaveAsync();
         SetLog(log, text);
         await RefreshAsync();
@@ -108,17 +170,55 @@ public sealed partial class SaveEditorPage
             Btn("Open", async () =>
             {
                 if (box.Text.Trim().Length == 0) Say("Pick the save first.", true);
-                else await OpenAsync("/api/load", new { path = box.Text.Trim().Trim('"') });
+                else
+                {
+                    var path = box.Text.Trim().Trim('"');
+                    var picked = Directory.Exists(path) ? Path.GetFullPath(path) : null;
+                    await OpenAsync("/api/load", new { path }, picked);
+                }
             }, true)));
         return Fold(title, body);
     }
 
-    private Task OpenAsync(string path, object body) => Try(async () =>
+    private Task OpenAsync(string path, object body, string? pickedPcFolder = null) => Try(async () =>
     {
         if (!await MayDropEditsAsync("Open another save?")) return;
         await SaveTool.PostAsync(path, body);
         await OpenedAsync();
+        _pickedPcFolder = _info?.At("platform").S() == "pc" ? pickedPcFolder : null;
     });
+
+    private static string BackupPcFolder(string source)
+    {
+        source = Path.GetFullPath(source);
+        if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"The picked PC port save folder no longer exists: {source}");
+        var name = new DirectoryInfo(source).Name;
+        var target = Path.Combine(AppSettings.DataFolder, "Save Backups", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff"), name);
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(target, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(file, copy, overwrite: false);
+        }
+        return target;
+    }
+
+#if DEBUG
+    internal async Task<string> TestPcAsync(string root)
+    {
+        while (_starting) await Task.Delay(100);
+        SelectRoot(root);
+        var path = Containers(root).First();
+        await OpenAsync("/api/pc/open", new { path }, path);
+        if (_pickedPcFolder != path) throw new InvalidOperationException(Toast.Message);
+        await SaveTool.PostAsync("/api/setammo", new { value = 117 });
+        Go("send");
+        await WritePcAsync("install", null, "send");
+        if (Toast.Severity == InfoBarSeverity.Error) throw new InvalidOperationException(Toast.Message);
+        return $"{_info.At("slot").S()} reopened at version {_info.At("pcVersion").S()} in {path}";
+    }
+#endif
 
     // ---------- PlayStation 5 ----------
 
@@ -503,31 +603,10 @@ public sealed partial class SaveEditorPage
 
     private IEnumerable<UIElement> Help()
     {
-        static Border Topic(string title, params string[] lines)
-        {
-            var (card, body) = Card(title);
-            foreach (var l in lines) body.Children.Add(Text(l));
-            return card;
-        }
-        yield return Topic("Safety",
-            $"Every download is copied to {_app.At("data").S()} before anything changes, and the PC port's save folder is backed up before a save is added. Nothing is written until step 4.");
-        yield return Topic("Limits the game enforces",
-            "Cash on hand: $20,000 (more is wiped). BuckMe: $2,000,000 normally; more needs “Allow BuckMe above the game's limit”. Family Savings: $2,000,000. " +
-            "Ammo: each type's full load (Set all ammo writes up to 9,999, which the game may cut back). Strength 5, Cardio 4, Focus 4, bars 100, skills 99.");
-        yield return Topic("PC port",
-            "The PC port (started through darner) keeps its saves on this PC. Saving adds a new version of the save, so the one you had stays until the game saves over it. To undo, close the game and delete the new version folder shown after saving.",
-            "Converting: Edit › Convert turns a PS5 save into a PC port autosave, or puts a PC port save's progress into one of your own PS5 saves, so it stays locked to your PSN account. A save from a newer game version than the PC port's may not load there.");
-        yield return Topic("PlayStation 5",
-            "A PS5 save has two locks. The outer one is tied to your console; GarlicSaves opens and closes it on a volunteer PS5. The inner one is the game's own, and this app handles that itself, on your PC.",
-            "“No GTA VI save found”: the PS5 only has one once the game has written it. Play until the first autosave, or save in a safehouse, then quit to the home screen and connect again. The PS5 user signed in must be the one who plays.",
-            "Can't find the PS5: both must be on the same network and the PS5 on its home screen. Type its IP if the search misses it. The first time, Windows may ask to allow network access: allow it on private networks.",
-            "“Rejected with result 0x11”: the pairing belongs to another PSN user. Pair again while your user is signed in on the PS5.",
-            "Upload doesn't start: the PS5 must list “GTA6 Save Tool” in Data Transfer. If it doesn't, check the Windows firewall and try again.",
-            "Rate limited: GarlicSaves limits jobs per minute. Wait a moment and retry.");
-        yield return Topic("Xbox",
-            "An Xbox save has no console lock, so it is edited on this PC. Download and editing work. Upload is experimental because Xbox decides whether an app may write to a game's cloud saves.",
-            "Upload refused (HTTP 403): Xbox said no to the write. The cloud save isn't changed, and signing in again doesn't help. The reason Xbox gave is in Details and in Logs\\xbox.log in the save tool's folder.",
-            "“Different from the one you downloaded”: you played after downloading. Download again and redo the edit, so newer progress isn't lost.");
+        var (help, h) = Card("Help");
+        h.Children.Add(Btn("Open the documentation", () => ShellPage.Current.Navigate(typeof(DocsPage), "saves")));
+        h.Children.Add(Muted($"Backups: {_app.At("data").S()}"));
+        yield return help;
 
         var (credits, c) = Card("Credits");
         c.Children.Add(Text("PS5 transfer: GarlicTransfer by earthonion (GPL-3.0). Unlock and lock: GarlicSaves volunteers. Save research: gta-vi-save-tools, Save Garage by NotHGM, CoreyLyu76 and NinjaSaves' public option list. " +

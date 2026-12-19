@@ -1,0 +1,109 @@
+@import 'tailwindcss';
+@import '@openvi/theme/theme.css';
+
+html {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-background font-sans text-foreground antialiased select-none;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  /* Top glow: three halos of the accent across the top of the window. */
+  background-image:
+    radial-gradient(
+      40rem 14rem at 10% -6rem,
+      color-mix(in srgb, var(--color-accent-from) 13%, transparent),
+      transparent
+    ),
+    radial-gradient(40rem 14rem at 55% -6rem, color-mix(in srgb, var(--color-accent-mid) 9%, transparent), transparent),
+    radial-gradient(40rem 14rem at 95% -6rem, color-mix(in srgb, var(--color-accent-to) 11%, transparent), transparent);
+  background-repeat: no-repeat;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent-from) 45%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-from);
+  outline-offset: 2px;
+}
+
+/* Monaco draws its own focus. */
+.monaco-editor :focus-visible {
+  outline: none;
+}
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-muted) transparent;
+  }
+}
+
+[data-reduce-motion='true'] *,
+[data-reduce-motion='true'] *::before,
+[data-reduce-motion='true'] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* The selected row of a list or a tree: the same everywhere. */
+@utility row-selected {
+  background: color-mix(in srgb, var(--color-primary) 15%, transparent);
+  color: var(--color-foreground);
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
+
+/* Behind texture previews, so transparent pixels show. */
+.checkerboard {
+  background: repeating-conic-gradient(var(--color-secondary) 0 25%, var(--color-background) 0 50%) 0 0 / 16px 16px;
+}
+
+/* Loading placeholders: a muted block with a light band sweeping across it. */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--color-muted);
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--color-foreground) 6%, transparent),
+    transparent
+  );
+  animation: skeleton-sweep 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* A progress bar without a count: a segment sweeping across, to show the work goes on. */
+.progress-sweep {
+  animation: progress-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}

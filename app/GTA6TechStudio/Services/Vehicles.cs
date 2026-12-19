@@ -128,7 +128,8 @@ public static class Vehicles
     }
 
     /// <summary>Fits a car model onto a vehicle and sorts it into parts, kept as <paramref name="name"/> in the work folder.</summary>
-    public static async Task<List<SplitPart>> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name)
+    /// <param name="finishes">The user's finish per material name ("none" leaves one out), in place of the converter's.</param>
+    public static async Task<List<SplitPart>> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name, IReadOnlyDictionary<string, string>? finishes = null)
     {
         var entry = donor.Models[0];
         var args = new List<string>
@@ -137,8 +138,22 @@ public static class Vehicles
             "--out", Path.Combine(S.WorkFolder, "parts", "cars", $"{name}-on-{donor.Name}-{fit}{turns}")
         };
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
+        if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
         return node["parts"].Deserialize<List<SplitPart>>(Json) ?? new();
+    }
+
+    /// <summary>
+    /// Each material of a car model, as the converter takes it: its triangles, the finish it gets on the game car, the
+    /// one it guessed, and whether it is a wheel's (the game car keeps its own wheels). Also the finishes there are.
+    /// </summary>
+    public static async Task<(List<CarMaterial> Materials, List<string> Finishes, List<string> Warnings)> MaterialsAsync(string model, int turns)
+    {
+        var args = new List<string> { "car-materials", model };
+        if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Reading the materials of {Path.GetFileName(model)}");
+        return (node["materials"].Deserialize<List<CarMaterial>>(Json) ?? new(), node["finishes"].Deserialize<List<string>>(Json) ?? new(),
+            node["warnings"].Deserialize<List<string>>(Json) ?? new());
     }
 
     /// <summary>Writes the models of a part plan (see <see cref="PartProject.Plan"/>) into a mod's folder. Returns what could not be done.</summary>
@@ -150,6 +165,42 @@ public static class Vehicles
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-build", "--game", S.GameFolder, "--plan", file, "--out", folder }), "Building the parts");
         return (node["entries"] as JsonArray ?? new()).SelectMany(e => (e?["notes"] as JsonArray ?? new())
             .Select(n => $"{Path.GetFileName((string?)e!["entry"])}: {(string?)n}")).ToList();
+    }
+
+    /// <summary>What is wrong with <paramref name="name"/> as the model name of an add-on car copied from
+    /// <paramref name="donor"/> (vicerpf <c>mod addon</c> has the same rules), or null. The name is written over the
+    /// donor's in its vehicleinfo, so it can't be longer.</summary>
+    public static string? AddOnProblem(string name, string donor)
+    {
+        if (name.Length == 0) return "Give the new car a model name: you spawn it by that name.";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z][a-z0-9_]*$")) return "Use lower-case letters, digits and _, starting with a letter.";
+        if (name.Length > donor.Length) return $"At most {donor.Length} letters, as many as the {donor}'s model name has.";
+        if (name.EndsWith("_hi") || name.EndsWith("_mid")) return "_hi and _mid are the endings of a model's other details.";
+        if (name == donor) return $"That is the {donor}'s own name.";
+        return null;
+    }
+
+    /// <summary>Makes a built mod (<see cref="BuildPartsAsync"/>'s folder) a new car named <paramref name="name"/> in
+    /// place of a change to <paramref name="donor"/>: its built models of the donor become the new car's, which vicerpf
+    /// <c>mod addon</c> writes with the donor's data copied under the new name (KNOWLEDGE.md, "Add-on cars").</summary>
+    public static async Task MakeAddOnAsync(string folder, string donor, string name)
+    {
+        if (AddOnProblem(name, donor) is { } problem) throw new ToolException(problem);
+        var models = Path.Combine(S.WorkFolder, "parts", "addon-models");
+        if (Directory.Exists(models)) Directory.Delete(models, true);
+        Directory.CreateDirectory(models);
+        // the donor's models and add-on parts (bonnets, spoilers: <donor>_<part>) that the build changed or hid become the
+        // new car's, so the donor's own stay as they are
+        var own = new[] { donor, donor + "_mid", donor + "_hi" };
+        foreach (var f in Directory.EnumerateFiles(folder, "*.zft", SearchOption.AllDirectories).ToList())
+        {
+            var stem = Path.GetFileNameWithoutExtension(f);
+            if (own.Contains(stem, StringComparer.OrdinalIgnoreCase) || stem.StartsWith(donor + "_", StringComparison.OrdinalIgnoreCase))
+                File.Move(f, Path.Combine(models, Path.GetFileName(f).ToLowerInvariant()));
+        }
+        var result = await Vicerpf.ModAddonAsync(folder, donor, name, models);
+        if (result.ExitCode != 0) throw new ToolException($"The new car could not be made.\n{result.Combined}");
+        Directory.Delete(models, true);
     }
 
     /// <summary>name64 of each name, as a scene's <see cref="SceneAttach.Model"/> has them.</summary>
@@ -207,3 +258,6 @@ public static class Vehicles
         return h + (h << 15);
     }
 }
+
+/// <summary>A material of a car model to convert (gta6ts-core car-materials).</summary>
+public sealed record CarMaterial(string Name, int Parts, int Triangles, string Finish, string Guess, bool Wheel, float[]? Colour);

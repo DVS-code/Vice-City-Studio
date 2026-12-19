@@ -35,6 +35,7 @@ const LINK: u32 = 0x67e5_4cb2;
 /// Where things are in these structures, which have had this layout in every file of the game (`check_layout`).
 const ITEM_PARENT: usize = 4;
 const ITEM_STATES: usize = 8;
+const ITEM_ZONE: usize = 24;
 const ITEM_PALETTE: usize = 28;
 const ITEM_ROWS: usize = 32;
 const ITEM_PRESET: usize = 36;
@@ -116,6 +117,8 @@ pub struct State {
 
 #[derive(Debug, Clone)]
 pub struct Item {
+    /// which clothes it is laid out like, for the game's prints on them (decor.rs); 0: none, or as the one it is a variant of
+    pub zone: u32,
     pub id: u32,
     pub parent: u32,
     pub palette: u32,
@@ -416,6 +419,7 @@ impl Kit {
                 out.push(Item {
                     id: u32_at(b, 0)?,
                     parent: u32_at(b, ITEM_PARENT)?,
+                    zone: u32_at(b, ITEM_ZONE)?,
                     palette: u32_at(b, ITEM_PALETTE)?,
                     rows: le(b, ITEM_ROWS)?,
                     preset: u32_at(b, ITEM_PRESET)?,
@@ -635,6 +639,42 @@ impl Kit {
     pub fn set_preset(&mut self, id: u32, preset: u32) -> Result<()> {
         let at = self.item(id)?.at;
         self.write((at.0, at.1 + ITEM_PRESET), &preset.to_le_bytes());
+        Ok(())
+    }
+
+    /// Tag `key` of an item, with these values in place of any it had.
+    pub fn set_tag(&mut self, id: u32, key: u32, values: &[u32]) -> Result<()> {
+        let at = self.item(id)?.at;
+        let head = (at.0, at.1 + ITEM_TAGS);
+        let mut all: Vec<Vec<u8>> = match self.map(head)? {
+            Some((from, n)) => (0..n).map(|k| Ok(self.bytes((from.0, from.1 + 24 * k), 24)?.to_vec())).collect::<Result<_>>()?,
+            None => Vec::new(),
+        };
+        // tags and their values go where those of any item are
+        let (from, held) = self
+            .items()?
+            .iter()
+            .find_map(|i| {
+                let (from, n) = self.map((i.at.0, i.at.1 + ITEM_TAGS)).ok()??;
+                Some((from, (0..n).find_map(|k| self.array((from.0, from.1 + 24 * k + 8)).ok().flatten())?))
+            })
+            .context("no item of the file has tags")?;
+        let held = self.region(self.regions[held.0.0].ty);
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let list = self.push(held, &bytes);
+        let mut new = vec![0u8; 24];
+        put(&mut new, 0, &key.to_le_bytes());
+        put(&mut new, 8, &[(values.len() as u32).to_le_bytes(); 2].concat());
+        put(&mut new, 16, &Self::reference(list).to_le_bytes());
+        let key_of = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+        all.retain(|e| key_of(e) != key);
+        all.push(new);
+        // the game's are in this order
+        all.sort_by_key(|e| key_of(e));
+        let region = self.region(self.regions[from.0].ty);
+        let to = self.push(region, &all.concat());
+        self.write((head.0, head.1 + 8), &Self::reference(to).to_le_bytes());
+        self.write((head.0, head.1 + 16), &[(all.len() as u16).to_le_bytes(); 2].concat());
         Ok(())
     }
 

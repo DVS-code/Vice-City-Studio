@@ -19,6 +19,9 @@ public sealed class PageTitle : StackPanel
     /// <summary>The name of the page's document in docs.</summary>
     public string Topic { get; set; } = "";
 
+    /// <summary>Lets a page preserve transient state while its documentation is shown.</summary>
+    public event RoutedEventHandler? HelpRequested;
+
     public PageTitle()
     {
         Orientation = Orientation.Horizontal;
@@ -27,6 +30,12 @@ public sealed class PageTitle : StackPanel
         Children.Add(_help);
         ToolTipService.SetToolTip(_help, "How it works");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_help, "Documentation");
-        _help.Click += (_, _) => ShellPage.Current.Navigate(typeof(DocsPage), Topic);
+        _help.Click += (_, e) => OpenHelp(e);
+    }
+
+    internal void OpenHelp(RoutedEventArgs e)
+    {
+        if (HelpRequested is { } requested) requested(this, e);
+        else ShellPage.Current.Navigate(typeof(DocsPage), Topic);
     }
 }

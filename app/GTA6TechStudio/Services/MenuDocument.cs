@@ -105,6 +105,7 @@ public sealed class MenuDocument
 
     private readonly Stack<State> _undo = new(), _redo = new();
     private XDocument _doc = null!;
+    private string? _revision;
     private string? _last;
 
     public GameFile File { get; private set; } = null!;
@@ -163,6 +164,7 @@ public sealed class MenuDocument
         var d = new MenuDocument { File = await GameFiles.OpenAsync(entry) };
         if (d.File.Form != ".xml") throw new ToolException("This isn't a menu layout.");
         var mine = d.File.In(EditMod.Folder);
+        d._revision = GameFile.Revision(mine);
         var text = await System.IO.File.ReadAllTextAsync(System.IO.File.Exists(mine) ? mine : d.File.Stock);
         d.Read(text);
         d.Actions = ModActions.Read(EditMod.Folder).ToDictionary(a => a.Name);
@@ -439,6 +441,7 @@ public sealed class MenuDocument
     public async Task SaveAsync()
     {
         var at = File.In(EditMod.Folder);
+        GameFile.CheckRevision(at, _revision);
         var xml = _doc.ToString(SaveOptions.DisableFormatting);
         if (XNode.DeepEquals(XDocument.Parse(xml), XDocument.Load(File.Stock)))
         {
@@ -451,6 +454,7 @@ public sealed class MenuDocument
         }
 
         // the actions of this menu that a button still has, and those of other menus
+        _revision = GameFile.Revision(at);
         var mine = MenuButtons.Prefix + MenuTheme.Hash(File.Entry).ToString("X8") + "_";
         var used = _doc.Descendants("HashParameter").Select(h => h.Value).ToHashSet();
         ModActions.Write(EditMod.Folder, ModActions.Read(EditMod.Folder).Where(a => !a.Name.StartsWith(mine)).Concat(Actions.Values.Where(a => a.Name.StartsWith(mine) && used.Contains(a.Name))));

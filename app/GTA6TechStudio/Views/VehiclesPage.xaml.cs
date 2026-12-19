@@ -166,7 +166,7 @@ public sealed partial class VehiclesPage : Page
         if (_current == null) return;   // the page setting itself up
         PaintList.SelectedItem = null;
         _paint = PaintColour.FromScreen(args.NewColor);
-        PaintText.Text = $"#{args.NewColor.R:X2}{args.NewColor.G:X2}{args.NewColor.B:X2} (only here and in exports; the game is not changed)";
+        PaintText.Text = $"#{args.NewColor.R:X2}{args.NewColor.G:X2}{args.NewColor.B:X2}";
     }
 
     private void PartList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();

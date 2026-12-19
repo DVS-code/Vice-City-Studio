@@ -15,15 +15,27 @@ public sealed partial class PartsPage
         var log = file + ".log";
         void Say(string t) => File.AppendAllText(log, t + "\n");
         File.WriteAllText(log, "");
-        ShellPage.Current.Navigate(typeof(PartsPage));
-        await Task.Delay(1500);
-        var page = (PartsPage)ShellPage.Current.TestPage;
+        // Report constructor and XAML failures even before the first command.
+        try
+        {
+            ShellPage.Current.Navigate(typeof(PartsPage));
+            await Task.Delay(1500);
+        }
+        catch (Exception ex) { Say($"FAILED starting Parts: {ex}"); }
+        if (ShellPage.Current.TestPage is not PartsPage page)
+        {
+            Say($"FAILED starting Parts, got {ShellPage.Current.TestPage?.GetType().Name}");
+            Say("END");
+            return;
+        }
         foreach (var line in File.ReadAllLines(file))
         {
             var a = line.Split('|', StringSplitOptions.TrimEntries);
             if (a[0].Length == 0) continue;
-            try { Say($"{line}: {await page.TestStepAsync(a, Path.GetDirectoryName(file)!)}"); }
-            catch (Exception ex) { Say($"{line}: FAILED {ex}"); }
+            var current = ShellPage.Current.TestPage as PartsPage ?? page;
+            var took = System.Diagnostics.Stopwatch.StartNew();
+            try { Say($"{line}: {await current.TestStepAsync(a, Path.GetDirectoryName(file)!)} [{took.Elapsed.TotalSeconds:0.0} s]"); }
+            catch (Exception ex) { Say($"{line}: FAILED {ex} [{took.Elapsed.TotalSeconds:0.0} s]"); }
             await Task.Delay(300);
         }
         Say("END");
@@ -112,10 +124,22 @@ public sealed partial class PartsPage
             case "box":
                 var (lo, hi) = BoxOf(Selected);
                 return $"{lo} .. {hi}";
+            case "addon":   // addon | <model name>, or addon | - to replace the vehicle
+                SetAddOn(a[1] == "-" ? null : a[1]);
+                await Task.Delay(300);   // TextChanged comes after this returns
+                return $"{AddOnName ?? "-"}: {AddOnText.Text} (save {(SaveButton.IsEnabled ? "on" : "off")})";
             case "save":
                 NameBox.Text = a[1];
                 return $"{await SaveAsync()} {ResultBar.Title} {ResultBar.Message}";
+            case "parts-install":
+                if (_project == null) throw new InvalidOperationException("No conversion open");
+                await InstallAsync();
+                return $"{ResultBar.Severity}: {ResultBar.Title} {ResultBar.Message}";
             case "reopen": await OpenProjectAsync(ModInstaller.FolderOf(a[1])); return State();
+            case "state":
+                for (int i = 0; i < 600 && _busy; i++) await Task.Delay(100);
+                return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(_savedAs == null ? "-" : Path.GetFileName(_savedAs))}, " +
+                    $"{_project?.Parts.Count(p => !p.IsStock)} added parts, {_project?.Parts.Count(p => p.IsStock && p.Hidden)} hidden, add-on {AddOnName ?? "-"}";
             case "plan": return _project!.Plan(Pivot, _vehicle!.Parts).ToJsonString();
             case "car":
             {
@@ -130,9 +154,23 @@ public sealed partial class PartsPage
             case "glb": ViewportPage.Open(a[1], "test", ViewportPage.GameSlot); await Task.Delay(500); break;
             case "view": return await ((ViewportPage)ShellPage.Current.TestPage).TestAsync(a);
             case "character": return await ((CharactersPage)ShellPage.Current.TestPage).TestAsync(a[1], int.Parse(a[2]));
+            case "character-editor": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestAsync(a[1]);
+            case "buttons": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestButtonsAsync(a[1..]);
+            case "character-pick": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestPickAsync(a[1], a[2]);
+            case "character-skin": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestSkinAsync(a[1..]);
+            case "character-apply": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestApplyAsync(int.Parse(a[1], CultureInfo.InvariantCulture));
             case "model": ((CarConverterPage)ShellPage.Current.TestPage).TestModel(a[1]); await Task.Delay(9000); break;
             case "convert": await ((CarConverterPage)ShellPage.Current.TestPage).TestConvert(); await Task.Delay(8000); break;
-            case "page": ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1])!); await Task.Delay(1500); break;
+            case "workshop": return await ((CarConverterPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "page":
+                ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1], true)!);
+                await Task.Delay(1500);
+                if (ShellPage.Current.TestPage.GetType().Name != a[1]) throw new InvalidOperationException("Navigation did not complete.");
+                break;
+            case "nav": return await ShellPage.Current.TestNavigateAsync(a[1]);
+            case "mod": await EditMod.OpenAsync(a[1]); return EditMod.Name;
+            case "pc-folder": return await ((SaveEditorPage)ShellPage.Current.TestPage).TestPcAsync(a[1]);
+            case "uninstall": return (await Vicerpf.ModUninstallAsync(a[1])).Combined;
             case "picker":
                 _ = new PartPickerDialog(a.Length > 1, a.Length > 1 ? a[1] : null, _vehicle).PickAsync();
                 await Task.Delay(int.Parse(a.Length > 2 ? a[2] : "4000"));
@@ -144,6 +182,9 @@ public sealed partial class PartsPage
                 await Task.Delay(800);
                 return Files.Last is { } w ? $"{w.GetType().Name} {w.File.Form} changed {w.Changed}" : "not open";
             }
+            case "texture": return await ((TextureEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "livery": return await ((LiveryEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "tuning": return await ((CarTuningPage)ShellPage.Current.TestPage).TestAsync(a);
             case "freplace": return $"{((CodeFileView)Files.Last!).ReplaceAll(a[1], a[2])} replaced, changed {Files.Last!.Changed}";
             case "tset": return $"{((TableFileView)Files.Last!).Set(a[1], a[2])}";
             case "tput":
@@ -174,7 +215,8 @@ public sealed partial class PartsPage
             }
             case "scripts": return await ((ScriptsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
-            case "wheel": return await ((WheelEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "wheel": return await (((PartsPage)ShellPage.Current.TestPage).WheelPage ?? throw new InvalidOperationException("The Wheels tab wasn't shown")).TestAsync(a);
+            case "wheels-tab": await ((PartsPage)ShellPage.Current.TestPage).ShowViewAsync(a[1] == "on"); await Task.Delay(1500); return ((PartsPage)ShellPage.Current.TestPage).WheelState();
             case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "light": return await ((LightingPage)ShellPage.Current.TestPage).TestAsync(a);
             case "plug":
@@ -197,6 +239,22 @@ public sealed partial class PartsPage
             case "doc": ShellPage.Current.Navigate(typeof(DocsPage), a[1]); await Task.Delay(800); break;
             case "swap": return await ((ModelSwapPage)ShellPage.Current.TestPage).TestBuild(a[1], a[2], a[3]);
             case "wait": await Task.Delay(int.Parse(a[1])); break;
+            // index|state, index|start, index|stop, index|done|<seconds>: the game read ahead (Services/GameIndex.cs)
+            case "index":
+            {
+                string State() => $"running {GameIndex.Running}, part {GameIndex.Part ?? "-"}, text {GameIndex.Text}, share {GameIndex.Share?.ToString() ?? "-"}, " +
+                    $"problem {GameIndex.Problem ?? "-"}, needed [{string.Join(",", GameIndex.Needed(App.Settings.GameFolder, App.Settings.WorkFolder))}]";
+                switch (a[1])
+                {
+                    case "start": GameIndex.Start(); await Task.Delay(500); break;
+                    case "stop": GameIndex.Stop(); break;
+                    case "done":
+                        for (var begun = DateTime.UtcNow; GameIndex.Running && (DateTime.UtcNow - begun).TotalSeconds < int.Parse(a[2]);) await Task.Delay(500);
+                        break;
+                }
+                return State();
+            }
+            case "anim": return await ((AnimationEditorPage)ShellPage.Current.TestPage).TestAsync(a[1..]);
             case "outfits": return await ((OutfitsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "install":
             {
@@ -211,9 +269,14 @@ public sealed partial class PartsPage
                 File.WriteAllText(Path.Combine(folder, a[1] + ".req"), "");
                 for (int i = 0; i < 100 && File.Exists(Path.Combine(folder, a[1] + ".req")); i++) await Task.Delay(100);
                 break;
+            default: throw new ArgumentException($"Unknown test command {a[0]}");
         }
         return "ok";
     }
+
+    /// <summary>Which tab shows, and the vehicle of the Wheels tab's Wheel Editor.</summary>
+    internal string WheelState() =>
+        $"tab {(OnWheels ? "wheels" : "parts")}; parts {PartsView.Visibility}, wheels {WheelFrame.Visibility}; part editor {_vehicle?.Name ?? "-"}, wheel editor {WheelPage?.Vehicle ?? "-"}";
 
     private string State() => string.Join("; ", _project!.Parts.Where(p => p.IsChanged).Select(p =>
         $"{p.Label}[{p.Bone}]{(p.Hidden ? " hidden" : "")} move {p.Pose.Move * 100} size {p.Pose.Size} {(p.IsStock ? "" : $"box {BoxOf(new[] { p })}")}"));

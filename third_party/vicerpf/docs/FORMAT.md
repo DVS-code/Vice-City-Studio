@@ -323,8 +323,16 @@ What the executable shows of other platforms:
   rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Chunk 9 is rewritten to list the types of
   the entries written. Each chunk is padded to 8 and the section B to 16. Header +0x30 is kept as it was
   even when it no longer matches; only decryption (0x140A34890) reads it, and a clear TOC is not
-  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it; what the game uses
-  it for beyond 0x97C27D's indices is not known.
+  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it, unless a change
+  carries `VCSDEP` tags (`write::dep_tags`): their hashes go into chunk 4 in sorted place, every
+  0x97C27D array is renumbered to match, and the entry gets an array of its own, written after the
+  column's run. The 0x97C27D arrays are an entry's dependency list: the game streams a texture of a
+  loose store for a model only when the model's entry lists it (an own model's texture drew black
+  without, and showed with).
+- `mod install`/`uninstall` patch a top-level archive they wrote before instead of writing it again
+  (`write::patch`): the TOC is laid out with the entries not changed where they are and the changed
+  ones past the file's end (4 KiB aligned), and written over the old TOC when it fits before the first
+  entry. An entry's place is all the game reads of it, so the bytes left behind are never read.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
   +0x28 is kept as it was.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the

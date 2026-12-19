@@ -21,6 +21,9 @@
             </StackPanel>
             <CommandBar HorizontalAlignment="Right" DefaultLabelPosition="Right" Background="Transparent" OverflowButtonVisibility="Collapsed">
                 <AppBarButton Label="Open" Icon="OpenFile" Click="Open_Click" ToolTipService.ToolTip="Open a model of the game (Ctrl+O)"/>
+                <AppBarButton Label="Open converted car" Click="OpenConverted_Click" ToolTipService.ToolTip="Open a car you converted in the Car Converter and saved in the Part Editor">
+                    <AppBarButton.Icon><FontIcon Glyph="&#xE804;"/></AppBarButton.Icon>
+                </AppBarButton>
                 <AppBarSeparator/>
                 <AppBarButton x:Name="UndoButton" Label="Undo" Icon="Undo" IsEnabled="False" Click="Undo_Click">
                     <AppBarButton.KeyboardAccelerators><KeyboardAccelerator Key="Z" Modifiers="Control"/></AppBarButton.KeyboardAccelerators>
@@ -83,7 +86,10 @@
                 <StackPanel x:Name="EmptyPane" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
                     <FontIcon Glyph="&#xF0E2;" FontSize="40" Opacity="0.5"/>
                     <TextBlock x:Name="EmptyText" Text="Where each point of a model lies on its texture" Opacity="0.7" HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="420" TextAlignment="Center"/>
-                    <Button Content="Open a model" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="Open_Click"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                        <Button Content="Open a model" Style="{StaticResource AccentButtonStyle}" Click="Open_Click"/>
+                        <Button Content="Open a converted car" Click="OpenConverted_Click"/>
+                    </StackPanel>
                 </StackPanel>
                 <StackPanel x:Name="BusyPane" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Visibility="Collapsed">
                     <ProgressRing IsActive="True"/>

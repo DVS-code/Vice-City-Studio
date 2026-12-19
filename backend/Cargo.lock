@@ -356,6 +356,7 @@ name = "gta6ts-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "gltf",
  "image",
  "meshopt",
@@ -551,7 +552,6 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "openvi-engine"
 version = "0.31.0"
-source = "git+https://github.com/TheoBIET/OpenVI?rev=015394dd6b3264337bd38309b1f2b24510648945#015394dd6b3264337bd38309b1f2b24510648945"
 dependencies = [
  "anyhow",
  "flate2",
@@ -560,7 +560,6 @@ dependencies = [
 [[package]]
 name = "openvi-formats"
 version = "0.31.0"
-source = "git+https://github.com/TheoBIET/OpenVI?rev=015394dd6b3264337bd38309b1f2b24510648945#015394dd6b3264337bd38309b1f2b24510648945"
 dependencies = [
  "anyhow",
  "image",
@@ -769,7 +768,6 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "sixng-core"
 version = "0.8.0"
-source = "git+https://github.com/holdmysocks/SixNG?rev=e46a7f81053ced73e253cb693bde383efe86aa3f#e46a7f81053ced73e253cb693bde383efe86aa3f"
 dependencies = [
  "anyhow",
  "bcpack-rs",

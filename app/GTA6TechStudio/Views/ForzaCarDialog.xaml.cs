@@ -6,27 +6,35 @@ using Windows.Storage.Pickers;
 
 namespace GTA6TechStudio.Views;
 
-/// <summary>Picks a car of the user's Forza Horizon 6.</summary>
+/// <summary>Picks a car of the user's Forza Horizon 6, or with <c>wheels</c> a wheel: an aftermarket rim or a car's own.</summary>
 public sealed partial class ForzaCarDialog : ContentDialog
 {
-    private static string _lastSearch = "";
+    private static string _lastSearch = "", _lastWheelSearch = "";
+    private readonly bool _wheels;
 
     private List<ForzaCar> _cars = new();
     private bool _accepted;
 
     public ForzaCar? Car => List.SelectedItem as ForzaCar;
 
-    public ForzaCarDialog()
+    public ForzaCarDialog(bool wheels = false)
     {
         InitializeComponent();
         XamlRoot = App.MainWindow!.Content.XamlRoot;
-        Search.Text = _lastSearch;
+        _wheels = wheels;
+        if (wheels)
+        {
+            Title = "Forza Horizon 6 wheels";
+            PrimaryButtonText = "Use this wheel";
+            Search.PlaceholderText = "Search rims and cars";
+        }
+        Search.Text = wheels ? _lastWheelSearch : _lastSearch;
         Read(Forza.CarsFolder(App.Settings.ForzaFolder) ?? Forza.FindCars());
     }
 
     private void Read(string? folder)
     {
-        _cars = folder == null ? new() : Forza.Cars(folder);
+        _cars = folder == null ? new() : _wheels ? Forza.Wheels(folder) : Forza.Cars(folder);
         FolderText.Text = folder ?? "";
         ToolTipService.SetToolTip(FolderText, folder);
         Filter();
@@ -39,12 +47,12 @@ public sealed partial class ForzaCarDialog : ContentDialog
         var found = _cars.Where(c => words.All(w => c.Title.Contains(w, StringComparison.CurrentCultureIgnoreCase) || c.Detail.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
         List.ItemsSource = found;
         List.SelectedItem = chosen;
-        Hint.Text = _cars.Count == 0 ? "Forza Horizon 6 wasn't found. Pick its folder below." : found.Count == 0 ? "No car is called that" : "";
+        Hint.Text = _cars.Count == 0 ? "Forza Horizon 6 wasn't found. Pick its folder below." : found.Count == 0 ? (_wheels ? "Nothing is called that" : "No car is called that") : "";
     }
 
     private void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        _lastSearch = Search.Text;
+        if (_wheels) _lastWheelSearch = Search.Text; else _lastSearch = Search.Text;
         Filter();
     }
 

@@ -54,8 +54,7 @@ public sealed partial class MenuEditorPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, ReloadAsync));
+        Mod.Bind(this, SaveAsync, ReloadAsync);
         _later.Tick += (_, _) => { _later.Stop(); Redraw(); };
         for (int i = 0; i < 8; i++)
         {

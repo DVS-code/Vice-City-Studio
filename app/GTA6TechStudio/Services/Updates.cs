@@ -12,7 +12,7 @@ public sealed record Release(Version Version, string Notes, string Page, string 
 public static class Updates
 {
     public const string ReleasesPage = "https://github.com/DVS-code/Vice-City-Studio/releases";
-    public const string DiscordPage = "https://discord.gg/fh6";
+    public const string DiscordPage = "https://discord.gg/xfcRJTG3Z6";
 
     private static string Api =>
 #if DEBUG

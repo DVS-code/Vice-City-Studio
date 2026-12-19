@@ -23,7 +23,9 @@ public static class ModActions
 
     /// <summary>Whether the mod changes files of the game, besides what is here.</summary>
     public static bool HasGameFiles(string modFolder) => Directory.Exists(modFolder)
-        && Directory.EnumerateDirectories(modFolder).Any(d => Path.GetFileName(d) != Folder && Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Any());
+        && Directory.EnumerateDirectories(modFolder).Any(d => !IsProjectDirectory(Path.GetFileName(d)) && Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories).Any());
+
+    internal static bool IsProjectDirectory(string name) => name.ToLowerInvariant() is Folder or "tuning" or "liveries" or "pictures" or "vcs-sources" or FaceSkins.Folder or AnimationEdits.Folder;
 
     public static List<ModAction> Read(string modFolder)
     {
@@ -92,7 +94,7 @@ public static class ModActions
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"scripts not brought over: {ex.Message}"); }
     }
 
-    public static bool IsInstalled(string mod) => ModInstaller.IsValidName(mod) && Directory.Exists(Installed(mod));
+    public static bool IsInstalled(string mod) => App.Settings.ModsFolderError == null && ModInstaller.IsValidName(mod) && Directory.Exists(Installed(mod));
 
     public static void Uninstall(string mod)
     {

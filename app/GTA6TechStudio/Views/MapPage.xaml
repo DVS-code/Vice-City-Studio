@@ -30,7 +30,7 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <local:PageTitle Text="Map Editor" Topic="map"/>
+            <local:PageTitle x:Name="Title" Text="Map Editor" Topic="map"/>
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
                 <AppBarButton x:Name="GoButton" Label="Go to" IsEnabled="False">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE707;"/></AppBarButton.Icon>
@@ -48,13 +48,12 @@
                         <Flyout x:Name="AddFlyout" Placement="BottomEdgeAlignedRight">
                             <StackPanel Width="360" Spacing="8">
                                 <AutoSuggestBox x:Name="AddBox" Header="Model" PlaceholderText="Search, e.g. palm" QueryIcon="Find" MaxSuggestionListHeight="420" TextChanged="AddBox_TextChanged" QuerySubmitted="AddBox_QuerySubmitted"/>
-                                <TextBlock Text="It's put where the middle of the view points." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                                 <Button x:Name="OwnButton" Content="Your own model (.glb)…" Click="Own_Click" HorizontalAlignment="Stretch"/>
-                                <TextBlock Text="A model from Blender, put in as a prop of the game, in the game's concrete. You can walk through it: there is no collision for it yet." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Flyout>
                     </AppBarButton.Flyout>
                 </AppBarButton>
+                <AppBarButton x:Name="ExportButton" Icon="Save" Label="Export model" IsEnabled="False" Click="Export_Click"/>
                 <AppBarSeparator/>
                 <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click" ToolTipService.ToolTip="Ctrl+Z"/>
                 <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click" ToolTipService.ToolTip="Ctrl+Y"/>
@@ -132,10 +131,16 @@
                                         <CheckBox x:Name="SeaBox" Content="Sea" IsChecked="True" Click="Layer_Click"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
-                                        <CheckBox x:Name="CollisionBox" Content="Collision" Click="Layer_Click"/>
-                                        <CheckBox x:Name="NavigationBox" Content="Navigation" Click="Layer_Click"/>
+                                        <CheckBox x:Name="CollisionBox" Content="Collision" Click="Layer_Click" ToolTipService.ToolTip="What people and cars bump into. Click a surface to take it out."/>
+                                        <CheckBox x:Name="NavigationBox" Content="Navigation" Click="Layer_Click" ToolTipService.ToolTip="Where people walk. Click a piece of it to block it."/>
+                                        <CheckBox x:Name="TrafficBox" Content="Traffic nodes" Click="Layer_Click" ToolTipService.ToolTip="The road nodes cars drive along. Click one to move it."/>
                                     </StackPanel>
                                 </Grid>
+                                <StackPanel x:Name="FitPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                                    <CheckBox x:Name="FitBox" Content="People walk around my changes" Click="Fit_Click"
+                                              ToolTipService.ToolTip="Cuts what you add out of the walking ground, and closes it where you take something away"/>
+                                    <TextBlock x:Name="FitNotes" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed" IsTextSelectionEnabled="True"/>
+                                </StackPanel>
                                 <ComboBox x:Name="LevelBox" Header="Level of detail" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="LevelBox_SelectionChanged" Margin="0,4,0,0">
                                     <ComboBoxItem Content="As in the game"/>
                                     <ComboBoxItem Content="Full models only"/>
@@ -205,6 +210,47 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
+                        </Border>
+
+                        <Border x:Name="TrafficCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="10">
+                                <StackPanel>
+                                    <TextBlock x:Name="TrafficName" FontSize="16" FontWeight="SemiBold" IsTextSelectionEnabled="True"/>
+                                    <TextBlock x:Name="TrafficDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Grid ColumnSpacing="6" RowSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="54"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Column="1" Text="X east" Foreground="#EE6A6A" FontSize="12" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="Y north" Foreground="#6F9DFF" FontSize="12" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="Z up" Foreground="#52D669" FontSize="12" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Row="1" Text="Place m" FontSize="12" VerticalAlignment="Center"/>
+                                    <NumberBox x:Name="NX" Grid.Row="1" Grid.Column="1" Style="{StaticResource FieldStyle}" ValueChanged="Node_ValueChanged" AutomationProperties.Name="Node X"/>
+                                    <NumberBox x:Name="NY" Grid.Row="1" Grid.Column="2" Style="{StaticResource FieldStyle}" ValueChanged="Node_ValueChanged" AutomationProperties.Name="Node Y"/>
+                                    <NumberBox x:Name="NZ" Grid.Row="1" Grid.Column="3" Style="{StaticResource FieldStyle}" ValueChanged="Node_ValueChanged" AutomationProperties.Name="Node Z"/>
+                                </Grid>
+                                <Button x:Name="NodeResetButton" Content="Reset" HorizontalAlignment="Stretch" Click="NodeReset_Click"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="LayerCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="10">
+                                <StackPanel>
+                                    <TextBlock x:Name="LayerName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                    <TextBlock x:Name="LayerDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                </StackPanel>
+                                <Button x:Name="LayerFirst" HorizontalAlignment="Stretch" Click="LayerFirst_Click"/>
+                                <Button x:Name="LayerSecond" HorizontalAlignment="Stretch" Click="LayerSecond_Click"
+                                        PointerEntered="LayerSecond_PointerEntered" PointerExited="LayerSecond_PointerExited"/>
+                            </StackPanel>
                         </Border>
 
                         <Border x:Name="ChangesCard" Style="{StaticResource CardBorderStyle}" Padding="12,12,12,4" Visibility="Collapsed">

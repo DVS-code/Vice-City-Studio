@@ -9,7 +9,13 @@ namespace GTA6TechStudio.Views;
 public sealed partial class ModBar : UserControl
 {
     /// <summary>Saves what is open on the page; throws with what is wrong.</summary>
-    public Func<Task>? Save { get; set; }
+    private Func<Task>? Save { get; set; }
+
+    internal void Bind(Page owner, Func<Task> save, Func<Task> reload)
+    {
+        Save = save;
+        EditMod.Register(owner.GetType(), () => Unsaved ? save() : Task.CompletedTask, reload);
+    }
 
     private bool _busy;
     private bool _unsaved;
@@ -57,7 +63,7 @@ public sealed partial class ModBar : UserControl
     {
         var name = ModInstaller.NameOf(NameBox.Text.Trim());
         var old = EditMod.Name;
-        if (_busy) return false;
+        if (_busy || EditMod.Busy) { NameBox.Text = old; return false; }
         if (name == old || !ModInstaller.IsValidName(name)) { NameBox.Text = old; return true; }
         // the same folder, for Windows
         if (EditMod.Exists(name) && !name.Equals(old, StringComparison.OrdinalIgnoreCase))
@@ -78,6 +84,15 @@ public sealed partial class ModBar : UserControl
             return false;
         }
         NameBox.Text = EditMod.Name;
+        return true;
+    }
+
+    /// <summary>Makes another saved mod the one edited, as typing its name does.</summary>
+    internal async Task<bool> SwitchToAsync(string name)
+    {
+        if (name.Equals(EditMod.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        if (_busy || EditMod.Busy || !await OpenAsync(name)) return false;
+        Show(InfoBarSeverity.Informational, $"Opened \"{name}\"", "");
         return true;
     }
 
@@ -130,15 +145,21 @@ public sealed partial class ModBar : UserControl
 
     private async void Save_Click(object sender, RoutedEventArgs e) => await SaveAsync();
 
-    public async Task<bool> SaveAsync()
+    public async Task<bool> SaveAsync(bool allEditors = false)
     {
-        if (_busy || !await TakeNameAsync()) return false;
+        if (_busy || (IsLoaded && !await TakeNameAsync())) return false;
         ResultBar.IsOpen = false;
         Busy("Saving…");
         try
         {
-            if (Save != null) await Save();
-            if (EditMod.HasContent && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong)
+            string? wrong = null;
+            await EditMod.RunAsync(async () =>
+            {
+                if (allEditors) await EditMod.SaveEditorsAsync();
+                else if (Save != null) await Save();
+                if (EditMod.HasContent) wrong = await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name);
+            });
+            if (wrong != null)
             {
                 Show(InfoBarSeverity.Error, "The game would not take this", Short(wrong));
                 return false;
@@ -162,13 +183,17 @@ public sealed partial class ModBar : UserControl
 
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
-        if (!await SaveAsync()) return;
+        if (!await SaveAsync(allEditors: true)) return;
         if (!EditMod.HasContent) { Show(InfoBarSeverity.Informational, "Nothing is changed yet", ""); return; }
         ResultBar.IsOpen = false;
         Busy("Installing…");
         try
         {
-            var wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }));
+            string? wrong = null;
+            await EditMod.RunAsync(async () =>
+            {
+                wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }));
+            });
             if (wrong == null) Show(InfoBarSeverity.Success, "Installed", "Start the game to see it.");
             else Show(InfoBarSeverity.Error, "Not installed", Short(wrong));
         }

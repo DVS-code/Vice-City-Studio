@@ -60,6 +60,8 @@
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold"/>
                                         <TextBlock Text="{x:Bind Detail}" FontSize="12" Opacity="0.65" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{x:Bind Shared}" Visibility="{x:Bind SharedVisibility}" FontSize="12" Opacity="0.65" TextWrapping="Wrap"
+                                                   ToolTipService.ToolTip="{x:Bind SharedDetail}"/>
                                     </StackPanel>
                                     <Button Grid.Column="2" Content="Uninstall" Tag="{x:Bind Name}" Click="Uninstall_Click"/>
                                 </Grid>

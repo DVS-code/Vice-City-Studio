@@ -1,0 +1,102 @@
+using System.IO.Compression;
+using System.Text.Json.Nodes;
+
+namespace GTA6TechStudio.Services;
+
+/// <summary>A car in a FiveM pack.</summary>
+public sealed record FivemCar(string Name, string File, int Liveries, string? Problem);
+
+/// <summary>A pack's cars, unpacked into <paramref name="Folder"/> until <see cref="Dispose"/>.</summary>
+public sealed record FivemPack(string Path, string Folder, bool Unpacked, List<FivemCar> Cars) : IDisposable
+{
+    public void Dispose()
+    {
+        if (!Unpacked) return;
+        try { Directory.Delete(Folder, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"fivem: {Folder} stays: {ex.Message}"); }
+    }
+}
+
+/// <summary>
+/// Add-on cars of GTA V, as they are made for FiveM: gta6ts-core fivem-car makes a glTF of one. Only a pack's models,
+/// textures and .meta files are unpacked; nothing in it is ever run.
+/// </summary>
+public static class Fivem
+{
+    /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
+    private const int Version = 1;
+
+    private static string Root => Path.Combine(App.Settings.WorkFolder, "parts", "files", "fivem");
+
+    /// <summary>Whether a file is a pack or a car of one. A .zip is when it has a .yft in it, or an .rpf to say no to.</summary>
+    public static bool IsPack(string path)
+    {
+        if (!File.Exists(path)) return false;
+        switch (Path.GetExtension(path).ToLowerInvariant())
+        {
+            case ".rar" or ".7z" or ".yft": return true;
+            case ".zip":
+                try
+                {
+                    using var zip = ZipFile.OpenRead(path);
+                    return zip.Entries.Any(x => Path.GetExtension(x.FullName).ToLowerInvariant() is ".yft" or ".rpf");
+                }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return false; }
+            default: return false;
+        }
+    }
+
+    /// <summary>Opens a pack and lists its cars; a .yft is read where it is.</summary>
+    public static async Task<FivemPack> OpenAsync(string path)
+    {
+        if (Path.GetExtension(path).Equals(".yft", StringComparison.OrdinalIgnoreCase)) return new(path, Path.GetDirectoryName(path)!, false, await CarsAsync(path));
+        var folder = Path.Combine(Root, "unpacked", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var pack = new FivemPack(path, folder, true, new());
+        try
+        {
+            // Windows' own tar reads .zip, .7z and .rar; it doesn't write outside the folder
+            var tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
+            var found = await ToolRunner.RunAsync(tar, new[] { "-xf", path, "-C", folder, "--include", "*.[yY][fF][tT]", "--include", "*.[yY][tT][dD]" });
+            if (!Directory.EnumerateFiles(folder, "*.yft", SearchOption.AllDirectories).Any())
+            {
+                App.Log($"fivem: {path}: {found.Combined}");
+                var list = await ToolRunner.RunAsync(tar, new[] { "-tf", path });   // tar also fails when nothing in it is asked for
+                throw new InvalidDataException(!list.Ok ? "Windows could not unpack it. Unpack it yourself and choose the car's .yft file."
+                    : list.StdOut.Contains(".rpf", StringComparison.OrdinalIgnoreCase) ? "Its car is inside an .rpf, for GTA V's story mode. Use the FiveM version of the car, which has .yft and .ytd files."
+                    : "There is no car (.yft) in it.");
+            }
+            return pack with { Cars = await CarsAsync(folder) };
+        }
+        catch
+        {
+            pack.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<List<FivemCar>> CarsAsync(string path)
+    {
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, new[] { "fivem-cars", path }), $"Reading {Path.GetFileName(path)}");
+        var cars = (node["cars"]?.AsArray() ?? new()).OfType<JsonObject>()
+            .Select(c => new FivemCar((string)c["name"]!, (string)c["file"]!, (int)c["liveries"]!, (string?)c["problem"])).ToList();
+        if (cars.Count == 0) throw new InvalidDataException("There is no car with wheels in it.");
+        if (cars.All(c => c.Problem != null)) throw new InvalidDataException(cars[0].Problem);
+        return cars;
+    }
+
+    /// <summary>A car as a glTF in the work folder. <paramref name="livery"/>: which one to print on it, from 1; 0 for none.</summary>
+    public static async Task<string> ToGlbAsync(FivemPack pack, FivemCar car, int livery)
+    {
+        var glb = Path.Combine(Root, $"{Path.GetFileNameWithoutExtension(pack.Path)}-{new FileInfo(pack.Path).Length:x}-{Version}", livery > 0 ? $"livery{livery}" : "plain", car.Name + ".glb");
+        if (File.Exists(glb)) return glb;
+        Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
+        var part = glb + ".part";
+        var args = new List<string> { "fivem-car", car.File, "--out", part };
+        if (livery > 0) args.AddRange(new[] { "--livery", livery.ToString() });
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, args), $"Reading {car.Name}");
+        foreach (var skipped in node["skipped"]?.AsArray() ?? new()) App.Log($"fivem: {car.Name}: {skipped}");
+        File.Move(part, glb, overwrite: true);
+        return glb;
+    }
+}

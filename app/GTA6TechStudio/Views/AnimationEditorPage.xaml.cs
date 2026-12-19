@@ -1,0 +1,479 @@
+using System.Diagnostics;
+using System.Globalization;
+using GTA6TechStudio.Models;
+using GTA6TechStudio.Services;
+using HelixToolkit.WinUI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.Storage.Pickers;
+using SDX = SharpDX;
+
+namespace GTA6TechStudio.Views;
+
+/// <summary>The game's clips on a character: played, trimmed, sped up, looped, kept in place or replaced from a file.</summary>
+public sealed partial class AnimationEditorPage : Page
+{
+    private const string Lucia = "player_story000_00", Jason = "player_story000_01";
+
+    private static List<string>? _all;
+    private readonly AnimationEdits _edits = new();
+    private readonly OrbitCamera _orbit;
+    private Viewport3DX? _viewport;
+    private PersonView? _view;
+    private ClipPlayer? _player;
+    private ViewScene? _scene;
+    private SDX.BoundingBox _bounds;
+    private string? _dictionary, _wanted;
+    private GameClip? _clip;
+    private AnimationFile? _file;
+    private bool _filling, _playing = true, _posing, _hooked;
+    private float _time;
+    private TimeSpan _last;
+    private int _version, _frames;
+
+    public AnimationEditorPage()
+    {
+        InitializeComponent();
+        NavigationCacheMode = NavigationCacheMode.Required;
+        _orbit = new OrbitCamera(InputSurface);
+        _orbit.FrameRequested += () => { if (_player != null) _orbit.Frame(_bounds); };
+        foreach (var box in new[] { StartBox, EndBox, SpeedBox, LoopBox })
+            box.NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter { FractionDigits = 0, NumberRounder = new Windows.Globalization.NumberFormatting.IncrementNumberRounder { Increment = 0.001 } };
+        CharacterBox.ItemsSource = new[] { new CharacterInfo { Name = Jason, Display = "Jason" }, new CharacterInfo { Name = Lucia, Display = "Lucia" } };
+        _filling = true;
+        CharacterBox.SelectedIndex = 0;
+        _filling = false;
+        Loaded += (_, _) => { EnsureViewport(); Hook(true); };
+        Unloaded += (_, _) => { if (!IsLoaded) { Hook(false); ReleaseViewport(); } };
+        Mod.Bind(this, SaveAsync, ReloadAsync);
+        _edits.Load(EditMod.Folder);
+        Refresh();
+    }
+
+    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (DictionaryList.ItemsSource != null || LoadingPanel.Visibility == Visibility.Visible) return;
+        if (!App.Settings.GameFolderValid) { EmptyText.Text = "Set up the game first"; return; }
+        LoadingPanel.Visibility = Visibility.Visible;
+        _ = Studio.PrepareAsync();
+        try
+        {
+            _all ??= await Animations.DictionariesAsync(new Progress<ScanProgress>(p => LoadingText.Text = p.Total > 0 ? $"Reading the animations… {p.Done * 100 / p.Total}%" : "Reading the animations…"));
+            Filter();
+        }
+        catch (Exception ex) { await App.ShowMessageAsync("Could not list the animations", ex.Message); }
+        finally { LoadingPanel.Visibility = Visibility.Collapsed; }
+    }
+
+    // ---- the lists ----
+
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => Filter();
+
+    private void Filter()
+    {
+        if (_all == null) return;
+        var words = SearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var list = _all.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+        _filling = true;
+        DictionaryList.ItemsSource = list;
+        DictionaryList.SelectedItem = list.Contains(_dictionary!) ? _dictionary : null;
+        _filling = false;
+        CountText.Text = $"{list.Count:N0} groups of clips";
+    }
+
+    private async void DictionaryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_filling && DictionaryList.SelectedItem is string name && name != _dictionary) await OpenAsync(name, null);
+    }
+
+    /// <summary>Shows a dictionary's clips, with <paramref name="clip"/> or its first one chosen.</summary>
+    private async Task OpenAsync(string dictionary, string? clip)
+    {
+        _dictionary = dictionary;
+        _wanted = clip;
+        ClipList.ItemsSource = null;
+        ClipsHint.Text = "Reading…";
+        Choose(null);
+        try
+        {
+            var clips = await Animations.ClipsAsync(dictionary);
+            if (_dictionary != dictionary) return;
+            ClipList.ItemsSource = clips;
+            ClipsHint.Text = clips.Count > 0 ? "" : "No clips";
+            ClipList.SelectedItem = clips.Find(c => c.Name == _wanted) ?? clips.FirstOrDefault();
+        }
+        catch (Exception ex) { if (_dictionary == dictionary) ClipsHint.Text = ex.Message; }
+    }
+
+    private void ClipList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ClipList.SelectedItem is GameClip clip && clip != _clip) Choose(clip);
+    }
+
+    private void Choose(GameClip? clip)
+    {
+        _clip = clip;
+        _file = null;
+        _time = 0;
+        Refresh();
+        _ = ShowAsync();
+    }
+
+    private async void Changed_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not ClipChange c) return;
+        if (c.Dictionary == _dictionary && ClipList.ItemsSource is List<GameClip> clips) { ClipList.SelectedItem = clips.Find(x => x.Name == c.Clip); return; }
+        _filling = true;
+        DictionaryList.SelectedItem = (DictionaryList.ItemsSource as List<string>)?.Contains(c.Dictionary) == true ? c.Dictionary : null;
+        if (DictionaryList.SelectedItem != null) DictionaryList.ScrollIntoView(c.Dictionary);
+        _filling = false;
+        await OpenAsync(c.Dictionary, c.Clip);
+    }
+
+    // ---- the changes ----
+
+    private ClipChange? Now => _clip == null || _dictionary == null ? null : _edits.Of(_dictionary, _clip.Name);
+
+    /// <summary>Seconds of the movement the clip is made of: the game's, or the imported one's.</summary>
+    private double Whole => Now?.Import?.Seconds ?? _clip?.Seconds ?? 0;
+
+    private void Change(Func<ClipChange, ClipChange> how)
+    {
+        if (_filling || Now is not { } now || _clip!.CannotChange != null) return;
+        var next = how(now);
+        if (next == now) return;
+        _edits.Set(next);
+        Refresh();
+        _ = ShowAsync();
+    }
+
+    /// <summary>Shows the chosen clip's numbers and what can be done.</summary>
+    private void Refresh()
+    {
+        _filling = true;
+        var now = Now;
+        ClipTitle.Text = _clip?.Name ?? "No clip chosen";
+        ClipText.Text = _clip?.CannotChange is { } why ? $"Can't be changed: {why}." : "";
+        ClipText.Visibility = ClipText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        EditPanel.Visibility = _clip != null && _clip.CannotChange == null ? Visibility.Visible : Visibility.Collapsed;
+        ExportButton.IsEnabled = _clip != null;
+        if (now != null)
+        {
+            StartBox.Maximum = EndBox.Maximum = Whole;
+            StartBox.Value = now.Start ?? 0;
+            EndBox.Value = Math.Round(now.End ?? Whole, 3);
+            SpeedBox.Value = Math.Round(now.Speed * 100, 3);
+            LoopBox.Value = now.LoopBlend;
+            PlaceSwitch.IsOn = now.InPlace;
+            PlaceSwitch.IsEnabled = _clip!.RootMotion;
+            ResetButton.IsEnabled = !now.Empty;
+            ImportPanel.Visibility = now.Import != null ? Visibility.Visible : Visibility.Collapsed;
+            ImportText.Text = now.Import?.Title ?? "";
+            var names = _file != null && _file.File == now.Import?.File ? _file.Animations.Select(a => a.Name).ToList() : now.Import is { } i ? new() { i.Animation } : new();
+            ImportBox.ItemsSource = names;
+            ImportBox.SelectedItem = now.Import?.Animation;
+            ImportBox.Visibility = names.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        ChangedList.ItemsSource = _edits.Changes.ToList();
+        ChangedPanel.Visibility = _edits.Changes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UndoButton.IsEnabled = _edits.CanUndo;
+        RedoButton.IsEnabled = _edits.CanRedo;
+        Mod.Unsaved = _edits.Unsaved;
+        _filling = false;
+    }
+
+    private void Number_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_filling) return;
+        // an emptied box is as it was
+        if (double.IsNaN(args.NewValue)) { Refresh(); return; }
+        double v = args.NewValue, whole = Whole;
+        Change(c => sender == StartBox ? c with { Start = v <= 0 ? null : Math.Min(v, (c.End ?? whole) - 0.05) }
+            : sender == EndBox ? c with { End = v >= whole - 0.0006 ? null : Math.Max(v, (c.Start ?? 0) + 0.05) }
+            : sender == SpeedBox ? c with { Speed = v / 100 }
+            : c with { LoopBlend = v });
+        Refresh();
+    }
+
+    private void Place_Toggled(object sender, RoutedEventArgs e) => Change(c => c with { InPlace = PlaceSwitch.IsOn });
+    private void Reset_Click(object sender, RoutedEventArgs e) => Change(c => new(c.Dictionary, c.Clip));
+    private void RemoveImport_Click(object sender, RoutedEventArgs e) => Change(c => c with { Import = null, Start = null, End = null });
+
+    private void Undo_Click(object sender, RoutedEventArgs e) { _edits.Undo(); Refresh(); _ = ShowAsync(); }
+    private void Redo_Click(object sender, RoutedEventArgs e) { _edits.Redo(); Refresh(); _ = ShowAsync(); }
+
+    private async void Import_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+        foreach (var type in new[] { ".glb", ".gltf", ".fbx" }) picker.FileTypeFilter.Add(type);
+        if (await picker.PickSingleFileAsync() is not { } file) return;
+        try { await ImportAsync(file.Path); }
+        catch (Exception ex) { await App.ShowMessageAsync("Not imported", ex.Message); }
+    }
+
+    private async Task ImportAsync(string path)
+    {
+        if (Now is not { } target) return;
+        var file = await Animations.OpenAsync(path);
+        if (Now is not { } now || !now.Is(target.Dictionary, target.Clip)) return;
+        _file = file;
+        Use(file.Animations[0]);
+    }
+
+    private void Use((string Name, double Seconds) animation) =>
+        Change(c => c with { Start = null, End = null, Import = new(_file!.File, animation.Name, animation.Seconds, _file.Bones, (CharacterBox.SelectedItem as CharacterInfo)?.Name == Lucia) });
+
+    private void ImportBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || _file == null || ImportBox.SelectedIndex < 0) return;
+        Use(_file.Animations[ImportBox.SelectedIndex]);
+    }
+
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clip == null) return;
+        var picker = new FileSavePicker { SuggestedFileName = _clip.Name };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
+        picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
+        if (await picker.PickSaveFileAsync() is not { } file) return;
+        try
+        {
+            await ExportAsync(file.Path);
+            Mod.Show(InfoBarSeverity.Success, "Exported", "");
+        }
+        catch (Exception ex) { await App.ShowMessageAsync("Not exported", ex.Message); }
+    }
+
+    private Task ExportAsync(string path) => Animations.GlbAsync(_dictionary!, _clip!.Name, Now, CharacterName, true, path);
+
+    private async Task SaveAsync()
+    {
+        await _edits.SaveAsync(EditMod.Folder);
+        _file = null;   // it is the mod's own copy now
+        Refresh();
+    }
+
+    private Task ReloadAsync()
+    {
+        _edits.Load(EditMod.Folder);
+        _file = null;
+        Refresh();
+        _ = ShowAsync();
+        return Task.CompletedTask;
+    }
+
+    // ---- the view ----
+
+    private string CharacterName => (CharacterBox.SelectedItem as CharacterInfo)?.Name ?? Jason;
+
+    private void CharacterBox_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (!_filling) _ = ShowAsync(); }
+    private void Ground_Click(object sender, RoutedEventArgs e) => _ = ShowAsync();
+
+    private async Task ShowAsync()
+    {
+        int version = ++_version;
+        PreviewText.Text = "";
+        EmptyText.Visibility = _clip == null ? Visibility.Visible : Visibility.Collapsed;
+        if (_clip == null || _dictionary == null)
+        {
+            PreviewBusy.IsActive = false;
+            _player = null;
+            _scene = null;
+            _view?.Clear();
+            ShowTime();
+            return;
+        }
+        PreviewBusy.IsActive = true;
+        var file = Path.Combine(App.Settings.WorkFolder, "animations", $"show-{Guid.NewGuid():N}.glb");
+        try
+        {
+            await Task.Delay(150);   // a number being turned up
+            if (version != _version) return;
+            await Animations.GlbAsync(_dictionary, _clip.Name, Now, CharacterName, GroundButton.IsChecked == true, file);
+            if (version != _version) return;
+            var (scene, player) = await Task.Run(() =>
+            {
+                var doc = GltfDocument.Load(file);
+                var s = SceneBuilder.Build(doc);
+                var p = new ClipPlayer(doc, s);
+                p.Pose(0);
+                return (s, p);
+            });
+            if (version != _version) return;
+            bool first = _scene == null;
+            (_scene, _player, _bounds) = (scene, player, scene.Bounds);
+            _time = Math.Min(_time, player.Seconds);
+            _view?.Show(scene);
+            if (first) _orbit.Frame(_bounds);
+            ShowTime();
+            await PoseAsync();
+        }
+        catch (Exception ex) { if (version == _version) PreviewText.Text = ex.Message; }
+        finally
+        {
+            try { File.Delete(file); } catch (IOException ex) { App.Log($"animation preview: {ex.Message}"); }
+            if (version == _version) PreviewBusy.IsActive = false;
+        }
+    }
+
+    private void Hook(bool on)
+    {
+        if (on == _hooked) return;
+        _hooked = on;
+        if (on) CompositionTarget.Rendering += Tick;
+        else CompositionTarget.Rendering -= Tick;
+    }
+
+    private async void Tick(object? sender, object e)
+    {
+        var now = (e as RenderingEventArgs)?.RenderingTime ?? TimeSpan.Zero;
+        var passed = (float)Math.Clamp((now - _last).TotalSeconds, 0, 0.1);
+        _last = now;
+        if (!_playing || _player is not { Seconds: > 0 } player || _posing) return;
+        _time += passed;
+        if (_time > player.Seconds) _time %= player.Seconds;
+        ShowTime();
+        await PoseAsync();
+    }
+
+    /// <summary>Shows the model at the time now.</summary>
+    private async Task PoseAsync()
+    {
+        if (_player is not { } player || _posing) return;
+        _posing = true;
+        try
+        {
+            var t = _time;
+            await Task.Run(() => player.Pose(t));
+            if (player == _player && _view is { Shown: true } view) { player.Apply(view); _frames++; }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"animation: {ex}");
+            PreviewText.Text = ex.Message;
+            _player = null;
+        }
+        finally { _posing = false; }
+    }
+
+    private void ShowTime()
+    {
+        _filling = true;
+        var length = _player?.Seconds ?? 0;
+        PlayButton.IsEnabled = TimeSlider.IsEnabled = length > 0;
+        TimeSlider.Maximum = Math.Max(length, 0.001);
+        TimeSlider.Value = _time;
+        TimeText.Text = length > 0 ? $"{_time:0.00} / {length:0.00} s" : "";
+        PlayIcon.Glyph = _playing ? "\uE769" : "\uE768";
+        _filling = false;
+    }
+
+    private void Play_Click(object sender, RoutedEventArgs e) { _playing = !_playing; ShowTime(); }
+
+    private async void TimeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_filling) return;
+        _playing = false;
+        _time = (float)e.NewValue;
+        ShowTime();
+        // the last place it is drawn to counts
+        do await PoseAsync(); while (!_posing && _time != (float)TimeSlider.Value);
+    }
+
+    private void EnsureViewport()
+    {
+        if (_viewport != null) return;
+        _viewport = SceneViewport.Create(App.Settings.ShowGrid, out var grid);
+        ViewportHost.Children.Insert(0, _viewport);
+        _viewport.SizeChanged += (_, _) => _orbit.Apply();
+        _viewport.Loaded += (_, _) => _orbit.Apply();
+        _orbit.Attach(_viewport);
+        _view = new PersonView(_viewport, grid);
+        // the view went with the page that was left
+        if (_scene != null) { _view.Show(_scene); _ = PoseAsync(); }
+    }
+
+    private void ReleaseViewport()
+    {
+        if (_viewport == null) return;
+        var viewport = _viewport;
+        _viewport = null;
+        _view = null;
+        _orbit.Attach(null);
+        ViewportHost.Children.Remove(viewport);
+        SceneViewport.Release(viewport);
+    }
+
+#if DEBUG
+    private async Task<string> Settled()
+    {
+        for (int i = 0; i < 1200 && (PreviewBusy.IsActive || ClipsHint.Text == "Reading…" || LoadingPanel.Visibility == Visibility.Visible); i++) await Task.Delay(100);
+        return $"{ClipList.Items.Count} clips; {_clip?.Name ?? "none"} {_clip?.Length}; shows {_player?.Seconds ?? 0:0.000} s; start {StartBox.Value} end {EndBox.Value} speed {SpeedBox.Value} loop {LoopBox.Value} in place {PlaceSwitch.IsOn}; " +
+               $"import {ImportText.Text} {ImportBox.SelectedItem}; changed {_edits.Changes.Count}, unsaved {_edits.Unsaved}, undo {UndoButton.IsEnabled} redo {RedoButton.IsEnabled}; {ClipText.Text} {PreviewText.Text}";
+    }
+
+    /// <summary>
+    /// `find|WORDS`; `open|DICTIONARY[|CLIP]`; `clip|NAME`; `start`, `end`, `speed`, `loop`, `place` with a value; `import|FILE`; `animation|N`; `unimport`; `reset`; `undo`; `redo`;
+    /// `who|0 or 1`; `ground`; `at|SECONDS` stops there; `play|SECONDS` plays and counts pictures; `side|DEGREES` looks from there; `export|FILE`; `save`; `reload`; `state`.
+    /// </summary>
+    internal async Task<string> TestAsync(string[] a)
+    {
+        static double D(string s) => double.Parse(s, CultureInfo.InvariantCulture);
+        for (int i = 0; i < 6000 && _all == null; i++) await Task.Delay(100);
+        switch (a[0])
+        {
+            case "find":
+                SearchBox.Text = a[1];
+                Filter();
+                return $"{CountText.Text}; {DictionaryList.Items.FirstOrDefault()}";
+            case "open": await OpenAsync(a[1], a.Length > 2 ? a[2] : null); break;
+            case "clip": ClipList.SelectedItem = ((List<GameClip>)ClipList.ItemsSource).Find(c => c.Name == a[1]); break;
+            case "start": StartBox.Value = D(a[1]); break;
+            case "end": EndBox.Value = D(a[1]); break;
+            case "speed": SpeedBox.Value = D(a[1]); break;
+            case "loop": LoopBox.Value = D(a[1]); break;
+            case "place": PlaceSwitch.IsOn = a[1] == "on"; break;
+            case "import":
+                await ImportAsync(a[1]);
+                return $"{_file?.Animations.Count} animations, {_file?.Bones.Count} bones known; {await Settled()}";
+            case "animation": ImportBox.SelectedIndex = (int)D(a[1]); break;
+            case "unimport": RemoveImport_Click(this, null!); break;
+            case "reset": Reset_Click(this, null!); break;
+            case "undo": Undo_Click(this, null!); break;
+            case "redo": Redo_Click(this, null!); break;
+            case "who": CharacterBox.SelectedIndex = (int)D(a[1]); break;
+            case "ground": GroundButton.IsChecked = GroundButton.IsChecked != true; Ground_Click(this, null!); break;
+            case "at":
+                await Settled();
+                TimeSlider.Value = D(a[1]);
+                await Task.Delay(300);
+                break;
+            case "play":
+                await Settled();
+                _playing = true;
+                var (from, clock) = (_frames, Stopwatch.StartNew());
+                await Task.Delay((int)(D(a[1]) * 1000));
+                return $"{(_frames - from) / clock.Elapsed.TotalSeconds:0.0} pictures a second, at {TimeText.Text}";
+            case "side":
+                _orbit.TestLook(_bounds, (float)(D(a[1]) * Math.PI / 180), 1.1f);
+                await Task.Delay(300);
+                break;
+            case "export":
+                await ExportAsync(a[1]);
+                return $"{new FileInfo(a[1]).Length} bytes";
+            case "save":
+                await SaveAsync();
+                return string.Join("; ", Directory.EnumerateFiles(EditMod.Folder, "*", SearchOption.AllDirectories).Select(f => $"{Path.GetRelativePath(EditMod.Folder, f)} {new FileInfo(f).Length}"));
+            case "reload": await ReloadAsync(); break;
+            case "state": break;
+            default: throw new ToolException($"No animation step {a[0]}");
+        }
+        return await Settled();
+    }
+#endif
+}

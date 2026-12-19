@@ -305,6 +305,16 @@ impl Mesh {
         }
     }
 
+    /// The UV of vertex `v` in set `slot`.
+    pub(crate) fn uv_at(&self, v: usize, slot: usize) -> Option<[f32; 2]> {
+        let s = self.stream(slot)?;
+        match (s.size, s.format) {
+            (4, 0x26) => Some(std::array::from_fn(|k| i16::from_le_bytes([s.data[4 * v + 2 * k], s.data[4 * v + 2 * k + 1]]) as f32 / 8192.0)),
+            (8, 0x10) => Some(std::array::from_fn(|k| f32::from_le_bytes(s.data[8 * v + 4 * k..8 * v + 4 * k + 4].try_into().unwrap()))),
+            _ => None,
+        }
+    }
+
     /// The UV of vertex `v` in sets `from` to 31 (the sets that repeat it).
     pub(crate) fn set_uv(&mut self, v: usize, uv: [f32; 2], sets: std::ops::RangeInclusive<usize>) {
         for s in self.streams.iter_mut().filter(|s| sets.contains(&s.slot)) {
@@ -410,6 +420,15 @@ impl Mesh {
         let Some(from) = other.streams.iter().find(|s| matches!(s.slot, 9 | 11) && (s.size, s.format) == (4, 0x18)) else { return };
         if let Some(s) = self.tangent_slot() {
             put(&mut s.data, 4 * v, &from.data[4 * v..4 * v + 4]);
+        }
+    }
+
+    /// Sets a vertex's number for the vehicle's paints, the last byte of its first colour (stream 24), where it has one.
+    pub(crate) fn set_paint(&mut self, v: usize, paint: u8) {
+        if let Some(s) = self.streams.iter_mut().find(|s| s.slot == 24 && s.size == 4) {
+            if let Some(b) = s.data.get_mut(4 * v + 3) {
+                *b = paint;
+            }
         }
     }
 

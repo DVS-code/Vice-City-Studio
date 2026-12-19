@@ -3,6 +3,7 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
+//! - `<entry>.vcsadd` (Vice City Studio, the vehicle index and class manifests): add-on vehicles, `addon::apply`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -22,10 +23,10 @@ use vicerpf_core::plugin::Converter;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). `ogg` is none:
 /// it is here so that such a file is refused with what to do, not added as a new entry.
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg"];
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", crate::addon::EXT];
 
 /// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
-const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "png", "dds"];
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "png", "dds", crate::addon::EXT];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
@@ -58,7 +59,13 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
     match &files[..] {
-        // PSIN values are written in place from one file; two would leave the first one's edits out
+        // several (one per mod): what each changed is put together (Vice City Studio)
+        [_, _, ..] if files.iter().all(|f| f.0 == ".xml") && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
+            let all = files.iter().map(|(_, p)| Ok((p.display().to_string(), utf8(&read(p)?, p)?))).collect::<Result<Vec<_>>>()?;
+            let lists = ["map", "typ"].iter().any(|x| name.to_ascii_lowercase().ends_with(&platform.ext(x)));
+            crate::pso::apply(data, virt, &crate::pso::merge(data, virt, &all, lists)?)
+        }
+        // RBF files are written whole from one
         _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!("{name}: more than one .xml file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
@@ -67,6 +74,12 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(texttable::from_json(utf8(&read(p)?, p)?.as_bytes()).with_context(|| format!("reading {}", p.display()))?);
             }
             texttable::apply(data, &edits)
+        }
+        // add-on vehicles' additions to the vehicle index and the class manifests (Vice City Studio): several (one per
+        // mod) applied in order
+        _ if files.iter().all(|f| f.0 == ".vcsadd") && data.starts_with(b"PSIN") => {
+            let adds = files.iter().map(|(_, p)| Ok((utf8(&read(p)?, p)?, p.clone()))).collect::<Result<Vec<_>>>()?;
+            crate::addon::apply(data, &adds)
         }
         [(m, p)] if m == ".xml" && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
             let xml = utf8(&read(p)?, p)?;
@@ -267,10 +280,30 @@ without a DDS: {left:#?}");
     }
 
     #[test]
-    fn two_xml_files_for_one_entry_are_refused() {
+    fn two_xml_files_for_one_rbf_entry_are_refused() {
         let files = vec![(".xml".to_string(), PathBuf::from("a/x.xml")), (".xml".to_string(), PathBuf::from("b/x.xml"))];
-        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"PSIN", "x.pso", 0, &files).unwrap_err());
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"RBF0", "x.pso", 0, &files).unwrap_err());
         assert!(err.contains("more than one .xml") && err.contains("a/x.xml") && err.contains("b/x.xml"), "{err}");
+    }
+
+    /// Several .xml files put into one entry of the game: VICERPF_GAME_DIR, VICERPF_ENTRY (its path in the game),
+    /// VICERPF_XMLS (the files, `;` between them) and VICERPF_OUT (the result as XML).
+    #[test]
+    #[ignore]
+    fn files_of_several_mods_into_one_entry() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let of = |k: &str| std::env::var(k).unwrap();
+        let (a, e) = ctx.open(dir.join(of("VICERPF_ENTRY")).to_str().unwrap()).unwrap();
+        let e = e.unwrap();
+        let data = a.read(&ctx.exe, &e).unwrap();
+        let files: Vec<_> = of("VICERPF_XMLS").split(';').map(|f| (".xml".to_string(), PathBuf::from(f))).collect();
+        let name = of("VICERPF_ENTRY").rsplit('/').next().unwrap().to_string();
+        let r = entry(&[], ctx.exe.platform, &data, &name, e.virt, &files);
+        let text = match r {
+            Ok(b) => crate::pso::to_xml(&b, e.virt + (b.len() - data.len()) as u64, &crate::psin::Dict(&|_| None)).unwrap().unwrap(),
+            Err(e) => format!("refused: {e:#}"),
+        };
+        std::fs::write(of("VICERPF_OUT"), text).unwrap();
     }
 
     #[test]

@@ -1,0 +1,157 @@
+<Page
+    x:Class="GTA6TechStudio.Views.AnimationEditorPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:services="using:GTA6TechStudio.Services"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Grid Padding="16,8,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Animation Editor" Topic="animations"/>
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click"/>
+                <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click"/>
+                <AppBarButton x:Name="ExportButton" Icon="Save" Label="Export GLB" IsEnabled="False" Click="Export_Click"/>
+            </CommandBar>
+        </Grid>
+
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="360"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="320"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="3*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="2*"/>
+                </Grid.RowDefinitions>
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search animations" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
+                    <Grid>
+                        <ListView x:Name="DictionaryList" SelectionMode="Single" SelectionChanged="DictionaryList_SelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <TextBlock Text="{x:Bind}" TextWrapping="Wrap" FontSize="13" Padding="0,6"/>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <StackPanel x:Name="LoadingPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" Visibility="Collapsed" Padding="24">
+                            <ProgressRing IsActive="True" Width="34" Height="34"/>
+                            <TextBlock x:Name="LoadingText" Text="Reading the animations…" TextAlignment="Center" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <TextBlock x:Name="CountText" Grid.Row="2" Opacity="0.65"/>
+                <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="0">
+                    <Grid>
+                        <ListView x:Name="ClipList" SelectionMode="Single" SelectionChanged="ClipList_SelectionChanged">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style>
+                            </ListView.ItemContainerStyle>
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="services:GameClip">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                                        <TextBlock Grid.Column="1" Text="{x:Bind Length}" Opacity="0.6"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock x:Name="ClipsHint" Text="No clips" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12" Opacity="0.65"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid x:Name="ViewportHost" CornerRadius="8" Background="#2E3136">
+                    <Border x:Name="InputSurface" Background="Transparent"/>
+                    <TextBlock x:Name="EmptyText" Text="Choose an animation" Foreground="White" Opacity="0.7" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ProgressRing x:Name="PreviewBusy" IsActive="False" Width="42" Height="42"/>
+                    <TextBlock x:Name="PreviewText" Foreground="White" Opacity="0.85" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12" TextWrapping="Wrap" TextAlignment="Center"/>
+                </Grid>
+                <Grid Grid.Row="1" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="PlayButton" Click="Play_Click" IsEnabled="False" AutomationProperties.Name="Play or pause"><FontIcon x:Name="PlayIcon" Glyph="&#xE769;" FontSize="16"/></Button>
+                    <Slider x:Name="TimeSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.001" IsEnabled="False" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="TimeSlider_ValueChanged" AutomationProperties.Name="Time"/>
+                    <TextBlock x:Name="TimeText" Grid.Column="2" VerticalAlignment="Center" MinWidth="92" TextAlignment="Right"/>
+                    <ToggleButton x:Name="GroundButton" Grid.Column="3" Content="Move over the ground" Click="Ground_Click"/>
+                    <ComboBox x:Name="CharacterBox" Grid.Column="4" Width="150" DisplayMemberPath="Display" SelectionChanged="CharacterBox_SelectionChanged" AutomationProperties.Name="Character"/>
+                </Grid>
+            </Grid>
+
+            <Grid Grid.Column="2" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer>
+                    <StackPanel Spacing="12" Padding="0,0,12,0">
+                        <TextBlock x:Name="ClipTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Text="No clip chosen"/>
+                        <TextBlock x:Name="ClipText" Opacity="0.7" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        <StackPanel x:Name="EditPanel" Spacing="12" Visibility="Collapsed">
+                            <Button x:Name="ImportButton" Content="Import animation…" HorizontalAlignment="Stretch" Click="Import_Click" ToolTipService.ToolTip="A .glb, .gltf or .fbx file"/>
+                            <StackPanel x:Name="ImportPanel" Spacing="8" Visibility="Collapsed">
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ImportText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <Button Grid.Column="1" Click="RemoveImport_Click" ToolTipService.ToolTip="Back to the game's movement"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>
+                                </Grid>
+                                <ComboBox x:Name="ImportBox" HorizontalAlignment="Stretch" SelectionChanged="ImportBox_SelectionChanged" AutomationProperties.Name="Animation in the file"/>
+                            </StackPanel>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <NumberBox x:Name="StartBox" Header="Start (s)" Minimum="0" SmallChange="0.1" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged"/>
+                                <NumberBox x:Name="EndBox" Grid.Column="1" Header="End (s)" Minimum="0" SmallChange="0.1" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged"/>
+                            </Grid>
+                            <NumberBox x:Name="SpeedBox" Header="Speed (%)" Minimum="5" Maximum="2000" SmallChange="5" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged"/>
+                            <NumberBox x:Name="LoopBox" Header="Blend end into start (s)" Minimum="0" SmallChange="0.1" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged" ToolTipService.ToolTip="So that it loops without a jump"/>
+                            <ToggleSwitch x:Name="PlaceSwitch" Header="Stay in place" Toggled="Place_Toggled"/>
+                            <Button x:Name="ResetButton" Content="Back to the game's" HorizontalAlignment="Stretch" Click="Reset_Click"/>
+                        </StackPanel>
+                        <StackPanel x:Name="ChangedPanel" Spacing="4" Visibility="Collapsed">
+                            <TextBlock Text="Changed in this mod" FontWeight="SemiBold"/>
+                            <ListView x:Name="ChangedList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Changed_ItemClick" MaxHeight="260">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="services:ClipChange">
+                                        <StackPanel Padding="0,4">
+                                            <TextBlock Text="{x:Bind Clip}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{x:Bind Dictionary}" FontSize="12" Opacity="0.6" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Dictionary}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+                <local:ModBar x:Name="Mod" Grid.Row="1"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

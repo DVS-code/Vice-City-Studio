@@ -1,0 +1,189 @@
+<Page
+    x:Class="GTA6TechStudio.Views.CharacterEditorPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:GTA6TechStudio.Models"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Grid Padding="16,8,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Character Editor" Topic="characters"/>
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click"/>
+                <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click"/>
+                <AppBarButton Icon="Refresh" Label="Reload" Click="Reload_Click"/>
+            </CommandBar>
+        </Grid>
+
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="300"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="360"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search characters" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
+                    <Grid>
+                        <ListView x:Name="CharacterList" SelectionMode="Single" SelectionChanged="CharacterList_SelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="models:CharacterInfo">
+                                    <Grid Padding="4,6" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="{x:Bind Glyph}" FontSize="18" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{x:Bind Subtitle}" FontSize="12" Opacity="0.6"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <StackPanel x:Name="LoadingPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" Visibility="Collapsed" Padding="24">
+                            <ProgressRing IsActive="True" Width="34" Height="34"/>
+                            <TextBlock x:Name="LoadingText" Text="Reading characters…" TextAlignment="Center" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <TextBlock x:Name="CountText" Grid.Row="2" Opacity="0.65"/>
+            </Grid>
+
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock x:Name="DetailTitle" FontSize="20" FontWeight="SemiBold" Text="Pick a character"/>
+                        <TextBlock x:Name="DetailSubtitle" Opacity="0.65"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="View in 3D" Click="View_Click" IsEnabled="False" x:Name="ViewButton"/>
+                </Grid>
+                <Grid x:Name="ViewportHost" Grid.Row="1" CornerRadius="8" Background="#2E3136">
+                    <Border x:Name="InputSurface" Background="Transparent"/>
+                    <TextBlock x:Name="CharacterEmpty" Text="Choose a character" Foreground="White" Opacity="0.7" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ProgressRing x:Name="PreviewBusy" IsActive="False" Width="42" Height="42"/>
+                    <TextBlock x:Name="PreviewText" Foreground="White" Opacity="0.8" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12"/>
+                </Grid>
+            </Grid>
+
+            <Grid Grid.Column="2" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <SelectorBar x:Name="SideBar" SelectionChanged="SideBar_SelectionChanged">
+                    <SelectorBarItem x:Name="PartsTab" Text="Parts" IsSelected="True"/>
+                    <SelectorBarItem x:Name="SkinTab" Text="Skin"/>
+                </SelectorBar>
+                <Grid x:Name="PartsPanel" Grid.Row="1" RowSpacing="8" ColumnSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="4*"/>
+                        <ColumnDefinition Width="5*"/>
+                    </Grid.ColumnDefinitions>
+                    <AutoSuggestBox x:Name="ItemSearch" Grid.ColumnSpan="2" PlaceholderText="Search parts" QueryIcon="Find" TextChanged="ItemSearch_TextChanged"/>
+                    <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
+                        <ListView x:Name="CategoryList" SelectionMode="Single" SelectionChanged="CategoryList_SelectionChanged">
+                            <ListView.ItemContainerStyle>
+                                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="12,0,6,0"/></Style>
+                            </ListView.ItemContainerStyle>
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:PartGroup">
+                                    <StackPanel Padding="0,5">
+                                        <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{x:Bind Worn, Mode=OneWay}" FontSize="12" Opacity="0.6" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Border>
+                    <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource CardBorderStyle}" Padding="0">
+                        <Grid>
+                            <ListView x:Name="ItemList" SelectionMode="Single" SelectionChanged="ItemList_SelectionChanged">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="12,0,6,0"/></Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:PartChoice">
+                                        <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Padding="0,8" ToolTipService.ToolTip="{x:Bind Model}"/>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock x:Name="ItemsHint" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="12" Opacity="0.65"/>
+                        </Grid>
+                    </Border>
+                    <Border Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource CardBorderStyle}" Padding="10">
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <ComboBox x:Name="LookBox" HorizontalAlignment="Stretch" PlaceholderText="Saved looks" DisplayMemberPath="Name" SelectionChanged="LookBox_SelectionChanged"/>
+                                <Button x:Name="DeleteLookButton" Grid.Column="1" Click="DeleteLook_Click" IsEnabled="False" ToolTipService.ToolTip="Delete this look"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>
+                            </Grid>
+                            <TextBox x:Name="LookName" PlaceholderText="Name for this look"/>
+                            <Button x:Name="ApplyButton" Content="Put on an outfit…" HorizontalAlignment="Stretch" IsEnabled="False" Click="ApplyToOutfit_Click"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+                <!-- Skin (Services/FaceSkins.cs): the face picture the game paints the head with -->
+                <ScrollViewer x:Name="SkinPanel" Grid.Row="1" Visibility="Collapsed">
+                    <StackPanel Spacing="8" Padding="0,0,12,0">
+                        <ComboBox x:Name="HeadBox" Header="Head" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="HeadBox_SelectionChanged"/>
+                        <TextBlock x:Name="SkinText" TextWrapping="Wrap" Opacity="0.75" FontSize="12"/>
+                        <Grid>
+                            <Image x:Name="FaceImage" Stretch="Uniform" Height="300" PointerPressed="FaceImage_PointerPressed"
+                                   ToolTipService.ToolTip="Click to move the chosen picture there"/>
+                            <ProgressRing x:Name="FaceBusy" IsActive="False" Width="32" Height="32"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="AddMarkButton" Content="Add a picture…" Click="AddMark_Click" IsEnabled="False"
+                                    ToolTipService.ToolTip="A tattoo or any picture, best a PNG with a clear background"/>
+                            <Button x:Name="BaseButton" Content="Whole face…" Click="Base_Click" IsEnabled="False"
+                                    ToolTipService.ToolTip="A picture of your own in place of the whole face picture (laid out like the game's)"/>
+                            <Button x:Name="ResetFaceButton" Content="Game's face" Click="ResetFace_Click" IsEnabled="False"
+                                    ToolTipService.ToolTip="Takes every change of this face away"/>
+                        </StackPanel>
+                        <ListView x:Name="MarkList" SelectionMode="Single" DisplayMemberPath="Title" MaxHeight="140" SelectionChanged="MarkList_SelectionChanged"/>
+                        <StackPanel x:Name="MarkPanel" Spacing="2" Visibility="Collapsed">
+                            <Slider x:Name="MarkX" Header="Across" Minimum="0" Maximum="100" StepFrequency="0.1" ValueChanged="Mark_ValueChanged"/>
+                            <Slider x:Name="MarkY" Header="Down" Minimum="0" Maximum="100" StepFrequency="0.1" ValueChanged="Mark_ValueChanged"/>
+                            <Slider x:Name="MarkSize" Header="Size (% of the picture's width)" Minimum="1" Maximum="100" StepFrequency="0.5" ValueChanged="Mark_ValueChanged"/>
+                            <Slider x:Name="MarkTurn" Header="Turn (degrees)" Minimum="-180" Maximum="180" StepFrequency="1" ValueChanged="Mark_ValueChanged"/>
+                            <Slider x:Name="MarkOpacity" Header="Strength (%)" Minimum="5" Maximum="100" StepFrequency="1" ValueChanged="Mark_ValueChanged"/>
+                            <Button Content="Remove this picture" Click="RemoveMark_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+                <local:ModBar x:Name="Mod" Grid.Row="2" Margin="0,8,0,0"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

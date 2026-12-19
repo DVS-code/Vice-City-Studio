@@ -208,6 +208,13 @@ fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Archive, Entry)>
     bail!("{inner} names an archive, not an entry in it")
 }
 
+/// The entries of the archive at `inner` (an archive nested in the one at `path`), as vicerpf shows them.
+pub fn entries_in(reader: &Reader, path: &Path, inner: &str) -> Result<Vec<String>> {
+    let (parent, e) = locate(reader, path, inner)?;
+    let archive = reader.nested(&parent, &e)?;
+    Ok(archive.entries.iter().map(|e| reader.shown(e)).collect())
+}
+
 /// Is there an entry at this path (`levels.rpf/levels/...`)?
 pub fn has(reader: &Reader, game: &Path, entry: &str) -> bool {
     entry.split_once('/').is_some_and(|(id, inner)| locate(reader, &game.join(id), inner).is_ok())

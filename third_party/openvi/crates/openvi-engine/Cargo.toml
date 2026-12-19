@@ -1,0 +1,14 @@
+[package]
+name = "openvi-engine"
+version = "0.31.0"
+description = "OpenVI's own reader of GTA VI files, replacing sixng-core module by module"
+authors = ["Théo BIET"]
+license = "GPL-3.0-only"
+repository = "https://github.com/TheoBIET/OpenVI"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[dependencies]
+anyhow = "1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }

@@ -39,6 +39,11 @@
                     </Grid>
                     <InfoBar x:Name="GameStatus" IsOpen="True" IsClosable="False"/>
                     <TextBlock x:Name="ArchiveSummary" FontSize="12" Opacity="0.7" TextWrapping="Wrap"/>
+                    <!-- Services/GameIndex.cs -->
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button x:Name="IndexButton" Content="Read the game ahead" Click="Index_Click"/>
+                        <TextBlock x:Name="IndexText" FontSize="12" Opacity="0.7" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
@@ -60,6 +65,14 @@
                         <TextBox x:Name="CustomModsBox" PlaceholderText="Mods folder the layer loads DLLs from" TextChanged="CustomModsBox_TextChanged"/>
                         <Button Grid.Column="1" Content="Browse…" Click="BrowseMods_Click"/>
                     </Grid>
+                    <Grid ColumnSpacing="8" x:Name="VodkaFolderRow" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="VodkaFolderBox" Header="VODKA folder (contains vodka.exe)" PlaceholderText="Folder beside which VODKA loads mods" TextChanged="VodkaFolderBox_TextChanged"/>
+                        <Button Grid.Column="1" Content="Browse&#x2026;" Click="BrowseVodka_Click" VerticalAlignment="Bottom"/>
+                    </Grid>
                     <TextBlock x:Name="ModsFolderText" FontSize="12" Opacity="0.8" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Style="{StaticResource AccentButtonStyle}" Click="InstallLoader_Click">
@@ -72,6 +85,14 @@
                         <Button Content="Open loader log" Click="OpenLog_Click"/>
                     </StackPanel>
                     <InfoBar x:Name="LoaderStatus" IsOpen="True" IsClosable="False"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Map model compatibility -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Map Editor" Style="{StaticResource SectionHeaderStyle}"/>
+                    <CheckBox x:Name="OwnModelsTakeOverBox" Content="Use placed stock props for my own map models" Click="OwnModelsTakeOver_Click"/>
                 </StackPanel>
             </Border>
 

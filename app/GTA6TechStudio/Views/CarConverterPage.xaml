@@ -11,9 +11,33 @@
         </Grid.RowDefinitions>
         <local:PageTitle Text="Car Converter" Topic="cars" Margin="0,0,0,12"/>
 
-        <ScrollViewer Grid.Row="1">
-            <StackPanel Spacing="12" MaxWidth="900" HorizontalAlignment="Left" MinWidth="720">
-                <Border Style="{StaticResource CardBorderStyle}">
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="620"/>
+                <ColumnDefinition Width="380"/>
+            </Grid.ColumnDefinitions>
+            <ScrollViewer Grid.Column="0">
+            <StackPanel Spacing="12" MaxWidth="900" HorizontalAlignment="Left" MinWidth="620">
+                <Border x:Name="SavedCard" Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Saved conversions" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <Button x:Name="OpenSavedButton" Grid.Column="1" Content="Open in the Part Editor" Click="OpenSaved_Click" IsEnabled="False"/>
+                            <Button Grid.Column="2" Content="All saved mods…" Click="AllSaved_Click"/>
+                        </Grid>
+                        <TextBlock x:Name="SavedText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
+                                   Text="None yet" Visibility="Collapsed"/>
+                        <ListView x:Name="SavedList" SelectionMode="Single" MaxHeight="200" SelectionChanged="SavedList_SelectionChanged"
+                                  DoubleTapped="SavedList_DoubleTapped" AutomationProperties.Name="Saved conversions"/>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="ImportCard" Style="{StaticResource CardBorderStyle}">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -29,16 +53,19 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ModelBox" PlaceholderText=".glb, .gltf, .obj or .zip" TextChanged="ModelBox_TextChanged" AutomationProperties.Name="Car model"/>
+                                <TextBox x:Name="ModelBox" PlaceholderText=".glb, .gltf, .obj, .zip or a car pack" TextChanged="ModelBox_TextChanged" AutomationProperties.Name="Car model"/>
                                 <Button Grid.Column="1" Content="Browse…" Click="Browse_Click"/>
                                 <Button Grid.Column="2" Content="Forza Horizon 6…" Click="Forza_Click" ToolTipService.ToolTip="A car of your own Forza Horizon 6"/>
                                 <Button x:Name="ViewButton" Grid.Column="3" Content="View" Click="View_Click" IsEnabled="False"/>
                             </Grid>
+                            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
+                                       Text="Best: a .glb with doors, bonnet and boot as separate objects. FiveM cars: the pack as downloaded (.zip, .rar, .7z) or the car's .yft. Need for Speed Unbound: the .zip with the cars' .fbx parts"/>
+                            <InfoBar x:Name="ModelWarning" Severity="Warning" IsOpen="False" IsClosable="False"/>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <Border Style="{StaticResource CardBorderStyle}">
+                <Border x:Name="DonorCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -51,6 +78,10 @@
                                 <Button Content="Other vehicle…" HorizontalAlignment="Right" Click="Other_Click"/>
                             </Grid>
                             <TextBlock x:Name="DonorText" Style="{StaticResource MutedTextStyle}" Text="The best matches show up here"/>
+                            <CheckBox x:Name="AddOnCheck" Content="Add it as a new car instead (the game car stays)" Checked="AddOn_Changed" Unchecked="AddOn_Changed"
+                                      ToolTipService.ToolTip="Spawned by a name of its own"/>
+                            <TextBox x:Name="AddOnBox" Header="New car's model name" PlaceholderText="You spawn it by this name" Visibility="Collapsed" TextChanged="AddOn_Changed"/>
+                            <TextBlock x:Name="AddOnText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
                             <ListView x:Name="DonorList" SelectionMode="Single" SelectionChanged="DonorList_SelectionChanged" MaxHeight="320">
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="local:DonorRow">
@@ -71,7 +102,7 @@
                     </Grid>
                 </Border>
 
-                <Border Style="{StaticResource CardBorderStyle}">
+                <Border x:Name="FitCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -79,6 +110,7 @@
                         </Grid.ColumnDefinitions>
                         <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="3" Style="{StaticResource StepNumberTextStyle}"/></Border>
                         <StackPanel Grid.Column="1" Spacing="12">
+                            <TextBlock Text="How it fits" FontWeight="SemiBold"/>
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <ComboBox x:Name="FitBox" Header="Fit" SelectedIndex="0" MinWidth="230">
                                     <x:String>To the wheels</x:String>
@@ -93,6 +125,36 @@
                                     <x:String>270°</x:String>
                                 </ComboBox>
                             </StackPanel>
+                            <CheckBox x:Name="SwapEndsLeft" Content="Swap ends: its front is at the back" Checked="SwapEndsLeft_Changed" Unchecked="SwapEndsLeft_Changed"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="MaterialsCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="4" Style="{StaticResource StepNumberTextStyle}"/></Border>
+                        <StackPanel Grid.Column="1" Spacing="8">
+                            <TextBlock Text="What each material becomes" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="MaterialsText" Style="{StaticResource MutedTextStyle}"/>
+                            <StackPanel x:Name="MaterialsPanel" Spacing="4"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="BuildCard" Style="{StaticResource CardBorderStyle}" Visibility="Collapsed">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource StepNumberStyle}"><TextBlock Text="5" Style="{StaticResource StepNumberTextStyle}"/></Border>
+                        <StackPanel Grid.Column="1" Spacing="12">
+                            <TextBlock Text="Build" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="BuildText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <Button x:Name="ConvertButton" Content="Convert and open in the Part Editor" Style="{StaticResource AccentButtonStyle}" Click="Convert_Click" IsEnabled="False"/>
                                 <ProgressRing x:Name="Busy" IsActive="False" Width="20" Height="20"/>
@@ -101,8 +163,55 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="BackButton" Content="Back" Click="Back_Click" IsEnabled="False"/>
+                    <Button x:Name="NextButton" Content="Next" Click="Next_Click" Style="{StaticResource AccentButtonStyle}"/>
+                </StackPanel>
                 <InfoBar x:Name="ResultBar" IsOpen="False"/>
             </StackPanel>
-        </ScrollViewer>
+            </ScrollViewer>
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*" MinHeight="260"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Vehicle Workshop" FontSize="18" FontWeight="SemiBold"/>
+                        <SelectorBar x:Name="WorkshopSteps" SelectionChanged="WorkshopSteps_SelectionChanged">
+                            <SelectorBarItem x:Name="ImportStep" Text="Import" Tag="Import" IsSelected="True"/>
+                            <SelectorBarItem x:Name="ConfigureStep" Text="Configure" Tag="Configure"/>
+                            <SelectorBarItem x:Name="MaterialsStep" Text="Materials" Tag="Materials"/>
+                            <SelectorBarItem x:Name="BuildStep" Text="Build" Tag="Build"/>
+                        </SelectorBar>
+                        <TextBlock x:Name="WorkshopHint" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
+                                   Visibility="Collapsed"/>
+                        <ComboBox x:Name="ViewModeBox" Header="Preview" SelectedIndex="0" SelectionChanged="ViewMode_SelectionChanged">
+                            <x:String>Material</x:String>
+                            <x:String>Solid</x:String>
+                            <x:String>Wireframe</x:String>
+                            <x:String>Part classes</x:String>
+                        </ComboBox>
+                        <CheckBox x:Name="SwapEndsBox" Content="Swap ends (180°)" Checked="Orientation_Changed" Unchecked="Orientation_Changed"
+                                  ToolTipService.ToolTip="Apply a 180° turn to the imported car"/>
+                    </StackPanel>
+                </Border>
+                <Grid Grid.Row="1" x:Name="PreviewHost" CornerRadius="8" Background="#2E3136">
+                    <Border x:Name="PreviewInput" Background="Transparent"/>
+                    <ProgressRing x:Name="PreviewBusy" IsActive="False" Width="42" Height="42"/>
+                    <TextBlock x:Name="PreviewEmpty" Text="Import a model to preview it" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Foreground="White" Opacity="0.7"/>
+                    <TextBlock HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12,8" Foreground="White" Opacity="0.6" FontSize="11"
+                               Text="Drag: rotate · Shift or middle drag: pan · Wheel: zoom" IsHitTestVisible="False"/>
+                </Grid>
+                <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Parsed model" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="StatsText" Style="{StaticResource MutedTextStyle}" Text="No model loaded" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
     </Grid>
 </Page>

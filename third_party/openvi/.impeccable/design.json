@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-28T00:00:00Z",
+  "title": "Design System: OpenVI",
+  "extensions": {
+    "colorMeta": {
+      "accent-from": {
+        "role": "primary",
+        "displayName": "Hot Magenta",
+        "canonical": "#ff4fa3",
+        "tonalRamp": ["#401429", "#732449", "#a6336a", "#d9438b", "#ff69b1", "#ff95c8", "#ffc1df", "#ffe5f1"]
+      },
+      "accent-mid": {
+        "role": "secondary",
+        "displayName": "Signal Violet",
+        "canonical": "#a855f7",
+        "tonalRamp": ["#2a153e", "#4c266f", "#6d37a1", "#8f48d2", "#b56ff8", "#cb99fa", "#e1c4fc", "#f2e6fe"]
+      },
+      "accent-to": {
+        "role": "tertiary",
+        "displayName": "Scope Cyan",
+        "canonical": "#38d6ff",
+        "tonalRamp": ["#0e3640", "#196073", "#248ba6", "#30b6d9", "#56dcff", "#88e6ff", "#b9f1ff", "#e1f9ff"]
+      },
+      "accent-solid": {
+        "role": "secondary",
+        "displayName": "Dusty Rose",
+        "canonical": "#dd5593",
+        "tonalRamp": ["#371525", "#632642", "#903760", "#bc487d", "#e26fa3", "#eb99be", "#f3c4d9", "#fae6ef"]
+      },
+      "background": {
+        "role": "neutral",
+        "displayName": "Workbench Black",
+        "canonical": "#121212",
+        "tonalRamp": ["#121212", "#171717", "#1b1b1b", "#1e1e1e", "#252525", "#2d2d2d", "#383838", "#9c9c9c"]
+      },
+      "foreground": {
+        "role": "neutral",
+        "displayName": "Bright Text",
+        "canonical": "#f0f0f0",
+        "tonalRamp": ["#383838", "#585858", "#787878", "#9c9c9c", "#bcbcbc", "#d4d4d4", "#e6e6e6", "#f0f0f0"]
+      },
+      "destructive": {
+        "role": "semantic",
+        "displayName": "Error Coral",
+        "canonical": "#f0735f",
+        "tonalRamp": ["#3c1d18", "#6c342b", "#9c4b3e", "#cc6251", "#f28877", "#f6ab9f", "#facec7", "#fdeae7"]
+      },
+      "warning": {
+        "role": "semantic",
+        "displayName": "Notice Amber",
+        "canonical": "#e2ad4b",
+        "tonalRamp": ["#392b13", "#664e22", "#937031", "#c09340", "#e6b966", "#eece93", "#f5e2c0", "#fbf3e4"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Page titles and the logo, uppercase." },
+      "title": { "displayName": "Title", "purpose": "Section and card titles." },
+      "body": { "displayName": "Body", "purpose": "Default text, 14 px." },
+      "label": { "displayName": "Label", "purpose": "Toolbar, tabs, list headers, status bar, 12 px." },
+      "mono": { "displayName": "Mono", "purpose": "Hashes, offsets, identifiers, paths." }
+    },
+    "shadows": [
+      {
+        "name": "floating-chip",
+        "value": "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
+        "purpose": "Busy chip over a blurred view; the only shadow."
+      },
+      {
+        "name": "selected-bar",
+        "value": "inset 2px 0 0 var(--color-primary)",
+        "purpose": "Left bar on the selected list row."
+      }
+    ],
+    "motion": [
+      { "name": "colors", "value": "color, background-color 150ms ease", "purpose": "Hover on buttons and tabs." },
+      { "name": "skeleton-sweep", "value": "1.4s ease-in-out infinite", "purpose": "Loading placeholder band." },
+      { "name": "progress-sweep", "value": "1.2s ease-in-out infinite", "purpose": "Indeterminate progress." }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Gradient call to action, at most one per view.",
+      "html": "<button class=\"ds-btn-primary\">Index</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border: 0; border-radius: 5px; background-image: linear-gradient(90deg, #ff4fa3, #a855f7, #38d6ff); color: #1d0a12; font: 600 12px Barlow, sans-serif; cursor: pointer; } .ds-btn-primary:hover { filter: brightness(1.1); } .ds-btn-primary:focus-visible { outline: 2px solid #ff4fa3; outline-offset: 2px; } .ds-btn-primary:disabled { opacity: .35; }"
+    },
+    {
+      "name": "Tool Button",
+      "kind": "button",
+      "refersTo": "button-tool",
+      "description": "Toolbar action: icon and optional label.",
+      "html": "<button class=\"ds-btn-tool\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2\"/></svg><span>Open</span></button>",
+      "css": ".ds-btn-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent; color: #f0f0f0; font: 400 12px Barlow, sans-serif; cursor: pointer; transition: background-color 150ms; } .ds-btn-tool:hover { background: #252525; } .ds-btn-tool:focus-visible { outline: 2px solid #ff4fa3; outline-offset: 2px; } .ds-btn-tool:disabled { opacity: .35; pointer-events: none; }"
+    },
+    {
+      "name": "Section Tab",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "Active and idle section tabs under the toolbar.",
+      "html": "<nav class=\"ds-tabs\"><button class=\"ds-tab ds-tab-active\">Explorer<span class=\"ds-tab-line\"></span></button><button class=\"ds-tab\">Vehicles</button></nav>",
+      "css": ".ds-tabs { display: flex; gap: 4px; padding: 0 8px; height: 32px; align-items: flex-end; border-bottom: 1px solid #2d2d2d; } .ds-tab { position: relative; height: 28px; padding: 0 12px; border: 0; border-radius: 7.5px 7.5px 0 0; background: transparent; color: #9c9c9c; font: 400 12px Barlow, sans-serif; cursor: pointer; transition: color 150ms; } .ds-tab:hover { color: #f0f0f0; } .ds-tab:focus-visible { outline: 2px solid #ff4fa3; outline-offset: 2px; } .ds-tab-active { background: #171717; color: #f0f0f0; } .ds-tab-line { position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 9999px; background-image: linear-gradient(90deg, #ff4fa3, #a855f7, #38d6ff); }"
+    },
+    {
+      "name": "List Row",
+      "kind": "custom",
+      "refersTo": "list-header",
+      "description": "Details-list rows: hover and selected states.",
+      "html": "<div class=\"ds-list\"><div class=\"ds-list-head\"><span>Name</span><span>Type</span></div><div class=\"ds-row\"><span>bench_01</span><span class=\"ds-mono\">Drawable</span></div><div class=\"ds-row ds-row-selected\"><span>door_02</span><span class=\"ds-mono\">Fragment</span></div></div>",
+      "css": ".ds-list { width: 280px; font: 400 14px/1.5 Barlow, sans-serif; color: #f0f0f0; } .ds-list-head, .ds-row { display: grid; grid-template-columns: 1fr 90px; align-items: center; height: 24px; padding: 0 12px; } .ds-list-head { background: #171717; border-bottom: 1px solid #2d2d2d; color: #9c9c9c; font-size: 12px; } .ds-row:hover { background: #1e1e1e; } .ds-row-selected { background: rgb(255 79 163 / .15); box-shadow: inset 2px 0 0 #ff4fa3; } .ds-mono { font-family: 'Geist Mono Variable', ui-monospace, monospace; font-size: 12px; color: #9c9c9c; }"
+    },
+    {
+      "name": "Filter Input",
+      "kind": "input",
+      "refersTo": "button-tool",
+      "description": "Toolbar filter; Enter searches every indexed archive.",
+      "html": "<input class=\"ds-input\" placeholder=\"Filter or search…\" />",
+      "css": ".ds-input { height: 28px; width: 220px; padding: 0 8px; border: 1px solid #383838; border-radius: 5px; background: #121212; color: #f0f0f0; font: 400 14px Barlow, sans-serif; } .ds-input::placeholder { color: #9c9c9c; } .ds-input:focus-visible { outline: 2px solid #ff4fa3; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night Workbench",
+    "overview": "OpenVI looks like a workbench lit at night: neutral dark surfaces that recede, a thin line of colour where work is happening, and instruments (lists, panels, a 3D view) packed close together. It is a desktop tool in the OpenIV tradition, not an app: density and legibility come before decoration, and the user judges it by eye, so every pixel of chrome has to earn its place.",
+    "keyCharacteristics": [
+      "Dark only, neutral greys from #121212 to #383838.",
+      "One gradient accent (magenta, violet, cyan) used sparingly.",
+      "14 px Barlow text, compact 24 to 32 px controls, 24 px list rows.",
+      "Folder tree left, grouped details list right, path bar and filter on top, status bar at the bottom.",
+      "Fonts bundled (Fontsource), the app works offline."
+    ],
+    "rules": [
+      {
+        "name": "The Thin Line Rule",
+        "body": "The gradient appears only as a thin or small mark: the logo text, the primary button, the progress bar, the active tab underline. It never fills a panel.",
+        "section": "colors"
+      },
+      {
+        "name": "The Grey Is the Interface Rule",
+        "body": "Surfaces, borders and text are neutral. Colour means something (kind of item, selection, state), never decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Entry Colours Rule",
+        "body": "In the explorer, folders are violet, archives magenta, models cyan, other files muted.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono for Data Rule",
+        "body": "Anything the user may copy or compare (hash, offset, id, path) is monospace; prose is Barlow.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "No shadows at rest; a floating element earns one only because it covers something.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep the app dark, dense and keyboard-first: arrows, Enter and Backspace work in every list.",
+      "Do take colours from the tokens in packages/theme/theme.css; never hard-code a hex.",
+      "Do reserve the final space for anything still loading (skeleton) and keep replaced content on screen.",
+      "Do honour data-reduce-motion=\"true\": animations and transitions off.",
+      "Do write English UI text, short and factual."
+    ],
+    "donts": [
+      "Don't make it look like a casual app: no cards-on-cards, marketing copy or large rounded panels.",
+      "Don't use the gradient as a fill for panels or backgrounds.",
+      "Don't add shadows to resting surfaces.",
+      "Don't fetch fonts or assets from the network.",
+      "Don't use the Rockstar logo, typeface or \"VI\" lettering that imitates the game's logo."
+    ]
+  }
+}

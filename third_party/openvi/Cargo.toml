@@ -1,0 +1,19 @@
+[workspace]
+members = ["apps/desktop/src-tauri", "crates/openvi-engine", "crates/openvi-formats", "crates/openvi-index"]
+resolver = "3"
+
+# `pnpm dev` runs a debug build: scans inflate gigabytes, exports decode and PNG-encode textures, catalogs parse large
+# JSON. Every dependency is optimised even in dev (OpenVI's own crates stay quick to rebuild); without it, opening a
+# model or a catalog runs tens of times slower than in a release build.
+[profile.dev.package."*"]
+opt-level = 3
+
+# SixNG is written for release builds: it adds to a "no such block" offset it then throws away, which a dev build
+# takes for a fault when the map is read.
+# OpenVI's own reader goes through every map file: optimised as the dependencies are.
+[profile.dev.package.openvi-engine]
+opt-level = 3
+
+[profile.dev.package.sixng-core]
+opt-level = 3
+overflow-checks = false

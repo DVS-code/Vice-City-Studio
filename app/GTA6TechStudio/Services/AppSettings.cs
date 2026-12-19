@@ -8,7 +8,7 @@ public enum RuntimeHost
     Darner,
     Victory,
     Custom,
-    /// <summary>The VODKA port: its mods folder is %LOCALAPPDATA%\VODKA\mods (VODKA_HOME moves it).</summary>
+    /// <summary>The VODKA port: its mods folder is beside the vodka.exe picked in Game Setup (or found).</summary>
     Vodka
 }
 
@@ -39,6 +39,9 @@ public sealed class AppSettings
     /// <summary>Only used when <see cref="Host"/> is Custom.</summary>
     public string CustomModsFolder { get; set; } = "";
 
+    /// <summary>The VODKA folder holding vodka.exe; its mods folder is beside that runner.</summary>
+    public string VodkaFolder { get; set; } = "";
+
     /// <summary>Scans, previews and exports (never inside the game folder).</summary>
     public string WorkFolder { get; set; } = Path.Combine(DataFolder, "work");
 
@@ -59,6 +62,9 @@ public sealed class AppSettings
         ? Path.Combine(DataFolder, "Plugins") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Vice City Studio", "Plugins");
 
     public bool ShowGrid { get; set; } = true;
+
+    /// <summary>Map Editor: own models take over props the maps place, instead of being add-ons (for hosts without Vice City Studio's mod loader).</summary>
+    public bool OwnModelsTakeOverProps { get; set; }
 
     /// <summary>The accent colour as #RRGGBB; empty for Windows' own.</summary>
     public string AccentColor { get; set; } = "";
@@ -91,11 +97,48 @@ public sealed class AppSettings
         return string.IsNullOrWhiteSpace(home) ? Path.Combine(LocalAppData, "darner") : home;
     }
 
-    private static string VodkaHome()
+    private string VodkaHome()
     {
+        // The folder picked in Game Setup first: VODKA loads mods beside its own exe (and from LARP_MODS_DIR), and
+        // reads no VODKA_HOME, so that variable is only a fallback for setups that set it themselves.
+        if (!string.IsNullOrWhiteSpace(VodkaFolder)) return VodkaFolder.Trim().Trim('"');
         var home = Environment.GetEnvironmentVariable("VODKA_HOME");
-        return string.IsNullOrWhiteSpace(home) ? Path.Combine(LocalAppData, "VODKA") : home;
+        if (!string.IsNullOrWhiteSpace(home)) return home.Trim().Trim('"');
+        // Some portable VODKA installs keep the runner beside the game.
+        if (File.Exists(Path.Combine(GameFolder, "vodka.exe"))) return GameFolder;
+        // AmericasLauncher builds VODKA from source and runs it from there.
+        if (LauncherVodka() is { } built) return built;
+        return Path.Combine(LocalAppData, "VODKA");
     }
+
+    /// <summary>
+    /// The folder of the vodka.exe AmericasLauncher built and runs (sources\&lt;runner&gt;\target\release); null when
+    /// there is none, or more than one to choose from.
+    /// </summary>
+    public static string? LauncherVodka()
+    {
+        try
+        {
+            var sources = Path.Combine(LocalAppData, "AmericasLauncher", "sources");
+            if (!Directory.Exists(sources)) return null;
+            var found = Directory.EnumerateDirectories(sources).Select(d => Path.Combine(d, "target", "release"))
+                .Where(d => File.Exists(Path.Combine(d, "vodka.exe"))).Take(2).ToList();
+            return found.Count == 1 ? found[0] : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Whether the configured VODKA folder is the folder VODKA itself runs from.</summary>
+    public bool VodkaFolderValid => Host == RuntimeHost.Vodka && File.Exists(Path.Combine(VodkaHome(), "vodka.exe"));
+
+    public string VodkaExe => Path.Combine(VodkaHome(), "vodka.exe");
+
+    public string? ModsFolderError => Host switch
+    {
+        RuntimeHost.Vodka when !VodkaFolderValid => "Choose the VODKA folder containing vodka.exe in Game Setup.",
+        RuntimeHost.Custom when !Path.IsPathFullyQualified(CustomModsFolder) => "Choose an absolute mods folder in Game Setup.",
+        _ => null
+    };
 
     private static string VictoryHome()
     {

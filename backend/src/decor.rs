@@ -1,0 +1,688 @@
+//! Pictures on clothes, the way the game prints its own. An item of an outfit names a decoration preset (its tag
+//! `d9f1087b`), `data/decoration_presets.zmt` says what that is, and its layer names a picture of the `decorations_*`
+//! stores: the LEONIDA tank top is preset `5dfea7f7` with picture `b4d7055ed30a7e00`, full colour, 1024 by 1024. The
+//! preset's matrix takes the garment's second set of UVs (vertex slot 29) to places in the picture. That set is laid
+//! out alike on all clothes of a kind, about 0.17 of it a metre.
+//!
+//! So a picture of the user's needs no change to the garment's model: its place on the cloth, said in centimetres on
+//! the front or the back, becomes a matrix; the pictures of a side become one sheet; a preset is added that is
+//! LEONIDA's with that matrix and sheet; and the item gets the tag. The sheet goes in the place of a picture of the
+//! stores that no preset names (`Spare`; a store's textures can be replaced, not added to).
+//!
+//! Checked offline only: the matrix of LEONIDA, worked out here, puts it where a screenshot of the game has it.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sixng_core::meta7a::joaat;
+
+use crate::presets::{ARCHIVE, Blocks, u32_at, u64_at};
+use crate::toc;
+
+pub const FILE: &str = "data/decoration_presets.zmt";
+/// The tag of an item that lists its decorations.
+pub const TAG: u32 = 0xd9f1_087b;
+/// The vertex slot of the UVs a decoration is laid by.
+pub const SLOT: usize = 29;
+/// Pixels of a sheet, as the pictures it takes the place of.
+pub const SHEET: u32 = 1024;
+
+type V2 = [f32; 2];
+type V3 = [f32; 3];
+
+// ---- what the user asked for ----
+
+fn yes() -> bool {
+    true
+}
+fn whole() -> f32 {
+    1.0
+}
+fn ten() -> f32 {
+    10.0
+}
+fn front() -> String {
+    "Front".into()
+}
+fn logo() -> String {
+    "Logo".into()
+}
+
+/// A picture of the user's on the front or back of a garment (`GarmentPicture` of the app).
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Print {
+    pub file: PathBuf,
+    /// `Front` or `Back`
+    #[serde(default = "front")]
+    pub side: String,
+    /// `Logo`: `size_cm` wide, about the middle of that side; `Cover`: over the whole side
+    #[serde(default = "logo")]
+    pub mode: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mirror: bool,
+    #[serde(default = "ten")]
+    pub size_cm: f32,
+    /// to the right as one looks at that side
+    #[serde(default)]
+    pub left_cm: f32,
+    #[serde(default)]
+    pub up_cm: f32,
+    /// degrees, against the clock as one looks at it
+    #[serde(default)]
+    pub turn: f32,
+    /// 0 to 1: how much of the cloth's colour it covers
+    #[serde(default = "whole")]
+    pub strength: f32,
+}
+
+/// The pictures of one side of a garment as one picture, and where it lies: what the app keeps and hands back to
+/// dress someone (`Wear.Prints`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Sheet {
+    pub side: String,
+    /// `x = a u + c v + e`, `y = b u + d v + f`: from the garment's UVs to the picture, (0, 0) its top left corner
+    pub matrix: [f32; 6],
+    pub picture: PathBuf,
+}
+
+/// Where a matrix puts a place of the UVs.
+pub fn place(m: &[f32; 6], uv: V2) -> V2 {
+    [m[0] * uv[0] + m[2] * uv[1] + m[4], m[1] * uv[0] + m[3] * uv[1] + m[5]]
+}
+
+// ---- a garment, and where pictures lie on it ----
+
+/// A garment's surface in the game's axes: up is z, the body faces -y.
+#[derive(Default)]
+pub struct Cloth {
+    pub pos: Vec<V3>,
+    pub nrm: Vec<V3>,
+    /// the UVs of [`SLOT`]
+    pub uv: Vec<V2>,
+    pub idx: Vec<u32>,
+}
+
+/// A picture as it lies on a side. Places are as one looks at that side: x to the right, y up, in metres.
+struct Layer {
+    picture: image::RgbaImage,
+    centre: V2,
+    size: V2,
+    sin: f32,
+    cos: f32,
+    mirror: bool,
+    strength: f32,
+}
+
+impl Layer {
+    /// The picture's colour at a place, its alpha multiplied in.
+    fn at(&self, p: V2) -> [f32; 4] {
+        let d = [p[0] - self.centre[0], p[1] - self.centre[1]];
+        let d = [d[0] * self.cos + d[1] * self.sin, -d[0] * self.sin + d[1] * self.cos];
+        let (u, v) = (d[0] / self.size[0] + 0.5, 0.5 - d[1] / self.size[1]);
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+            return [0.0; 4];
+        }
+        let u = if self.mirror { 1.0 - u } else { u };
+        let (w, h) = self.picture.dimensions();
+        let (x, y) = (u * w as f32 - 0.5, v * h as f32 - 0.5);
+        let mut out = [0.0; 4];
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let part = (1.0 - (x - x.floor() - dx).abs()) * (1.0 - (y - y.floor() - dy).abs());
+            let at = |v: f32, most: u32| (v as i64).clamp(0, most as i64 - 1) as u32;
+            let c = self.picture.get_pixel(at(x.floor() + dx, w), at(y.floor() + dy, h)).0;
+            let a = c[3] as f32 / 255.0 * self.strength * part;
+            (0..3).for_each(|k| out[k] += c[k] as f32 * a);
+            out[3] += a;
+        }
+        out
+    }
+
+    /// The box about it: turned, it is wider.
+    fn reach(&self) -> V2 {
+        [(self.size[0] * self.cos).abs() + (self.size[1] * self.sin).abs(), (self.size[0] * self.sin).abs() + (self.size[1] * self.cos).abs()].map(|v| v / 2.0)
+    }
+}
+
+impl Cloth {
+    /// As one looks at a side (`sign` 1: the front): to the right, up, and towards the eye.
+    fn seen(&self, v: usize, sign: f32) -> V3 {
+        let p = self.pos[v];
+        [p[0] * sign, p[2], -p[1] * sign]
+    }
+
+    /// The places of a side that one sees: of vertices that face the eye, those no more than 2 cm behind the nearest.
+    fn visible(&self, sign: f32) -> Vec<(V2, V2)> {
+        let facing: Vec<(V3, V2)> = (0..self.pos.len()).filter(|&v| -self.nrm[v][1] * sign > 0.25).map(|v| (self.seen(v, sign), self.uv[v])).collect();
+        let cell = |p: V3| ((p[0] / 0.03).floor() as i32, (p[1] / 0.03).floor() as i32);
+        let mut nearest: BTreeMap<(i32, i32), f32> = BTreeMap::new();
+        for (p, _) in &facing {
+            let near = nearest.entry(cell(*p)).or_insert(f32::MIN);
+            *near = near.max(p[2]);
+        }
+        facing.into_iter().filter(|(p, _)| p[2] > nearest[&cell(*p)] - 0.02).map(|(p, uv)| ([p[0], p[1]], uv)).collect()
+    }
+}
+
+/// The pairs that one map fits, found from three at a time: a few far off would bend one made from all of them.
+fn agreed(pairs: &[(V2, V2)]) -> Vec<&(V2, V2)> {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut any = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % pairs.len().max(1) as u64) as usize
+    };
+    // enough of them to tell one map from another
+    let some: Vec<&(V2, V2)> = pairs.iter().step_by(pairs.len() / 400 + 1).collect();
+    let mut best: Option<(f32, [f32; 6])> = None;
+    for _ in 0..if pairs.len() < 6 { 0 } else { 300 } {
+        let (a, b, c) = (pairs[any()], pairs[any()], pairs[any()]);
+        let (u, v) = ([b.1[0] - a.1[0], b.1[1] - a.1[1]], [c.1[0] - a.1[0], c.1[1] - a.1[1]]);
+        let det = u[0] * v[1] - u[1] * v[0];
+        if det.abs() < 1e-7 {
+            continue;
+        }
+        let row = |k: usize| {
+            let (p, q) = (b.0[k] - a.0[k], c.0[k] - a.0[k]);
+            let (x, y) = ((p * v[1] - q * u[1]) / det, (q * u[0] - p * v[0]) / det);
+            [x, y, a.0[k] - x * a.1[0] - y * a.1[1]]
+        };
+        let (x, y) = (row(0), row(1));
+        let m = [x[0], y[0], x[1], y[1], x[2], y[2]];
+        let mut offs: Vec<f32> = some.iter().map(|p| away(&m, p)).collect();
+        offs.sort_by(f32::total_cmp);
+        let middle = offs[offs.len() / 2];
+        if best.is_none_or(|b| middle < b.0) {
+            best = Some((middle, m));
+        }
+    }
+    let Some((middle, m)) = best else { return pairs.iter().collect() };
+    pairs.iter().filter(|p| away(&m, p) <= (middle * 3.0).max(0.01)).collect()
+}
+
+/// How far a map puts a pair's UVs from its place.
+fn away(m: &[f32; 6], p: &(V2, V2)) -> f32 {
+    let q = place(m, p.1);
+    (q[0] - p.0[0]).hypot(q[1] - p.0[1])
+}
+
+/// The map from UVs to places that fits `pairs` best: `x = a u + c v + e`, `y = b u + d v + f`. Pairs far off it (the
+/// edge of another piece of the cloth) are left out, a few times over.
+fn fit(pairs: &[(V2, V2)]) -> Option<([f64; 6], f64)> {
+    let mut used: Vec<&(V2, V2)> = agreed(pairs);
+    let mut best = None;
+    for _ in 0..6 {
+        if used.len() < 6 {
+            break;
+        }
+        let n = used.len() as f64;
+        let mean = |f: &dyn Fn(&(V2, V2)) -> f32| used.iter().map(|p| f(p) as f64).sum::<f64>() / n;
+        let (mu, mv, mx, my) = (mean(&|p| p.1[0]), mean(&|p| p.1[1]), mean(&|p| p.0[0]), mean(&|p| p.0[1]));
+        let (mut uu, mut uv, mut vv, mut ux, mut vx, mut uy, mut vy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for (p, q) in &used {
+            let (u, v, x, y) = (q[0] as f64 - mu, q[1] as f64 - mv, p[0] as f64 - mx, p[1] as f64 - my);
+            (uu, uv, vv, ux, vx, uy, vy) = (uu + u * u, uv + u * v, vv + v * v, ux + u * x, vx + v * x, uy + u * y, vy + v * y);
+        }
+        let det = uu * vv - uv * uv;
+        if det <= 1e-9 * uu * vv || !det.is_finite() {
+            break;
+        }
+        let (a, c) = ((ux * vv - vx * uv) / det, (vx * uu - ux * uv) / det);
+        let (b, d) = ((uy * vv - vy * uv) / det, (vy * uu - uy * uv) / det);
+        let m = [a, b, c, d, mx - a * mu - c * mv, my - b * mu - d * mv];
+        let off = |p: &(V2, V2)| {
+            let (u, v) = (p.1[0] as f64, p.1[1] as f64);
+            (m[0] * u + m[2] * v + m[4] - p.0[0] as f64).hypot(m[1] * u + m[3] * v + m[5] - p.0[1] as f64)
+        };
+        let mut offs: Vec<f64> = used.iter().map(|p| off(p)).collect();
+        offs.sort_by(f64::total_cmp);
+        let middle = offs[offs.len() / 2];
+        best = Some((m, middle));
+        let before = used.len();
+        used.retain(|p| off(p) <= (middle * 3.0).max(0.004));
+        if used.len() == before {
+            break;
+        }
+    }
+    best
+}
+
+/// The pictures on each side of `cloth` as sheets, written into `folder`.
+pub fn sheets(cloth: &Cloth, prints: &[Print], folder: &Path) -> Result<Vec<Sheet>> {
+    let mut out = Vec::new();
+    for (side, sign) in [("Front", 1.0f32), ("Back", -1.0)] {
+        let mine: Vec<&Print> = prints.iter().filter(|p| p.enabled && p.side.eq_ignore_ascii_case(side)).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let places = cloth.visible(sign);
+        ensure!(places.len() >= 6, "the garment has no {}", side.to_lowercase());
+        let (lo, hi) = places.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), (p, _)| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
+        let layers = mine.iter().map(|p| layer(p, lo, hi)).collect::<Result<Vec<_>>>()?;
+
+        // the sheet: about all of them, with an edge that stays clear, for what lies past it repeats it
+        let (mut from, mut to) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for l in &layers {
+            let r = l.reach();
+            (0..2).for_each(|k| (from[k], to[k]) = (from[k].min(l.centre[k] - r[k]), to[k].max(l.centre[k] + r[k])));
+        }
+        let size: V2 = std::array::from_fn(|k| (to[k] - from[k]) * 1.02);
+        let corner = [(from[0] + to[0] - size[0]) / 2.0, (from[1] + to[1] + size[1]) / 2.0];
+
+        // the cloth under it, and more about it when that is little
+        let mut near = Vec::new();
+        for more in [0.0, 0.03, 0.06, 0.12, 0.25, 9.0] {
+            near = places.iter().filter(|(p, _)| (0..2).all(|k| p[k] >= from[k] - more && p[k] <= to[k] + more)).copied().collect();
+            if near.len() >= 24 {
+                break;
+            }
+        }
+        let (m, off) = fit(&near).or_else(|| fit(&places)).with_context(|| format!("the garment's {} isn't laid out for pictures", side.to_lowercase()))?;
+        ensure!(off < 0.05, "the garment's {} isn't laid out for pictures", side.to_lowercase());
+        let (w, h) = (size[0] as f64, size[1] as f64);
+        let matrix = [m[0] / w, -m[1] / h, m[2] / w, -m[3] / h, (m[4] - corner[0] as f64) / w, (corner[1] as f64 - m[5]) / h].map(|v| v as f32);
+
+        let picture = draw(&layers, corner, size);
+        std::fs::create_dir_all(folder)?;
+        let at = folder.join(format!("{}.png", side.to_lowercase()));
+        picture.save(&at).with_context(|| format!("writing {}", at.display()))?;
+        out.push(Sheet { side: side.to_owned(), matrix, picture: at });
+    }
+    Ok(out)
+}
+
+fn layer(p: &Print, lo: V2, hi: V2) -> Result<Layer> {
+    let picture = image::open(&p.file).with_context(|| format!("reading the picture {}", p.file.display()))?.to_rgba8();
+    let (w, h) = (picture.width() as f32, picture.height() as f32);
+    let size = if p.mode.eq_ignore_ascii_case("cover") {
+        let k = ((hi[0] - lo[0]) / w).max((hi[1] - lo[1]) / h);
+        [w * k, h * k]
+    } else {
+        let wide = (p.size_cm / 100.0).max(0.005);
+        [wide, wide * h / w]
+    };
+    let (sin, cos) = p.turn.to_radians().sin_cos();
+    let centre = [(lo[0] + hi[0]) / 2.0 + p.left_cm / 100.0, (lo[1] + hi[1]) / 2.0 + p.up_cm / 100.0];
+    Ok(Layer { picture, centre, size, sin, cos, mirror: p.mirror, strength: p.strength.clamp(0.0, 1.0) })
+}
+
+/// The layers over each other, the first underneath.
+fn draw(layers: &[Layer], corner: V2, size: V2) -> image::RgbaImage {
+    use rayon::prelude::*;
+    let n = SHEET as usize;
+    // enough samples a pixel that a large picture made small isn't rough
+    let finest = layers.iter().map(|l| l.picture.width() as f32 / l.size[0] * size[0] / n as f32).fold(1.0, f32::max);
+    let side = (finest.ceil() as usize).clamp(2, 4);
+    let mut px = vec![[0u8; 4]; n * n];
+    px.par_chunks_mut(n).enumerate().for_each(|(y, row)| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let mut sum = [0.0f32; 4];
+            for i in 0..side * side {
+                let at = |v: usize, k: usize| (v as f32 + (k as f32 + 0.5) / side as f32) / n as f32;
+                let p = [corner[0] + at(x, i % side) * size[0], corner[1] - at(y, i / side) * size[1]];
+                let mut c = [0.0f32; 4];
+                for l in layers {
+                    let over = l.at(p);
+                    c = std::array::from_fn(|k| over[k] + c[k] * (1.0 - over[3]));
+                }
+                (0..4).for_each(|k| sum[k] += c[k]);
+            }
+            if sum[3] > 0.0 {
+                let c = |k: usize| (sum[k] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                *out = [c(0), c(1), c(2), (sum[3] / (side * side) as f32 * 255.0).round().clamp(0.0, 255.0) as u8];
+            }
+        }
+    });
+    spill(&mut px, n);
+    image::RgbaImage::from_raw(n as u32, n as u32, px.into_iter().flatten().collect()).expect("as many as there are pixels")
+}
+
+/// Gives what is clear the colour of the picture's edge beside it, still clear: where the game takes a colour between
+/// two pixels, or a smaller copy of the picture, black would show around it.
+fn spill(px: &mut [[u8; 4]], n: usize) {
+    let mut known: Vec<bool> = px.iter().map(|p| p[3] > 0).collect();
+    let mut edge: Vec<usize> = (0..px.len()).filter(|&i| known[i]).collect();
+    while !edge.is_empty() {
+        let mut next = Vec::new();
+        for i in edge {
+            let (x, y) = (i % n, i / n);
+            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let (a, b) = (x as i32 + dx, y as i32 + dy);
+                if a < 0 || b < 0 || a >= n as i32 || b >= n as i32 {
+                    continue;
+                }
+                let j = b as usize * n + a as usize;
+                if !known[j] {
+                    known[j] = true;
+                    px[j] = [px[i][0], px[i][1], px[i][2], 0];
+                    next.push(j);
+                }
+            }
+        }
+        edge = next;
+    }
+}
+
+// ---- the game's presets ----
+
+/// LEONIDA on a tank top: one picture in full colour.
+const LIKE: u32 = 0x5dfe_a7f7;
+/// A preset, and where its things are.
+const PRESET: usize = 224;
+const NAME: usize = 4;
+const MATRIX: usize = 32;
+const ZONE: usize = 108;
+const SIZES: usize = 150;
+const LAYERS: usize = 160;
+const NAMES: usize = 176;
+/// A layer of one, the same.
+const LAYER: usize = 320;
+const PICTURES: usize = 8;
+const OPACITY: usize = 212;
+const LAYER_MATRIX: usize = 224;
+const NAMED: usize = 32;
+/// In the root: the list of presets.
+const LIST: usize = 8;
+const ROOT: u32 = 0x12a0_22aa;
+
+pub struct Decorations {
+    b: Blocks,
+    /// where the root's list of presets is said
+    list: usize,
+    used: HashSet<u64>,
+}
+
+impl Decorations {
+    pub fn open(game: &Path, names: Option<PathBuf>) -> Result<Self> {
+        let reader = toc::Reader::new(game, names)?;
+        Self::read(toc::read(&reader, &game.join(ARCHIVE), FILE)?)
+    }
+
+    pub fn read(d: Vec<u8>) -> Result<Self> {
+        let b = Blocks::read(d)?;
+        let root = b.kinds.iter().position(|k| *k == ROOT).context("the decorations have no root")?;
+        let mut new = Self { list: b.blocks[root].0 + LIST, b, used: HashSet::new() };
+        let like = new.find(LIKE)?.context("the decorations don't have the one that new ones are made from")?;
+        let layer = new.b.place(u64_at(&new.b.d, like + LAYERS + 8)?)?.1;
+        ensure!(u32_at(&new.b.d, like + LAYERS)? >= 1 && u64_at(&new.b.d, layer + PICTURES)? != 0, "the decorations are laid out in another way");
+        for i in 0..new.count()? {
+            let p = new.preset(i)?;
+            let n = u32_at(&new.b.d, p + LAYERS)? as usize;
+            if n == 0 {
+                continue;
+            }
+            let at = new.b.place(u64_at(&new.b.d, p + LAYERS + 8)?)?.1;
+            for k in 0..n {
+                for t in 0..5 {
+                    new.used.insert(u64_at(&new.b.d, at + k * LAYER + PICTURES + 8 * t)?);
+                }
+            }
+        }
+        Ok(new)
+    }
+
+    fn count(&self) -> Result<usize> {
+        Ok(u32_at(&self.b.d, self.list)? as usize)
+    }
+
+    fn preset(&self, i: usize) -> Result<usize> {
+        Ok(self.b.place(u64_at(&self.b.d, self.list + 8)?)?.1 + i * PRESET)
+    }
+
+    fn find(&self, name: u32) -> Result<Option<usize>> {
+        for i in 0..self.count()? {
+            let p = self.preset(i)?;
+            if u32_at(&self.b.d, p + NAME)? == name {
+                return Ok(Some(p));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Is a picture one of some preset's?
+    pub fn shows(&self, picture: u64) -> bool {
+        self.used.contains(&picture)
+    }
+
+    /// Adds preset `new`: `picture` on clothes of `zone`, laid by `matrix`.
+    pub fn add(&mut self, new: u32, zone: u32, matrix: &[f32; 6], picture: u64) -> Result<()> {
+        ensure!(self.find(new)?.is_none(), "there is a decoration {new:08x} already");
+        let like = self.find(LIKE)?.context("the decoration to copy is gone")?;
+        let mut preset = self.b.d[like..like + PRESET].to_vec();
+        let first = |b: &Blocks, list: usize, size: usize| -> Result<(usize, Vec<u8>)> {
+            let (block, at) = b.place(u64_at(&b.d, like + list + 8)?)?;
+            Ok((block, b.d.get(at..at + size).context("a decoration ends too late")?.to_vec()))
+        };
+        let (layers, mut layer) = first(&self.b, LAYERS, LAYER)?;
+        let (named, name) = first(&self.b, NAMES, NAMED)?;
+        // the last block of layers is the one with room
+        let kind = self.b.kinds[layers];
+        let layers = self.b.kinds.iter().rposition(|k| *k == kind).unwrap_or(layers);
+
+        let three = |m: [f32; 6]| [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, m[4], m[5], 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        layer[PICTURES..PICTURES + 8].copy_from_slice(&picture.to_le_bytes());
+        // both how much it covers
+        for k in 0..2 {
+            layer[OPACITY + 4 * k..OPACITY + 4 * k + 4].copy_from_slice(&1f32.to_le_bytes());
+        }
+        layer[LAYER_MATRIX..LAYER_MATRIX + 48].copy_from_slice(&three([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        preset[NAME..NAME + 4].copy_from_slice(&new.to_le_bytes());
+        preset[MATRIX..MATRIX + 48].copy_from_slice(&three(*matrix));
+        preset[ZONE..ZONE + 4].copy_from_slice(&zone.to_le_bytes());
+        preset[SIZES..SIZES + 2].copy_from_slice(&(SHEET as u16).to_le_bytes());
+
+        for (list, block, raw) in [(LAYERS, layers, layer), (NAMES, named, name)] {
+            let at = self.b.end(block);
+            preset[list..list + 4].copy_from_slice(&1u32.to_le_bytes());
+            preset[list + 4..list + 8].copy_from_slice(&1u32.to_le_bytes());
+            preset[list + 8..list + 16].copy_from_slice(&at.to_le_bytes());
+            self.grow(block, &raw)?;
+        }
+        // the presets are one list: at the end of its block it grows where it is
+        let n = self.count()?;
+        let (block, at) = self.b.place(u64_at(&self.b.d, self.list + 8)?)?;
+        let (start, size) = self.b.blocks[block];
+        ensure!(at + n * PRESET == start + size, "the list of decorations can't grow");
+        self.grow(block, &preset)?;
+        self.b.d[self.list..self.list + 4].copy_from_slice(&(n as u32 + 1).to_le_bytes());
+        self.b.d[self.list + 4..self.list + 8].copy_from_slice(&(n as u32 + 1).to_le_bytes());
+        self.used.insert(picture);
+        Ok(())
+    }
+
+    /// `Blocks::grow`, and where the root's list went when it lies behind.
+    fn grow(&mut self, block: usize, raw: &[u8]) -> Result<()> {
+        let root = self.b.blocks.iter().rposition(|b| b.0 <= self.list).context("no block holds the list")?;
+        let before = self.b.blocks[root].0;
+        self.b.grow(block, raw)?;
+        self.list += self.b.blocks[root].0 - before;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        self.b.finish()
+    }
+}
+
+// ---- where the sheets go ----
+
+/// What names pictures of the decorations' stores besides the decorations: the fabrics of clothes, which need them, and
+/// the small pictures of goods in the shops, which can spare one.
+const FABRICS: &str = "data/pedgarmentpresets_v2.zmt";
+const SWATCHES: &str = "data/dynamic_art/shop_swatches.zmt";
+
+/// Pictures of the decorations' stores that no decoration names, of a sheet's size: store (as a mod names it) and
+/// hash. First those nothing names at all, then those of the shops. `index` is the folder of the models' texture index.
+pub struct Spare(Vec<(String, u64)>, Vec<(String, u64)>);
+
+impl Spare {
+    pub fn open(game: &Path, names: Option<PathBuf>, index: &Path, presets: &Decorations) -> Result<Self> {
+        let models = sixng_core::texusers::TexUsers::load(&index.join("texture_users.jsonl.gz")).map_err(|e| anyhow::anyhow!("the textures' index: {e}"))?;
+        let reader = toc::Reader::new(game, names)?;
+        let named = |file: &str| -> Result<HashSet<u64>> {
+            let d = toc::read(&reader, &game.join(ARCHIVE), file)?;
+            Ok((0..d.len().saturating_sub(7)).step_by(4).filter_map(|at| u64_at(&d, at).ok()).collect())
+        };
+        let (fabrics, swatches) = (named(FABRICS)?, named(SWATCHES)?);
+        let folder = game.join("data").join("ttdb").join("peds");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?.filter_map(|e| Some(e.ok()?.path())).collect();
+        files.sort();
+        let (mut free, mut shops) = (Vec::new(), Vec::new());
+        for f in files {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            if !name.starts_with("decorations_") || !name.ends_with(".ttpf") {
+                continue;
+            }
+            let store = sixng_core::ttpf::Ttpf::open(&f).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+            for t in &store.textures {
+                // BC3 (as the game's own prints) or BC7, both in sRGB and with an alpha
+                let fits = (t.width, t.height) == (SHEET, SHEET) && [78, 99].contains(&t.dxgi_format);
+                if fits && !presets.shows(t.hash) && !fabrics.contains(&t.hash) && !models.by_texture.contains_key(&t.hash) {
+                    if swatches.contains(&t.hash) { &mut shops } else { &mut free }.push((format!("data/ttdb/peds/{name}"), t.hash));
+                }
+            }
+        }
+        ensure!(free.len() + shops.len() > 0, "the game has no picture to put yours in the place of");
+        free.sort_by_key(|o| o.1);
+        shops.sort_by_key(|o| o.1);
+        Ok(Self(free, shops))
+    }
+
+    /// One for what is called `key`, not given out before.
+    pub fn take(&mut self, key: &str) -> Result<(String, u64)> {
+        let from = if self.0.is_empty() { &mut self.1 } else { &mut self.0 };
+        ensure!(!from.is_empty(), "a mod can't have more pictures on clothes than this");
+        Ok(from.remove(joaat(key) as usize % from.len()))
+    }
+}
+
+/// Tells one picture from another.
+pub fn mark(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A front of 40 by 60 cm and a back, with UVs as the game's: 0.17 of them a metre, the back beside the front.
+    fn shirt() -> Cloth {
+        let mut c = Cloth::default();
+        for (sign, middle) in [(1.0f32, 0.487f32), (-1.0, 0.62)] {
+            let first = c.pos.len() as u32;
+            for i in 0..=20u32 {
+                for k in 0..=30u32 {
+                    let (x, y) = (i as f32 / 50.0 - 0.2, k as f32 / 50.0);
+                    c.pos.push([x * sign, -0.1 * sign, y]);
+                    c.nrm.push([0.0, -sign, 0.0]);
+                    c.uv.push([middle + x * 0.17, 0.65 - y * 0.17]);
+                }
+            }
+            for i in 0..20 {
+                for k in 0..30 {
+                    let v = first + i * 31 + k;
+                    c.idx.extend([v, v + 31, v + 1, v + 1, v + 31, v + 32]);
+                }
+            }
+        }
+        c
+    }
+
+    fn picture(name: &str) -> PathBuf {
+        // red on its left half, blue on its right, the lower half clear
+        let at = std::env::temp_dir().join(format!("vcs-decor-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba(if y > 31 { [0; 4] } else if x < 32 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).save(at.join("p.png")).unwrap();
+        at
+    }
+
+    fn print(file: PathBuf, side: &str) -> Print {
+        Print { file, side: side.into(), mode: "Logo".into(), enabled: true, mirror: false, size_cm: 20.0, left_cm: 0.0, up_cm: 5.0, turn: 0.0, strength: 1.0 }
+    }
+
+    #[test]
+    fn a_picture_lies_where_it_is_put_and_the_right_way_round() {
+        let at = picture("place");
+        let c = shirt();
+        let all = sheets(&c, &[print(at.join("p.png"), "Front"), print(at.join("p.png"), "Back")], &at).unwrap();
+        assert_eq!(all.len(), 2);
+        for (s, sign, middle) in [(&all[0], 1.0, 0.487), (&all[1], -1.0, 0.62)] {
+            let img = image::open(&s.picture).unwrap().to_rgba8();
+            // a place as one looks at that side, in centimetres from its middle
+            let colour = |x: f32, y: f32| {
+                let p = place(&s.matrix, [middle + x / 100.0 * 0.17, 0.65 - (0.3 + y / 100.0) * 0.17]);
+                let n = SHEET as f32;
+                ((0.0..1.0).contains(&p[0]) && (0.0..1.0).contains(&p[1])).then(|| img.get_pixel((p[0] * n) as u32, (p[1] * n) as u32).0)
+            };
+            assert_eq!(colour(-5.0, 10.0), Some([255, 0, 0, 255]), "{sign}");
+            assert_eq!(colour(5.0, 10.0), Some([0, 0, 255, 255]), "{sign}");
+            assert_eq!(colour(5.0, 0.0).unwrap()[3], 0, "its lower half is clear");
+            assert!(colour(12.0, 5.0).is_none(), "it is 20 cm wide");
+        }
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn what_is_clear_has_the_colour_beside_it() {
+        let at = picture("edge");
+        let all = sheets(&shirt(), &[print(at.join("p.png"), "Front")], &at).unwrap();
+        let img = image::open(&all[0].picture).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(200, 1000).0, [255, 0, 0, 0]);
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn another_piece_of_the_cloth_does_not_bend_the_fit() {
+        let mut pairs: Vec<(V2, V2)> = (0..100).map(|i| ([(i % 10) as f32 / 50.0, (i / 10) as f32 / 50.0], [0.4 + (i % 10) as f32 / 300.0, 0.6 - (i / 10) as f32 / 300.0])).collect();
+        pairs.extend((0..12).map(|i| ([i as f32 / 100.0, 0.1], [0.9, 0.1 + i as f32 / 100.0])));
+        let (m, off) = fit(&pairs).unwrap();
+        assert!(off < 1e-3 && (m[0] - 6.0).abs() < 0.05 && (m[3] + 6.0).abs() < 0.05, "{m:?} {off}");
+    }
+
+    /// Against the game's own file: what is added is there and reads back, and the rest is what it was.
+    /// `VCS_GAME=<folder> VCS_INDEX=<work folder>/index cargo test --release decor -- --ignored`
+    #[test]
+    #[ignore]
+    fn a_decoration_is_added_to_the_games() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").expect("VCS_GAME"));
+        let names = Some(PathBuf::from("../data/names.txt"));
+        let before = Decorations::open(&game, names).unwrap();
+        let (n, old) = (before.count().unwrap(), before.b.d.clone());
+        assert_eq!(Decorations::read(old.clone()).unwrap().finish(), old, "nothing added gives the same file");
+        let mut d = Decorations::read(old.clone()).unwrap();
+        let m = [17.0, 0.5, -0.5, 18.0, -7.0, -9.0];
+        for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
+            d.add(0x1234_0000 + k as u32, 0x3f50_f104, &m, picture).unwrap();
+        }
+        assert!(d.add(0x1234_0000, 1, &m, 1).is_err(), "not twice");
+        let d = Decorations::read(d.finish()).unwrap();
+        assert_eq!(d.count().unwrap(), n + 2);
+        for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
+            let p = d.find(0x1234_0000 + k as u32).unwrap().unwrap();
+            let layer = d.b.place(u64_at(&d.b.d, p + LAYERS + 8).unwrap()).unwrap().1;
+            assert_eq!((u32_at(&d.b.d, p + LAYERS).unwrap(), u64_at(&d.b.d, layer + PICTURES).unwrap()), (1, picture));
+            assert_eq!(f32::from_bits(u32_at(&d.b.d, p + MATRIX + 16).unwrap()), -0.5);
+        }
+        for i in 0..n {
+            let (a, b) = (before.preset(i).unwrap(), d.preset(i).unwrap());
+            assert_eq!(old[a..a + PRESET], d.b.d[b..b + PRESET]);
+            let (la, lb) = (u64_at(&old, a + LAYERS + 8).unwrap(), u64_at(&d.b.d, b + LAYERS + 8).unwrap());
+            let layers = u32_at(&old, a + LAYERS).unwrap() as usize * LAYER;
+            if layers > 0 {
+                let (a, b) = (before.b.place(la).unwrap().1, d.b.place(lb).unwrap().1);
+                assert_eq!(old[a..a + layers], d.b.d[b..b + layers]);
+            }
+        }
+        let index = PathBuf::from(std::env::var("VCS_INDEX").expect("VCS_INDEX"));
+        let mut spare = Spare::open(&game, Some(PathBuf::from("../data/names.txt")), &index, &before).unwrap();
+        println!("{} pictures nothing names, {} of the shops", spare.0.len(), spare.1.len());
+        let (a, b) = (spare.take("a").unwrap(), spare.take("a").unwrap());
+        assert!(a != b && !before.shows(a.1) && !before.shows(b.1));
+    }
+}

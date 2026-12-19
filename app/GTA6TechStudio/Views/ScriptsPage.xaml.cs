@@ -42,8 +42,7 @@ public sealed partial class ScriptsPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        Mod.Save = SaveAsync;
-        EditMod.Pages.Add((SaveAsync, () => { Reload(null); return Task.CompletedTask; }));
+        Mod.Bind(this, SaveAsync, () => { Reload(null); return Task.CompletedTask; });
         foreach (var (title, file, text) in Samples)
         {
             var item = new MenuFlyoutItem { Text = title };
