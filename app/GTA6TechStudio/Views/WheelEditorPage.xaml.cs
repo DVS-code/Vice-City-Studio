@@ -88,6 +88,13 @@ public sealed partial class WheelEditorPage : Page
         TitlePanel.Visibility = Visibility.Collapsed;
         VehiclePane.Visibility = vehicle == null ? Visibility.Visible : Visibility.Collapsed;
         VehicleColumn.Width = new GridLength(vehicle == null ? 230 : 0);
+        if (_mod != null && _mod != CarWheels.Live && !_opening)
+        {
+            // the mod's wheels were read anew elsewhere, or their file was taken back
+            _pendingVehicle = vehicle;
+            await OpenAsync();
+            return;
+        }
         if (vehicle == null) return;
         if (_mod == null || _opening)
         {
@@ -97,6 +104,9 @@ public sealed partial class WheelEditorPage : Page
         }
         await GoToAsync(vehicle);
     }
+
+    /// <summary>Makes another mod the one the wheels go into, as typing its name does.</summary>
+    internal Task<bool> OpenModAsync(string name) => Mod.SwitchToAsync(name);
 
     /// <summary>The vehicle shown, by its game name.</summary>
     public string? Vehicle => _at?.Info.Name;
@@ -133,7 +143,7 @@ public sealed partial class WheelEditorPage : Page
         var last = _pendingVehicle ?? _at?.Info.Name;
         try
         {
-            var mod = await WheelMod.OpenAsync(Busy);
+            var mod = await CarWheels.LiveAsync(Busy);
             var all = mod.Take(await Vehicles.AllAsync());
             Busy("Drawing the rims…");
             _pictures = await WheelPictures.FolderAsync();
@@ -343,7 +353,7 @@ public sealed partial class WheelEditorPage : Page
 
     private async Task PictureAsync(ImportedWheel w)
     {
-        try { _importPictures[w.Model] = await WheelMod.PictureAsync(w); }
+        try { _importPictures[w.Model] = await _mod!.PictureAsync(w); }
         catch (Exception ex) { App.Log($"wheel picture {w.Model}: {ex.Message}"); _importPictures[w.Model] = null; }
     }
 

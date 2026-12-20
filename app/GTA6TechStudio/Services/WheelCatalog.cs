@@ -50,6 +50,8 @@ public sealed record WheelSize(string Id, string Name, string Tip, string Unit, 
 public sealed class WheelCatalog
 {
     public const int Front = 0, Rear = 1, Both = 2;
+    /// <summary>The <see cref="WheelSize.Id"/> of the ride height.</summary>
+    public const string Height = "height";
     private const string Metadata = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/";
     public const string Archive = "levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf";
 
@@ -70,6 +72,8 @@ public sealed class WheelCatalog
     };
     public WheelSize[] Sizes { get; } =
     {
+        // the springs' and not the wheels', and in no table of its own kind: VehicleData has its steps
+        new(Height, "Ride height", "Below 0 the car sits lower, above 0 higher", "cm", 100, 0, Array.Empty<string>(), ""),
         new("size", "Wheel size", "How much taller the whole wheel is", "cm", 200, 1, new[] { "_0x50A76E0E" }, "wheel_size"),
         new("rim", "Rim", "How much of the wheel is rim. More rim leaves a thinner tyre.", "%", 100, 0, new[] { "_0x3D37E0DF" }, "wheel_rim_size"),
         new("width", "Width", "", "cm", 100, 0, new[] { "width" }, "wheel_width"),
@@ -137,10 +141,18 @@ public sealed class WheelCatalog
     {
         var c = new WheelCatalog();
         // the files at once: converting one takes a second
-        await Task.WhenAll(c.Sizes.SelectMany(s => new[] { s.Table, s.Also }.OfType<string>()).SelectMany(t => new[] { t + "_fronts", t + "_rears", t + "s" })
+        await Task.WhenAll(c.Sizes.Where(s => s.Table.Length > 0).SelectMany(s => new[] { s.Table, s.Also }.OfType<string>()).SelectMany(t => new[] { t + "_fronts", t + "_rears", t + "s" })
             .Concat(new[] { "wheels", "albedopalettes", "specularpalettes", "manufacturer_wheel_paint_types", "manufacturer_wheel_colourways", "respray_wheel_options", "respraylayouts", "respray_wheel_rim1", "respray_wheel_rim2", "respray_wheel_rim3" }).Select(t => GameFiles.OpenAsync($"{Metadata}_common/{t}.zmt")));
         await c.ReadModelsAsync();
-        foreach (var s in c.Sizes)
+        var height = c.Sizes.First(s => s.Id == Height);
+        foreach (var (part, (axle, metres)) in (await VehicleData.GetAsync()).Heights)
+        {
+            var option = new WheelOption(part, metres, false);
+            c.SizeParts[part] = (height, axle, option);
+            height.Options[axle].Add(option);
+        }
+        foreach (var o in height.Options) o.Sort((a, b) => a.Value.CompareTo(b.Value));
+        foreach (var s in c.Sizes.Where(s => s.Table.Length > 0))
             for (int axle = 0; axle < 3; axle++)
             {
                 var end = axle == Front ? "_fronts" : axle == Rear ? "_rears" : "s";
@@ -151,7 +163,7 @@ public sealed class WheelCatalog
                 c.ReadSizes(s, axle, also, also, false);
             }
         await c.ReadPaintsAsync();
-        if (c.Models.Count == 0 || c.Sizes.Any(s => s.Options.Any(o => o.Count == 0))) throw new ToolException("The game's wheels were not found. A game update may have changed them.");
+        if (c.Models.Count == 0 || c.Sizes.Any(s => s.Options.Take(s.Id == Height ? 2 : 3).Any(o => o.Count == 0))) throw new ToolException("The game's wheels were not found. A game update may have changed them.");
         return c;
     }
 

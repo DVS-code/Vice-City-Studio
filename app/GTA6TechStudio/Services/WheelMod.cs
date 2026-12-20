@@ -41,7 +41,8 @@ public sealed record ImportedWheel(string Model, bool Tyre, string From, string?
 /// <summary>
 /// The wheels of the vehicles. The game builds every vehicle from a recipe, a list of parts, among them its rim, its tyre and their sizes. Most vehicles
 /// have several recipes, and a change goes into all of them. The game reads them from one file for all vehicles (the files in each vehicle's own folder
-/// hold the same and are not read).
+/// hold the same and are not read). A mod keeps only the lists it changes (<see cref="DataChanges"/>); mods saved before 0.6.1 have the whole file as XML,
+/// which is read here and written anew when the mod is saved.
 /// </summary>
 public sealed class WheelMod
 {
@@ -49,14 +50,13 @@ public sealed class WheelMod
     // the fields' names are known by their hashes only
     private const string ListStart = "<_0xE89B8540 n=\"", ListEnd = "</_0xE89B8540>", VehicleStart = "<_0xFB1F80FF>";
 
-    /// <summary>A recipe's list of parts: where it is in the file, and the parts as the file writes them.</summary>
-    private sealed record Recipe(uint Vehicle, int At, int Length, uint[] Parts, string[] Texts);
+    private VehicleData _data = null!;
+    private IReadOnlyList<VehicleRecipe> Stock => _data.Recipes;
 
-    private GameFile _file = null!;
-    private List<Recipe> _stock = null!;
+    private string? _folder;
+    /// <summary>The mod these are the wheels of: the one being edited (also after it got another name) unless one was named.</summary>
+    public string Folder => _folder ?? EditMod.Folder;
     private readonly Dictionary<uint, List<int>> _of = new();
-    /// <summary>Rims and tyres that only one vehicle has and that its own part of the file holds.</summary>
-    private readonly Dictionary<uint, bool> _ownTyres = new();
     private Dictionary<string, WheelLook> _read = new();
 
     public WheelCatalog Catalog { get; private set; } = null!;
@@ -123,7 +123,7 @@ public sealed class WheelMod
             face = "high";
         }
         say(slot.Tyre ? "Building the tyre…" : "Building the rim…");
-        var mod = EditMod.Folder;
+        var mod = Folder;
         var r = await Backend.WheelBuildAsync(glb, slot.Model, slot.Tyre, null, flip, mod, face);
         var notes = r["notes"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
         foreach (var n in notes) App.Log($"wheel import {slot.Model}: {n}");
@@ -136,7 +136,7 @@ public sealed class WheelMod
     /// <summary>Takes an import out of the mod: the game's own model is back in its place, and no vehicle of the mod has it any more.</summary>
     public void Unimport(ImportedWheel w)
     {
-        var mod = EditMod.Folder;
+        var mod = Folder;
         foreach (var d in new[] { "", "_mid", "_hi" })
             if (Path.Combine(ModelsIn(mod), w.Model + d + ".zdr") is var f && File.Exists(f)) File.Delete(f);
         Imported = Imported.Where(i => i.Model != w.Model).ToList();
@@ -149,12 +149,12 @@ public sealed class WheelMod
     }
 
     /// <summary>A picture of an import, drawn as the game's rims are; null while its model isn't there.</summary>
-    public static async Task<string?> PictureAsync(ImportedWheel w)
+    public async Task<string?> PictureAsync(ImportedWheel w)
     {
-        var file = Path.Combine(ModelsIn(EditMod.Folder), w.Model + "_mid.zdr");
+        var file = Path.Combine(ModelsIn(Folder), w.Model + "_mid.zdr");
         if (!File.Exists(file)) return null;
         var root = Path.Combine(App.Settings.WorkFolder, "vehicles", "wheel-pictures", "imported");
-        var png = Path.Combine(root, $"{EditMod.Name}-{w.Model}-{File.GetLastWriteTimeUtc(file).Ticks:x}.png");
+        var png = Path.Combine(root, $"{Path.GetFileName(Folder)}-{w.Model}-{File.GetLastWriteTimeUtc(file).Ticks:x}.png");
         if (File.Exists(png)) return png;
         var models = Path.Combine(root, "models");
         var entry = Path.Combine(App.Settings.GameFolder, WheelCatalog.Archive.Replace('/', Path.DirectorySeparatorChar), w.Model + "_mid.zdr");
@@ -191,19 +191,31 @@ public sealed class WheelMod
         if (merge != null && _steps[_at].Merge == merge && _steps[_at].Vehicle == vehicle && _at != _saved) _steps[_at] = (next, vehicle, merge);
         else { _steps.Add((next, vehicle, merge)); _at++; }
         Looks = next;
+        Version++;
+    }
+
+    /// <summary>Counts the changes: what shows wheels tells by it whether they are still the same.</summary>
+    public int Version { get; private set; }
+
+    /// <summary>A vehicle's wheels as they were saved (its changes went into another mod).</summary>
+    public void Forget(string vehicle)
+    {
+        bool open = _at != _saved;
+        Set(vehicle, _read.GetValueOrDefault(vehicle) ?? WheelLook.Stock);
+        if (open && Looks.Count == _read.Count && Looks.All(l => _read.TryGetValue(l.Key, out var was) && was.Same(l.Value))) _saved = _at;
     }
 
     /// <summary>Goes a step back, and says which vehicle it was on.</summary>
     public string Undo()
     {
         var vehicle = _steps[_at].Vehicle;
-        if (CanUndo) Looks = _steps[--_at].Looks;
+        if (CanUndo) { Looks = _steps[--_at].Looks; Version++; }
         return vehicle;
     }
 
     public string Redo()
     {
-        if (CanRedo) Looks = _steps[++_at].Looks;
+        if (CanRedo) { Looks = _steps[++_at].Looks; Version++; }
         return _steps[_at].Vehicle;
     }
 
@@ -211,11 +223,11 @@ public sealed class WheelMod
 
     private static string TextOf(ReadOnlySpan<byte> b) => Encoding.UTF8.GetString(b);
 
-    private static List<Recipe> Read(byte[] all, Dictionary<uint, bool>? own)
+    /// <summary>The recipes' lists of parts in an XML of the file, in its order, and where each is.</summary>
+    private static List<(int At, int Length, uint[] Parts)> ReadXml(byte[] all)
     {
         ReadOnlySpan<byte> listStart = Encoding.ASCII.GetBytes(ListStart), listEnd = Encoding.ASCII.GetBytes(ListEnd), vehicleStart = Encoding.ASCII.GetBytes(VehicleStart), itemStart = "<Item>"u8;
-        var found = new List<Recipe>();
-        var known = new Dictionary<uint, string>();
+        var found = new List<(int, int, uint[])>();
         for (int at = 0; at < all.Length;)
         {
             int next = all.AsSpan(at).IndexOf(listStart);
@@ -224,100 +236,94 @@ public sealed class WheelMod
             int lineEnd = start + all.AsSpan(start).IndexOf((byte)'>');
             if (all[lineEnd - 1] == '/') { at = lineEnd; continue; } // an empty list
             int end = start + all.AsSpan(start).IndexOf(listEnd) + listEnd.Length;
-            var before = all.AsSpan(Math.Max(0, start - 800)..start);
-            int v = before.LastIndexOf(vehicleStart);
             at = end;
-            if (v < 0) continue;
-            before = before[(v + vehicleStart.Length)..];
-            var vehicle = WheelCatalog.Hash(TextOf(before[..before.IndexOf((byte)'<')]));
+            if (all.AsSpan(Math.Max(0, start - 800)..start).LastIndexOf(vehicleStart) < 0) continue;
             var parts = new List<uint>();
-            var texts = new List<string>();
             var list = all.AsSpan(lineEnd..end);
             while (list.IndexOf(itemStart) is var i && i >= 0)
             {
                 list = list[(i + itemStart.Length)..];
                 int to = list.IndexOf((byte)'<');
-                var text = TextOf(list[..to]);
-                var hash = WheelCatalog.Hash(text);
-                if (known.TryGetValue(hash, out var same)) text = same; else known[hash] = text;
-                parts.Add(hash);
-                texts.Add(text);
+                parts.Add(WheelCatalog.Hash(TextOf(list[..to])));
                 list = list[to..];
             }
-            found.Add(new(vehicle, start, end - start, parts.ToArray(), texts.ToArray()));
+            found.Add((start, end - start, parts.ToArray()));
         }
-        if (own != null)
-            foreach (var slot in new[] { WheelCatalog.Rims, WheelCatalog.Tyres })
-            {
-                var mark = Encoding.ASCII.GetBytes($"<slot>0x{slot:X8}</slot>");
-                for (int at = 0; all.AsSpan(at).IndexOf(mark) is var i && i >= 0; at += i + mark.Length)
-                {
-                    var before = all.AsSpan(Math.Max(0, at + i - 120)..(at + i));
-                    int n = before.LastIndexOf("<name>"u8);
-                    if (n < 0) continue;
-                    before = before[(n + 6)..];
-                    own[WheelCatalog.Hash(TextOf(before[..before.IndexOf((byte)'<')]))] = slot == WheelCatalog.Tyres;
-                }
-            }
         return found;
     }
 
-    public static async Task<WheelMod> OpenAsync(Action<string> say)
+    /// <summary>The wheels of the mod in <paramref name="folder"/> (the one being edited when null).</summary>
+    public static async Task<WheelMod> OpenAsync(Action<string>? say = null, string? folder = null)
     {
-        say("Reading the game's wheels…");
-        var m = new WheelMod { Catalog = await WheelCatalog.GetAsync() };
-        say("Reading the vehicles…");
-        m._file = await GameFiles.OpenAsync(Entry);
-        await Task.Run(m.ReadFiles);
+        say?.Invoke("Reading the game's wheels…");
+        var m = new WheelMod { Catalog = await WheelCatalog.GetAsync(), _folder = folder };
+        say?.Invoke("Reading the vehicles…");
+        m._data = await VehicleData.GetAsync();
+        var names = (await Vehicles.AllAsync()).GroupBy(v => Vehicles.Joaat(v.Name)).ToDictionary(g => g.Key, g => g.First().Name);
+        await Task.Run(() => m.ReadFiles(names));
         return m;
     }
 
-    private void ReadFiles()
+    private static string XmlIn(string mod) => Path.Combine(mod, Entry.Replace('/', Path.DirectorySeparatorChar)) + ".xml";
+
+    /// <summary>The path of a recipe's list of parts in the file.</summary>
+    private static string ListOf(VehicleRecipe r) => $"B411FA7E[{r.Name:X8}]/E89B8540";
+
+    /// <summary>Whether a mod may change wheels.</summary>
+    public static bool MayHave(string mod) => VehicleChanges.Any(mod) || File.Exists(XmlIn(mod));
+
+    /// <summary>The same as long as a mod's wheels are.</summary>
+    public static string StampOf(string mod) => $"{VehicleChanges.StampOf(mod)}|{(File.Exists(XmlIn(mod)) ? File.GetLastWriteTimeUtc(XmlIn(mod)).Ticks : 0)}|{ModelsStamp(mod)}";
+
+    private static string ModelsStamp(string mod) => !Directory.Exists(ModelsIn(mod)) ? "" :
+        string.Join(",", new DirectoryInfo(ModelsIn(mod)).EnumerateFiles("*.zdr").OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => $"{f.Name}:{f.LastWriteTimeUtc.Ticks:x}:{f.Length}"));
+
+    private void ReadFiles(Dictionary<uint, string> names)
     {
-        _stock = Read(File.ReadAllBytes(_file.Stock), _ownTyres);
-        if (_stock.Count == 0) throw new ToolException("The game's vehicle recipes were not found. A game update may have changed them.");
-        foreach (var r in _stock)
+        foreach (var r in Stock)
             foreach (var part in r.Parts)
                 if (Catalog.ModelParts.TryGetValue(part, out var model))
                 {
                     if (!_usedModels.TryGetValue(model.Model, out var set)) _usedModels[model.Model] = set = new();
                     set.Add(r.Vehicle);
                 }
-        Imported = ReadImports(EditMod.Folder);
-        for (int i = 0; i < _stock.Count; i++)
+        Imported = ReadImports(Folder);
+        for (int i = 0; i < Stock.Count; i++)
         {
-            if (!_of.TryGetValue(_stock[i].Vehicle, out var l)) _of[_stock[i].Vehicle] = l = new();
+            if (!_of.TryGetValue(Stock[i].Vehicle, out var l)) _of[Stock[i].Vehicle] = l = new();
             l.Add(i);
         }
-        var at = _file.In(EditMod.Folder);
-        if (!File.Exists(at)) return;
-        var now = Read(File.ReadAllBytes(at), null);
-        if (now.Count != _stock.Count) return; // edited beyond what this page knows
-        var changed = Enumerable.Range(0, now.Count).Where(i => !now[i].Parts.AsSpan().SequenceEqual(_stock[i].Parts)).Select(i => _stock[i].Vehicle).ToHashSet();
-        if (changed.Count > 0) _unnamed = changed.ToDictionary(v => v, v => LookFrom(_of[v].Select(i => (_stock[i].Parts, now[i].Parts)).ToList()));
+        var now = NowIn(Folder, VehicleChanges.Open(Folder), out _);
+        foreach (var vehicle in now.Keys.Select(i => Stock[i].Vehicle).Distinct())
+            if (names.TryGetValue(vehicle, out var name) && LookFrom(_of[vehicle].Select(i => (Stock[i].Parts, now.GetValueOrDefault(i) ?? Stock[i].Parts)).ToList()) is { IsStock: false } look) _read[name] = look;
+        Looks = new(_read);
+        _steps[0] = (Looks, "", null);
     }
 
-    /// <summary>What the mod has changed, until the vehicles' names are known.</summary>
-    private Dictionary<uint, WheelLook>? _unnamed;
+    /// <summary>The lists a mod has changed, by the number of their recipe; <paramref name="xml"/>: those its XML of before 0.6.1 has.</summary>
+    private Dictionary<int, uint[]> NowIn(string mod, VehicleChanges changes, out Dictionary<int, uint[]> xml)
+    {
+        xml = new();
+        if (File.Exists(XmlIn(mod)))
+        {
+            var lists = ReadXml(File.ReadAllBytes(XmlIn(mod)));
+            if (lists.Count == Stock.Count) // else edited beyond what this page knows
+                for (int i = 0; i < lists.Count; i++) if (!lists[i].Parts.AsSpan().SequenceEqual(Stock[i].Parts)) xml[i] = lists[i].Parts;
+        }
+        var now = new Dictionary<int, uint[]>(xml);
+        if (changes.Shared.Lists.Count + changes.Own.Lists.Count > 0)
+            for (int i = 0; i < Stock.Count; i++)
+                if (changes.Of(Stock[i].Vehicle).Lists.TryGetValue(ListOf(Stock[i]), out var l)) now[i] = l.Now.Select(WheelCatalog.Hash).ToArray();
+        return now;
+    }
 
     /// <summary>The vehicles that have wheels, of <paramref name="all"/>.</summary>
-    public List<VehicleInfo> Take(IEnumerable<VehicleInfo> all)
-    {
-        var list = all.Where(v => RimOf(v.Name) != null).ToList();
-        if (_unnamed != null)
-        {
-            foreach (var v in list) if (_unnamed.TryGetValue(Vehicles.Joaat(v.Name), out var look) && !look.IsStock) _read[v.Name] = look;
-            Looks = new(_read);
-            _steps[0] = (Looks, "", null);
-            _unnamed = null;
-        }
-        return list;
-    }
+    public List<VehicleInfo> Take(IEnumerable<VehicleInfo> all) => all.Where(v => RimOf(v.Name) != null).ToList();
 
     // ---- recipes ----
 
-    private bool IsRim(uint part) => Catalog.ModelParts.TryGetValue(part, out var m) ? !m.Tyre : _ownTyres.TryGetValue(part, out var tyre) && !tyre;
-    private bool IsTyre(uint part) => Catalog.ModelParts.TryGetValue(part, out var m) ? m.Tyre : _ownTyres.TryGetValue(part, out var tyre) && tyre;
+    private bool IsRim(uint part) => Catalog.ModelParts.TryGetValue(part, out var m) ? !m.Tyre : _data.Rims.Contains(part);
+    private bool IsTyre(uint part) => Catalog.ModelParts.TryGetValue(part, out var m) ? m.Tyre : _data.Tyres.Contains(part);
     private bool IsWheelPart(uint part) => IsRim(part) || IsTyre(part) || Catalog.SizeParts.ContainsKey(part) || Catalog.IsPaint(part);
 
     private static uint? First(IEnumerable<uint> parts, Func<uint, bool> of)
@@ -326,10 +332,13 @@ public sealed class WheelMod
         return null;
     }
 
-    private Recipe? FirstOf(string vehicle) => _of.TryGetValue(Vehicles.Joaat(vehicle), out var l) ? _stock[l[0]] : null;
+    private VehicleRecipe? FirstOf(string vehicle) => _of.TryGetValue(Vehicles.Joaat(vehicle), out var l) ? Stock[l[0]] : null;
 
     /// <summary>In how many versions the game has a vehicle.</summary>
     public int Versions(string vehicle) => _of.TryGetValue(Vehicles.Joaat(vehicle), out var l) ? l.Count : 0;
+
+    /// <summary>Whether the game has ride heights for a vehicle: those of its shops, for most that drive on a road.</summary>
+    public bool HasHeights(string vehicle) => _data.Lifted.Contains(Vehicles.Joaat(vehicle)) && RimOf(vehicle) != null;
 
     /// <summary>The parts of the vehicle's first version, with the changes. What the preview shows.</summary>
     public uint[] PartsOf(string vehicle) => FirstOf(vehicle) is { } r ? Apply(r.Parts, LookOf(vehicle)) : Array.Empty<uint>();
@@ -456,73 +465,106 @@ public sealed class WheelMod
 
     public async Task SaveAsync()
     {
-        await Task.Run(() =>
-        {
-            var at = _file.In(EditMod.Folder);
-            var all = File.ReadAllBytes(File.Exists(at) ? at : _file.Stock);
-            var now = File.Exists(at) ? Read(all, null) : _stock;
-            if (now.Count != _stock.Count) { all = File.ReadAllBytes(_file.Stock); now = _stock; }
-            var looks = Looks.Keys.Union(_read.Keys).Where(v => !LookOf(v).Same(_read.GetValueOrDefault(v) ?? WheelLook.Stock)).ToDictionary(Vehicles.Joaat, LookOf);
-            var lists = new Dictionary<int, uint[]>();
-            for (int i = 0; i < now.Count; i++)
-            {
-                if (!looks.TryGetValue(_stock[i].Vehicle, out var look)) continue;
-                // other parts that were edited elsewhere stay
-                var others = now[i].Parts.Where(p => !IsWheelPart(p)).ToList();
-                var stock = _stock[i].Parts;
-                if (!others.SequenceEqual(stock.Where(p => !IsWheelPart(p)))) stock = others.Concat(stock.Where(IsWheelPart)).ToArray();
-                lists[i] = Apply(stock, look);
-            }
-            if (lists.Count == 0) return;
-            var part = at + ".part";
-            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
-            using (var to = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
-            {
-                int from = 0;
-                foreach (var (i, parts) in lists.OrderBy(l => l.Key))
-                {
-                    var r = now[i];
-                    to.Write(all, from, r.At - from);
-                    to.Write(Encoding.UTF8.GetBytes(Write(parts, r, _stock[i])));
-                    from = r.At + r.Length;
-                }
-                to.Write(all, from, all.Length - from);
-            }
-            if (Looks.Count == 0 && SameFile(part, _file.Stock)) { File.Delete(part); if (File.Exists(at)) File.Delete(at); }
-            else File.Move(part, at, true);
-        });
+        if (File.Exists(XmlIn(Folder))) await DropXmlAsync();
+        var changes = VehicleChanges.Open(Folder);
+        await Task.Run(() => Write(Folder, changes, Looks.Keys.Union(_read.Keys).Where(IsUnsaved)));
+        await changes.SaveAsync();
         _saved = _at;
         _read = new(Looks);
     }
 
-    private static string Write(uint[] parts, Recipe now, Recipe stock)
+    /// <summary>Whether a vehicle's wheels are changed and not saved so yet.</summary>
+    public bool IsUnsaved(string vehicle) => !LookOf(vehicle).Same(_read.GetValueOrDefault(vehicle) ?? WheelLook.Stock);
+
+    /// <summary>Puts the wheels of <paramref name="vehicles"/> as they are here into the <paramref name="changes"/> of the mod <paramref name="folder"/>; the rest stays.</summary>
+    private void Write(string folder, VehicleChanges changes, IEnumerable<string> vehicles)
     {
-        var texts = new Dictionary<uint, string>();
-        foreach (var r in new[] { stock, now })
-            for (int i = 0; i < r.Parts.Length; i++) texts[r.Parts[i]] = r.Texts[i];
-        var s = new StringBuilder(ListStart).Append(parts.Length.ToString(CultureInfo.InvariantCulture)).Append("\">");
-        foreach (var p in parts) s.Append("\n        <Item>").Append(texts.GetValueOrDefault(p) ?? $"0x{p:X8}").Append("</Item>");
-        return s.Append("\n      ").Append(ListEnd).ToString();
+        var looks = vehicles.ToDictionary(Vehicles.Joaat, LookOf);
+        if (looks.Count == 0) return;
+        var now = NowIn(folder, changes, out var xml);
+        for (int i = 0; i < Stock.Count; i++)
+        {
+            if (!looks.TryGetValue(Stock[i].Vehicle, out var look)) continue;
+            var stock = Stock[i].Parts;
+            // other parts that were edited elsewhere stay
+            var others = (now.GetValueOrDefault(i) ?? stock).Where(p => !IsWheelPart(p)).ToList();
+            var from = others.SequenceEqual(stock.Where(p => !IsWheelPart(p))) ? stock : others.Concat(stock.Where(IsWheelPart)).ToArray();
+            var parts = Apply(from, look);
+            var to = changes.Of(Stock[i].Vehicle);
+            to.Lists.Remove(ListOf(Stock[i]));
+            if (!parts.AsSpan().SequenceEqual(xml.GetValueOrDefault(i) ?? stock)) to.Lists[ListOf(Stock[i])] = (DataChanges.Hashes(stock), DataChanges.Hashes(parts));
+        }
     }
 
-    private static bool SameFile(string a, string b)
+    /// <summary>Puts one vehicle's wheels, with the rims and tyres from outside the game that they have, into another mod, whose
+    /// <paramref name="changes"/> are saved after that.</summary>
+    public async Task CopyToAsync(string folder, VehicleChanges changes, string vehicle)
     {
-        if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
-        return File.ReadAllBytes(a).AsSpan().SequenceEqual(File.ReadAllBytes(b));
+        await Task.Run(() =>
+        {
+            Write(folder, changes, new[] { vehicle });
+            // a new car's wheels are its own: not those of the vehicle it was made of
+            if (changes.Of(Vehicles.Joaat(vehicle)) != changes.Shared)
+                foreach (int i in _of.GetValueOrDefault(Vehicles.Joaat(vehicle)) ?? new()) changes.Shared.Lists.Remove(ListOf(Stock[i]));
+            var look = LookOf(vehicle);
+            var mine = new[] { look.Rim, look.Tyre }.OfType<uint>().Select(p => Catalog.ModelParts.GetValueOrDefault(p)?.Model).OfType<string>().Select(ImportOf).OfType<ImportedWheel>().ToList();
+            if (mine.Count == 0 || CarWheels.SameFolder(folder, Folder)) return;
+            foreach (var w in mine)
+                foreach (var d in new[] { "", "_mid", "_hi" })
+                    if (Path.Combine(ModelsIn(Folder), w.Model + d + ".zdr") is var f && File.Exists(f))
+                    {
+                        Directory.CreateDirectory(ModelsIn(folder));
+                        File.Copy(f, Path.Combine(ModelsIn(folder), w.Model + d + ".zdr"), true);
+                    }
+            WriteImports(folder, ReadImports(folder).Where(i => mine.All(m => m.Model != i.Model)).Concat(mine).ToList());
+        });
+    }
+
+    /// <summary>
+    /// The mod's XML of the whole file, as it was saved before 0.6.1, becomes a list of what it changes when that is wheels only: 130 MB
+    /// that took two minutes to install. One with more in it stays, and the wheels come on top of it.
+    /// </summary>
+    private async Task DropXmlAsync()
+    {
+        var file = XmlIn(Folder);
+        var stock = (await GameFiles.OpenAsync(Entry)).Stock;
+        await Task.Run(() =>
+        {
+            var (was, now) = (File.ReadAllBytes(stock), File.ReadAllBytes(file));
+            var (a, b) = (ReadXml(was), ReadXml(now));
+            if (a.Count != Stock.Count || b.Count != Stock.Count) return;
+            int from = 0, to = 0;
+            for (int i = 0; i <= a.Count; i++)
+            {
+                var (x, y) = i < a.Count ? (a[i].At, b[i].At) : (was.Length, now.Length);
+                if (!was.AsSpan(from..x).SequenceEqual(now.AsSpan(to..y))) return;
+                if (i < a.Count) (from, to) = (a[i].At + a[i].Length, b[i].At + b[i].Length);
+            }
+            // an XML was never a new car's: its lists are for the vehicles themselves
+            var changes = DataChanges.Read(Folder, Entry);
+            _ = NowIn(Folder, VehicleChanges.Open(Folder), out var lists);
+            foreach (var (i, parts) in lists)
+                if (!changes.Lists.ContainsKey(ListOf(Stock[i]))) changes.Lists[ListOf(Stock[i])] = (DataChanges.Hashes(Stock[i].Parts), DataChanges.Hashes(parts));
+            changes.Write(Folder, Entry);
+            File.Delete(file);
+            App.Log($"wheels: {file} is now a list of {changes.Lists.Count} changes");
+        });
     }
 
     // ---- the preview ----
 
-    /// <summary>The wheels alone as a glTF, as the vehicle's most detailed model has them with these parts: a rim and a tyre for every wheel, in turn.</summary>
-    public static async Task<string> GlbAsync(VehicleInfo vehicle, uint[] parts)
+    /// <summary>How a vehicle's changed wheels are shown; null when nothing is changed on them.</summary>
+    public ShownWheels? Shown(string vehicle) => IsChanged(vehicle) ? Preview(vehicle) : null;
+
+    /// <summary>The vehicle's wheels as they are now, changed or not.</summary>
+    public ShownWheels Preview(string vehicle)
     {
-        var entry = vehicle.Models.First();
-        var root = Path.Combine(App.Settings.WorkFolder, "vehicles", "wheels");
-        // the mod's own rims and tyres, where it has them
-        var models = WheelMod.ModelsIn(EditMod.Folder);
-        var result = await Vicerpf.WheelsAsync(entry, parts.Select(p => $"0x{p:X8}"), root, Directory.Exists(models) ? models : null);
-        var glb = Path.Combine(root, Backend.NormalizePath(entry)) + ".glb";
-        if (!result.Ok || !File.Exists(glb)) throw new ToolException(result.Combined);
-        return glb;
+        var parts = PartsOf(vehicle).Select(DataChanges.Hash).ToList();
+        var (colours, layers) = (ColorsOf(vehicle), LayersOf(vehicle));
+        // the mod's own rims and tyres, where the vehicle has one
+        var look = LookOf(vehicle);
+        var models = new[] { look.Rim, look.Tyre }.OfType<uint>().Any(p => Catalog.ModelParts.GetValueOrDefault(p) is { } m && ImportOf(m.Model) != null) && Directory.Exists(ModelsIn(Folder)) ? ModelsIn(Folder) : null;
+        var key = CarWheels.KeyOf($"{string.Join(",", parts)}|{string.Join(",", colours)}|{string.Join(",", layers)}|{(models == null ? "" : models + ModelsStamp(Folder))}");
+        return new(key, parts, models, colours, layers);
     }
 }

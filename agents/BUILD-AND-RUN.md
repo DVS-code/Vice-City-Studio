@@ -8,11 +8,11 @@
 | `backend` | `gta6ts-core.exe`: models, cars, characters, outfits, map, sounds. The app runs it as a command-line tool (`Services/Backend.cs`), and as a server for the map (`map-serve`) | Rust stable | `backend/target/release/gta6ts-core.exe` |
 | `third_party/vicerpf` | Our fork of vicerpf: reads and rebuilds the game's RPF9 archives, packs and installs mods. Changes from upstream are listed in `third_party/vicerpf/VCS-CHANGES.md`. Its `docs/FORMAT.md` is the main reference on the formats | Rust stable | `vicerpf.exe` |
 | `modloader` | `vicerpf_mods.dll`: the mod loader the port loads. Swaps rebuilt archives in, runs Lua scripts (`scripts.cpp`), does menu button actions. `proxy/` builds the `winmm.dll` that starts the loader under Darner | CMake + MSVC, MinHook | `modloader/build/Release/` |
-| `gamelink` | `vcs_gamelink.dll`: what Lua scripts can do in the game (player, vehicles, time, weather...). Built on Z-ROX (`third_party/zrox`). Only linked when every address fits the running game version | Rust | `gamelink/target/release/` |
+| `gamelink` | `vcs_gamelink.dll`: what Lua scripts can do in the game (player, vehicles, time, weather...). Built on Z-ROX (`third_party/zrox`). Only linked when every address fits the running game version | Rust | `gamelink/target/x86_64-pc-windows-msvc/release/` (its `.cargo/config.toml` sets the target) |
 | `savetool` | Save Garage engine (Python, not ours) with our host `techstudio_host.py` | embedded Python 3.11 | copied as is |
 | `plugins` | Plugin SDK and an example plugin | | |
 | `packaging` | `build.ps1` builds everything and the installer (`Setup/`, .NET) | | `dist/Vice City Studio Setup.exe` |
-| `docs` | User docs, shown in the app's Docs page. `docs/later/` holds docs of hidden features | | |
+| `docs` | User docs, shown in the app's Docs page | | |
 | `data/names.txt` | Name list for vicerpf: turns 64-bit name hashes back into paths | | |
 | `tools` | Python helpers: licence list (`rust_licenses.py`), savetool sync, glTF batch edits | | |
 
@@ -36,7 +36,7 @@ purpose if any file holds a path under the builder's user profile.
 ## Build one part while working
 
 ```bash
-cd backend && cargo build --release && cargo test --release           # 31 tests, 2 ignored
+cd backend && cargo build --release && cargo test --release           # 49 tests, 4 ignored (2026-12-19)
 cd third_party/vicerpf && cargo build --release && cargo test --release -p vicerpf-core
 cmake -S modloader -B modloader/build -A x64 && cmake --build modloader/build --config Release
 modloader/build/Release/harness.exe                                     # loader checks without the game
@@ -54,7 +54,7 @@ For an app you can test, lay the tools out as the installer does: `<appbuild>/to
   `--names <names.txt>`.
 - `Services/AppSettings.cs` holds the settings: game folder, host (`RuntimeHost`: Darner, Victory, Custom,
   Vodka), mods folder. Mods folders: Darner `%LOCALAPPDATA%\darner\mods`, VIctory `%LOCALAPPDATA%\victory\mods`,
-  VODKA `%LOCALAPPDATA%\VODKA\mods` (overridable with `DARNER_HOME`, `VICTORY_HOME`, `VODKA_HOME`), Custom =
+  VODKA `mods` beside the configured `vodka.exe` (the app's `VODKA_HOME` override may point to that folder), Custom =
   the folder the user picks (Larp users pick Larp's own `mods` folder).
 - `Services/GameDetection.cs` guesses the host from `darner.exe`, `victory.exe` or `vodka.exe` in the game folder.
 - Environment variables for tests: `VCS_DATA` (settings and data folder in place of `%LOCALAPPDATA%`),

@@ -22,7 +22,7 @@ The same car comes three times, for three distances:
 Not in these files:
 
 - **Wheels** are shared by all cars. You see them in Blender, so that you know where they sit, but changes to them aren't taken.
-- **Tuning parts** (bumpers, bonnets, spoilers, skirts) are files of their own, such as `elegy_body_kit_widearch_bumf_l_01_hi.zft`. A car can come with some of them already fitted.
+- **Tuning parts** (bumpers, hoods, spoilers, skirts) are files of their own, such as `elegy_body_kit_widearch_bumf_l_01_hi.zft`. A car can come with some of them already fitted.
 
 ## Step by step
 
@@ -49,7 +49,7 @@ Cars lie in the game's largest archive. The first install writes a new copy of i
 ## What stays as it was
 
 - Textures and colours: a piece uses the game's material, with your UVs.
-- What you bump into, and the shape in ray-traced shadows and reflections.
+- What you bump into.
 - The outline from far away, until the `_mid` and the plain file are changed too. The `_mid` file holds some coarser versions that always keep their old shape.
 
 ## Common questions

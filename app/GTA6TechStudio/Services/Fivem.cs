@@ -24,7 +24,7 @@ public sealed record FivemPack(string Path, string Folder, bool Unpacked, List<F
 public static class Fivem
 {
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 1;
+    private const int Version = 3;
 
     private static string Root => Path.Combine(App.Settings.WorkFolder, "parts", "files", "fivem");
 

@@ -56,6 +56,16 @@ public sealed partial class PartsPage
             case "select": Select(Part(a[1]).Id, a.Length > 2); break;
             case "mode": SetMode(Enum.Parse<GizmoMode>(a[1])); break;
             case "frame": FrameSelected(); break;
+            case "look":   // look | <yaw>,<pitch>,<distance>,<x>,<y>,<z>
+            {
+                var v = a[1].Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+                _orbit.Look(v[0], v[1], v[2], new(v[3], v[4], v[5]));
+                break;
+            }
+            case "hide":   // hide | <bone>,<bone>: what hangs on them, in the view only until undone
+                var gone = _project!.Parts.Where(p => !p.Hidden && a[1].Split(',').Contains(p.Bone)).Select(p => p.Id).ToList();
+                Change(gone, p => p with { Hidden = true });
+                return $"{gone.Count} hidden";
             case "project":
             {
                 // our projection against Helix's own
@@ -115,6 +125,13 @@ public sealed partial class PartsPage
                 return State();
             }
             case "finish": FinishBox.SelectedIndex = int.Parse(a[1]); return Primary!.Finish ?? "auto";
+            case "group": GroupBox.SelectedItem = a[1]; return $"{_rows.Count} listed: {string.Join(", ", _rows.Select(r => r.Label))}";
+            case "lights": return string.Join("; ", _project!.Parts.Where(p => p.Light).Select(p => $"{p.Bone} {Pivot(p) + p.Pose.Move:0.00} from {Pivot(p):0.00}"));
+            case "plates": return await ((PartsPage)ShellPage.Current.TestPage).TestPlatesAsync(a);
+            case "lamps": return await ((PartsPage)ShellPage.Current.TestPage).TestLampsAsync(a);
+            case "upgrades": return await ((PartsPage)ShellPage.Current.TestPage).TestUpgradesAsync(a);
+            case "browse":   // browse | <vehicle>: the Vehicle Browser's pick and its model box
+                return await ((VehiclesPage)ShellPage.Current.TestPage).TestAsync(a);
             case "copy": Duplicate_Click(this, null!); return State();
             case "other": OtherSide_Click(this, null!); return State();
             case "flip": Flip_Click(this, null!); break;
@@ -135,12 +152,13 @@ public sealed partial class PartsPage
                 if (_project == null) throw new InvalidOperationException("No conversion open");
                 await InstallAsync();
                 return $"{ResultBar.Severity}: {ResultBar.Title} {ResultBar.Message}";
+            case "check": return await TestCheckAsync(a.Length > 1 && a[1] == "fix");
             case "reopen": await OpenProjectAsync(ModInstaller.FolderOf(a[1])); return State();
             case "state":
                 for (int i = 0; i < 600 && _busy; i++) await Task.Delay(100);
                 return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(_savedAs == null ? "-" : Path.GetFileName(_savedAs))}, " +
                     $"{_project?.Parts.Count(p => !p.IsStock)} added parts, {_project?.Parts.Count(p => p.IsStock && p.Hidden)} hidden, add-on {AddOnName ?? "-"}";
-            case "plan": return _project!.Plan(Pivot, _vehicle!.Parts).ToJsonString();
+            case "plan": return _project!.Plan(Pivot, _vehicle!.Parts, _options).ToJsonString();
             case "car":
             {
                 var v = (await Vehicles.AllAsync()).First(x => x.Name == a[2]);
@@ -170,6 +188,7 @@ public sealed partial class PartsPage
             case "nav": return await ShellPage.Current.TestNavigateAsync(a[1]);
             case "mod": await EditMod.OpenAsync(a[1]); return EditMod.Name;
             case "pc-folder": return await ((SaveEditorPage)ShellPage.Current.TestPage).TestPcAsync(a[1]);
+            case "mods": return await ((ModManagerPage)ShellPage.Current.TestPage).TestAsync(a);
             case "uninstall": return (await Vicerpf.ModUninstallAsync(a[1])).Combined;
             case "picker":
                 _ = new PartPickerDialog(a.Length > 1, a.Length > 1 ? a[1] : null, _vehicle).PickAsync();
@@ -216,7 +235,7 @@ public sealed partial class PartsPage
             case "scripts": return await ((ScriptsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "menu": return await ((MenuEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "wheel": return await (((PartsPage)ShellPage.Current.TestPage).WheelPage ?? throw new InvalidOperationException("The Wheels tab wasn't shown")).TestAsync(a);
-            case "wheels-tab": await ((PartsPage)ShellPage.Current.TestPage).ShowViewAsync(a[1] == "on"); await Task.Delay(1500); return ((PartsPage)ShellPage.Current.TestPage).WheelState();
+            case "wheels-tab": await ((PartsPage)ShellPage.Current.TestPage).ShowTestTabAsync(a[1] == "on"); await Task.Delay(1500); return ((PartsPage)ShellPage.Current.TestPage).WheelState();
             case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "light": return await ((LightingPage)ShellPage.Current.TestPage).TestAsync(a);
             case "plug":
@@ -274,9 +293,11 @@ public sealed partial class PartsPage
         return "ok";
     }
 
+    internal Task ShowTestTabAsync(bool wheels) => ShowViewAsync(wheels ? WheelsItem : PartsItem);
+
     /// <summary>Which tab shows, and the vehicle of the Wheels tab's Wheel Editor.</summary>
     internal string WheelState() =>
-        $"tab {(OnWheels ? "wheels" : "parts")}; parts {PartsView.Visibility}, wheels {WheelFrame.Visibility}; part editor {_vehicle?.Name ?? "-"}, wheel editor {WheelPage?.Vehicle ?? "-"}";
+        $"tab {(OnWheels ? "wheels" : OnLights ? "lights" : OnUpgrades ? "upgrades" : "parts")}; parts {PartsView.Visibility}, wheels {WheelFrame.Visibility}; part editor {_vehicle?.Name ?? "-"}, wheel editor {WheelPage?.Vehicle ?? "-"}, mod {EditMod.Name}, wheels shown {_wheelsShown ?? "the game's"} ({_drawn.Count(d => d.Key < 0)} pieces)";
 
     private string State() => string.Join("; ", _project!.Parts.Where(p => p.IsChanged).Select(p =>
         $"{p.Label}[{p.Bone}]{(p.Hidden ? " hidden" : "")} move {p.Pose.Move * 100} size {p.Pose.Size} {(p.IsStock ? "" : $"box {BoxOf(new[] { p })}")}"));

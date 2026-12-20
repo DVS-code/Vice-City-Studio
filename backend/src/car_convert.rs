@@ -12,8 +12,8 @@
 //!    write a glTF a group. The Part Editor puts them on the donor in place of its body (parts.rs); the donor's wheels,
 //!    which are models of their own, stay.
 //!
-//! Not done here: textures, the vehicle's collision and its ray-tracing copy, which keep the donor's shape, and the
-//! wheel bones (the donor's wheelbase stays).
+//! Not done here: textures, the vehicle's collision, which keeps the donor's shape, and the wheel bones (the donor's
+//! wheelbase stays).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -21,6 +21,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
+
+use crate::shine::Shine;
 
 // ---- the model in ----
 
@@ -46,7 +48,36 @@ pub(crate) struct Part {
     pub(crate) idx: Vec<u32>,
     /// a livery's picture (its file's bytes, PNG or JPEG): the base colour texture of a material named for a livery
     pub(crate) picture: Option<Picture>,
+    pub(crate) tag: Option<Tag>,
 }
+
+/// What a mesh of a Forza car is of its upgrades (`forza_parts`), in its node's `extras`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Tag {
+    /// of the part of this kind that goes when an upgrade is put on; `true`: it only goes with it, and isn't of it
+    /// (`forza_parts::is_loose`)
+    Unit(String, bool),
+    /// of the upgrade with this number: not on the car, so it is in a scene of its own; and the kind of part it is in it
+    Upgrade(usize, String),
+}
+
+impl Tag {
+    fn extras(&self) -> Value {
+        match self {
+            Tag::Unit(k, loose) => json!({ "unit": k, "loose": loose }),
+            Tag::Upgrade(n, k) => json!({ "upgrade": n, "unit": k }),
+        }
+    }
+    fn of(extras: &gltf::json::Extras) -> Option<Tag> {
+        let e: Value = serde_json::from_str(extras.as_ref()?.get()).ok()?;
+        let kind = e["unit"].as_str()?.to_owned();
+        let loose = e["loose"] == true;
+        Some(e["upgrade"].as_u64().map_or_else(|| Tag::Unit(kind.clone(), loose), |n| Tag::Upgrade(n as usize, kind.clone())))
+    }
+}
+
+/// The scene of a glTF with the upgrades in it, which viewers don't show.
+const UPGRADES: &str = "Upgrades";
 
 /// A picture's file bytes, shared by the parts that use it.
 pub(crate) type Picture = std::sync::Arc<Vec<u8>>;
@@ -112,6 +143,11 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 pub(crate) fn read_gltf(path: &Path, skipped: &mut Vec<String>) -> Result<Vec<Part>> {
+    Ok(read_scene(path, skipped, false)?.0)
+}
+
+/// The car of a glTF, or its upgrades; and what the file says of them.
+fn read_scene(path: &Path, skipped: &mut Vec<String>, upgrades: bool) -> Result<(Vec<Part>, Value)> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let g = gltf::Gltf::from_slice(&bytes).map_err(|e| {
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(1 << 20)]);
@@ -123,7 +159,12 @@ pub(crate) fn read_gltf(path: &Path, skipped: &mut Vec<String>) -> Result<Vec<Pa
     })?;
     let buffers = gltf::import_buffers(&g.document, path.parent(), g.blob.clone()).context("the glTF's buffers")?;
     let doc = &g.document;
-    let scene = doc.default_scene().or_else(|| doc.scenes().next()).context("the glTF has no scene")?;
+    let told = doc.as_json().extras.as_ref().and_then(|e| serde_json::from_str::<Value>(e.get()).ok()).map_or(Value::Null, |mut e| e["forza"].take());
+    let scene = if upgrades { doc.scenes().find(|s| s.name() == Some(UPGRADES)) } else { doc.default_scene().or_else(|| doc.scenes().next()) };
+    let scene = match scene {
+        None if upgrades => return Ok((Vec::new(), told)),
+        s => s.context("the glTF has no scene")?,
+    };
 
     // every node's matrix in the scene, and its parent
     let mut world: HashMap<usize, Mat4> = HashMap::new();
@@ -154,6 +195,7 @@ pub(crate) fn read_gltf(path: &Path, skipped: &mut Vec<String>) -> Result<Vec<Pa
             None => node_m,
         };
         let (nm, det) = normal_matrix(&m);
+        let tag = Tag::of(node.extras());
         let parent_name = parent.get(&node.index()).and_then(|&p| doc.nodes().nth(p)).and_then(|p| p.name().map(str::to_owned)).unwrap_or_default();
         for prim in mesh.primitives() {
             let mat_name = prim.material().name().unwrap_or("").to_owned();
@@ -193,10 +235,10 @@ pub(crate) fn read_gltf(path: &Path, skipped: &mut Vec<String>) -> Result<Vec<Pa
             if kind == Kind::Other && blend && pbr.base_color_factor()[3] < 0.7 {
                 kind = Kind::Glass;
             }
-            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx, picture });
+            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx, picture, tag: tag.clone() });
         }
     }
-    Ok(parts)
+    Ok((parts, told))
 }
 
 /// The file bytes of a material's base colour picture: in the .glb's buffers, or a file beside the glTF.
@@ -229,7 +271,7 @@ pub(crate) fn read_obj(path: &Path) -> Result<Vec<Part>> {
         let uv = (mesh.texcoords.len() / 2 == pos.len() && !pos.is_empty()).then(|| mesh.texcoords.chunks_exact(2).map(|t| [t[0], 1.0 - t[1]]).collect());
         let mat_name = mesh.material_id.and_then(|i| materials.get(i)).map(|m| m.name.clone()).unwrap_or_default();
         let kind = classify(&m.name, "", "", &mat_name);
-        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx, picture: None });
+        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx, picture: None, tag: None });
     }
     Ok(parts)
 }
@@ -272,10 +314,10 @@ const PAINT_NODE: &[&str] = &["body", "panel", "door", "hood", "bonnet", "fender
 const OTHER: &[&str] = &[
     "light", "lamp", "interior", "seat", "dash", "chrome", "metal", "plastic", "rubber", "mirror", "carbon", "leather", "fabric", "grill",
     "grille", "mechanical", "engine", "exhaust", "under", "plate", "license", "licence", "badge", "logo", "emblem", "handle", "gasket", "trim",
-    "black", "floor", "pedal", "wiper", "steer", "signal", "indicator", "reflector", "neon", "emissive", "decal",
+    "darkmetal", "gunmetal", "softtrim", "carpet", "cloth", "alcantara", "suede", "black", "floor", "pedal", "wiper", "steer", "signal", "indicator", "reflector", "neon", "emissive", "decal",
 ];
 /// Matched anywhere in a word ("Taillights", "Brakelight", "Headlamp").
-const OTHER_IN: &[&str] = &["light", "lamp", "interior", "chrome", "mirror", "grill", "signal", "emblem", "badge", "logo", "exhaust", "engine"];
+const OTHER_IN: &[&str] = &["light", "lamp", "marker", "indicator", "blinker", "chmsl", "interior", "chrome", "mirror", "grill", "signal", "emblem", "badge", "logo", "exhaust", "engine"];
 
 fn other_word(ws: &[String]) -> bool {
     any_word(ws, OTHER) || ws.iter().any(|w| OTHER_IN.iter().any(|s| w.contains(s)))
@@ -287,7 +329,7 @@ pub(crate) fn names_say(node: &str, material: &str) -> &'static str {
     if kind == Kind::Wheel {
         return "wheel";
     }
-    finish(&Part { name: format!("{node} |  | {node} | {material}"), kind, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None })
+    finish(&Part { name: format!("{node} |  | {node} | {material}"), kind, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None })
 }
 
 /// Whether a name has a word that says where on a car something is, or what it opens with.
@@ -345,16 +387,18 @@ pub(crate) fn bbox<'a>(ps: impl Iterator<Item = &'a [f32; 3]>) -> Option<([f32; 
     any.then_some((lo, hi))
 }
 
-fn rotate_z(parts: &mut [Part], quarter_turns: u32) {
-    let f = |v: [f32; 3]| match quarter_turns % 4 {
+fn turned(v: [f32; 3], quarter_turns: u32) -> [f32; 3] {
+    match quarter_turns % 4 {
         1 => [-v[1], v[0], v[2]],
         2 => [-v[0], -v[1], v[2]],
         3 => [v[1], -v[0], v[2]],
         _ => v,
-    };
+    }
+}
+fn rotate_z(parts: &mut [Part], quarter_turns: u32) {
     for p in parts.iter_mut() {
-        p.pos.iter_mut().for_each(|v| *v = f(*v));
-        p.nrm.iter_mut().for_each(|v| *v = f(*v));
+        p.pos.iter_mut().for_each(|v| *v = turned(*v, quarter_turns));
+        p.nrm.iter_mut().for_each(|v| *v = turned(*v, quarter_turns));
     }
 }
 
@@ -609,6 +653,8 @@ struct Fitted {
     orientation: Orientation,
     wheels: Option<Wheels>,
     fit: FitReport,
+    /// the model's own lights, fitted with it
+    lights: Vec<Shine>,
 }
 
 fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fitted> {
@@ -622,7 +668,11 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
     };
     parts.retain(|p| !p.idx.is_empty());
     ensure!(!parts.is_empty(), "the model has no triangles");
+    let mut lights = if matches!(ext.as_str(), "glb" | "gltf") { crate::shine::read(model)? } else { Vec::new() };
     let orientation = orient(&mut parts, opt.yaw);
+    for l in &mut lights {
+        (l.at, l.to) = (turned(l.at, orientation.quarter_turns), turned(l.to, orientation.quarter_turns));
+    }
     let wheels = find_wheels(&mut parts);
 
     let count = |k: Kind| parts.iter().filter(|p| p.kind == k).map(|p| p.idx.len() / 3).sum::<usize>();
@@ -678,14 +728,19 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
         warnings.push(format!("scaled by {smin:.3} to {smax:.3}: the model is in other units (centimetres?) or not a car"));
     }
     let tf = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|a| (p[a] - from[a]) * scale[a] + to[a]) };
+    // a light off the car is the scene's, not one of its lamps
+    lights.retain(|l| (0..3).all(|a| l.at[a] > body.0[a] - 0.15 && l.at[a] < body.1[a] + 0.15));
+    for l in &mut lights {
+        l.at = tf(l.at);
+    }
     for p in parts.iter_mut() {
         p.pos.iter_mut().for_each(|v| *v = tf(*v));
         p.nrm.iter_mut().for_each(|n| *n = normalize(std::array::from_fn(|a| n[a] / scale[a])));
     }
     if let Some(d) = donor {
         if let Some(nb) = bbox(parts.iter().filter(|p| p.kind != Kind::Wheel).flat_map(|p| p.pos.iter())) {
-            // either way: a body past the donor's has no shadow or collision there, one short of it leaves the donor's
-            // shadow and collision where nothing is drawn (both seen as blocky light: run 6 taller, run 9 smaller)
+            // either way: a body past the donor's has no collision there, one short of it leaves the donor's collision where
+            // nothing is drawn
             let sides: Vec<(f32, String)> = (0..3)
                 .flat_map(|a| {
                     let axis = ["x", "y", "z"][a];
@@ -697,13 +752,13 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
             let short: Vec<String> = sides.iter().filter(|(o, _)| *o < -0.25).map(|(o, side)| format!("{side} by {:.2} m", -o)).collect();
             if !over.is_empty() {
                 warnings.push(format!(
-                    "the fitted body reaches past the donor's ({}): the donor's collision and ray-tracing copy keep its old shape, so expect blocky light/shadow and collisions that don't match there",
+                    "the fitted body reaches past the donor's ({}): the collision keeps the donor's shape, so this part goes through things",
                     list(over)
                 ));
             }
             if !short.is_empty() {
                 warnings.push(format!(
-                    "the fitted body falls short of the donor's ({}): the donor's collision and ray-tracing copy keep its old shape, so expect the donor's shadow and blocky light where no body is drawn, and collisions with the missing part",
+                    "the fitted body falls short of the donor's ({}): the collision keeps the donor's shape, so the car hits things a little before it touches them there",
                     list(short)
                 ));
             }
@@ -717,7 +772,7 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
         }
     }
     let wheels_after = wheels.map(|w| w.map(|x| Wheel { centre: tf(x.centre), radius: x.radius * scale[2] }));
-    Ok(Fitted { parts, model: model_report, orientation, wheels: wheels_after, fit: FitReport { mode, scale, from, to, warnings } })
+    Ok(Fitted { parts, model: model_report, orientation, wheels: wheels_after, fit: FitReport { mode, scale, from, to, warnings }, lights })
 }
 
 // ---- the parts ----
@@ -731,7 +786,109 @@ pub struct Options {
 
 /// The finishes a material can be given (`finish`'s), and "none".
 /// "livery": printed with the material's own picture (it needs UVs and a base colour texture, or it goes as paint).
-pub const FINISHES: [&str; 9] = ["paint", "glass", "headlight", "taillight", "metal", "rubber", "plastic", "livery", "none"];
+/// The lamps become glass on the lamps of the game car, which light up (`lamp_of`). "gauges": where the game draws the car's
+/// dials (its UVs say which each is: parts/dials.rs).
+pub const FINISHES: [&str; 24] = [
+    "paint", "glass", "headlight", "taillight", "brakelight", "indicator", "marker", "reverselight", "foglight", "platelight", "metal", "chrome", "darkmetal", "enginemetal",
+    "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "livery", "gauges", "none",
+];
+
+/// The finishes that are lamps.
+fn is_lamp(finish: &str) -> bool {
+    matches!(finish, "headlight" | "taillight" | "brakelight" | "indicator" | "marker" | "reverselight" | "foglight" | "platelight")
+}
+
+/// What a part's names say of the lamp it is.
+pub(crate) fn lamp_named(has: impl Fn(&[&str]) -> bool) -> Option<&'static str> {
+    let light = has(&["light", "lamp"]);
+    if has(&["interiorlight", "domelight", "doorlight", "bootlight", "footwell"]) || light && has(&["interior", "dome", "cabin", "cockpit"]) {
+        return None;
+    }
+    Some(if light && has(&["plate", "license", "licence"]) {
+        "platelight"
+    } else if light && has(&["fog"]) {
+        "foglight"
+    } else if light && has(&["reverse", "reversing", "backup"]) {
+        "reverselight"
+    } else if has(&["marker"]) {
+        "marker"
+    } else if has(&["indicator", "signal", "blinker"]) {
+        "indicator"
+    } else if has(&["chmsl"]) || light && has(&["brakelight", "stop"]) {
+        "brakelight"
+    } else if light && has(&["tail", "brake", "rear"]) {
+        "taillight"
+    } else if light {
+        "headlight"
+    } else {
+        return None;
+    })
+}
+
+/// The glass of a lamp by its finish: the look parts.rs gives it.
+fn lens(finish: &str, front: bool) -> &'static str {
+    match finish {
+        "taillight" | "brakelight" => "lamp:red",
+        "marker" if !front => "lamp:red",
+        "indicator" | "marker" => "lamp:amber",
+        _ => "lamp:clear",
+    }
+}
+
+/// The donor's lamp (the piece its glass is on) that a lamp of the model at `at` lights up with: of its kind, or of the
+/// kind that is next to it on most cars, at the same end of the car, the nearest. `mid`: where the car's halves meet.
+fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>, mid: f32) -> Option<&'a str> {
+    let front = at[1] > mid;
+    let kinds: &[&str] = match finish {
+        "headlight" => &["headlight", "drlight", "indicator"],
+        "taillight" => &["taillight", "brakelight"],
+        "brakelight" => &["brakelight", "taillight"],
+        "indicator" => &["indicator", "marker", "taillight", "headlight"],
+        "marker" if front => &["marker", "indicator", "headlight"],
+        "marker" => &["marker", "taillight", "indicator", "brakelight"],
+        "foglight" => &["foglight", "drlight", "headlight"],
+        "reverselight" => &["reversinglight", "taillight", "brakelight"],
+        _ => &["platelight", "taillight"],
+    };
+    let side = |x: f32| if x.abs() < 0.12 { 0.0 } else { x.signum() };
+    let far = |p: &[f32; 3]| dist2(*p, at) + if side(p[0]) * side(at[0]) < 0.0 { 100.0 } else { 0.0 };
+    // the high beams are a headlight's second choice
+    [false, true].iter().find_map(|&high| {
+        kinds.iter().find_map(|kind| {
+            lamps
+                .iter()
+                .filter(|(n, p)| n.starts_with(kind) && (high || !n.contains("_hi_")) && (p[1] > mid) == front)
+                .min_by(|a, b| far(a.1).total_cmp(&far(b.1)).then(a.0.cmp(b.0)))
+                .map(|x| x.0.as_str())
+        })
+    })
+}
+
+/// The pieces of a mesh that hang together, as lists of its triangles: corners at the same place are one.
+pub(crate) fn islands(pos: &[[f32; 3]], idx: &[u32]) -> Vec<Vec<usize>> {
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut at: HashMap<[i32; 3], usize> = HashMap::new();
+    let own: Vec<usize> = pos.iter().enumerate().map(|(i, p)| *at.entry(p.map(|c| (c * 5000.0).round() as i32)).or_insert(i)).collect();
+    let mut up: Vec<usize> = (0..pos.len()).collect();
+    for t in idx.chunks_exact(3) {
+        let a = root(&mut up, own[t[0] as usize]);
+        for &v in &t[1..] {
+            let b = root(&mut up, own[v as usize]);
+            up[b] = a;
+        }
+    }
+    let mut out: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for (i, t) in idx.chunks_exact(3).enumerate() {
+        out.entry(root(&mut up, own[t[0] as usize])).or_default().push(i);
+    }
+    out.into_values().collect()
+}
 
 impl Options {
     /// The finish of `p`: the user's for its material, else `finish`'s.
@@ -775,7 +932,11 @@ pub fn materials(model: &Path, opt: &Options) -> Result<Value> {
             json!({ "name": name, "parts": parts, "triangles": triangles, "finish": now, "guess": guess, "wheel": wheel, "colour": colour })
         })
         .collect();
-    Ok(json!({ "materials": list, "finishes": FINISHES, "warnings": f.fit.warnings }))
+    let told = match model.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("glb") => gltf::Gltf::open(model).ok().and_then(|g| g.document.as_json().extras.as_ref().and_then(|e| serde_json::from_str::<Value>(e.get()).ok())).map_or(Value::Null, |mut e| e["forza"].take()),
+        _ => Value::Null,
+    };
+    Ok(json!({ "materials": list, "finishes": FINISHES, "warnings": f.fit.warnings, "forza": told }))
 }
 
 /// What a primitive that is not a wheel should look like in the game.
@@ -783,20 +944,38 @@ fn finish(p: &Part) -> &'static str {
     if p.picture.is_some() && p.uv.is_some() {
         return "livery";
     }
-    match p.kind {
-        Kind::Paint => return "paint",
-        Kind::Glass => return "glass",
-        _ => {}
+    if p.material == "Gauges" && p.uv.is_some() {
+        return "gauges";
     }
     let ws: Vec<String> = words(&p.material).into_iter().chain(words(&p.name)).collect();
     let has = |list: &[&str]| ws.iter().any(|w| list.iter().any(|s| w.contains(s)));
-    if has(&["taillight", "brakelight", "tailight", "taillamp"]) || has(&["tail", "brake", "rear"]) && has(&["light", "lamp"]) {
-        "taillight"
-    } else if has(&["headlight", "headlamp", "light", "lamp", "signal", "indicator"]) {
-        "headlight"
+    match p.kind {
+        Kind::Paint => return "paint",
+        // a lamp's glass is the lamp's
+        Kind::Glass => return lamp_named(has).unwrap_or("glass"),
+        _ => {}
+    }
+    if let Some(lamp) = lamp_named(has) {
+        lamp
     } else if has(&["rubber", "gasket", "seal", "tire", "tyre"]) {
         "rubber"
-    } else if has(&["chrome", "metal", "steel", "alumin", "exhaust", "engine", "mirror", "badge", "emblem", "logo"]) {
+    } else if has(&["carpet"]) {
+        "carpet"
+    } else if has(&["leather"]) {
+        "leather"
+    } else if has(&["fabric", "cloth", "alcantara", "suede"]) {
+        "fabric"
+    } else if has(&["softtrim"]) {
+        "softtrim"
+    } else if has(&["enginepaint"]) {
+        "enginepaint"
+    } else if has(&["enginemetal"]) {
+        "enginemetal"
+    } else if has(&["darkmetal", "gunmetal", "titanium"]) {
+        "darkmetal"
+    } else if has(&["chrome"]) {
+        "chrome"
+    } else if has(&["metal", "steel", "alumin", "exhaust", "engine", "mirror", "badge", "emblem", "logo"]) {
         "metal"
     } else if let Some((c, metallic)) = p.colour
         && metallic > 0.6
@@ -804,6 +983,8 @@ fn finish(p: &Part) -> &'static str {
         && !has(&["plastic", "interior", "leather", "carbon", "black"])
     {
         "metal"
+    } else if has(&["interior", "dash"]) {
+        "softtrim"
     } else {
         "plastic"
     }
@@ -833,18 +1014,32 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
 }
 
 /// Fits `model` onto the donor (`donor_glb`: vicerpf's glTF of it with its wheels; `body`: its box; `pieces`: its parts
-/// with their middles) and writes it to `out` as one glTF for each finish and opening part.
-pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, opt: &Options, out: &Path) -> Result<Value> {
+/// with their middles; `lamps`: those with the glass of its lamps) and writes it to `out` as one glTF for each finish
+/// and opening part, and for each lamp of the donor that one of the model's lights up with. The report has the model's
+/// own lights too, where they shine from on the fitted car.
+pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, opt: &Options, out: &Path) -> Result<Value> {
     let donor = Donor { wheels: donor_wheels(&read_vicerpf_glb(&std::fs::read(donor_glb).with_context(|| format!("reading {}", donor_glb.display()))?)?), body };
     let mut f = load_and_fit(model, Some(&donor), opt)?;
     guess_paint(&mut f.parts, &mut f.fit.warnings);
     for (m, look) in &opt.finishes {
         ensure!(FINISHES.contains(&look.as_str()), "{m}: {look} is not a finish ({})", FINISHES.join(", "));
     }
-    let mut groups: std::collections::BTreeMap<(Option<String>, &str), Group> = Default::default();
+    // the upgrades go where they are on the model's own car
+    let (mut more, told) = match model.extension().and_then(|e| e.to_str()) {
+        Some(e) if ["glb", "gltf"].iter().any(|x| e.eq_ignore_ascii_case(x)) => read_scene(model, &mut Vec::new(), true)?,
+        _ => Default::default(),
+    };
+    more.retain(|p| !p.idx.is_empty() && matches!(p.tag, Some(Tag::Upgrade(..))));
+    rotate_z(&mut more, f.orientation.quarter_turns);
+    for p in &mut more {
+        p.pos.iter_mut().for_each(|v| *v = std::array::from_fn(|a| (v[a] - f.fit.from[a]) * f.fit.scale[a] + f.fit.to[a]));
+        p.nrm.iter_mut().for_each(|n| *n = normalize(std::array::from_fn(|a| n[a] / f.fit.scale[a])));
+    }
+    let mut groups: std::collections::BTreeMap<(Option<Tag>, Option<String>, &str), Group> = Default::default();
     // one picture for a car's livery: the game car's livery is one texture
     let livery: Option<Picture> = f.parts.iter().filter(|p| opt.finish_of(p) == "livery").filter_map(|p| p.picture.clone()).next();
-    for p in f.parts.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
+    let fitted: Vec<Part> = std::mem::take(&mut f.parts).into_iter().chain(more).collect();
+    for p in fitted.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
         let mut look = opt.finish_of(p);
         if look == "livery" {
             match (&p.uv, &p.picture, &livery) {
@@ -859,12 +1054,72 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                 }
             }
         }
-        let key = (opens_with(p, pieces), look);
+        if look == "gauges" && p.uv.is_none() {
+            f.fit.warnings.push(format!("{}: nothing says which gauge is where, so it is plastic", p.material));
+            look = "plastic";
+        }
+        if is_lamp(look) {
+            let mid = (body.0[1] + body.1[1]) / 2.0;
+            let mut put = |on: Option<&str>, look: &'static str, tris: &[usize], back: f32| {
+                let g = groups.entry((p.tag.clone(), on.map(str::to_owned), look)).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
+                let mut to: HashMap<u32, u32> = HashMap::new();
+                for &t in tris {
+                    for &v in &p.idx[3 * t..3 * t + 3] {
+                        let i = *to.entry(v).or_insert_with(|| {
+                            let (a, n) = (p.pos[v as usize], p.nrm[v as usize]);
+                            g.pos.push(std::array::from_fn(|k| a[k] - n[k] * back));
+                            g.nrm.push(n);
+                            g.pos.len() as u32 - 1
+                        });
+                        g.idx.push(i);
+                    }
+                }
+            };
+            for tris in islands(&p.pos, &p.idx) {
+                let b = bbox(tris.iter().flat_map(|&t| &p.idx[3 * t..3 * t + 3]).map(|&v| &p.pos[v as usize])).unwrap();
+                let at: [f32; 3] = std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0);
+                let front = at[1] > mid;
+                // a strip across the car shines on both sides
+                let halves: Vec<(f32, Vec<usize>)> = if b.0[0] < -0.3 && b.1[0] > 0.3 {
+                    let left = |t: &usize| p.idx[3 * t..3 * t + 3].iter().map(|&v| p.pos[v as usize][0]).sum::<f32>() < 0.0;
+                    let (l, r): (Vec<usize>, Vec<usize>) = tris.iter().copied().partition(left);
+                    vec![(b.0[0] / 2.0, l), (b.1[0] / 2.0, r)]
+                } else {
+                    vec![(at[0], tris.clone())]
+                };
+                for (x, half) in halves.iter().filter(|h| !h.1.is_empty()) {
+                    put(lamp_of(look, [*x, at[1], at[2]], lamps, mid), lens(look, front), half, 0.0);
+                }
+                // many models have a lamp as one closed shape with a picture on it: see-through, it would show the
+                // inside of the body, so it gets a reflector behind it
+                let inward = if front { -0.25 } else { 0.25 };
+                let (lo, hi) = (b.0[1].min(b.0[1] + inward), b.1[1].max(b.1[1] + inward));
+                let behind = fitted
+                    .iter()
+                    .filter(|q| match (&q.tag, &p.tag) {
+                        (Some(Tag::Upgrade(a, _)), Some(Tag::Upgrade(b, _))) => a == b,
+                        (q, _) => !matches!(q, Some(Tag::Upgrade(..))),
+                    })
+                    .filter(|q| q.kind != Kind::Wheel && !matches!(opt.finish_of(q), "paint" | "glass" | "livery" | "none") && !is_lamp(opt.finish_of(q)))
+                    .flat_map(|q| &q.pos)
+                    .filter(|v| v[0] > b.0[0] - 0.02 && v[0] < b.1[0] + 0.02 && v[2] > b.0[2] - 0.02 && v[2] < b.1[2] + 0.02 && v[1] > lo && v[1] < hi)
+                    .take(12)
+                    .count();
+                if behind < 12 {
+                    put(None, "chrome", &tris, 0.015);
+                }
+            }
+            continue;
+        }
+        let key = (p.tag.clone(), opens_with(p, pieces), look);
         let g = groups.entry(key).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
         let base = g.pos.len() as u32;
         g.pos.extend_from_slice(&p.pos);
         g.nrm.extend_from_slice(&p.nrm);
         g.idx.extend(p.idx.iter().map(|i| i + base));
+        if look == "gauges" {
+            g.uv.get_or_insert_with(Vec::new).extend_from_slice(p.uv.as_ref().unwrap());
+        }
         if look == "livery" {
             g.uv.get_or_insert_with(Vec::new).extend_from_slice(p.uv.as_ref().unwrap());
             g.picture = p.picture.clone();
@@ -872,15 +1127,27 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
     }
     std::fs::create_dir_all(out)?;
     let mut list = Vec::new();
-    for ((on, look), mut g) in groups {
-        g.name = format!("{}{look}", on.as_ref().map_or(String::new(), |b| format!("{b}-")));
+    for ((tag, on, look), mut g) in groups {
+        let of = match &tag {
+            None => String::new(),
+            Some(Tag::Unit(k, false)) => format!("{k}."),
+            Some(Tag::Unit(k, true)) => format!("{k}.loose."),
+            Some(Tag::Upgrade(n, k)) => format!("upgrade{n}.{k}."),
+        };
+        g.name = format!("{of}{}{}", on.as_ref().map_or(String::new(), |b| format!("{b}-")), look.replace(':', "-"));
         let file = out.join(format!("{}.glb", g.name));
         let triangles = g.idx.len() / 3;
         let name = g.name.clone();
         write_glb(&file, &[g], "Vice City Studio (a converted car's parts)")?;
-        list.push(json!({ "name": name, "file": file, "finish": look, "on": on, "triangles": triangles }));
+        let (unit, upgrade, loose) = match tag {
+            None => (None, None, false),
+            Some(Tag::Unit(k, loose)) => (Some(k), None, loose),
+            Some(Tag::Upgrade(n, k)) => (Some(k), Some(n), false),
+        };
+        list.push(json!({ "name": name.strip_prefix(&of).unwrap_or(&name), "file": file, "finish": look, "on": on, "triangles": triangles, "unit": unit, "upgrade": upgrade, "loose": loose }));
     }
-    Ok(json!({ "parts": list, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit }))
+    let lights: Vec<Value> = f.lights.iter().map(|l| json!({ "kind": l.kind, "at": to_gltf(l.at), "to": to_gltf(l.to), "colour": l.colour, "count": l.count })).collect();
+    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit }))
 }
 
 /// How near the model is to a donor (`wheels`: the centres of its wheel bones, `body`: its box): 0 is the same.
@@ -926,15 +1193,21 @@ pub(crate) struct Group {
     /// UVs and the picture they are on (a livery's), written into the .glb
     pub(crate) uv: Option<Vec<[f32; 2]>>,
     pub(crate) picture: Option<Picture>,
+    pub(crate) tag: Option<Tag>,
 }
 
 impl Group {
     pub(crate) fn new(name: String, material: Option<String>, rgba: [f32; 4]) -> Group {
-        Group { name, material, rgba, pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: None, picture: None }
+        Group { name, material, rgba, pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: None, picture: None, tag: None }
     }
 }
 
 pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Result<()> {
+    write_glb_lit(path, groups, &[], Value::Null, generator)
+}
+
+/// `write_glb` with the model's lights and what is told of its upgrades (`extras.forza`).
+pub(crate) fn write_glb_lit(path: &Path, groups: &[Group], lights: &[Shine], told: Value, generator: &str) -> Result<()> {
     let mut bin: Vec<u8> = Vec::new();
     let mut accessors = Vec::new();
     let mut views = Vec::new();
@@ -942,6 +1215,7 @@ pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Resul
     let mut materials = Vec::new();
     let mut nodes = Vec::new();
     let (mut images, mut textures) = (Vec::new(), Vec::new());
+    let mut aside: Vec<usize> = Vec::new();
     for g in groups.iter().filter(|g| !g.idx.is_empty()) {
         let pos: Vec<[f32; 3]> = g.pos.iter().map(|v| to_gltf(*v)).collect();
         let nrm: Vec<[f32; 3]> = g.nrm.iter().map(|v| to_gltf(*v)).collect();
@@ -984,11 +1258,19 @@ pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Resul
         }
         materials.push(material);
         meshes.push(json!({ "name": g.name, "primitives": [{ "attributes": attributes, "indices": a - 1, "material": materials.len() - 1 }] }));
-        nodes.push(json!({ "name": g.name, "mesh": meshes.len() - 1 }));
+        let mut node = json!({ "name": g.name, "mesh": meshes.len() - 1 });
+        if let Some(tag) = &g.tag {
+            node["extras"] = tag.extras();
+            if matches!(tag, Tag::Upgrade(..)) {
+                aside.push(nodes.len());
+            }
+        }
+        nodes.push(node);
     }
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
+    let lit = crate::shine::write(lights, &mut nodes);
     let mut doc = json!({
         "asset": { "version": "2.0", "generator": generator },
         "scene": 0,
@@ -996,9 +1278,19 @@ pub(crate) fn write_glb(path: &Path, groups: &[Group], generator: &str) -> Resul
         "nodes": nodes, "meshes": meshes, "materials": materials, "accessors": accessors, "bufferViews": views,
         "buffers": [{ "byteLength": bin.len() }],
     });
+    if !aside.is_empty() {
+        doc["scenes"] = json!([{ "nodes": (0..doc["nodes"].as_array().map_or(0, Vec::len)).filter(|n| !aside.contains(n)).collect::<Vec<_>>() }, { "name": UPGRADES, "nodes": aside }]);
+    }
+    if !told.is_null() {
+        doc["extras"] = json!({ "forza": told });
+    }
     if !images.is_empty() {
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);
+    }
+    if let Some(lit) = lit {
+        doc["extensions"] = lit;
+        doc["extensionsUsed"] = json!(["KHR_lights_punctual"]);
     }
     let mut js = serde_json::to_vec(&doc)?;
     while js.len() % 4 != 0 {
@@ -1028,15 +1320,37 @@ mod tests {
 
     #[test]
     fn a_materials_finish_can_be_chosen() {
-        let part = |material: &str| Part { name: "trim".into(), kind: Kind::Other, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None };
+        let part = |material: &str| Part { name: "trim".into(), kind: Kind::Other, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None };
         let mut opt = Options { fit: None, yaw: None, finishes: HashMap::new() };
-        assert_eq!(opt.finish_of(&part("Chrome")), "metal");
+        assert_eq!(opt.finish_of(&part("Chrome")), "chrome");
+        for (material, finish) in [("Leather", "leather"), ("Carpet", "carpet"), ("Fabric", "fabric"), ("Softtrim", "softtrim"), ("Enginepaint", "enginepaint"), ("Enginemetal", "enginemetal"), ("Darkmetal", "darkmetal"), ("Metal", "metal"), ("Plastic", "plastic"), ("Interior_black", "softtrim")] {
+            assert_eq!(names_say("Body", material), finish, "{material}");
+            assert_eq!(names_say("DoorLF", material), finish, "{material}");
+        }
         opt.finishes.insert("Chrome".into(), "paint".into());
         opt.finishes.insert("Floor".into(), "none".into());
         assert_eq!(opt.finish_of(&part("Chrome")), "paint");
         assert_eq!(opt.finish_of(&part("Floor")), "none");
         assert_eq!(opt.finish_of(&part("Rubber_seal")), "rubber");
-        assert!(FINISHES.contains(&"none") && FINISHES.iter().all(|f| *f == "none" || ["paint", "glass", "headlight", "taillight", "metal", "rubber", "plastic", "livery"].contains(f)));
+        assert!(FINISHES.contains(&"none") && FINISHES.iter().all(|f| *f == "none" || ["paint", "glass", "metal", "chrome", "darkmetal", "enginemetal", "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "livery", "gauges"].contains(f) || is_lamp(f)));
+    }
+
+    /// What of a Forza car belongs to an upgrade comes back from the .glb as it was told, and isn't on the car.
+    #[test]
+    fn upgrades_are_beside_the_car() {
+        let file = std::env::temp_dir().join(format!("vcs-upgrades-{}.glb", std::process::id()));
+        let group = |name: &str, tag: Option<Tag>| Group {
+            name: name.into(), material: Some("Paint".into()), rgba: [1.0; 4], pos: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], nrm: vec![[0.0, 0.0, 1.0]; 3], idx: vec![0, 1, 2], uv: None, picture: None, tag,
+        };
+        let tags = [None, Some(Tag::Unit("bonnet".into(), false)), Some(Tag::Unit("bumper_f".into(), true)), Some(Tag::Upgrade(0, "bonnet".into())), Some(Tag::Upgrade(3, "spoiler".into()))];
+        let groups: Vec<Group> = tags.iter().enumerate().map(|(i, t)| group(&format!("Part{i}"), t.clone())).collect();
+        write_glb_lit(&file, &groups, &[], json!({ "car": "x" }), "a test").unwrap();
+        let (on, told) = read_scene(&file, &mut Vec::new(), false).unwrap();
+        let (more, _) = read_scene(&file, &mut Vec::new(), true).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(told["car"], "x");
+        assert_eq!(on.iter().map(|p| p.tag.clone()).collect::<Vec<_>>(), tags[..3]);
+        assert_eq!(more.iter().map(|p| p.tag.clone()).collect::<Vec<_>>(), tags[3..]);
     }
 
     #[test]
@@ -1059,10 +1373,44 @@ mod tests {
     /// door, bonnet or boot by its name and its side. A car joined into one mesh (a common .obj export) has none,
     /// and both doors joined in one object cross the middle and open with neither (reported by wrld, 2026-12-16).
     #[test]
+    fn lamps_find_the_lamp_of_the_game_car_beside_them() {
+        let lamps: HashMap<String, [f32; 3]> = [
+            ("headlight_l_glass", [-0.6, 1.9, 0.0]),
+            ("headlight_r_glass", [0.6, 1.9, 0.0]),
+            ("headlight_hi_l_glass", [-0.5, 2.0, 0.0]),
+            ("indicator_lf_glass", [-0.7, 1.8, 0.0]),
+            ("taillight_l_glass", [-0.6, -2.1, 0.1]),
+            ("taillight_r_glass", [0.6, -2.1, 0.1]),
+            ("brakelight_r_glass", [0.5, -2.2, 0.1]),
+        ]
+        .map(|(n, p)| (n.to_owned(), p))
+        .into();
+        let of = |finish, at| lamp_of(finish, at, &lamps, 0.0);
+        assert_eq!(of("headlight", [-0.5, 2.1, 0.0]), Some("headlight_l_glass"));
+        assert_eq!(of("headlight", [0.4, 2.1, 0.0]), Some("headlight_r_glass"));
+        assert_eq!(of("marker", [-0.8, 1.6, 0.0]), Some("indicator_lf_glass"));
+        assert_eq!(of("marker", [0.8, -1.7, 0.0]), Some("taillight_r_glass"));
+        assert_eq!(of("foglight", [0.5, 2.1, -0.3]), Some("headlight_r_glass"));
+        assert_eq!(of("platelight", [0.0, -2.2, 0.0]).map(|n| n.starts_with("taillight")), Some(true));
+        assert_eq!((lens("marker", true), lens("marker", false), lens("foglight", true)), ("lamp:amber", "lamp:red", "lamp:clear"));
+        let words = |w: &'static str| lamp_named(move |list: &[&str]| list.iter().any(|s| w.contains(s)));
+        assert_eq!(["headlight_glass", "taillight", "rear_light_l", "interiorlight", "sidemarker", "turnsignal_lf", "reverselight", "chrome"].map(words), [Some("headlight"), Some("taillight"), Some("taillight"), None, Some("marker"), Some("indicator"), Some("reverselight"), None]);
+    }
+
+    #[test]
+    fn islands_hang_together_by_place() {
+        // two triangles that share an edge but no vertex, and one on its own
+        let pos = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0]];
+        let mut found = islands(&pos, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        found.sort();
+        assert_eq!(found, vec![vec![0, 1], vec![2]]);
+    }
+
+    #[test]
     fn only_separate_parts_open() {
         let part = |name: &str, min: [f32; 3], max: [f32; 3]| Part {
             name: name.into(), kind: Kind::Paint, material: "Paint".into(), colour: None,
-            pos: vec![min, max], nrm: vec![[0.0, 0.0, 1.0]; 2], uv: None, idx: vec![0, 1, 0], picture: None,
+            pos: vec![min, max], nrm: vec![[0.0, 0.0, 1.0]; 2], uv: None, idx: vec![0, 1, 0], picture: None, tag: None,
         };
         let pieces: HashMap<String, [f32; 3]> = [
             ("door_dside_f", [-0.9, 0.3, 0.6]), ("door_pside_f", [0.9, 0.3, 0.6]), ("door_dside_r", [-0.9, -0.6, 0.6]),
@@ -1109,7 +1457,7 @@ mod tests {
         assert_eq!(p.picture.as_deref(), Some(&*picture));
         assert_eq!(finish(p), "livery");
         // without its picture it is the paint it was
-        let plain = Part { picture: None, ..Part { name: p.name.clone(), kind: Kind::Paint, material: p.material.clone(), colour: None, pos: p.pos.clone(), nrm: p.nrm.clone(), uv: p.uv.clone(), idx: p.idx.clone(), picture: None } };
+        let plain = Part { picture: None, ..Part { name: p.name.clone(), kind: Kind::Paint, material: p.material.clone(), colour: None, pos: p.pos.clone(), nrm: p.nrm.clone(), uv: p.uv.clone(), idx: p.idx.clone(), picture: None, tag: None } };
         assert_eq!(finish(&plain), "paint");
     }
 }

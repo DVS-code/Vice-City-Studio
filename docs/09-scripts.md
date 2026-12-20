@@ -59,15 +59,21 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 - `player.wanted()`, `player.wanted(0)`: reads or sets the stars
 - `player.weapon("WEAPON_PISTOL", 250)`: gives a weapon and ammunition
 - `player.outfit("3ba7edf3")`: puts an outfit on; the [Outfit Editor](11-outfits.md) shows its id
-- `player.vehicle()`, `player.enter(car)`: the car you are in, or gets into one
+- `player.vehicle()`, `player.enter(car)`: the car you are in, or puts you into one
+- `player.walk_in(car)`: walks to the car and gets in by the door
 
 **Vehicles and other things**
 
-- `vehicle.spawn("italirsx")`: puts a car in front of you. With `x, y, z, heading` after the name, it goes there
+- `vehicle.spawn("italirsx")`: puts a car in front of you. With `x, y, z, heading` after the name, it goes there. It comes as one of the game's
+  own versions of that car, with lamps that work
+- `vehicle.spawn_recipe("italirsx", recipe, x, y, z, heading)`: puts a certain version of it there; `vehicle.recipe(car)` gives a car's
 - `vehicle.repair(car)`, `vehicle.flip(car)`: without a car, the one you are in
 - `vehicle.boost(20)`: a push, in metres a second
 - `vehicle.speed(car)`: how fast a car goes, in metres a second (times 3.6 for km/h)
-- `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.delete(car)`: where a thing is
+- `vehicle.engine(car, true)`: starts or stops the engine
+- `vehicle.lights(car, true, false)`: headlights, then high beams, on or off
+- `vehicle.door(car, 0, true)`, `vehicle.dirt(car, 0)`: opens a door, or sets how dirty the car is
+- `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.heading(car)`, `entity.delete(car)`: where a thing is
 - `model.info("prop_am_utilitypole_02a")`: whether the game has that model, whether it is loaded, and its kind
 - `object.spawn("prop_am_utilitypole_02a", x, y, z, heading)`: puts a prop there. It works only while a prop of that
   model is already loaded nearby; otherwise it gives back `false`
@@ -85,6 +91,6 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 ## What to know
 
 - The functions of the game work with version 1.0.2.1 of the Xbox build. With another, scripts run without them, and the log says so.
-- `camera.look` and `camera.off` have been checked in the game. `vehicle.speed` has not been tested in the game yet.
+- `camera.look`, `camera.off` and `vehicle.speed` have been checked in the game.
 - Scripts can't read or write files of the PC, or start programs.
 - Story mode only.

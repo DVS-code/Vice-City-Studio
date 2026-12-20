@@ -27,6 +27,11 @@ The game doesn't play an engine recording from start to end. It cuts it into sin
 
 An engine is several recordings: pulling and coasting, at the engine and at the exhaust. Replace all of them, or the old engine is still heard through the new one.
 
+## An engine from Forza Horizon 6
+
+The [Car Converter](07-cars.md#the-engines-sound) can bring an engine along with a Forza car. Its recordings show up here
+when that car's mod is open.
+
 ## What to know
 
 - Some vehicles share their recordings. A new file is then heard on all of them; the page says which. **Take from another…** only changes the vehicle you picked.

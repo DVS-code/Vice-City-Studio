@@ -32,7 +32,9 @@
 //!   vehicles        --game G                                   (every vehicle, its models and add-on parts)
 //!   vehicle-paints  --game G <name>                            (the paints of its recipes)
 //!   vehicle-finish  --game G <vicerpf's .glb> --entry levels.rpf/.../<name>_hi.zft --out file.glb [--paint RRGGBB]
-//!                   (made fit to look at: paint, rims and tyres, no wiper sweep)
+//!                   [--rims '<json>']   (made fit to look at: paint, rims and tyres, no wiper sweep; --rims: the paints
+//!                   of the rims' pieces, vehicle.rs `Rims`)
+//!   vehicle-dress   --game G <car .glb> --entry levels.rpf/.../<name>_hi.zft [--from file.zft] --plan plan.json --out file.glb   (fitted.rs)
 //!   part-scene      --game G <finished .glb> --entry levels.rpf/.../<name>_hi.zft [--vehicle <name>] --out file.glb
 //!                   (the vehicle with a node a piece; the pieces, and where each add-on part hangs)
 //!   part-source     --game G <model file | entry> [--bones a,b] --out file.glb   (a part to look at)
@@ -44,6 +46,11 @@
 //!                   --out <mod folder>
 //!                   (a rim, or with --tyre the tyre, of a glTF in the place of that wheel model: wheel.rs)
 //!   forza-wheel     <wheel.zip|car.zip> --out <glb>            (a Forza wheel, one group a material: forza.rs `wheel`)
+//!   forza-car       <car.zip> [--stock <folder of the game's zips, or its zip>] --out <glb>
+//!                   (the car as sold, its upgrades in a scene of their own, and what a mod changed: forza.rs, forza_parts.rs)
+//!   forza-baseline  <car.zip>.. --out src/forza_stock.bin      (sizes and checksums of the game's own cars, built in)
+//!   forza-inventory <car.zip>.. --out <jsonl>                  (files, scene and upgrade ids of cars, for studying them)
+//!   forza-survey    <car.zip>.. --stock <folder> --out <jsonl> (every model that isn't the game's own, and how it differs)
 //!   map-serve       --game G --work W                          (the world: requests on stdin, answers on stdout: map.rs)
 //!   index           --game G --work W [--parts people,map]   (builds ahead what the pages build when first opened:
 //!                   index.rs; `stop` on stdin stops it, exit code 3)
@@ -76,8 +83,12 @@ mod bank;
 mod car_convert;
 mod collision;
 mod decor;
+mod fitted;
 mod fivem;
 mod forza;
+mod forza_lock;
+mod forza_parts;
+mod forza_sound;
 mod garment;
 mod garment_source;
 mod geometry_edit;
@@ -95,6 +106,7 @@ mod navmesh;
 mod nfs;
 mod people;
 mod presets;
+mod shine;
 mod skin;
 mod sounds;
 mod toc;
@@ -124,7 +136,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -666,7 +678,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         }
 
         // A Forza Horizon car's zip as a glTF (forza.rs).
-        "forza-car" => forza::car(Path::new(args.word(0, "car.zip")?), &args.path("out")?)?,
+        "forza-car" => forza::car(Path::new(args.word(0, "car.zip")?), args.opts.get("stock").map(Path::new), &args.path("out")?, args.flag("keep-side"))?,
         // GTA V add-on cars (fivem.rs): the ones in a folder or the one in a file, and one as a glTF
         "fivem-cars" => fivem::cars(Path::new(args.word(0, "folder or car.yft")?))?,
         "fivem-car" => {
@@ -676,6 +688,43 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         // Need for Speed Unbound cars (nfs.rs): the ones in a pack of exported models, and one as a glTF
         "nfs-cars" => nfs::cars(Path::new(args.word(0, "pack.zip")?))?,
         "nfs-car" => nfs::car(Path::new(args.word(0, "pack.zip")?), args.word(1, "car")?, &args.path("out")?)?,
+        // What a Forza car's zip holds of parts and upgrades, for studying: a line of JSON a car (forza_parts.rs).
+        "forza-inventory" => {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(args.path("out")?)?);
+            for zip in &args.words {
+                let one = forza_parts::inventory(Path::new(zip)).unwrap_or_else(|e| json!({ "file": zip, "problem": format!("{e:#}") }));
+                std::io::Write::write_all(&mut out, format!("{one}\n").as_bytes())?;
+            }
+            json!({ "cars": args.words.len() })
+        }
+        // The sizes and checksums of the game's own cars (src/forza_stock.bin), which tell a modified one.
+        "forza-baseline" => {
+            let b = forza_parts::baseline(&args.words)?;
+            std::fs::write(args.path("out")?, &b)?;
+            json!({ "cars": args.words.len(), "bytes": b.len() })
+        }
+        // Each modified car against the game's own of its name in --stock <folder>.
+        "forza-survey" => {
+            use rayon::prelude::*;
+            let stock = args.path("stock")?;
+            let rows: Vec<String> = args.words.par_iter()
+                .map(|zip| {
+                    let zip = Path::new(zip);
+                    forza_parts::survey(zip, &stock.join(zip.file_name().unwrap_or_default())).unwrap_or_else(|e| json!({ "file": zip, "problem": format!("{e:#}") })).to_string()
+                })
+                .collect();
+            std::fs::write(args.path("out")?, rows.join("\n"))?;
+            json!({ "cars": rows.len() })
+        }
+        // The engine of a Forza car (forza_sound.rs): what it is heard with, and the changes that give it to a game car.
+        "forza-engine" => forza_sound::look(Path::new(args.word(0, "car.zip")?), args.opts.get("packs").map(Path::new), args.opts.get("stock").map(Path::new))?,
+        "forza-engine-plan" => {
+            let ctx = Ctx::from(&args)?;
+            let names = args.opts.get("names").map(PathBuf::from);
+            let taken = args.opts.get("taken").map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            let pack = |n: &str| args.opts.get(n).map(Path::new);
+            forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &taken, &args.path("out")?)?
+        }
         "forza-wheel" => forza::wheel(Path::new(args.word(0, "wheel.zip")?), &args.path("out")?)?,
 
         // A car model from outside the game, fitted onto a donor and sorted into parts for part-build.
@@ -717,10 +766,12 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let game = args.path("game")?;
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
             let input = args.word(0, "file.glb")?;
-            let glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
-            let entry = args.opt("entry")?.replace('\\', "/");
-            let (id, inner) = entry.split_once('/').context("--entry: <archive>/<entry path>")?;
-            let (bytes, virt) = toc::read_resource(&reader, &game.join(id), inner)?;
+            let mut glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
+            // --from: a mod's file in place of the game's model; --pictures: the mod, for its own textures
+            let (bytes, virt, _) = parts::resource(&reader, &game, args.opt("entry")?, args.opts.get("from").map(Path::new))?;
+            if let Some(folder) = args.opts.get("pictures") {
+                glb = vehicle::with_pictures(glb, Path::new(folder))?;
+            }
             let paint = match args.opts.get("paint") {
                 Some(hex) => {
                     ensure!(hex.len() == 6 && hex.is_ascii(), "--paint: RRGGBB");
@@ -729,7 +780,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 }
                 None => None,
             };
-            let (done, report) = vehicle::finish(&glb, &bytes, virt, paint)?;
+            let rims: Option<vehicle::Rims> = args.opts.get("rims").map(|r| serde_json::from_str(r)).transpose().context("--rims")?;
+            let (done, report) = vehicle::finish(&glb, &bytes, virt, paint, rims.as_ref())?;
             let out = args.path("out")?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -738,13 +790,27 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "out": out, "report": report })
         }
 
+        // A car's glTF, whole or in pieces, with upgrades on it.
+        "vehicle-dress" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let input = args.word(0, "file.glb")?;
+            let glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
+            let plan = args.path("plan")?;
+            let plan: fitted::Plan = serde_json::from_slice(&std::fs::read(&plan).with_context(|| format!("reading {}", plan.display()))?).context("--plan")?;
+            let model = parts::Model::open_from(&reader, &game, args.opt("entry")?, args.opts.get("from").map(Path::new))?.0;
+            let (done, report) = fitted::dress(&model, &glb, &plan)?;
+            write_out(&args.path("out")?, &done)?;
+            report
+        }
+
         // A vehicle in pieces (parts.rs), from its finished glTF.
         "part-scene" => {
             let game = args.path("game")?;
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
             let input = args.word(0, "file.glb")?;
             let glb = std::fs::read(input).with_context(|| format!("reading {input}"))?;
-            let (done, report) = parts::scene(&reader, &game, args.opt("entry")?, &glb, args.opts.get("vehicle").map(String::as_str))?;
+            let (done, report) = parts::scene(&reader, &game, args.opt("entry")?, args.opts.get("from").map(Path::new), &glb, args.opts.get("vehicle").map(String::as_str))?;
             write_out(&args.path("out")?, &done)?;
             report
         }
@@ -762,7 +828,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         "livery-guide" => {
             let game = args.path("game")?;
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
-            livery::guide(&reader, &game, args.word(0, "entry")?, &args.path("car")?, &args.path("out")?)?
+            let hide = args.list("hide").iter().map(|b| b.parse::<u32>()).collect::<Result<Vec<_>, _>>().context("--hide: bones by their number")?;
+            livery::guide(&reader, &game, args.word(0, "entry")?, args.opts.get("from").map(Path::new), &args.path("car")?, &hide, &args.path("out")?)?
         }
         "livery-compose" => {
             let plan = args.path("plan")?;
@@ -924,7 +991,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
 
         // The Sound Editor's (sounds.rs).
         "sound-look" => sounds::look(&args.path("file")?)?,
-        "sound-index" | "sound-wav" | "sound-try" | "sound-build" => {
+        "sound-index" | "sound-wav" | "sound-try" | "sound-build" | "sound-engine" => {
             let ctx = Ctx::from(&args)?;
             let names = args.opts.get("names").map(PathBuf::from);
             let plan = || -> Result<Vec<u8>> {
@@ -934,6 +1001,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             match command.as_str() {
                 "sound-index" => sounds::index(&ctx.game, names, &ctx.index_dir())?,
                 "sound-wav" => sounds::wav(&ctx.game, names, args.opt("bank")?, args.opt("id")?, &args.path("out")?)?,
+                "sound-engine" => sounds::engine(&ctx.game, names, &ctx.index_dir(), args.opt("car")?, args.opts.get("mod").map(Path::new), &args.path("out")?)?,
                 "sound-try" => sounds::attempt(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
                 _ => sounds::build(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
             }

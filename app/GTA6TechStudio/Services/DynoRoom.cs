@@ -56,8 +56,9 @@ public sealed class DynoRoom
         "handbrake", "shifter", "driveshaft", "chassis", "axle", "clutch",
     };
 
-    /// <summary>How a car's piece shines, by what it is called and how it is drawn.</summary>
-    public static PBRMaterial CarMaterial(ViewMesh mesh, ViewMaterial m, SDX.Color4? paint)
+    /// <summary>How a car's piece shines, by what it is called and how it is drawn. On a converted car (<paramref name="converted"/>)
+    /// the arch liners' bones carry painted kit.</summary>
+    public static PBRMaterial CarMaterial(ViewMesh mesh, ViewMaterial m, SDX.Color4? paint, bool converted = false)
     {
         string piece = mesh.Piece.ToLowerInvariant();
         if (mesh.Transparent)
@@ -77,14 +78,14 @@ public sealed class DynoRoom
             return Studio.Material(lens, 0.06f, 0, 1f);
         }
         // the paint's shaders have the car's colour and no picture
-        if (m.BaseColorImage == null && paint is { } p && m.Factor == p)
-            return Trim.Any(piece.Contains) ? Studio.Material(C(0.022f, 0.023f, 0.025f), 0.6f) : Studio.Material(m, 0.26f, 0.25f, 1f);
+        if (m.BaseColorImage == null && paint == m.Factor)
+            return Trim.Any(t => piece.Contains(t) && !(converted && t == "archliner")) ? Studio.Material(C(0.022f, 0.023f, 0.025f), 0.6f) : Studio.Material(m, 0.26f, 0.25f, 1f);
         // a plain white piece has lost its picture
         return m.BaseColorImage == null && m.Factor.Red > 0.8f && m.Factor.Green > 0.8f ? Studio.Material(C(0.35f, 0.36f, 0.38f), 0.3f, 0.5f) : Studio.Material(m, 0.5f, 0.05f);
     }
 
     /// <summary>Puts a car on the rollers.</summary>
-    public void Show(ViewScene car)
+    public void Show(ViewScene car, bool converted = false)
     {
         Clear();
         var wheelMeshes = car.Meshes.Where(m => m.Piece.StartsWith("wheel ", StringComparison.OrdinalIgnoreCase) && m.Geometry.Positions?.Count > 0).ToList();
@@ -94,7 +95,7 @@ public sealed class DynoRoom
 
         MeshGeometryModel3D Piece(ViewMesh mesh) => new()
         {
-            Geometry = mesh.Geometry, Material = CarMaterial(mesh, car.Materials[mesh.MaterialIndex], paint), IsTransparent = mesh.Transparent, IsThrowingShadow = !mesh.Transparent,
+            Geometry = mesh.Geometry, Material = CarMaterial(mesh, car.Materials[mesh.MaterialIndex], paint, converted), IsTransparent = mesh.Transparent, IsThrowingShadow = !mesh.Transparent,
             CullMode = car.Materials[mesh.MaterialIndex].DoubleSided ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back,
         };
 

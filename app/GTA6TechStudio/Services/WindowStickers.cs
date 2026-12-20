@@ -1,0 +1,386 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Windows.Graphics.Imaging;
+
+namespace GTA6TechStudio.Services;
+
+/// <summary>A window sticker the game's shops offer. <paramref name="On"/>: what the part puts on, the sticker's place among it.</summary>
+/// <param name="Number">as the app counts them: the game has no names for them</param>
+/// <param name="Layout">where it is on the glass (<see cref="WindowStickers.Spots"/>)</param>
+public sealed record WindowSticker(uint Part, int Number, string Window, uint Place, uint Sticker, string Layout, uint[] On, StickerLook Look)
+{
+    public string Name => $"{WindowStickers.Windows.First(w => w.Id == Window).One} {Number}";
+}
+
+/// <summary>A sticker's picture (16 hex digits) and, where that only has the shapes (<paramref name="Tint"/>: in red, green and blue), their colours.</summary>
+public sealed record StickerLook(string Picture, bool Tint, string[] Colours);
+
+/// <summary>A place on the glass, in the glass's UVs: its middle and its size.</summary>
+public sealed record StickerSpot(float[] At, float[] Size)
+{
+    public double Aspect => Size[0] / Size[1];
+}
+
+/// <summary>The window stickers of the game: which vehicles' shops offer which, what they look like and where they are (vicerpf <c>stickers</c>).</summary>
+public sealed class WindowStickers
+{
+    public static readonly (string Id, string Title, string One)[] Windows =
+    {
+        ("windscreen", "Windscreen", "Windscreen"), ("sunstrip", "Sunstrip", "Sunstrip"), ("rear", "Rear window", "Rear"),
+        ("small", "Rear window, small", "Small"), ("sides", "Side windows", "Side"),
+    };
+
+    /// <summary>The lists of stickers each vehicle's shop has, and the parts in each list: not only stickers.</summary>
+    public IReadOnlyDictionary<uint, uint[]> Cars { get; private init; } = new Dictionary<uint, uint[]>();
+    public IReadOnlyDictionary<uint, uint[]> Groups { get; private init; } = new Dictionary<uint, uint[]>();
+    public IReadOnlyDictionary<uint, WindowSticker> Parts { get; private set; } = new Dictionary<uint, WindowSticker>();
+    public IReadOnlyDictionary<string, StickerSpot> Spots { get; private init; } = new Dictionary<string, StickerSpot>();
+    /// <summary>The pictures nothing in the game uses, which own ones go into: their store and size.</summary>
+    public IReadOnlyList<(string Texture, string Store, int Width, int Height)> Free { get; private init; } = Array.Empty<(string, string, int, int)>();
+
+    private static string Dir => Path.Combine(App.Settings.WorkFolder, "stickers");
+    private static Task<WindowStickers>? _one;
+    private static string _of = "";
+
+    public static Task<WindowStickers> GetAsync()
+    {
+        var game = App.Settings.GameFolder;
+        if (_one is { IsFaulted: false } && _of == game) return _one;
+        _of = game;
+        return _one = LoadAsync(game);
+    }
+
+    /// <summary>The file of one of the game's stickers' pictures.</summary>
+    public static string PictureOf(string picture) => Path.Combine(Dir, "pictures", picture + ".png");
+
+    private static async Task<WindowStickers> LoadAsync(string game)
+    {
+        var file = Path.Combine(Dir, "stickers.json");
+        var newest = new[] { Path.Combine(game, "packs.rpf"), Path.Combine(game, "data.rpf"), ToolRunner.ToolPath(Vicerpf.Exe) }.Max(File.GetLastWriteTimeUtc);
+        if (!File.Exists(file) || File.GetLastWriteTimeUtc(file) < newest)
+        {
+            var part = file + ".part";
+            var pictures = Path.Combine(Dir, "pictures");
+            if (Directory.Exists(pictures)) Directory.Delete(pictures, true);
+            var result = await Vicerpf.StickersAsync(game, part, Path.Combine(AppContext.BaseDirectory, "data", "free-sticker-pictures.txt"), pictures);
+            if (!result.Ok || !File.Exists(part)) throw new ToolException($"The game's window stickers could not be read.\n{result.Combined}");
+            File.Move(part, file, true);
+        }
+        return await Task.Run(() => Read(JsonNode.Parse(File.ReadAllBytes(file))!.AsObject()));
+    }
+
+    private static WindowStickers Read(JsonObject d)
+    {
+        static uint Key(string k) => uint.Parse(k, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        static uint[] Hashes(JsonNode? n) => n!.AsArray().Select(VehicleData.Hex).ToArray();
+        static float[] Floats(JsonNode? n) => n!.AsArray().Select(v => (float)v!.GetValue<double>()).ToArray();
+        var looks = d["stickers"]!.AsObject().ToDictionary(s => Key(s.Key), s => new StickerLook(s.Value!["picture"]!.GetValue<string>(), s.Value["tint"]!.GetValue<bool>(),
+            s.Value["colours"]!.AsArray().Select(c => c!.GetValue<uint>()).Select(c => $"{c & 255:X2}{c >> 8 & 255:X2}{c >> 16 & 255:X2}").ToArray()));
+        var pictures = d["pictures"]!.AsObject();
+        var all = new WindowStickers
+        {
+            Cars = d["cars"]!.AsObject().ToDictionary(c => Key(c.Key), c => Hashes(c.Value)),
+            Groups = d["groups"]!.AsObject().ToDictionary(c => Key(c.Key), c => Hashes(c.Value)),
+            Spots = d["layouts"]!.AsObject().ToDictionary(l => l.Key, l => new StickerSpot(Floats(l.Value!["at"]), Floats(l.Value["size"]))),
+            Free = d["free"]!.AsArray().Select(f => f!.GetValue<string>()).Select(f => (f, p: pictures[f]!.AsArray())).Select(f => (f.f, f.p[0]!.GetValue<string>(), f.p[1]!.GetValue<int>(), f.p[2]!.GetValue<int>())).ToList(),
+        };
+        // the same number in every vehicle's list: counted over the longest lists first
+        var parts = d["parts"]!.AsObject().ToDictionary(p => Key(p.Key), p => p.Value!);
+        var count = new Dictionary<string, int>();
+        var known = new Dictionary<uint, WindowSticker>();
+        foreach (var part in all.Groups.OrderByDescending(g => g.Value.Count(parts.ContainsKey)).ThenBy(g => g.Key).SelectMany(g => g.Value).Where(parts.ContainsKey).Distinct())
+        {
+            var p = parts[part];
+            var (window, layout, sticker) = (p["window"]!.GetValue<string>(), p["layout"]!.GetValue<string>(), VehicleData.Hex(p["sticker"]));
+            var look = looks[sticker];
+            // some have a picture that isn't there: nothing to see or change
+            if (!pictures.ContainsKey(look.Picture) || !all.Spots.ContainsKey(layout)) continue;
+            count[window] = count.GetValueOrDefault(window) + 1;
+            known[part] = new(part, count[window], window, VehicleData.Hex(p["place"]), sticker, layout, Hashes(p["on"]), look);
+        }
+        all.Parts = known;
+        if (known.Count == 0) throw new ToolException("The game's window stickers were not found. A game update may have changed them.");
+        return all;
+    }
+
+    /// <summary>What a vehicle's shop offers for a window.</summary>
+    public List<WindowSticker> Of(string vehicle, string window) =>
+        GroupsOf(vehicle).SelectMany(g => Groups[g]).Distinct().Select(p => Parts.GetValueOrDefault(p)).OfType<WindowSticker>().Where(s => s.Window == window).OrderBy(s => s.Number).ToList();
+
+    public IEnumerable<uint> GroupsOf(string vehicle) => (Cars.GetValueOrDefault(Vehicles.Joaat(vehicle)) ?? Array.Empty<uint>()).Where(Groups.ContainsKey);
+
+    /// <summary>The vehicle's list that own stickers for a window go into: the one with the most of them.</summary>
+    public uint? ListFor(string vehicle, string window)
+    {
+        var best = GroupsOf(vehicle).Select(g => (Group: g, Count: Groups[g].Count(p => Parts.GetValueOrDefault(p)?.Window == window))).OrderByDescending(g => g.Count).FirstOrDefault();
+        return best.Count > 0 ? best.Group : null;
+    }
+
+    /// <summary>How many vehicles' shops have one of the lists.</summary>
+    public int VehiclesWith(IReadOnlyCollection<uint> groups) => Cars.Count(c => c.Value.Any(groups.Contains));
+    public IReadOnlyCollection<uint> ListsWith(uint part) => Groups.Where(g => g.Value.Contains(part)).Select(g => g.Key).ToHashSet();
+}
+
+/// <summary>What a mod makes of a window sticker: other colours or an own picture, or a sticker more (<see cref="Id"/>) made after one of the game's.</summary>
+public sealed record StickerChange
+{
+    /// <summary>The game's part that it changes, or after which the added one is made (8 hex digits).</summary>
+    public string Part { get; init; } = "";
+    public string? Id { get; init; }
+    /// <summary>An added one's list in the shops (8 hex digits).</summary>
+    public string? List { get; init; }
+    /// <summary>RRGGBB, as many as the game's has; null as they are.</summary>
+    public string[]? Colours { get; init; }
+    /// <summary>The own picture: in the mod's folder once saved. Its name as the user picked it.</summary>
+    public string? File { get; init; }
+    public string? Title { get; init; }
+    /// <summary>The picture fills its place whatever its shape, else it is seen whole in its own.</summary>
+    public bool Stretch { get; init; }
+    /// <summary>The game's unused picture it goes into, and its store and size.</summary>
+    public string? Texture { get; init; }
+    public string? Store { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+
+    [JsonIgnore] public uint Of => uint.Parse(Part, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+    [JsonIgnore] public bool Nothing => Id == null && Colours == null && File == null;
+    [JsonIgnore] public string Key => Id ?? Part;
+
+    public string PathIn(string folder) => Path.IsPathFullyQualified(File!) ? File! : Path.Combine(folder, File!.Replace('/', Path.DirectorySeparatorChar));
+}
+
+/// <summary>
+/// A mod's window stickers, kept in <c>vcs-sources/window-stickers.json</c>. In the game's data they are copies under names of their
+/// own, put in the place of the game's: the same sticker record may be on other things too.
+/// </summary>
+public sealed class StickerProject
+{
+    public const string FileName = "vcs-sources/window-stickers.json";
+    private const string Sources = "vcs-sources/stickers/";
+    private const string Items = "B411FA7E", Parts = "BF340AAB", Puts = "61E1E572", StickerOf = "22C10B34";
+    private static readonly string[] Colours = { "9DBBD803", "9B5DCD73", "B5752AE0" };
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    public List<StickerChange> Stickers { get; init; } = new();
+
+    /// <summary>Whether a file of a mod is the stickers' (they stay when another editor writes the mod anew).</summary>
+    public static bool Owns(string file) => file.Equals(FileName, StringComparison.OrdinalIgnoreCase) || file.StartsWith(Sources, StringComparison.OrdinalIgnoreCase);
+
+    public static string FileIn(string folder) => Path.Combine(folder, FileName.Replace('/', Path.DirectorySeparatorChar));
+
+    public static StickerProject Load(string folder)
+    {
+        var file = FileIn(folder);
+        try { return File.Exists(file) ? JsonSerializer.Deserialize<StickerProject>(File.ReadAllText(file), Json) ?? new() : new(); }
+        catch (JsonException ex)
+        {
+            App.Log($"stickers: {file}: {ex.Message}");
+            return new();
+        }
+    }
+
+    public StickerChange? Of(WindowSticker s) => Stickers.FirstOrDefault(c => c.Id == null && c.Of == s.Part);
+
+    /// <summary>Puts a changed sticker in the place of what it was; one that is as the game's goes.</summary>
+    public void Set(StickerChange change)
+    {
+        int at = Stickers.FindIndex(c => c.Key == change.Key);
+        if (change.Nothing) { if (at >= 0) Stickers.RemoveAt(at); }
+        else if (at >= 0) Stickers[at] = change;
+        else Stickers.Add(change);
+    }
+
+    /// <summary>The game's unused pictures that the stickers of the saved mods have.</summary>
+    public static IEnumerable<string> AllTaken()
+    {
+        try { return Directory.EnumerateDirectories(App.Settings.ProjectsFolder).Where(m => File.Exists(FileIn(m))).SelectMany(m => Load(m).Stickers).Select(c => c.Texture).OfType<string>().ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+    }
+
+    /// <summary>
+    /// One of the game's unused pictures for an own one: of the shape of its place where there is one left, and 512 pixels or more. Null when
+    /// all are taken. Any of those that do as well, as mods made on two PCs would else take the same ones; a sticker that has one keeps it.
+    /// </summary>
+    /// <param name="aspect">its width by its height</param>
+    public StickerChange? WithRoom(WindowStickers game, StickerChange change, double aspect)
+    {
+        var taken = Stickers.Where(c => c.Key != change.Key).Select(c => c.Texture).OfType<string>().Concat(Plates.Taken()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var mod in Directory.EnumerateDirectories(App.Settings.ProjectsFolder).Where(m => File.Exists(FileIn(m)) && !Path.GetFileName(m).Equals(EditMod.Name, StringComparison.OrdinalIgnoreCase)))
+                taken.UnionWith(Load(mod).Stickers.Select(c => c.Texture).OfType<string>());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        var best = game.Free.Where(f => !taken.Contains(f.Texture) && Math.Max(f.Width, f.Height) is >= 128 and <= 2048)
+            .OrderBy(f => Math.Round(Math.Abs(Math.Log2((double)f.Width / f.Height / aspect)), 1))
+            .ThenByDescending(f => Math.Min(Math.Max(f.Width, f.Height), 512)).ThenByDescending(f => f.Texture.Equals(change.Texture, StringComparison.OrdinalIgnoreCase)).ThenBy(_ => Random.Shared.Next()).FirstOrDefault();
+        return best.Texture == null ? null : change with { Texture = best.Texture, Store = best.Store, Width = best.Width, Height = best.Height };
+    }
+
+    /// <summary>Writes the stickers into the mod: the project, the pictures and what is changed in the game's data.</summary>
+    public async Task SaveAsync(string folder, WindowStickers game)
+    {
+        var before = Load(folder);
+        if (Stickers.Count == 0 && before.Stickers.Count == 0) return;
+        string InMod(StickerChange c) => Path.Combine(folder, c.Store!.Replace('/', Path.DirectorySeparatorChar), c.Texture + ".png");
+        var own = Path.Combine(folder, "vcs-sources", "stickers");
+        for (int i = 0; i < Stickers.Count; i++)
+        {
+            var c = Stickers[i];
+            if (c.File == null || c.Texture == null) continue;
+            var (from, to) = (c.PathIn(folder), Path.Combine(own, c.Key + Path.GetExtension(c.File)));
+            if (!Path.GetFullPath(from).Equals(Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+            {
+                if (!File.Exists(from)) throw new ToolException($"The picture {from} is gone.");
+                Directory.CreateDirectory(own);
+                File.Copy(from, to, true);
+                Stickers[i] = c = c with { File = Path.GetRelativePath(folder, to).Replace('\\', '/') };
+            }
+            var spot = game.Spots[game.Parts[c.Of].Layout];
+            var px = await StickerPictures.LayAsync(to, c.Width, c.Height, spot.Aspect, c.Stretch, game.Parts[c.Of].Window == "sides");
+            Directory.CreateDirectory(Path.GetDirectoryName(InMod(c))!);
+            await File.WriteAllBytesAsync(InMod(c), await Pictures.PngAsync(c.Width, c.Height, px));
+        }
+        var textures = Stickers.Select(c => c.Texture).OfType<string>().ToHashSet();
+        foreach (var old in before.Stickers.Where(c => c.Texture != null && !textures.Contains(c.Texture) && File.Exists(InMod(c)))) File.Delete(InMod(old));
+        if (Directory.Exists(own))
+        {
+            var kept = Stickers.Select(c => Path.GetFileName(c.File)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Directory.EnumerateFiles(own).Where(f => !kept.Contains(Path.GetFileName(f)))) File.Delete(f);
+        }
+        var common = DataChanges.Read(folder, VehicleData.Common);
+        Put(common, game);
+        common.Write(folder, VehicleData.Common);
+        var file = FileIn(folder);
+        if (Stickers.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Json));
+    }
+
+    /// <summary>The stickers in the place of those <paramref name="common"/> had; what other editors changed in it stays.</summary>
+    private void Put(DataChanges common, WindowStickers game)
+    {
+        common.Copies.RemoveAll(c => c.In == Items && !Plates.Owns(c) && (c.Values.ContainsKey("54EC9205") || c.Values.Keys.Any(Colours.Contains) || c.Values.ContainsKey(StickerOf) || c.Lists.ContainsKey(Puts)));
+        foreach (var v in common.Values.Keys.Where(k => k.EndsWith("/" + StickerOf)).ToList()) common.Values.Remove(v);
+        foreach (var l in common.Lists.Keys.Where(k => k.EndsWith("/" + Parts)).ToList()) common.Lists.Remove(l);
+        SortedDictionary<string, string> Values() => new(StringComparer.Ordinal);
+        SortedDictionary<string, string[]> Lists() => new(StringComparer.Ordinal);
+        foreach (var c in Stickers)
+        {
+            if (!game.Parts.TryGetValue(c.Of, out var of)) continue;
+            uint Name(string of) => Vehicles.Joaat($"vcs_{of}_{c.Key}".ToLowerInvariant());
+            var sticker = of.Sticker;
+            var look = Values();
+            if (c.File != null && c.Texture != null)
+            {
+                // the XML's way to show these eight bytes: the lowest first
+                look["3950A760"] = string.Concat(Enumerable.Range(0, 8).Select(i => c.Texture.Substring(14 - 2 * i, 2)));
+                look["54EC9205"] = "false";
+                (look["8DE4F2EC"], look["718A6BBB"]) = (ShapeOf(c.Width, c.Height), $"{(int)Math.Log2(Math.Max(c.Width, c.Height)) - 7}");
+            }
+            else if (c.Colours != null)
+                for (int i = 0; i < Colours.Length; i++)
+                    if (c.Colours[i] != of.Look.Colours[i]) look[Colours[i]] = Number(c.Colours[i]);
+            if (look.Count > 0)
+            {
+                sticker = Name("sticker");
+                common.Copies.Add(new(Items, $"{of.Sticker:X8}", $"{sticker:X8}", look, Lists()));
+            }
+            if (c.Id == null)
+            {
+                if (sticker != of.Sticker) common.Values[$"{Items}[{of.Place:X8}]/{StickerOf}"] = (DataChanges.Hash(of.Sticker), DataChanges.Hash(sticker));
+                continue;
+            }
+            if (c.List == null || !game.Groups.TryGetValue(uint.Parse(c.List, NumberStyles.HexNumber, CultureInfo.InvariantCulture), out var list)) continue;
+            var (place, part) = (Name("stickerplace"), Name("stickerpart"));
+            var on = Values();
+            on[StickerOf] = DataChanges.Hash(sticker);
+            common.Copies.Add(new(Items, $"{of.Place:X8}", $"{place:X8}", on, Lists()));
+            var puts = Lists();
+            puts[Puts] = DataChanges.Hashes(of.On.Select(o => o == of.Place ? place : o));
+            common.Copies.Add(new(Items, $"{of.Part:X8}", $"{part:X8}", Values(), puts));
+            var at = $"{Items}[{c.List}]/{Parts}";
+            var now = common.Lists.TryGetValue(at, out var was) ? was.Now : DataChanges.Hashes(list);
+            common.Lists[at] = (DataChanges.Hashes(list), now.Append(DataChanges.Hash(part)).ToArray());
+        }
+    }
+
+    /// <summary>RRGGBB as the game has it: the lowest byte is red.</summary>
+    private static string Number(string c) => (0xFF000000u | Convert.ToUInt32(c.Substring(4, 2) + c.Substring(2, 2) + c[..2], 16)).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>The game's number for a picture's shape.</summary>
+    private static string ShapeOf(int width, int height) => width >= height ? $"{(int)Math.Log2(width / height)}" : $"{3 + (int)Math.Log2(height / width)}";
+}
+
+/// <summary>Stickers' pictures as they are on the glass: BGRA pixels with straight alpha.</summary>
+public static class StickerPictures
+{
+    /// <summary>A sticker as the game draws it.</summary>
+    /// <param name="most">no wider or higher than this</param>
+    /// <param name="used">which of the three colours are in it</param>
+    public static async Task<(int Width, int Height, byte[] Px, bool[] Used)> PaintAsync(WindowSticker of, StickerChange? change, string folder, StickerSpot spot, int most = 2048)
+    {
+        if (change?.File != null)
+        {
+            double aspect = change.Width > 0 ? (double)change.Width / change.Height : spot.Aspect;
+            int w = aspect >= 1 ? Math.Min(most, Math.Max(change.Width, 512)) : (int)(Math.Min(most, Math.Max(change.Height, 512)) * aspect), h = Math.Max(1, (int)Math.Round(w / aspect));
+            return (w, h, await LayAsync(change.PathIn(folder), w, h, spot.Aspect, change.Stretch, of.Window == "sides"), new bool[3]);
+        }
+        var (width, height, px) = await ReadAsync(WindowStickers.PictureOf(of.Look.Picture), most);
+        if (!of.Look.Tint) return (width, height, px, new bool[3]);
+        var colours = (change?.Colours ?? of.Look.Colours).Select(c => Convert.FromHexString(c)).ToArray();
+        var seen = new int[3];
+        await Task.Run(() =>
+        {
+            for (int i = 0; i < px.Length; i += 4)
+            {
+                int b = px[i], g = px[i + 1], r = px[i + 2], all = r + g + b;
+                if (r > 64) seen[0]++;
+                if (g > 64) seen[1]++;
+                if (b > 64) seen[2]++;
+                if (all == 0) { px[i + 3] = 0; continue; }
+                for (int k = 0; k < 3; k++) px[i + 2 - k] = (byte)((colours[0][k] * r + colours[1][k] * g + colours[2][k] * b) / all);
+                px[i + 3] = (byte)Math.Min(255, all);
+            }
+        });
+        return (width, height, px, seen.Select(n => n > px.Length / 4 / 2000).ToArray());
+    }
+
+    private static async Task<(int Width, int Height, byte[] Px)> ReadAsync(string file, int most, BitmapTransform? to = null, ColorManagementMode colours = ColorManagementMode.DoNotColorManage)
+    {
+        using var s = File.OpenRead(file).AsRandomAccessStream();
+        var d = await BitmapDecoder.CreateAsync(s);
+        double k = Math.Min(1, (double)most / Math.Max(d.PixelWidth, d.PixelHeight));
+        to ??= new BitmapTransform { ScaledWidth = (uint)Math.Max(1, Math.Round(d.PixelWidth * k)), ScaledHeight = (uint)Math.Max(1, Math.Round(d.PixelHeight * k)), InterpolationMode = BitmapInterpolationMode.Fant };
+        var data = await d.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, to, ExifOrientationMode.IgnoreExifOrientation, colours);
+        return ((int)to.ScaledWidth, (int)to.ScaledHeight, data.DetachPixelData());
+    }
+
+    /// <summary>
+    /// An own picture laid into the sticker's: that is <paramref name="width"/> by <paramref name="height"/> pixels, and <paramref name="aspect"/> on the glass.
+    /// A side window's has both sides' in one: the upper half is the left one's, the lower the right one's, upside down.
+    /// </summary>
+    public static async Task<byte[]> LayAsync(string file, int width, int height, double aspect, bool stretch, bool sides)
+    {
+        int half = sides ? height / 2 : height;
+        var (pw, ph) = await Pictures.SizeAsync(file);
+        double place = sides ? aspect * 2 : aspect, shape = (double)pw / ph;
+        int w = width, h = half;
+        if (!stretch)
+        {
+            if (shape > place) h = Math.Max(1, (int)Math.Round(half * place / shape));
+            else w = Math.Max(1, (int)Math.Round(width * shape / place));
+        }
+        var (_, _, px) = await ReadAsync(file, 0, new BitmapTransform { ScaledWidth = (uint)w, ScaledHeight = (uint)h, InterpolationMode = BitmapInterpolationMode.Fant }, ColorManagementMode.ColorManageToSRgb);
+        var to = new byte[4 * width * height];
+        int x0 = (width - w) / 2, y0 = (half - h) / 2;
+        for (int y = 0; y < h; y++) Array.Copy(px, 4 * w * y, to, 4 * (width * (y0 + y) + x0), 4 * w);
+        if (sides)
+            for (int y = 0; y < half; y++)
+                for (int x = 0; x < width; x++)
+                    Array.Copy(to, 4 * (width * y + x), to, 4 * (width * (height - 1 - y) + width - 1 - x), 4);
+        return to;
+    }
+}

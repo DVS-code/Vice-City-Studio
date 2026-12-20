@@ -70,7 +70,7 @@ public sealed partial class LightingPage
         return b;
     }
 
-    private static Grid RowGrid() => new()
+    internal static Grid RowGrid() => new()
     {
         ColumnSpacing = 6, MinHeight = 30, ColumnDefinitions = { new() { Width = new GridLength(1, GridUnitType.Star) }, new() { Width = GridLength.Auto }, new() { Width = new GridLength(30) } },
         RowDefinitions = { new() { Height = GridLength.Auto }, new() { Height = GridLength.Auto } }
@@ -141,7 +141,7 @@ public sealed partial class LightingPage
             NameIt(slider, s.Name);
             slider.ValueChanged += (_, a) =>
             {
-                if (!_filling) ChangeLamp(l => l.With(s.Key, Math.Round(Factor(s, a.NewValue / 1000), 2)), s.Key);
+                if (!_filling) ChangeLamp(l => l.With(s.Key, Math.Round(Factor(s.Min, s.Max, a.NewValue / 1000), 2)), s.Key);
             };
             Grid.SetRow(slider, 1);
             Grid.SetColumnSpan(slider, 3);
@@ -164,8 +164,9 @@ public sealed partial class LightingPage
         _filling = false;
     }
 
-    private static double Factor(LampSetting s, double at) => at >= 0 ? 1 + (s.Max - 1) * at * at : 1 + (1 - s.Min) * at;
-    private static double Place(LampSetting s, double factor) => factor >= 1 ? Math.Sqrt((factor - 1) / (s.Max - 1)) : (factor - 1) / (1 - s.Min);
+    /// <summary>The factor at a place from -1 to 1 on a slider whose middle is 1, and back.</summary>
+    internal static double Factor(double min, double max, double at) => at >= 0 ? 1 + (max - 1) * at * at : 1 + (1 - min) * at;
+    internal static double Place(double min, double max, double factor) => factor >= 1 ? Math.Sqrt((factor - 1) / (max - 1)) : (factor - 1) / (1 - min);
 
     private void ChangeLamp(Func<LampLook, LampLook> change, string? merge)
     {
@@ -196,7 +197,7 @@ public sealed partial class LightingPage
             name.FontWeight = Weight(f != 1);
             reset.Visibility = f != 1 ? Visibility.Visible : Visibility.Collapsed;
             number.Value = f == 1 ? double.NaN : f;
-            if (s.Key != but) slider.Value = Place(s, f) * 1000;
+            if (s.Key != but) slider.Value = Place(s.Min, s.Max, f) * 1000;
         }
         foreach (var (id, l) in _lamps) l.Dot.Visibility = _cars.IsChanged(id) ? Visibility.Visible : Visibility.Collapsed;
         UndoButton.IsEnabled = _cars.CanUndo;
@@ -238,7 +239,7 @@ public sealed partial class LightingPage
 
     private static (byte R, byte G, byte B) Rgb(string hex) => (Convert.ToByte(hex[..2], 16), Convert.ToByte(hex[2..4], 16), Convert.ToByte(hex[4..], 16));
 
-    private static readonly (string Name, string Hex)[] Chips =
+    internal static readonly (string Name, string Hex)[] Chips =
     {
         ("White", "FFFFFF"), ("Warm white", "FFC27A"), ("Yellow", "FFD000"), ("Orange", "FF6A00"), ("Red", "FF0000"), ("Pink", "FF1E9B"), ("Purple", "7A1EFF"), ("Blue", "1440FF"), ("Ice blue", "8CC8FF")
     };

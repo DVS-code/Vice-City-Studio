@@ -1006,7 +1006,11 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
         }
         report.push(line);
     }
-    pad16(&mut b);
+    if b.len() != d.bytes.len() {
+        // whole 64 KiB: the game has what is past the last of them in another piece of memory, which need not be beside
+        // it, and where that line is moves with the size (vicerpf's `one_block`)
+        b.resize(b.len().next_multiple_of(0x1_0000), 0);
+    }
     Ok((b, report))
 }
 

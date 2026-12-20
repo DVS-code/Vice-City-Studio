@@ -133,12 +133,16 @@ fn cut(x: &[f32], speeds: &[f32]) -> Vec<Grain> {
         let coarse = (turn - slack..=turn + slack).step_by(6).max_by(|a, b| like(*a).total_cmp(&like(*b))).unwrap_or(turn);
         at += (coarse.saturating_sub(5)..=coarse + 5).max_by(|a, b| like(*a).total_cmp(&like(*b))).filter(|d| like(*d) > -8.0).unwrap_or(turn).max(64);
     }
-    let peaks: Vec<f32> = out.iter().map(|g| g.peak).collect();
-    for (i, g) in out.iter_mut().enumerate() {
+    around(&mut out);
+    out
+}
+
+fn around(all: &mut [Grain]) {
+    let peaks: Vec<f32> = all.iter().map(|g| g.peak).collect();
+    for (i, g) in all.iter_mut().enumerate() {
         let part = &peaks[i.saturating_sub(7)..(i + 8).min(peaks.len())];
         g.around = part.iter().sum::<f32>() / part.len() as f32;
     }
-    out
 }
 
 /// The same runs of turns as `was` has, at the same speeds as far as there are such.
@@ -164,6 +168,22 @@ fn loops(new: &[Grain], was: &Grains) -> Vec<Vec<u32>> {
 fn finish(x: &[f32], speeds: &[f32], was: &Grains) -> Result<Grains> {
     let grains = cut(x, speeds);
     ensure!(grains.len() >= 4, "the recording is too short for an engine: it needs some seconds");
+    let loops = loops(&grains, was);
+    Ok(Grains { grains, loops })
+}
+
+/// The turns of a recording (32 kHz) when they are known: where each starts, and turns a second.
+pub fn known(x: &[f32], turns: &[(u32, f32)], was: &Grains) -> Result<Grains> {
+    let mut grains: Vec<Grain> = turns
+        .iter()
+        .filter_map(|(at, pitch)| {
+            let part = x.get(*at as usize..*at as usize + (RATE / pitch) as usize)?;
+            let peak = part.iter().fold(0f32, |a, b| a.max(b.abs()));
+            Some(Grain { at: *at, pitch: *pitch, peak, around: peak })
+        })
+        .collect();
+    ensure!(grains.len() >= 4, "the recording is too short for an engine: it needs some seconds");
+    around(&mut grains);
     let loops = loops(&grains, was);
     Ok(Grains { grains, loops })
 }

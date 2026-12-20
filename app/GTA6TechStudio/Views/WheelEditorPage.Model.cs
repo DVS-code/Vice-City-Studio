@@ -14,7 +14,7 @@ public sealed partial class WheelEditorPage
     private LineGeometryModel3D? _ground;
     private GroupModel3D? _body, _wheels;
     private SDX.BoundingBox _bounds;
-    private float _floor;
+    private SDX.Matrix _floor = SDX.Matrix.Identity;
 
     private void EnsureViewport()
     {
@@ -45,7 +45,7 @@ public sealed partial class WheelEditorPage
     /// <summary>The grid goes under the wheels.</summary>
     private void PutGround()
     {
-        if (_ground != null) _ground.HxTransform3D = SDX.Matrix.Translation(0, _floor, 0);
+        if (_ground != null) _ground.HxTransform3D = _floor;
     }
 
     private void FrameAll()
@@ -102,7 +102,7 @@ public sealed partial class WheelEditorPage
         string? wrong = null;
         try
         {
-            var vehicle = await Vehicles.SceneAsync(v.Info);
+            var vehicle = await Vehicles.SceneAsync(v.Info, look: new(null, await CarUpgrades.OfAsync(v.Info, null)));
             own = vehicle.Pieces.Where(p => p.Wheel).Select(p => p.Name).ToHashSet();
             scene = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(vehicle.Glb)));
         }
@@ -138,20 +138,11 @@ public sealed partial class WheelEditorPage
             done = _wheelsRound;
             try
             {
-                var parts = _mod!.PartsOf(v.Info.Name);
-                var (colors, layers) = (_mod.ColorsOf(v.Info.Name), _mod.LayersOf(v.Info.Name));
-                var glb = await WheelMod.GlbAsync(v.Info, parts);
-                var scene = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(glb)));
+                var scene = await CarWheels.SceneAsync(v.Info, _mod!.Preview(v.Info.Name));
                 if (_at != v) continue;
-                var metal = new ViewMaterial { BaseColor = new SDX.Color4(0.62f, 0.63f, 0.65f, 1) };
-                var rims = colors.Select(c => c is { } x ? new ViewMaterial { BaseColor = new SDX.Color4((x >> 16) / 255f, (x >> 8 & 255) / 255f, (x & 255) / 255f, 1) } : metal).ToArray();
-                var tyre = new ViewMaterial { BaseColor = new SDX.Color4(0.16f, 0.16f, 0.165f, 1) };
-                _floor = scene.Bounds.Minimum.Y;
+                _floor = scene.Meshes.Count == 0 ? SDX.Matrix.Translation(0, _bounds.Minimum.Y, 0) : SceneViewport.Under(scene.Meshes.Select(m => m.Geometry.Bound));
                 PutGround();
-                // a rim and a tyre in turn; a rim's materials are named after the number of their piece
-                ViewMaterial LookOf(ViewMesh m) => m.Mesh % 2 != 0 ? tyre
-                    : int.TryParse(scene.Materials[m.MaterialIndex].Name.Split("shader")[^1], out int piece) && piece is >= 0 and < 256 && layers[piece] is var l and >= 0 ? rims[l] : metal;
-                Swap(ref _wheels, GroupOf(scene, scene.Meshes.Select(m => (m, LookOf(m)))));
+                Swap(ref _wheels, GroupOf(scene, scene.Meshes.Select(m => (m, scene.Materials[m.MaterialIndex]))));
             }
             catch (Exception ex)
             {

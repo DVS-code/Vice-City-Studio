@@ -307,6 +307,7 @@ impl Layout {
 
 /// A piece of the finished car (part-scene's .glb), in the game's axes.
 struct Solid {
+    material: String,
     pos: Vec<[f32; 3]>,
     nrm: Vec<[f32; 3]>,
     uv: Option<Vec<[f32; 2]>>,
@@ -352,7 +353,7 @@ fn solids(glb: &Path) -> Result<Vec<Solid>> {
             if picture.is_none() && colour == [1.0; 4] {
                 colour = [0.6, 0.6, 0.6, 1.0]; // a surface without a colour of its own, as the app's viewport shows it
             }
-            out.push(Solid { pos, nrm, uv, idx, colour, picture, clear: m.alpha_mode() == gltf::material::AlphaMode::Blend });
+            out.push(Solid { material: m.name().unwrap_or("").into(), pos, nrm, uv, idx, colour, picture, clear: m.alpha_mode() == gltf::material::AlphaMode::Blend });
         }
     }
     ensure!(!out.is_empty(), "the car's model is empty");
@@ -377,11 +378,22 @@ fn light(k: usize, n: [f32; 3]) -> f32 {
 /// What the app lays a livery's pictures on: the finished car (`car`, part-scene's .glb) solid from its five sides.
 /// Beside `out` (.png) go `.json` (its `Layout`), `.mask.png` (red: where paint takes the livery; green: how lit it
 /// is) and `.skin.glb` (the painted surfaces a livery is printed on, with its UVs, to show it on the car in 3D).
-pub fn guide(reader: &Reader, game: &Path, entry: &str, car: &Path, out: &Path) -> Result<Value> {
-    let x = Model::open(reader, game, entry)?;
+/// `from`: a mod's file in place of the game's model (a converted car). `hide`: the bones an upgrade on the car hides.
+pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car: &Path, hide: &[u32], out: &Path) -> Result<Value> {
+    let x = Model::open_from(reader, game, entry, from)?.0;
     let f = frame(&x)?;
     let meshes = meshes_of(&x, 0)?;
-    let solids = solids(car)?;
+    let mut solids = solids(car)?;
+    // a converted car's own livery: a build puts the new one in its place, so it isn't what the pictures are laid on
+    let own: Vec<String> = match from {
+        Some(_) => {
+            let decals: Vec<usize> = x.level(0).into_iter().filter(|g| g.1 == DECAL).map(|g| g.0).collect();
+            let shaders = x.l.models.iter().filter(|(level, m)| *level == 0 && m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders));
+            shaders.filter(|(g, _)| decals.contains(g)).map(|(_, s)| format!("drawable0_shader{s}")).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+        }
+        None => Vec::new(),
+    };
+    solids.retain(|s| !own.contains(&s.material));
     let (a, b) = crate::car_convert::bbox(solids.iter().flat_map(|s| s.idx.iter().map(|&i| &s.pos[i as usize]))).context("the car's model is empty")?;
     let (a, b) = (f.rsz(a), f.rsz(b));
     let l = Layout::of(&f, std::array::from_fn(|k| a[k].min(b[k]).min(f.min[k])), std::array::from_fn(|k| a[k].max(b[k]).max(f.max[k])));
@@ -444,9 +456,16 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, car: &Path, out: &Path) 
     }
 
     // where paint is seen: each painted triangle in the view the build prints it from, where nothing is before it
-    let tris = painted(&x, 0, &meshes);
-    let flat = in_views(&f, &tris, &meshes);
+    let mut tris = painted(&x, 0, &meshes);
+    let mut flat = in_views(&f, &tris, &meshes);
     let seen = Depth::of(&f, &flat);
+    // what an upgrade hides has its livery, and isn't there to see; what is under that has none
+    let gone: std::collections::HashSet<u16> = (0..x.bones.len()).filter(|&b| hide.contains(&x.bones[b].hash)).map(|b| b as u16).collect();
+    if !gone.is_empty() {
+        tris.retain(|(g, t)| meshes[g].triangle_bone(t).is_none_or(|b| !gone.contains(&b)));
+        flat = in_views(&f, &tris, &meshes);
+        flat.retain(|(p, k)| seen.sees(&f, *k, p));
+    }
     let mut paint = vec![false; w * h];
     for (p, k) in &flat {
         let z = p.map(|q| f.toward(*k, q));
@@ -485,7 +504,7 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, car: &Path, out: &Path) 
     }
 
     // the skin
-    let mut skin = crate::car_convert::Group { name: "livery".into(), material: None, rgba: [1.0; 4], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Some(Vec::new()), picture: None };
+    let mut skin = crate::car_convert::Group { name: "livery".into(), material: None, rgba: [1.0; 4], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Some(Vec::new()), picture: None, tag: None };
     let mut made: HashMap<(usize, u32, usize), u32> = HashMap::new();
     for (g, t) in &tris {
         let m = &meshes[g];
@@ -505,10 +524,43 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, car: &Path, out: &Path) 
     }
     let triangles = skin.idx.len() / 3;
     crate::car_convert::write_glb(&out.with_extension("skin.glb"), &[skin], "Vice City Studio")?;
+    let glass = panes(&x, &meshes);
+    crate::car_convert::write_glb(&out.with_extension("glass.glb"), &glass, "Vice City Studio")?;
     img.save(out).with_context(|| format!("writing {}", out.display()))?;
     mask.save(out.with_extension("mask.png"))?;
-    std::fs::write(out.with_extension("json"), serde_json::to_vec(&l)?)?;
+    let mut layout = serde_json::to_value(&l)?;
+    layout["own"] = json!(own);
+    std::fs::write(out.with_extension("json"), serde_json::to_vec(&layout)?)?;
     Ok(json!({ "guide": out, "layout": l, "views": views_json(&f), "skinTriangles": triangles }))
+}
+
+/// The windows, each pane (the first byte of stream 24: 93 the windscreen, 97 the rear window, 101 to 108 the sides) a mesh named by
+/// its number, a little out from the glass, with the UVs the game lays window stickers on (set 31).
+fn panes(x: &Model, meshes: &HashMap<usize, Mesh>) -> Vec<crate::car_convert::Group> {
+    let mut all: std::collections::BTreeMap<u8, (crate::car_convert::Group, HashMap<(usize, u32), u32>)> = Default::default();
+    for (g, _) in x.level(0).into_iter().filter(|g| g.1 == crate::parts::GLASS) {
+        let m = &meshes[&g];
+        // a geometry that follows one bone has its points where that bone is, not where they are on the car
+        if m.follows.is_some() {
+            continue;
+        }
+        for t in m.idx.chunks_exact(3) {
+            let Some(pane) = colours_of(m, t[0] as usize).map(|c| c[0]) else { continue };
+            let (group, made) = all.entry(pane).or_insert_with(|| (crate::car_convert::Group { name: format!("pane {pane}"), material: None, rgba: [1.0; 4], pos: Vec::new(), nrm: Vec::new(), idx: Vec::new(), uv: Some(Vec::new()), picture: None, tag: None }, HashMap::new()));
+            for &v in t {
+                let Some(uv) = m.uv_at(v as usize, 31) else { continue };
+                let at = *made.entry((g, v)).or_insert_with(|| {
+                    let (p, n) = (m.pos[v as usize], m.normal(v as usize).unwrap_or([0.0, 0.0, 1.0]));
+                    group.pos.push(std::array::from_fn(|i| p[i] + n[i] * 0.004));
+                    group.nrm.push(n);
+                    group.uv.as_mut().unwrap().push(uv);
+                    group.pos.len() as u32 - 1
+                });
+                group.idx.push(at);
+            }
+        }
+    }
+    all.into_values().map(|g| g.0).filter(|g| !g.idx.is_empty()).collect()
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -535,9 +587,19 @@ fn raster(t: [[f32; 2]; 3], w: usize, h: usize, mut put: impl FnMut(usize, usize
     }
 }
 
+/// A model of a mod the livery goes on in place of the game's: the file without the livery, and the one to write.
+#[derive(Deserialize)]
+pub struct Own {
+    pub from: PathBuf,
+    pub out: PathBuf,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    /// per entry, the mod's own model (a converted car's); an entry that isn't here is the game's
+    #[serde(default)]
+    pub own: HashMap<String, Own>,
     /// the car's models, the most detailed first (`.../bogan_hi.zft`, `..._mid.zft`, `....zft`)
     pub entries: Vec<String>,
     /// the livery: one square picture of the five views, with alpha; or else made of `layers`
@@ -775,7 +837,8 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     ensure!(!plan.entries.is_empty(), "no models");
     let hash = u64::from_str_radix(&plan.texture, 16).context("the texture is 16 hex digits")?;
     ensure!(plan.texture_out.as_os_str().len() > 0, "no place for the picture (textureOut)");
-    let first = Model::open(reader, game, &plan.entries[0])?;
+    let from = |entry: &str| plan.own.get(entry).map(|o| o.from.as_path());
+    let (first, _) = Model::open_from(reader, game, &plan.entries[0], from(&plan.entries[0]))?;
     let f = frame(&first)?;
     drop(first);
     let mut picture = match &plan.picture {
@@ -804,7 +867,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     picture.save(&plan.texture_out).with_context(|| format!("writing {}", plan.texture_out.display()))?;
     let mut done = Vec::new();
     for (ei, entry) in plan.entries.iter().enumerate() {
-        let mut x = Model::open(reader, game, entry)?;
+        let (mut x, uses) = Model::open_from(reader, game, entry, from(entry))?;
         let before = x.d.len();
         let mut levels = Vec::new();
         // per level, the geometry of the livery's shader that takes the livery: one whose vertices name their bones (a
@@ -935,11 +998,19 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
         crate::geometry_edit::grow_bounds(&mut x.d, &l);
         let d = ms::finish(x.d, x.virt, before);
         let (mut d, grown) = ms::open(d);
-        d.extend_from_slice(b"VCSDEP\0\0");
-        d.extend_from_slice(&hash.to_le_bytes());
+        // what the model used before and still does (a converted car's own livery is on the shader this one took)
+        let virt = grown.unwrap_or(x.virt);
+        let still: Vec<u64> = uses.into_iter().filter(|u| *u != hash && d[..virt].chunks_exact(8).any(|c| c == u.to_le_bytes())).collect();
+        for u in still.into_iter().chain([hash]) {
+            d.extend_from_slice(b"VCSDEP\0\0");
+            d.extend_from_slice(&u.to_le_bytes());
+        }
         d.extend_from_slice(b"VCSVIRT\0");
         d.extend_from_slice(&(grown.unwrap_or(x.virt) as u64).to_le_bytes());
-        let at = entry.split(['/', '\\']).fold(out.to_path_buf(), |p, s| p.join(s));
+        let at = match plan.own.get(entry) {
+            Some(o) => o.out.clone(),
+            None => entry.split(['/', '\\']).fold(out.to_path_buf(), |p, s| p.join(s)),
+        };
         std::fs::create_dir_all(at.parent().unwrap())?;
         std::fs::write(&at, &d).with_context(|| format!("writing {}", at.display()))?;
         done.push(json!({ "entry": entry, "out": at, "levels": levels, "pictureSlots": pointed, "bytes": d.len() }));

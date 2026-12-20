@@ -28,6 +28,12 @@ def crates(folder, name):
     return [packages[i] for i in seen]
 
 
+def outside(package):
+    """Whether it is a crate of someone else's that is kept in third_party (vicerpf has a licence file of its own)."""
+    folder = os.path.abspath(package["manifest_path"])
+    return not package["source"] and any(folder.startswith(os.path.join(ROOT, "third_party", n) + os.sep) for n in ("openvi", "sixng"))
+
+
 def texts(package):
     """The licence and notice files of a crate; those of its repository for a crate in a folder of one."""
     folder = os.path.dirname(package["manifest_path"])
@@ -35,7 +41,7 @@ def texts(package):
         found = [f for f in sorted(os.listdir(folder)) if re.match(r"(?i)(licen[cs]e|copying|notice|copyright|unlicense|third_party_notices)", f)
                  and os.path.isfile(os.path.join(folder, f))]
         up = os.path.dirname(folder)
-        if found or "checkouts" not in up or os.path.basename(os.path.dirname(up)) == "checkouts":
+        if found or not ("checkouts" in up and os.path.basename(os.path.dirname(up)) != "checkouts" or outside(package) and os.path.basename(up) != "third_party"):
             break
         folder = up
     for f in found:
@@ -44,7 +50,7 @@ def texts(package):
 
 
 def main():
-    all_of = {(p["name"], p["version"]): p for folder, name in TOOLS for p in crates(folder, name) if p["source"]}
+    all_of = {(p["name"], p["version"]): p for folder, name in TOOLS for p in crates(folder, name) if p["source"] or outside(p)}
     by_text, none = {}, []
     for (name, version), p in sorted(all_of.items()):
         mine = list(texts(p))

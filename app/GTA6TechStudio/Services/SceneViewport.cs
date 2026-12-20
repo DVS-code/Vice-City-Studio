@@ -42,6 +42,17 @@ public static class SceneViewport
         return viewport;
     }
 
+    /// <summary>The ground under a vehicle's wheels: as slanted as a car stands that is higher at one end.</summary>
+    public static SDX.Matrix Under(IEnumerable<SDX.BoundingBox> wheels)
+    {
+        var all = wheels.Select(b => (Z: (b.Minimum.Z + b.Maximum.Z) / 2, Y: b.Minimum.Y)).ToList();
+        float middle = (all.Min(w => w.Z) + all.Max(w => w.Z)) / 2;
+        var (front, rear) = (all.Where(w => w.Z <= middle).MinBy(w => w.Y), all.Where(w => w.Z > middle).DefaultIfEmpty(all[0]).MinBy(w => w.Y));
+        if (rear.Z - front.Z < 0.5f) return SDX.Matrix.Translation(0, all.Min(w => w.Y), 0);
+        float slope = (rear.Y - front.Y) / (rear.Z - front.Z);
+        return SDX.Matrix.RotationX(-MathF.Atan(slope)) * SDX.Matrix.Translation(0, front.Y - slope * front.Z, 0);
+    }
+
     /// <summary>Takes the viewport down with its graphics device; the models only leave it.</summary>
     public static void Release(Viewport3DX viewport)
     {

@@ -19,6 +19,10 @@
 //! - `vehicles_<class>.zmt.vcsadd`: copies of the donor's two records in its class's manifest (0x06B510A2 and the
 //!   LOD set 0x35113883), named for the new model, the LOD set naming the new fragments.
 //!
+//! A LOD set also holds the points of light the game draws on the model's lamps when they are on (one per bulb or LED
+//! of it), by the lamps' bones. They are no part of the fragments: a car with another body shows them where the lamps
+//! of the car before it were. `{"unlit": [...]}` empties them for the models it names, as they are for most models.
+//!
 //! The two `.vcsadd` files are a converted form (unconvert.rs): every installed mod's are applied in load order to
 //! the game's entry, so two add-on cars do not undo each other's. Tested in game with ambulance as the donor:
 //! the add-on draws whole beside the donor, both spawned in one run, and after a restart (runs ad16 to ad19).
@@ -45,6 +49,10 @@ const MANIFEST_ROOT: u32 = 0x70A0_6C31;
 const RECORDS: usize = 0x28;
 const MODEL_RECORD: (u32, usize) = (0x06B5_10A2, 0x38);
 const LOD_RECORD: (u32, usize) = (0x3511_3883, 0xB0);
+/// Of a LOD set: the points of light (x, y, z, and which of its lamp's it is, 0 to 1), and which of them each lamp has
+/// (a map of the bone's joaat to the first and how many).
+const LIGHT_POINTS: usize = 0x70;
+const LIGHT_LAMPS: usize = 0xA0;
 /// Fragments by detail, as the game names them.
 const DETAILS: [&str; 3] = ["", "_mid", "_hi"];
 /// The files of a vehicle's folder in the metadata besides vehicleinfo; the first three are named in its
@@ -52,11 +60,13 @@ const DETAILS: [&str; 3] = ["", "_mid", "_hi"];
 const OWN_FILES: [&str; 4] = ["vehicleinfostr", "hullinfo", "handlinginfo", "lights"];
 
 /// What a `.vcsadd` file adds: `{"root_files": [...]}` to vehiclecontent.zmt (`<model>/vehicleinfo`), `{"models":
-/// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt.
+/// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt; and `{"unlit": [model]}`, whose points of light it takes out
+/// of one.
 #[derive(Default)]
 pub struct Add {
     pub root_files: Vec<String>,
     pub models: Vec<Model>,
+    pub unlit: Vec<String>,
 }
 
 impl Add {
@@ -80,7 +90,12 @@ impl Add {
                         add.models.push(Model { like: get("like")?, name: get("name")? });
                     }
                 }
-                _ => bail!("{k}: not root_files or models"),
+                "unlit" => {
+                    for m in list {
+                        add.unlit.push(m.as_str().context("an unlit model is not a string")?.to_string());
+                    }
+                }
+                _ => bail!("{k}: not root_files, models or unlit"),
             }
         }
         Ok(add)
@@ -218,14 +233,18 @@ impl Psin {
 /// Applies `.vcsadd` files (their texts, in load order) to an entry's data.
 pub fn apply(data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let mut p = Psin::read(data)?;
-    for (text, path) in adds {
-        let add = Add::parse(text).with_context(|| format!("reading {}", path.display()))?;
+    let adds = adds.iter().map(|(text, path)| Ok((Add::parse(text).with_context(|| format!("reading {}", path.display()))?, path))).collect::<Result<Vec<_>>>()?;
+    for (add, path) in &adds {
         for f in &add.root_files {
             add_root_file(&mut p, f).with_context(|| format!("{}: root file {f}", path.display()))?;
         }
         for m in &add.models {
             add_model(&mut p, m).with_context(|| format!("{}: model {}", path.display(), m.name))?;
         }
+    }
+    // after every mod's new cars: one made of a car that another mod changes has that car's lamps
+    for (add, path) in &adds {
+        unlight(&mut p, &add.unlit).with_context(|| path.display().to_string())?;
     }
     Ok(p.write())
 }
@@ -317,6 +336,26 @@ fn add_model(p: &mut Psin, m: &Model) -> Result<()> {
     Ok(())
 }
 
+/// The points of light of `models` taken out of a class manifest. Most add-on parts have none, and some have no record.
+fn unlight(p: &mut Psin, models: &[String]) -> Result<()> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    let names: std::collections::BTreeSet<u64> = models.iter().map(|m| name64(m)).collect();
+    let root = p.block_of(MANIFEST_ROOT).context("not a vehicle class manifest (vehicles_<class>.zmt)")?;
+    let (count, r) = p.array(root, RECORDS)?;
+    let (rb, ro) = deref(r)?;
+    for k in 0..count {
+        let (b, o) = deref(u64_at(&p.blocks[rb], ro + 8 * k)?)?;
+        if p.types[b] == LOD_RECORD.0 && names.contains(&u64_at(&p.blocks[b], o + 8)?) {
+            ensure!(o + LOD_RECORD.1 <= p.blocks[b].len(), "a record past its block");
+            p.set_array(b, o + LIGHT_POINTS, 0, 0);
+            p.set_array(b, o + LIGHT_LAMPS, 0, 0);
+        }
+    }
+    Ok(())
+}
+
 /// Every occurrence of `old` in `d` made `new`; how many. `aligned`: only at offsets that are multiples of
 /// the length.
 fn swap(d: &mut [u8], old: &[u8], new: &[u8], aligned: bool) -> usize {
@@ -364,7 +403,11 @@ pub fn check_name(name: &str, donor: &str) -> Result<()> {
 /// `mod pack`). `models`: a folder holding built fragments of the donor (`<like>.zft`, `_mid`, `_hi`, as the
 /// Part Editor writes them, tags kept) to use in place of the donor's own. Returns the files written,
 /// relative to `out`.
-pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, out: &Path) -> Result<Vec<String>> {
+///
+/// `changes`: a `.vcsadd` file of what the new car has otherwise than its donor (wheels, lamps), by the names the donor's
+/// vehicleinfo has (`pso::items::apply`). `info_only`: only the vehicleinfo is made, for a new car that is in `out` already.
+#[allow(clippy::too_many_arguments)]
+pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, changes: Option<&Path>, info_only: bool, out: &Path) -> Result<Vec<String>> {
     let like = like.to_ascii_lowercase();
     check_name(name, &like)?;
     let g = game.to_string_lossy().replace('\\', "/");
@@ -401,7 +444,17 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     // changes), made the new car's own (`<new>_<part>`) so that the donor's stay as they are; its vehicleinfo names
     // them by their keys, its class manifest has a LOD set each
     let mut parts: Vec<String> = Vec::new();
-    if let Some(m) = models {
+    let made = out.join(&class_dir);
+    if info_only {
+        ensure!(out.join(format!("{METADATA}/{name}/vehicleinfo.zmt")).is_file(), "{} has no new car {name}", out.display());
+        for f in std::fs::read_dir(&made).with_context(|| format!("reading {}", made.display()))? {
+            let stem = f?.path().file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let base = stem.strip_suffix("_hi").or(stem.strip_suffix("_mid")).unwrap_or(&stem);
+            if let Some(part) = base.strip_prefix(&format!("{name}_")).map(|p| format!("{like}_{p}")).filter(|p| !parts.contains(p)) {
+                parts.push(part);
+            }
+        }
+    } else if let Some(m) = models {
         for f in std::fs::read_dir(m).with_context(|| format!("reading {}", m.display()))? {
             let p = f?.path();
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -418,7 +471,15 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     let part_name = |p: &str| format!("{name}{}", &p[like.len()..]);
 
     // vehicleinfo
-    let mut v = vi.clone();
+    let (mut v, vi_virt) = match changes {
+        None => (vi.clone(), vi_virt),
+        Some(f) => {
+            let text = std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+            let v = crate::pso::items::apply(&vi, vi_virt, &[(f.display().to_string(), false, text)])?.context("no changes were read")?;
+            let virt = v.len() as u64 - (vi.len() as u64 - vi_virt);
+            (v, virt)
+        }
+    };
     let names = record_names(&v, vi_virt)?;
     let mut old_s = like.as_bytes().to_vec();
     old_s.push(0);
@@ -441,7 +502,8 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     for f in &OWN_FILES[..3] {
         let (o, n) = (joaat(&format!("{like}/{f}")).to_le_bytes(), joaat(&format!("{name}/{f}")).to_le_bytes());
         let c = count(&v, &o);
-        ensure!(c <= 1, "{like}/vehicleinfo.zmt holds joaat({like}/{f}) {c} times");
+        // a list that got longer is in a new place, and what stood there before is still in the file, named by nothing
+        ensure!(c <= 1 || changes.is_some(), "{like}/vehicleinfo.zmt holds joaat({like}/{f}) {c} times");
         swap(&mut v, &o, &n, false);
     }
     for &n in &names {
@@ -453,6 +515,9 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
         swap(&mut v, &name64(p).to_le_bytes(), &name64(&part_name(p)).to_le_bytes(), false);
     }
     put(format!("{METADATA}/{name}/vehicleinfo.zmt"), &tagged(v, name64(&format!("{like}/vehicleinfo")), vi_virt))?;
+    if info_only {
+        return Ok(written);
+    }
 
     // the vehicle's other files
     for f in OWN_FILES {
@@ -551,18 +616,75 @@ mod tests {
         }
         let chars = b"x\0".to_vec();
         let mut root = vec![0u8; 0x90];
-        root[ROOT_FILES..ROOT_FILES + 4].copy_from_slice(&2u32.to_le_bytes());
-        root[ROOT_FILES + 4..ROOT_FILES + 8].copy_from_slice(&2u32.to_le_bytes());
-        root[ROOT_FILES + 8..ROOT_FILES + 16].copy_from_slice(&mkref(0, 0).to_le_bytes());
-        let blocks = [(0x44u32, strings), (CHARS, chars), (INDEX_ROOT, root)];
+        put_array(&mut root, ROOT_FILES, 2, mkref(0, 0));
+        psin(&[(0x44u32, strings), (CHARS, chars), (INDEX_ROOT, root)])
+    }
+
+    fn put_array(d: &mut [u8], at: usize, count: u32, r: u64) {
+        d[at..at + 4].copy_from_slice(&count.to_le_bytes());
+        d[at + 4..at + 8].copy_from_slice(&count.to_le_bytes());
+        d[at + 8..at + 16].copy_from_slice(&r.to_le_bytes());
+    }
+
+    /// A small class manifest: a LOD set with points of light for each of `names`.
+    fn manifest(names: &[&str]) -> Vec<u8> {
+        let (mut fragments, mut holders, mut sets, mut records) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (k, n) in names.iter().enumerate() {
+            fragments.extend(name64(n).to_le_bytes());
+            let mut h = vec![0u8; 24];
+            put_array(&mut h, 8, 1, mkref(0, 8 * k));
+            holders.extend(h);
+            let mut s = vec![0u8; LOD_RECORD.1];
+            s[8..16].copy_from_slice(&name64(n).to_le_bytes());
+            s[0x18..0x20].copy_from_slice(&mkref(1, 24 * k).to_le_bytes());
+            put_array(&mut s, LIGHT_POINTS, 3, mkref(4, 0));
+            put_array(&mut s, LIGHT_LAMPS, 2, mkref(5, 0));
+            sets.extend(s);
+            records.extend(mkref(2, LOD_RECORD.1 * k).to_le_bytes());
+        }
+        let mut root = vec![0u8; 0x38];
+        put_array(&mut root, RECORDS, names.len() as u32, mkref(3, 0));
+        psin(&[(0x13, fragments), (0xA735_68B2, holders), (LOD_RECORD.0, sets), (0x7, records), (0x34, vec![1; 48]), (0x101, vec![2; 64]), (MANIFEST_ROOT, root)])
+    }
+
+    /// The LOD sets of a class manifest: the model's key, its points of light and the lamps that have them.
+    fn lit(d: &[u8]) -> Vec<(u64, usize, usize)> {
+        let p = Psin::read(d).unwrap();
+        let root = p.block_of(MANIFEST_ROOT).unwrap();
+        let (count, r) = p.array(root, RECORDS).unwrap();
+        let (rb, ro) = deref(r).unwrap();
+        (0..count)
+            .map(|k| deref(u64_at(&p.blocks[rb], ro + 8 * k).unwrap()).unwrap())
+            .filter(|(b, _)| p.types[*b] == LOD_RECORD.0)
+            .map(|(b, o)| (u64_at(&p.blocks[b], o + 8).unwrap(), p.array(b, o + LIGHT_POINTS).unwrap().0, p.array(b, o + LIGHT_LAMPS).unwrap().0))
+            .collect()
+    }
+
+    #[test]
+    fn a_car_with_another_body_has_no_points_of_light_of_the_one_before() {
+        let d = manifest(&["donor", "other", "donor_hood"]);
+        // a mod that puts another body on the donor, one that makes a new car of it with another body, one that makes a
+        // new car that is as the donor
+        let a = (r#"{"unlit":["donor","donor_hood","donor_none"]}"#.to_string(), PathBuf::from("a.vcsadd"));
+        let b = (r#"{"models":[{"like":"donor","name":"new"}],"unlit":["new"]}"#.to_string(), PathBuf::from("b.vcsadd"));
+        let c = (r#"{"models":[{"like":"donor","name":"same"}]}"#.to_string(), PathBuf::from("c.vcsadd"));
+        let on = |n: &str| (name64(n), 3, 2);
+        let off = |n: &str| (name64(n), 0, 0);
+        assert_eq!(lit(&apply(&d, &[b.clone()]).unwrap()), [on("donor"), on("other"), on("donor_hood"), off("new")]);
+        assert_eq!(lit(&apply(&d, &[a, b, c]).unwrap()), [off("donor"), on("other"), off("donor_hood"), off("new"), on("same")]);
+        assert!(apply(&index(), &[(r#"{"unlit":["donor"]}"#.into(), "a".into())]).is_err());
+    }
+
+    /// A PSIN file of `blocks`, each of its type.
+    fn psin(blocks: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let mut d = b"PSIN\0\0\0\0".to_vec();
-        for (t, b) in &blocks {
+        for (t, b) in blocks {
             d.extend(t.to_le_bytes());
             d.extend((b.len() as u32).to_le_bytes());
             d.extend([0xAA; 8]);
         }
         d.resize((d.len() + 15) & !15, b'p');
-        for (_, b) in &blocks {
+        for (_, b) in blocks {
             d.extend(b);
             d.resize((d.len() + 15) & !15, 0);
         }

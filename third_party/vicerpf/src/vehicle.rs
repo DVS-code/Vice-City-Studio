@@ -15,6 +15,7 @@
 //! vicerpf does. The materials of the window glass shader are marked to blend (`glaze`).
 
 use crate::model::{Bone, Drawable, Geometry};
+use crate::pso::height;
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -50,6 +51,8 @@ const SIZE: u32 = 0x9A17_2293;
 const ATTACH: u32 = 0xCFFA_35BD;
 const ELEMENT: u32 = 0x77F2_B89E;
 const INFO: u32 = 0xE59A_A857;
+/// joaat("HASH"): the entry of the handling that a feature (height::FEATURE) names.
+const HANDLING: u32 = 0x3E81_8018;
 /// Members: joaat("name"), ("slot"), ("elements"), ("FEATURES"), ("flags"); a recipe's parts, a set's
 /// names, an element's model (a name64), an attachment's bone and turn (a structure of its own: the
 /// bone's joaat, and 16 bytes on four floats), and the vehicle's rim radius front, rear and middle.
@@ -224,7 +227,7 @@ impl Pso {
             ensure!(at + bytes <= p.d.len(), "PSO: region past the end");
             p.regions.push((p.u32(r)?, at, bytes));
         }
-        for kind in [PART, SET, SIZE, ATTACH, ELEMENT] {
+        for kind in [PART, SET, SIZE, ATTACH, ELEMENT, height::FEATURE] {
             let Some(&name) = p.structs.get(&kind).and_then(|s| s.1.get(&NAME)) else { continue };
             for o in p.objects(kind) {
                 let h = p.u32(o + name)?;
@@ -413,6 +416,10 @@ pub struct Recipe {
     pub sizes: Vec<Size>,
     /// The vehicle's rim radius, front and rear, and a third value for middle wheels.
     pub base: [f32; 3],
+    /// The entries of the handling that its parts name.
+    pub springs: Vec<u32>,
+    /// The metres those lift the vehicle by at the front, the middle and the rear wheels.
+    pub lift: [f32; 3],
 }
 
 /// The wheels of the first recipe of the vehicle whose name has the joaat `vehicle`: its parts are
@@ -478,6 +485,10 @@ pub fn recipe(local: &Pso, common: &Pso, vehicle: u32, parts: Option<&[u32]>) ->
                 out.sizes.push(Size { target: p.u32(p.at(SIZE, o, 0xBA43_4B0E)?)?, axle: p.u32(p.at(SIZE, o, 0xA12D_16C3)?)?, base: f(0xAF61_C6DA)?, rim: f(0x3D37_E0DF)?,
                     wheel: f(0x50A7_6E0E)?, width: f(0x96BE_ECA0)?, add: p.d.get(p.at(SIZE, o, 0x0341_FF8F)?).is_some_and(|&b| b != 0),
                     track: [f(0x161B_797E).unwrap_or(0.0), f(0x534C_819F).unwrap_or(0.0)], camber: f(0x9C11_C059).unwrap_or(0.0), rim_offset: f(0x4402_8028).unwrap_or(0.0) });
+                Vec::new()
+            }
+            height::FEATURE => {
+                out.springs.push(p.u32(p.at(height::FEATURE, o, HANDLING)?)?);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -598,6 +609,11 @@ pub fn wheels(frag: &[u8], virt: usize, bones: &[Bone], r: &Recipe, rim: &[Drawa
             stand(&mut rim, centre, [stance[0], stance[1]], stance[2]);
             stand(&mut tyre, centre, [stance[0], stance[1]], 0.0);
         }
+        // the body stays where its model has it: a higher car has its wheels further down
+        let lift = r.lift[if middle { 1 } else if front { 0 } else { 2 }];
+        for p in rim.iter_mut().chain(&mut tyre).flat_map(|d| &mut d.geometries).flat_map(|g| &mut g.positions).filter(|_| lift != 0.0) {
+            p[2] -= lift;
+        }
         out.append(&mut rim);
         out.append(&mut tyre);
     }
@@ -689,6 +705,20 @@ fn common(exe: &Exe, game: &Path) -> Option<Arc<Pso>> {
     .clone()
 }
 
+/// The handling's ride heights (height::steps); none, with a word why, when they can't be read.
+fn springs(exe: &Exe, game: &Path) -> HashMap<u32, [f32; 3]> {
+    let read = || -> Result<HashMap<u32, [f32; 3]>> {
+        let data = Archive::open(exe, &game.join("data.rpf"))?;
+        let name = hash::name64("data/vehiclehandling");
+        let e = data.entries.iter().find(|e| e.name == name).context("no vehiclehandling.zmt")?;
+        height::steps(&data.read(exe, e)?, e.virt)
+    };
+    read().unwrap_or_else(|err| {
+        eprintln!("ride height: {err:#}");
+        HashMap::new()
+    })
+}
+
 fn wheel_models(exe: &Exe, game: &Path) -> Option<Arc<Archive>> {
     let mut w = WHEELS.lock().unwrap();
     w.get_or_insert_with(|| {
@@ -715,7 +745,14 @@ pub fn wheels_of(exe: &Exe, game: &Path, name: &str, frag: &[u8], virt: usize, d
     let got = (|| -> Result<Vec<Drawable>> {
         let Some(local) = metadata(exe, game, &format!("{vehicle}/vehicleinfo"))? else { return Ok(Vec::new()) };
         let (Some(common), Some(models)) = (common(exe, game), wheel_models(exe, game)) else { return Ok(Vec::new()) };
-        let Some(r) = recipe(&Pso::parse(local)?, &common, hash::joaat(vehicle), parts)? else { return Ok(Vec::new()) };
+        let Some(mut r) = recipe(&Pso::parse(local)?, &common, hash::joaat(vehicle), parts)? else { return Ok(Vec::new()) };
+        // only with the parts named: the model as it is has its wheels where its bones are, which is what others are fitted to
+        if parts.is_some() && !r.springs.is_empty() {
+            let steps = springs(exe, game);
+            for l in r.springs.iter().filter_map(|h| steps.get(h)) {
+                (0..3).for_each(|k| r.lift[k] += l[k]);
+            }
+        }
         let (Some(rim), Some(tyre)) = (&r.rim, &r.tyre) else { return Ok(Vec::new()) };
         let level = name.strip_suffix(exe.platform.ext("ft").as_str()).and_then(|s| ["_hi", "_mid"].into_iter().find(|x| s.ends_with(x)));
         let model = |p: &Part| -> Result<Vec<Drawable>> {
@@ -1082,6 +1119,8 @@ mod tests {
             tyre: Some(Part { name: 2, model: 2, at: vec![at(LF, 0.0, 1.0, 0.0, true, false), at(RF, 0.0, 1.0, pi, false, false)] }),
             sizes: vec![Size { axle: 3, rim: 0.5, ..Size::default() }],
             base: [0.2, 0.2, -1.0],
+            springs: Vec::new(),
+            lift: [0.0; 3],
         };
         let frag = fragment();
         let out = wheels(&frag, frag.len(), &bones, &r, &rim, &tyre);
@@ -1107,6 +1146,11 @@ mod tests {
         near(out[0].geometries[0].normals[1], [1.5 / s, 0.8 / 0.3 / s, 0.0]);
         near(out[2].geometries[0].normals[0], [-1.0, 0.0, 0.0]);
         assert!(out[1].geometries[0].normals.is_empty());
+        // a car lifted by 10 cm at the front: its front wheels are that much lower on it
+        let r = Recipe { lift: [0.1, 0.0, 0.3], ..r };
+        let lifted = wheels(&frag, frag.len(), &bones, &r, &rim, &tyre);
+        near(lifted[0].geometries[0].positions[0], [-1.0 - 0.1, 2.0, 0.4 + 0.15]);
+        near(lifted[3].geometries[0].positions[0], [1.0 - 0.15, 2.0, 0.4 + 0.2]);
         // without a rim or a tyre in the recipe: nothing
         assert!(wheels(&frag, frag.len(), &bones, &Recipe { tyre: None, ..r }, &rim, &tyre).is_empty());
     }

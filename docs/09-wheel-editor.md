@@ -10,6 +10,9 @@ to pick from.
 3. Set the colours and sizes on the right. **Front** and **Rear** change one axle alone.
 4. **Save**, then **Install in game**.
 
+The other vehicle tools show the car with the wheels you gave it. A car you [converted](07-cars.md) keeps its wheels in its
+own mod.
+
 ## Settings
 
 - **Colour**: the paint of the rim, and its finish, such as gloss, matte or chrome. Rims made of several pieces use the second and third colour too. The model shows which piece takes which.
@@ -21,6 +24,16 @@ to pick from.
 - **Rim position**: moves the rim in or out inside the tyre.
 
 The arrow beside a setting puts the game's own value back. **Reset** does that for the whole vehicle.
+
+## Ride height
+
+**Ride height** raises or lowers the car by up to 30 cm, in steps of 1 cm. **Front** and **Rear** change one end alone. The
+picture shows the car at its new height.
+
+- It uses the suspension steps of the game's own tuning shops. A car they offer none for has no such setting.
+- Lower steps also make the springs stiffer, as in the game.
+- A car that sits very low can have its wheels go into the arches. The picture shows how close they are when it stands still.
+- How a raised or lowered car drives has not been tested in the game yet.
 
 ## Your own rims and tyres
 
@@ -47,4 +60,4 @@ The arrow beside a setting puts the game's own value back. **Reset** does that f
 - Very large wheels can stick through the body.
 - A wheel of your own changes one of the game's models. Two mods that put something into the same model can't be used together.
 - Every tyre of the game is on some vehicle, so an imported tyre always goes on others too.
-- All vehicles share one large file, so saving takes about ten seconds and installing about half a minute. Two mods that both change wheels can't be used together. Put the changes into one mod.
+- Two mods can each change the wheels of cars. When both change the same car, the one installed last wins. A wheel mod saved before version 0.6.1 can't share: open it here and save it again.

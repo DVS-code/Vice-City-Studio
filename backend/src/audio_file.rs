@@ -22,6 +22,13 @@ pub struct Sound {
 impl Sound {
     pub fn read(path: &Path) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // which the reader below doesn't know
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+            let d = std::fs::read(path).with_context(|| format!("{name} can't be opened"))?;
+            if chunk(&d, b"fmt ").is_some_and(|f| f.starts_with(&[2, 0])) {
+                return Self::of_wav(&d).with_context(|| name.clone());
+            }
+        }
         let file = std::fs::File::open(path).with_context(|| format!("{name} can't be opened"))?;
         let mut hint = Hint::new();
         if let Some(e) = path.extension() {
@@ -68,6 +75,26 @@ impl Sound {
         Ok(out)
     }
 
+    /// A WAV file that is in memory: 16 bits, or the four bits of Microsoft's ADPCM.
+    pub fn of_wav(d: &[u8]) -> Result<Self> {
+        let f = chunk(d, b"fmt ").filter(|f| f.len() >= 16).context("this isn't a WAV file")?;
+        let data = chunk(d, b"data").context("there is no sound in the file")?;
+        let u16_at = |o: usize| u16::from_le_bytes([f[o], f[o + 1]]);
+        let (kind, channels, rate, block, bits) = (u16_at(0), usize::from(u16_at(2)), u32::from_le_bytes(f[4..8].try_into()?), usize::from(u16_at(12)), u16_at(14));
+        ensure!((1..=2).contains(&channels) && (8000..=192_000).contains(&rate), "a WAV file of an unknown kind");
+        let samples: Vec<f32> = match (kind, bits) {
+            (1, 16) => data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect(),
+            (2, 4) => {
+                let pairs: Vec<(i32, i32)> = f.get(22..).unwrap_or(&[]).chunks_exact(4).map(|b| (i32::from(i16::from_le_bytes([b[0], b[1]])), i32::from(i16::from_le_bytes([b[2], b[3]])))).collect();
+                ensure!(block > 7 * channels, "a WAV file of an unknown kind");
+                data.chunks(block).filter(|b| b.len() > 7 * channels).map(|b| adpcm(b, channels, if pairs.len() >= 7 { &pairs } else { &ADPCM })).collect::<Result<Vec<_>>>()?.concat()
+            }
+            _ => bail!("a WAV file of an unknown kind ({kind}, {bits} bits)"),
+        };
+        ensure!(samples.len() >= channels, "there is no sound in the file");
+        Ok(Self { rate, channels, samples })
+    }
+
     /// With this many channels, at this rate, from one second to another.
     pub fn to(&self, channels: usize, rate: u32, from: f64, to: Option<f64>) -> Result<Vec<f32>> {
         let frames = self.samples.len() / self.channels;
@@ -82,6 +109,73 @@ impl Sound {
         let each: Vec<Vec<f32>> = (0..channels).map(|c| resample(&mix(c), f64::from(self.rate) / f64::from(rate))).collect();
         Ok((0..each[0].len()).flat_map(|i| each.iter().map(move |c| c[i])).collect())
     }
+}
+
+/// A part of a WAV file.
+pub fn chunk<'a>(d: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+    if d.get(..4)? != b"RIFF" || d.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut o = 12;
+    loop {
+        let size = u32::from_le_bytes(d.get(o + 4..o + 8)?.try_into().ok()?) as usize;
+        let end = (o + 8).saturating_add(size).min(d.len());
+        if &d[o..o + 4] == name {
+            return Some(&d[o + 8..end]);
+        }
+        o = end + size % 2;
+    }
+}
+
+/// What the next sample is guessed from, in Microsoft's ADPCM, unless the file has its own.
+const ADPCM: [(i32, i32); 7] = [(256, 0), (512, -256), (0, 0), (192, 64), (240, 0), (460, -208), (392, -232)];
+
+fn adpcm(b: &[u8], channels: usize, pairs: &[(i32, i32)]) -> Result<Vec<f32>> {
+    const STEPS: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
+    let i16_at = |o: usize| i32::from(i16::from_le_bytes([b[o], b[o + 1]]));
+    let mut state = (0..channels)
+        .map(|c| {
+            let pair = *pairs.get(usize::from(b[c])).context("the sound is damaged")?;
+            Ok((pair, i16_at(channels + 2 * c), i16_at(3 * channels + 2 * c), i16_at(5 * channels + 2 * c)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut out: Vec<i32> = state.iter().map(|s| s.3).collect();
+    out.extend(state.iter().map(|s| s.2));
+    for (i, n) in b[7 * channels..].iter().flat_map(|v| [v >> 4, v & 15]).enumerate() {
+        let (pair, delta, last, before) = &mut state[i % channels];
+        let by = if n > 7 { i32::from(n) - 16 } else { i32::from(n) };
+        let v = (((*last * pair.0 + *before * pair.1) >> 8) + by * *delta).clamp(-32768, 32767);
+        (*before, *last) = (*last, v);
+        *delta = ((STEPS[usize::from(n)] * *delta) >> 8).clamp(16, i32::MAX / 768);
+        out.push(v);
+    }
+    Ok(out.into_iter().map(|v| v as f32 / 32768.0).collect())
+}
+
+/// The part of a WAV file of ours with the turns of the engine in it: where each starts, in samples, and turns a second.
+const TURNS: &[u8; 4] = b"VCSt";
+
+/// A WAV file with the turns of an engine, which a place of its kind takes as they are.
+pub fn engine_wav(samples: &[f32], rate: u32, turns: &[(u32, f32)]) -> Vec<u8> {
+    let mut w = wav(samples, 1, rate);
+    w.extend_from_slice(TURNS);
+    w.extend_from_slice(&(turns.len() as u32 * 8).to_le_bytes());
+    w.extend(turns.iter().flat_map(|t| t.0.to_le_bytes().into_iter().chain(t.1.to_le_bytes())));
+    let size = w.len() as u32 - 8;
+    w[4..8].copy_from_slice(&size.to_le_bytes());
+    w
+}
+
+/// The turns in such a file, with the rate they count in. None: any other file.
+pub fn turns(path: &Path) -> Option<(u32, Vec<(u32, f32)>)> {
+    if !path.extension()?.eq_ignore_ascii_case("wav") {
+        return None;
+    }
+    let d = std::fs::read(path).ok()?;
+    let rate = u32::from_le_bytes(chunk(&d, b"fmt ")?.get(4..8)?.try_into().ok()?);
+    let four = |b: &[u8]| -> [u8; 4] { b.try_into().unwrap() };
+    let all: Vec<(u32, f32)> = chunk(&d, TURNS)?.chunks_exact(8).map(|b| (u32::from_le_bytes(four(&b[..4])), f32::from_le_bytes(four(&b[4..])))).collect();
+    (all.len() >= 4 && all.windows(2).all(|w| w[0].0 < w[1].0) && all.iter().all(|t| (1.0..=400.0).contains(&t.1))).then_some((rate, all))
 }
 
 /// `x` at another rate: each sample that comes out is `step` of those that go in further on.
@@ -130,6 +224,62 @@ pub fn wav(samples: &[f32], channels: u16, rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Four bits a sample, as a file has them: each is the nearest to what it should be.
+    fn packed(x: &[f32], per_block: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        for b in x.chunks_exact(per_block) {
+            let v: Vec<i32> = b.iter().map(|v| (v * 32767.0) as i32).collect();
+            let (mut before, mut last, mut delta) = (v[0], v[1], 16 + (v[2] - v[1]).abs() / 4);
+            data.push(1);
+            for w in [delta, last, before] {
+                data.extend_from_slice(&(w as i16).to_le_bytes());
+            }
+            let mut nibbles = Vec::new();
+            for want in &v[2..] {
+                let guess = (last * 512 - before * 256) >> 8;
+                let by = ((want - guess) as f32 / delta as f32).round().clamp(-8.0, 7.0) as i32;
+                let got = (guess + by * delta).clamp(-32768, 32767);
+                (before, last) = (last, got);
+                let n = (by & 15) as usize;
+                delta = (([230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230][n] * delta) >> 8).max(16);
+                nibbles.push(n as u8);
+            }
+            data.extend(nibbles.chunks_exact(2).map(|n| n[0] << 4 | n[1]));
+        }
+        let block = (7 + (per_block - 2) / 2) as u16;
+        let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x02\0\x01\0".to_vec();
+        w.extend_from_slice(&48_000u32.to_le_bytes());
+        w.extend_from_slice(&26_250u32.to_le_bytes());
+        w.extend_from_slice(&block.to_le_bytes());
+        w.extend_from_slice(b"\x04\0data");
+        w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        w.extend(data);
+        w
+    }
+
+    #[test]
+    fn the_four_bits_of_microsoft_s_adpcm() {
+        let x: Vec<f32> = (0..12_800).map(|i| (i as f32 * 300.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.6).collect();
+        let s = Sound::of_wav(&packed(&x, 128)).unwrap();
+        assert_eq!((s.rate, s.channels, s.samples.len()), (48_000, 1, 12_800));
+        let off = x.iter().zip(&s.samples).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(off < 0.01, "{off}");
+    }
+
+    #[test]
+    fn a_wav_can_say_where_the_turns_are() {
+        let list: Vec<(u32, f32)> = (0..9).map(|i| (i * 1000, 10.0 + i as f32)).collect();
+        let f = std::env::temp_dir().join(format!("vcs-turns-{}.wav", std::process::id()));
+        std::fs::write(&f, engine_wav(&vec![0.25; 9999], 32_000, &list)).unwrap();
+        let (found, sound) = (turns(&f), Sound::read(&f).unwrap());
+        std::fs::write(&f, wav(&[0.25; 99], 1, 32_000)).unwrap();
+        let none = turns(&f);
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(found, Some((32_000, list)));
+        assert_eq!(sound.samples.len(), 9999);
+        assert!(none.is_none());
+    }
 
     #[test]
     fn a_wav_comes_back_at_another_rate() {

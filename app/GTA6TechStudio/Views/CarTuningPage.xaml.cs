@@ -37,7 +37,9 @@ public sealed partial class CarTuningPage : Page
     private Viewport3DX? _viewport;
     private DynoRoom? _room;
     private DynoRun? _run;
-    private EngineSynth? _synth;
+    private EngineSource? _synth;
+    /// <summary>The recordings of the car shown; null: not read yet, or it has none.</summary>
+    private EngineRecordings? _recordings;
     private EnginePlayer? _player;
     private readonly System.Diagnostics.Stopwatch _clock = new();
     private double _last, _still;
@@ -59,6 +61,12 @@ public sealed partial class CarTuningPage : Page
         Mod.Bind(this, SaveAsync, ReloadAsync);
         VoiceBox.ItemsSource = Voices.Select(v => v.Name).ToList();
         VoiceBox.SelectedIndex = 0;
+        ModelBox.Picked += async () =>
+        {
+            if (_vehicle is not { } vehicle) return;
+            Stash();
+            if (await OwnModAsync(vehicle)) await OpenVehicleAsync(vehicle); else await ShowVehicleAsync(vehicle);
+        };
         Loaded += async (_, _) => { EnsureDyno(); if (_vehicle != null) await ShowVehicleAsync(_vehicle); };
         Unloaded += (_, _) => { if (!IsLoaded) { Quiet(); ReleaseDyno(); } };
     }
@@ -70,6 +78,25 @@ public sealed partial class CarTuningPage : Page
         _ = Studio.PrepareAsync();
         _vehicles = (await Vehicles.AllAsync()).Where(v => v.IsCar).ToList();
         FillVehicles();
+        // the vehicle open in the other vehicle tools; what is changed on this one is kept (Stash)
+        if (ConvertedCars.Vehicle is { } name && name != _vehicle?.Name && _run == null && _vehicles.FirstOrDefault(v => v.Name == name) is { } vehicle)
+        {
+            if (VehicleList.Items.Contains(vehicle)) { VehicleList.SelectedItem = vehicle; VehicleList.ScrollIntoView(vehicle); }
+            else { Stash(); await OwnModAsync(vehicle); await OpenVehicleAsync(vehicle); }
+        }
+    }
+
+    /// <summary>
+    /// A converted car is tuned in its own mod, as it gets its livery there; not while the open mod has changes that aren't saved.
+    /// Returns whether the mod was switched, and the vehicle has to be opened (again).
+    /// </summary>
+    private async Task<bool> OwnModAsync(VehicleInfo vehicle)
+    {
+        if (Mod.Unsaved || _drafts.Count > 0 || _projects.Count > 0) return false;
+        if (ConvertedCars.Shown(vehicle.Name, await ConvertedCars.OfAsync(vehicle)) is not { } car || car.Name == EditMod.Name) return false;
+        _vehicle = null;   // so that the switch reads nothing twice
+        await Mod.SwitchToAsync(car.Name);
+        return true;
     }
 
     private void FillVehicles()
@@ -86,6 +113,7 @@ public sealed partial class CarTuningPage : Page
     {
         if (_filling || VehicleList.SelectedItem is not VehicleInfo vehicle || vehicle.Name == _vehicle?.Name) return;
         Stash();
+        await OwnModAsync(vehicle);
         await OpenVehicleAsync(vehicle);
     }
 
@@ -101,6 +129,7 @@ public sealed partial class CarTuningPage : Page
     {
         Quiet();
         _vehicle = vehicle;
+        ConvertedCars.Vehicle = vehicle.Name;
         _opened = null;
         _live = new();
         _liveDraft = null;
@@ -260,7 +289,7 @@ public sealed partial class CarTuningPage : Page
 
     private static readonly (string Name, EngineVoice? Voice)[] Voices =
     {
-        ("By the car", null), ("Four cylinders", new(4, false, false, true)), ("Four cylinders, turbo", new(4, true, false, true)), ("Six cylinders", new(6, false, false, true)),
+        ("The car's own", null), ("Four cylinders", new(4, false, false, true)), ("Four cylinders, turbo", new(4, true, false, true)), ("Six cylinders", new(6, false, false, true)),
         ("V8", new(8, false, false, true)), ("V10", new(10, false, false, true)), ("V12", new(12, false, false, true)), ("Diesel", new(6, true, true, false)),
     };
 
@@ -289,8 +318,29 @@ public sealed partial class CarTuningPage : Page
         if (_draft.Ratios.Length > 0) GearBox.SelectedIndex = DynoCar.PullGear(_handling?.Game.Ratios ?? _draft.Ratios);
     }
 
-    private EngineSynth Synth(DynoCar car, float rpm) =>
-        new(Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque)) { Rpm = rpm, Redline = car.Redline, Volume = (float)VolumeSlider.Value / 100 };
+    /// <summary>The car's own recordings, or a sound made up: of the kind that was picked, or by the car when it has no recordings.</summary>
+    private EngineSource Synth(DynoCar car, float rpm)
+    {
+        var voice = Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice;
+        EngineSource made = voice == null && _recordings is { } own ? new RecordedEngine(own) : new EngineSynth(voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque));
+        (made.Rpm, made.Redline, made.Volume) = (rpm, car.Redline, (float)VolumeSlider.Value / 100);
+        return made;
+    }
+
+    /// <summary>Reads what the car shown is heard with in the game, or in the mod of a converted car.</summary>
+    private async Task LoadVoiceAsync(int show, VehicleInfo vehicle, SavedPartsMod? car)
+    {
+        _recordings = null;
+        VoiceNote.Text = "Reading the car's recordings…";
+        EngineRecordings? found = null;
+        try { found = await Sounds.EngineAsync(vehicle.Name, car?.Folder); }
+        catch (Exception ex) { App.Log($"tuning sound of {vehicle.Name}: {ex}"); }
+        if (show != _shows) return;
+        _recordings = found;
+        VoiceNote.Text = found == null ? "This car has no recordings that can be played here, so its sound is made up."
+            : found.FromMod ? $"The recordings in {car!.Name}." : "The game's recordings.";
+        if (found != null && VoiceBox.SelectedIndex <= 0) ChangeVoice();
+    }
 
     private void Run_Click(object sender, RoutedEventArgs e)
     {
@@ -399,7 +449,9 @@ public sealed partial class CarTuningPage : Page
     }
 
     /// <summary>Another engine sound: the one that plays changes over.</summary>
-    private void Voice_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void Voice_SelectionChanged(object sender, SelectionChangedEventArgs e) => ChangeVoice();
+
+    private void ChangeVoice()
     {
         if (_run is not { } run || _handling == null || _player == null) return;
         _player.Dispose();
@@ -552,19 +604,26 @@ public sealed partial class CarTuningPage : Page
         SceneViewport.Release(viewport);
     }
 
+    private int _shows;
+
     private async Task ShowVehicleAsync(VehicleInfo vehicle)
     {
+        int show = ++_shows;
         Hint($"Loading {vehicle.Title}…", true);
         try
         {
-            var scene = await Vehicles.SceneAsync(vehicle);
-            if (_vehicle?.Name != vehicle.Name) return;
+            var car = await ModelBox.ShowAsync(vehicle);
+            if (show != _shows) return;
+            if (car != null) Hint($"Loading {car.Name}…", true);
+            _ = LoadVoiceAsync(show, vehicle, car);
+            var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car));
+            if (show != _shows || _vehicle?.Name != vehicle.Name) return;
             var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
             await Studio.PrepareAsync();
-            if (_vehicle?.Name != vehicle.Name || !IsLoaded) return;
+            if (show != _shows || _vehicle?.Name != vehicle.Name || !IsLoaded) return;
             EnsureDyno();
             Quiet();
-            _room!.Show(view);
+            _room!.Show(view, car != null);
             Gauge.Show(0, 0, 0);
             _tyre = _room.Tyre;
             FrameCar();
@@ -574,6 +633,7 @@ public sealed partial class CarTuningPage : Page
         }
         catch (Exception ex)
         {
+            if (show != _shows) return;
             Hint(ex.Message);
             App.Log($"tuning preview {vehicle.Name}: {ex}");
         }
@@ -603,6 +663,8 @@ public sealed partial class CarTuningPage : Page
                 await OpenVehicleAsync(vehicle);
                 return $"{vehicle.Name}: torque {(TorqueSlider.IsEnabled ? "on" : "locked")}, gearing {(FinalDriveSlider.IsEnabled ? "on" : "locked")}; {SharedNote.Text}; {_problem}";
             }
+            case "model": return a.Length > 2 ? ModelBox.TestPick(a[2]) : $"{_vehicle?.Name}: {ModelBox.TestState()}";
+            case "loaded": for (int i = 0; i < 600 && (Busy.IsActive || i < 5); i++) await Task.Delay(100); return HintText.Text;
             case "torque": TorqueSlider.Value = double.Parse(a[2], CultureInfo.InvariantCulture); break;
             case "final": FinalDriveSlider.Value = double.Parse(a[2], CultureInfo.InvariantCulture); break;
             case "gear": _ratios[int.Parse(a[2], CultureInfo.InvariantCulture) - 1].Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
@@ -623,6 +685,7 @@ public sealed partial class CarTuningPage : Page
             case "stop": Run_Click(this, null!); break;
             case "over": while (_run != null) await Task.Delay(100); break;
             case "pull-gear": GearBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture) - 1; break;
+            case "heard": for (int i = 0; i < 600 && VoiceNote.Text.StartsWith("Reading"); i++) await Task.Delay(100); return $"{VoiceNote.Text} {_recordings?.Parts.Count} parts; playing {_synth?.GetType().Name}";
             case "voice": VoiceBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture); break;
             case "keep": Keep_Click(this, null!); return string.Join(", ", (SlotList.ItemsSource as List<KeptRun>)!.Select(k => $"{k.Name}: {k.Figures}"));
             case "slot": Compare(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;

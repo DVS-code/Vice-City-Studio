@@ -450,13 +450,21 @@ fn look(made_of: &str, slot: &str, front: bool) -> Option<&'static str> {
     if has(&["carpaint"]) && !has(&["_trim"]) {
         return Some("Paint");
     }
-    Some(if has(&["interior"]) {
+    Some(if has(&["carpet"]) {
+        "Carpet"
+    } else if has(&["leather"]) {
+        "Leather"
+    } else if has(&["fabric", "alcantara", "suede", "cloth"]) {
+        "Fabric"
+    } else if has(&["interior"]) {
         "Interior"
     } else if has(&["carbon"]) {
         "Carbon"
     } else if has(&["rubber"]) {
         "Rubber"
-    } else if has(&["chrome", "nickel", "aluminum", "steel", "metal"]) && !has(&["black", "dark", "plastic"]) {
+    } else if has(&["chrome"]) && !has(&["black", "dark"]) {
+        "Chrome"
+    } else if has(&["nickel", "aluminum", "steel", "metal"]) && !has(&["black", "dark", "plastic"]) {
         "Metal"
     } else {
         "Plastic"

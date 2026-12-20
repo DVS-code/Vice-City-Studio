@@ -10,6 +10,56 @@ public static class ModInstaller
 
     public static string FolderOf(string name) => Path.Combine(App.Settings.ProjectsFolder, name);
 
+    /// <summary>The folder in the projects folder that an installed mod was made in. Null: there is none, or more than one could be it.</summary>
+    public static string? ProjectOf(string installed)
+    {
+        var root = App.Settings.ProjectsFolder;
+        if (!Directory.Exists(root)) return null;
+        bool Same(string? name) => string.Equals(name, installed, StringComparison.OrdinalIgnoreCase);
+        var found = Directory.EnumerateDirectories(root)
+            .Where(d => (File.Exists(Path.Combine(d, "vicerpf-mod.json")) || ModActions.Any(d)) && Same(ModActions.NameOf(d))).ToList();
+        return found.FirstOrDefault(d => Same(Path.GetFileName(d))) ?? (found.Count == 1 ? found[0] : null);
+    }
+
+    /// <summary>Uninstalls a mod and then deletes its folder for good. Null when done, else what went wrong.</summary>
+    public static async Task<string?> RemoveAsync(string name, Action<string>? log = null)
+    {
+        string? wrong = null;
+        try
+        {
+            await EditMod.RunAsync(async () =>
+            {
+                if (ProjectOf(name) is not { } folder) { wrong = $"{name} was not removed: its folder isn't in {App.Settings.ProjectsFolder}."; return; }
+                var result = await Vicerpf.ModUninstallAsync(name, log);
+                if (!result.Ok) { wrong = "Uninstall failed: nothing was changed, and the mod's folder is still there."; log?.Invoke(result.Combined); return; }
+                try { await Task.Run(() => Delete(folder)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    wrong = $"{name} is uninstalled, but its folder could not be deleted, perhaps because a program has it open. Close that program, then delete the folder in File Explorer: {folder}";
+                    log?.Invoke(ex.Message);
+                    return;
+                }
+                log?.Invoke($"Deleted {folder}");
+                await EditMod.GoneAsync(folder);
+            });
+        }
+        catch (ToolException ex) { return ex.Message; }
+        return wrong;
+    }
+
+    /// <summary>Deletes a mod's folder. It is renamed first: that fails while a file in it is in use, and then it is still whole.</summary>
+    private static void Delete(string folder)
+    {
+        var aside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(folder))!, $".deleting-{Guid.NewGuid():N}");
+        Directory.Move(folder, aside);
+        // a link's own files are somewhere else, and stay
+        var all = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        if (!File.GetAttributes(aside).HasFlag(FileAttributes.ReparsePoint))
+            foreach (var f in new DirectoryInfo(aside).EnumerateFileSystemInfos("*", all).Where(f => f.Attributes.HasFlag(FileAttributes.ReadOnly)))
+                f.Attributes &= ~FileAttributes.ReadOnly;
+        Directory.Delete(aside, true);
+    }
+
     /// <summary>Writes the manifest of a filled mod folder and checks it. Null when good, else what is wrong.</summary>
     public static async Task<string?> PackageAsync(string folder, string name, Action<string>? log = null)
     {
@@ -32,8 +82,32 @@ public static class ModInstaller
             log?.Invoke($"Mod loader: {Vicerpf.InstallLoader()}");
         }
         if (NoRoom(folder) is { } wrong) return wrong;
+        if (await Task.Run(() => Unlisted(folder)) is { } missed)
+        {
+            App.Log($"install: {folder}: {missed} is not in the mod's list of files; the list is made again");
+            if (await PackageAsync(folder, ModActions.NameOf(folder), log) is { } bad) return bad;
+        }
         var result = await Vicerpf.ModInstallAsync(folder, log);
         return result.Ok ? null : result.Combined;
+    }
+
+    /// <summary>A file for the game that is in a mod made here but not in its list of files, which is all that gets installed: an editor put it
+    /// there after the mod was saved (a rim or tyre from outside the game). Null when there is none.</summary>
+    private static string? Unlisted(string folder)
+    {
+        var manifest = Path.Combine(folder, "vicerpf-mod.json");
+        if (!CarWheels.SameFolder(Path.GetDirectoryName(Path.GetFullPath(folder)) ?? "", App.Settings.ProjectsFolder) || !File.Exists(manifest)) return null;
+        try
+        {
+            var listed = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(manifest))?["files"]?.AsArray().Select(f => f?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return listed == null ? null : Directory.EnumerateDirectories(folder, "*.rpf")
+                .SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).FirstOrDefault(f => !listed.Contains(f));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            App.Log($"list of files of {folder}: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>A changed archive is written anew, whole, into the mods folder the first time; one already there is

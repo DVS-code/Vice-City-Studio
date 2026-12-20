@@ -180,7 +180,7 @@ public sealed partial class ShellPage : Page
     /// <summary>The Wheel Editor: the Part Editor's Wheels tab.</summary>
     public void OpenWheels()
     {
-        if (ContentFrame.Content is PartsPage parts) _ = parts.ShowViewAsync(true);
+        if (ContentFrame.Content is PartsPage parts) _ = parts.ShowWheelsTabAsync();
         else ContentFrame.Navigate(typeof(PartsPage), new PartsPage.Wheels());
     }
 

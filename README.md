@@ -16,7 +16,7 @@
 |---|---|
 | **Vehicle Browser** | Shows every vehicle whole in 3D, in any paint, and exports it |
 | **Part Editor** | Moves, turns, resizes, hides, replaces and adds parts, from other vehicles or your own 3D models |
-| **Car Converter** | Puts a car model of your own, a FiveM car, a Need for Speed Unbound car or a car from your copy of Forza Horizon 6, onto a car of the game |
+| **Car Converter** | Puts a car model of your own, a FiveM car, a Need for Speed Unbound car or a car from your copy of Forza Horizon 6, onto a car of the game, with its lamps and lights in place |
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
 | **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
@@ -28,7 +28,8 @@
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
 | **Sound Editor** (beta) | Changes what vehicles sound like: another vehicle's sounds or recordings of your own |
-| **Wheel Editor** | The Part Editor's Wheels tab: other rims, tyres, rim colours, sizes, camber and stance |
+| **Livery Editor** | Puts your own pictures on a car's paint, and changes or adds window stickers |
+| **Wheel Editor** | The Part Editor's Wheels tab: other rims, tyres, rim colours, sizes, camber, stance and ride height |
 | **UV Editor** | Moves the parts of a model on its texture |
 | **File Editor** | Edits data (XML), texts and textures |
 | **Archive Browser** | Browses, converts and extracts the game's files |
@@ -71,7 +72,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - **Scripts and programs of others.** A mod can bring scripts, and buttons that start a program. The app tells you before it installs one. Only install what you trust.
 - **Keep copies of your saves.** The Save Editor makes a backup before each change, but editing saves is at your own risk.
 - **PS5 saves go to an online service.** Only GarlicSaves can unlock them, so your save file and PSN account ID are sent there when you use that page.
-- Textures of imported 3D models aren't carried over yet; the parts take a material of the game. Collision and ray-traced reflections keep a vehicle's old shape.
+- Textures of imported 3D models aren't carried over yet; the parts take a material of the game. Collisions keep a vehicle's old shape.
 
 This is an early version. Please [report](https://github.com/DVS-code/Vice-City-Studio/issues) what doesn't work.
 

@@ -38,6 +38,9 @@
                 <SelectorBar x:Name="ViewBar" SelectionChanged="ViewBar_SelectionChanged" VerticalAlignment="Center">
                     <SelectorBarItem x:Name="PartsItem" Text="Parts" IsSelected="True"/>
                     <SelectorBarItem x:Name="WheelsItem" Text="Wheels" ToolTipService.ToolTip="Rims, tyres, rim colours, sizes and how the wheels stand"/>
+                    <SelectorBarItem x:Name="UpgradesItem" Text="Upgrades" ToolTipService.ToolTip="The parts the game's tuning shops can fit to it: spoilers, bumpers, hoods"/>
+                    <SelectorBarItem x:Name="LightsItem" Text="Lights and places" ToolTipService.ToolTip="Where the lamps shine from and how, where exhaust fumes and backfire come out, and where the license plates sit"/>
+                    <SelectorBarItem x:Name="PlatesItem" Text="License plates" ToolTipService.ToolTip="Which of the game's plates it has, and what is on them"/>
                 </SelectorBar>
             </StackPanel>
             <TextBlock x:Name="CarText" Grid.Column="1" Margin="14,10,0,0" VerticalAlignment="Center" FontSize="16" Opacity="0.7"/>
@@ -86,6 +89,67 @@
                 <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search parts" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
                 <ComboBox x:Name="GroupBox" Grid.Row="1" HorizontalAlignment="Stretch" SelectionChanged="GroupBox_SelectionChanged" AutomationProperties.Name="Show"/>
                 <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="0">
+                    <Grid>
+                    <ListView x:Name="UpgradeList" SelectionMode="Single" IsItemClickEnabled="True" Visibility="Collapsed"
+                              SelectionChanged="UpgradeList_SelectionChanged" ItemClick="UpgradeList_ItemClick" DoubleTapped="PartList_DoubleTapped">
+                        <ListView.GroupStyle>
+                            <GroupStyle>
+                                <GroupStyle.HeaderTemplate>
+                                    <DataTemplate x:DataType="local:UpgradeGroup">
+                                        <TextBlock Text="{x:Bind Name}" FontSize="14" FontWeight="SemiBold"/>
+                                    </DataTemplate>
+                                </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                        </ListView.GroupStyle>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="MinHeight" Value="36"/>
+                                <Setter Property="Padding" Value="12,4,8,4"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:UpgradeRow">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Visibility="{x:Bind Details, Mode=OneWay}" Style="{StaticResource MutedTextStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" Width="8" Height="8" CornerRadius="4" Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                            Visibility="{x:Bind Dot, Mode=OneWay}" ToolTipService.ToolTip="Changed"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <ListView x:Name="PlateList" SelectionMode="Single" Visibility="Collapsed" SelectionChanged="PlateList_SelectionChanged" AutomationProperties.Name="License plates">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="12,6,8,6"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:PlateRow">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="84" Height="42" CornerRadius="3">
+                                        <Image Source="{x:Bind Picture}" Stretch="Fill"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                                        <TextBlock Text="{x:Bind Detail}" Style="{StaticResource MutedTextStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
                     <ListView x:Name="PartList" SelectionMode="Extended" SelectionChanged="PartList_SelectionChanged" DoubleTapped="PartList_DoubleTapped">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
@@ -101,7 +165,10 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="3" Width="12" Height="12" CornerRadius="6" Margin="0,0,8,0" Background="{x:Bind Lamp, Mode=OneWay}" Opacity="{x:Bind Fade, Mode=OneWay}"
+                                            Visibility="{x:Bind Lamps}"/>
                                     <TextBlock Text="{x:Bind Label}" Opacity="{x:Bind Fade, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Bone}"/>
                                     <Border Grid.Column="1" Width="8" Height="8" CornerRadius="4" Background="{ThemeResource AccentFillColorDefaultBrush}"
                                             Visibility="{x:Bind Dot, Mode=OneWay}" ToolTipService.ToolTip="Changed"/>
@@ -113,6 +180,7 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+                    </Grid>
                 </Border>
             </Grid>
 
@@ -126,6 +194,7 @@
                         <ToggleButton x:Name="MoveMode" Content="Move" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="G"/>
                         <ToggleButton x:Name="TurnMode" Content="Rotate" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="R"/>
                         <ToggleButton x:Name="SizeMode" Content="Scale" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="S"/>
+                        <ToggleButton x:Name="BeamsMode" Content="All beams" Style="{StaticResource ModeStyle}" Click="Beams_Click" Visibility="Collapsed"/>
                         <AppBarSeparator/>
                         <Button Content="Frame" Style="{StaticResource GhostAccentButtonStyle}" Click="Frame_Click" ToolTipService.ToolTip="F"/>
                     </StackPanel>
@@ -150,13 +219,59 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock x:Name="NothingText" Text="Click a part to edit it" Opacity="0.6" HorizontalAlignment="Center" Margin="0,60,0,0"/>
+                <TextBlock x:Name="NothingText" Text="Click a part to edit it" Opacity="0.6" HorizontalAlignment="Center" Margin="12,60,12,0" TextWrapping="Wrap" TextAlignment="Center"/>
+                <ScrollViewer x:Name="PlatePanel" Visibility="Collapsed" Padding="0,0,12,0">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="PlateTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <StackPanel Spacing="4">
+                            <Border CornerRadius="6" Height="142">
+                                <Image x:Name="PlateImage" Stretch="Fill" AutomationProperties.Name="The plate as it is now"/>
+                            </Border>
+                            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="A likeness: the game draws its own pictures and letters on it."/>
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBox x:Name="PlateText" Header="Text" MaxLength="8" CharacterCasing="Upper" TextChanged="PlateText_TextChanged"/>
+                            <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="Up to 8 letters, numbers and spaces. Empty: what the game puts on it."/>
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Picture"/>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="PlatePick" Content="Own picture…" HorizontalAlignment="Stretch" Click="PlatePick_Click"/>
+                                <Button x:Name="PlateNoPicture" Grid.Column="1" Content="The game's" HorizontalAlignment="Stretch" Click="PlateNoPicture_Click"/>
+                            </Grid>
+                            <CheckBox x:Name="PlateFill" Content="Stretch it over the whole plate" Click="PlateFill_Click"/>
+                            <TextBlock x:Name="PlateOwn" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <ComboBox x:Name="PlateFront" Header="Plate at the front" HorizontalAlignment="Stretch" SelectionChanged="PlateFront_SelectionChanged">
+                            <x:String>As in the game</x:String>
+                            <x:String>Yes</x:String>
+                            <x:String>No</x:String>
+                        </ComboBox>
+                        <TextBlock x:Name="PlateNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Content="Move it…" HorizontalAlignment="Stretch" Click="PlateMove_Click" ToolTipService.ToolTip="Where it sits on the car: the Lights and places tab"/>
+                            <Button x:Name="PlateReset" Grid.Column="1" Content="Reset" HorizontalAlignment="Stretch" Click="PlateReset_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
                 <ScrollViewer x:Name="PartPanel" Visibility="Collapsed" Padding="0,0,12,0">
                     <StackPanel Spacing="12">
                         <StackPanel>
                             <TextBlock x:Name="PartTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="PartDetail" Style="{StaticResource MutedTextStyle}"/>
                         </StackPanel>
+                        <Grid x:Name="LampPick" Visibility="Collapsed">
+                            <CheckBox x:Name="BothSides" Content="Both sides" IsChecked="True" ToolTipService.ToolTip="What you change on a lamp or an exhaust changes on the one across from it too"/>
+                            <HyperlinkButton x:Name="SameKind" HorizontalAlignment="Right" Click="SameKind_Click"/>
+                        </Grid>
                         <Grid ColumnSpacing="8" RowSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -167,22 +282,46 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <DropDownButton Content="Replace" Grid.ColumnSpan="2" HorizontalAlignment="Stretch">
+                            <DropDownButton x:Name="PutIntoButton" Content="Put into a tuning option" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout x:Name="PutIntoMenu" Placement="Bottom"/>
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                            <DropDownButton x:Name="ReplaceButton" Content="Replace" Grid.ColumnSpan="2" HorizontalAlignment="Stretch">
                                 <DropDownButton.Flyout>
                                     <MenuFlyout Placement="Bottom">
                                         <MenuFlyoutItem Text="With a file…" Icon="OpenFile" Click="ReplaceFile_Click"/>
                                         <MenuFlyoutItem Text="With a part of a vehicle…" Click="ReplaceVehicle_Click">
                                             <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEC47;"/></MenuFlyoutItem.Icon>
                                         </MenuFlyoutItem>
+                                        <MenuFlyoutSubItem x:Name="ReplaceUpgrade" Text="With another of this car's upgrades" Visibility="Collapsed"/>
                                     </MenuFlyout>
                                 </DropDownButton.Flyout>
                             </DropDownButton>
-                            <Button Grid.Row="1" Content="Duplicate" HorizontalAlignment="Stretch" Click="Duplicate_Click" ToolTipService.ToolTip="Ctrl+D"/>
-                            <Button Grid.Row="1" Grid.Column="1" Content="Copy to other side" HorizontalAlignment="Stretch" Padding="4,5,4,6" Click="OtherSide_Click"/>
+                            <Button x:Name="DuplicateButton" Grid.Row="1" Content="Duplicate" HorizontalAlignment="Stretch" Click="Duplicate_Click" ToolTipService.ToolTip="Ctrl+D"/>
+                            <Button x:Name="OtherSideButton" Grid.Row="1" Grid.Column="1" Content="Copy to other side" HorizontalAlignment="Stretch" Padding="4,5,4,6" Click="OtherSide_Click"/>
                             <Button Grid.Row="2" x:Name="RemoveButton" Content="Remove" HorizontalAlignment="Stretch" Click="Remove_Click" ToolTipService.ToolTip="Delete"/>
-                            <Button Grid.Row="2" Grid.Column="1" Content="Reset" HorizontalAlignment="Stretch" Click="Reset_Click"/>
+                            <Button Grid.Row="2" Grid.Column="1" x:Name="ResetButton" Content="Reset" HorizontalAlignment="Stretch" Click="Reset_Click"/>
                         </Grid>
 
+                        <StackPanel x:Name="UpgradePanel" Spacing="8" Visibility="Collapsed">
+                            <Button x:Name="SwapButton" Content="Make it the car's own" HorizontalAlignment="Stretch" Click="Swap_Click"
+                                    ToolTipService.ToolTip="It goes on the car, and the part it stands in for becomes the upgrade"/>
+                            <DropDownButton x:Name="HidesButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <TextBlock x:Name="HidesText" TextTrimming="CharacterEllipsis" MaxWidth="230"/>
+                                <DropDownButton.Flyout>
+                                    <Flyout x:Name="HidesFlyout" Placement="Bottom" Opening="HidesFlyout_Opening">
+                                        <StackPanel Width="270" Spacing="8">
+                                            <TextBlock Text="Not drawn while it is fitted" FontWeight="SemiBold"/>
+                                            <ListView x:Name="HidesList" SelectionMode="Multiple" Height="330" SelectionChanged="HidesList_SelectionChanged"/>
+                                            <Button x:Name="HidesAuto" Content="Automatic" HorizontalAlignment="Stretch" Click="HidesAuto_Click"/>
+                                        </StackPanel>
+                                    </Flyout>
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                        </StackPanel>
+
+                        <StackPanel x:Name="PosePanel" Spacing="12">
                         <Grid ColumnSpacing="6" RowSpacing="6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="62"/>
@@ -207,7 +346,7 @@
                             <NumberBox x:Name="TX" Grid.Row="2" Grid.Column="1" Tag="3" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Rotate X"/>
                             <NumberBox x:Name="TY" Grid.Row="2" Grid.Column="2" Tag="4" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Rotate Y"/>
                             <NumberBox x:Name="TZ" Grid.Row="2" Grid.Column="3" Tag="5" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Rotate Z"/>
-                            <TextBlock Grid.Row="3" Text="Scale %" FontSize="12" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="SizeText" Grid.Row="3" Text="Scale %" FontSize="12" VerticalAlignment="Center"/>
                             <NumberBox x:Name="SX" Grid.Row="3" Grid.Column="1" Tag="6" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale X"/>
                             <NumberBox x:Name="SY" Grid.Row="3" Grid.Column="2" Tag="7" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale Y"/>
                             <NumberBox x:Name="SZ" Grid.Row="3" Grid.Column="3" Tag="8" Style="{StaticResource FieldStyle}" ValueChanged="Field_ValueChanged" AutomationProperties.Name="Scale Z"/>
@@ -230,6 +369,11 @@
                             <Button Grid.Column="3" Content="Z" Tag="2" HorizontalAlignment="Stretch" Click="Quarter_Click" AutomationProperties.Name="Turn 90° about Z"/>
                         </Grid>
                         <Button x:Name="FlipButton" Content="Flip left and right" HorizontalAlignment="Stretch" Click="Flip_Click"/>
+                        </StackPanel>
+
+                        <StackPanel x:Name="LampPanel" Spacing="10" Visibility="Collapsed">
+                            <TextBlock x:Name="LampText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        </StackPanel>
 
                         <StackPanel x:Name="NewPartPanel" Spacing="12">
                             <ComboBox x:Name="FinishBox" Header="Finish" HorizontalAlignment="Stretch" SelectionChanged="FinishBox_SelectionChanged"/>

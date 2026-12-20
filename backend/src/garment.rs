@@ -1257,7 +1257,7 @@ fn write_preview(m: &Made, at: &Path) -> Result<()> {
             let mine = m.idx.chunks_exact(3).filter(|t| m.material[t[0] as usize] as usize == c).flatten();
             let idx = mine.map(|&v| *to.entry(v).or_insert_with(|| { pos.push(m.pos[v as usize]); nrm.push(m.nrm[v as usize]); uv.push(laid_out(m.pos[v as usize], m.nrm[v as usize])); pos.len() as u32 - 1 })).collect();
             let linear = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
-            Group { name: format!("garment_{c}"), material: Some(format!("garment_{c}")), rgba: [linear(rgb[0]), linear(rgb[1]), linear(rgb[2]), 1.0], pos, nrm, idx, uv: Some(uv), picture: None }
+            Group { name: format!("garment_{c}"), material: Some(format!("garment_{c}")), rgba: [linear(rgb[0]), linear(rgb[1]), linear(rgb[2]), 1.0], pos, nrm, idx, uv: Some(uv), picture: None, tag: None }
         })
         .collect();
     if let Some(p) = at.parent() {

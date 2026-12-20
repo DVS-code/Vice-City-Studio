@@ -1,7 +1,7 @@
 # Car Tuning Shop
 
 A dyno for the game's cars. Put a car on the rollers, run it up through its gears, and read its power and torque. Then
-change the torque and the gearing and run it again. **Save** puts the new numbers into the mod.
+change the torque and the gearing and run it again. **Save** puts the new numbers into the mod; for a car you converted, that is the car's own mod.
 
 1. Pick a car on the left. It goes onto the rollers.
 2. **Start run**. The car works up through the gears, then pulls at full throttle to the end of its range in the gear
@@ -10,6 +10,10 @@ change the torque and the gearing and run it again. **Save** puts the new number
    anywhere along the curve.
 4. Change the sliders under **Tune**: the torque, the final drive and each gear. Then **Run again**.
 5. **Save**, then **Install in game**.
+
+The box **Model** below the list puts the car you [converted](07-cars.md) onto it on the rollers, or **The game's own**. A
+converted car drives with the numbers of the game car it is on, so they are tuned together. That goes for a car
+[added as a new car](18-add-on-vehicles.md) too.
 
 **Stop** ends a run early. Drag in the view to look around the car, and double-click to go back.
 
@@ -20,9 +24,12 @@ the difference in power and torque. The arrow beside it puts its settings back i
 
 ## The sound
 
-The engine is made up on your PC from the car's torque curve and its speed range; it is not the game's recording. The
-speaker button has the volume, and other engines to try: four cylinders, V8, V12, diesel and so on. The choice changes
-only what you hear here. To change a car's sound in the game, use the [Sound Editor](07-sounds.md).
+You hear the car's own recordings from the game. With a car you [converted](07-cars.md), you hear the ones in its mod, so
+an engine sound you brought from Forza plays here too. Cars without recordings that can be played here, such as electric
+ones, get a sound made up from their torque curve.
+
+The speaker button has the volume, and made-up engines to try: four cylinders, V8, V12, diesel and so on. That choice
+changes only what you hear here. To change a car's sound in the game, use the [Sound Editor](07-sounds.md).
 
 ## What the numbers are
 

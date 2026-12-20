@@ -230,6 +230,82 @@ pub fn changelog(d: &Diff, old: &str, new: &str, out: &mut dyn Write) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    /// Which entries name the hashes listed in the file VICERPF_FIND (one a line: 16 hex digits for a texture, model or
+    /// entry, 8 for a joaat), in what is read of each entry of VICERPF_GAME_DIR: the virtual block of a resource, all of
+    /// any other. Sounds, films, animations and collisions are left out. Prints `hash<TAB>entry`.
+    #[test]
+    #[ignore = "reads gigabytes: VICERPF_GAME_DIR=... VICERPF_FIND=... cargo test --release -- --ignored --nocapture"]
+    fn who_names() {
+        use std::collections::HashSet;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let Some(list) = std::env::var_os("VICERPF_FIND") else { return };
+        let text = std::fs::read_to_string(list).unwrap();
+        let (mut wide, mut short) = (HashSet::<u64>::new(), HashSet::<u32>::new());
+        for w in text.split_whitespace() {
+            if w.len() == 16 { wide.insert(u64::from_str_radix(w, 16).unwrap()); } else { short.insert(u32::from_str_radix(w, 16).unwrap()); }
+        }
+        // by its first two bytes, most places are passed over
+        let mut first = vec![false; 0x1_0000];
+        wide.iter().map(|h| *h as u16).chain(short.iter().map(|h| *h as u16)).for_each(|h| first[h as usize] = true);
+        let archives = ctx.archives(&dir).unwrap();
+        let left_out = ["audio.rpf", "movies.rpf", "navmeshes.rpf", "anim.rpf", "pack/core_bvh4"];
+        let jobs: Vec<_> = archives.iter().filter(|a| !left_out.iter().any(|l| a.label.replace('\\', "/").starts_with(l)))
+            .flat_map(|a| a.entries.iter().filter(|e| !a.is_archive(e)).map(move |e| (a, e))).collect();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+        let (read, bytes) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let failed = std::sync::Mutex::new(Vec::new());
+        let mut hits: Vec<(String, String)> = pool.install(|| {
+            jobs.par_iter().flat_map_iter(|(a, e)| {
+                let name = || format!("{}/{}", a.label, ctx.name(e));
+                let d = if e.virt > 0 && e.cipher.is_none() && !e.chunks.is_empty() { virt(a, e) } else if e.size <= 512 << 20 { a.read(&ctx.exe, e).map_err(|x| x.to_string()) } else { Err(format!("{} bytes", e.size)) };
+                let d = d.unwrap_or_else(|x| {
+                    failed.lock().unwrap().push(format!("{}: {x}", name()));
+                    Vec::new()
+                });
+                read.fetch_add(1, Relaxed);
+                bytes.fetch_add(d.len(), Relaxed);
+                let mut here = HashSet::new();
+                for at in 0..d.len().saturating_sub(3) {
+                    if !first[u16::from_le_bytes([d[at], d[at + 1]]) as usize] { continue }
+                    let s = u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+                    if short.contains(&s) { here.insert(format!("{s:08x}")); }
+                    if let Some(w) = d.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).filter(|w| wide.contains(w)) { here.insert(format!("{w:016x}")); }
+                }
+                here.into_iter().map(|h| (h, name())).collect::<Vec<_>>()
+            }).collect()
+        });
+        hits.sort();
+        for (h, e) in &hits { println!("{h}\t{e}") }
+        let failed = failed.into_inner().unwrap();
+        println!("{} entries, {} bytes read; {} not read", read.into_inner(), bytes.into_inner(), failed.len());
+        failed.iter().take(40).for_each(|f| println!("NOT READ {f}"));
+    }
+
+    /// A resource's virtual block alone.
+    fn virt(a: &vicerpf_core::rpf::Archive, e: &vicerpf_core::rpf::Entry) -> std::result::Result<Vec<u8>, String> {
+        use std::io::Read;
+        let want = (e.virt as usize).min(e.size as usize);
+        let mut d = Vec::with_capacity(want);
+        let mut pos = e.stored - e.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>();
+        for c in &e.chunks {
+            if d.len() >= want { break }
+            let piece = a.src.read_at(a.base + e.offset + pos, c.stored as usize).map_err(|x| x.to_string())?;
+            let n = (want - d.len()).min(c.size as usize);
+            match c.codec {
+                0 => d.extend_from_slice(&piece[..n]),
+                3 => {
+                    let at = d.len();
+                    d.resize(at + n, 0);
+                    flate2::read::ZlibDecoder::new(&piece[..]).read_exact(&mut d[at..]).map_err(|x| x.to_string())?;
+                }
+                x => return Err(format!("codec {x}")),
+            }
+            pos += (c.stored + c.pad) as u64;
+        }
+        Ok(d)
+    }
 
     #[test]
     fn changelog_groups_by_archive_and_type() {

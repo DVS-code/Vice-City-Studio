@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use sixng_core::meta7a::joaat;
 use sixng_core::texture::{Fmt, to_rgba};
 
-use crate::car_convert::{Group, IDENTITY, Mat4, Picture, apply, bbox, mul, names_place, names_say, normal_matrix, normalize, smooth_normals, write_glb};
+use crate::car_convert::{Group, IDENTITY, Mat4, Picture, apply, bbox, mul, names_place, names_say, normal_matrix, normalize, smooth_normals, write_glb_lit};
+use crate::shine::{self, Shine};
 
 /// No car comes near these; a broken file would ask for more.
 const LARGEST: usize = 1 << 30;
@@ -442,9 +443,17 @@ fn look(s: &Shader, bone: &str, along: f32) -> Option<&'static str> {
     }
     Some(if is(&["tire"]) {
         if has(&["tire", "tyre"]) { "Tyre" } else { "Rim" }
-    } else if has(&["chrome", "alu", "metal", "steel", "acier", "mirror"]) {
+    } else if has(&["chrome"]) {
+        "Chrome"
+    } else if has(&["alu", "metal", "steel", "acier", "mirror"]) {
         "Metal"
-    } else if has(&["leather", "alcantara", "fabric", "carpet", "wood"]) || is(&["interior", "interior2", "dash_emissive", "dash_emissive_opaque"]) {
+    } else if has(&["carpet"]) {
+        "Carpet"
+    } else if has(&["leather"]) {
+        "Leather"
+    } else if has(&["alcantara", "fabric", "cloth", "suede"]) {
+        "Fabric"
+    } else if has(&["wood"]) || is(&["interior", "interior2", "dash_emissive", "dash_emissive_opaque"]) {
         "Interior"
     } else if has(&["rubber", "tire", "tyre"]) {
         "Rubber"
@@ -461,10 +470,7 @@ fn colour(look: &str, paint: [f32; 3]) -> [f32; 4] {
         "Glass" => [0.1, 0.12, 0.14, 0.45],
         "Headlight" => [0.85, 0.87, 0.9, 1.0],
         "Taillight" => [0.55, 0.02, 0.02, 1.0],
-        "Metal" | "Rim" => [0.55, 0.56, 0.58, 1.0],
-        "Interior" => [0.12, 0.11, 0.1, 1.0],
-        "Rubber" | "Tyre" => [0.025, 0.025, 0.025, 1.0],
-        _ => [0.06, 0.06, 0.065, 1.0],
+        _ => crate::forza::colour(look),
     }
 }
 
@@ -476,6 +482,11 @@ fn finish(look: &str) -> &'static str {
         "Headlight" => "headlight",
         "Taillight" => "taillight",
         "Metal" => "metal",
+        "Chrome" => "chrome",
+        "Leather" => "leather",
+        "Fabric" => "fabric",
+        "Carpet" => "carpet",
+        "Interior" => "softtrim",
         "Rubber" => "rubber",
         "Tyre" | "Rim" => "wheel",
         _ => "plastic",
@@ -608,10 +619,15 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
     // by part, material and texture: some materials of one name have several
     let mut groups: BTreeMap<(String, String, &str), Group> = BTreeMap::new();
     let (mut left_out, mut missing) = (0usize, Vec::new());
+    let mut plates: Vec<Shine> = Vec::new();
     for c in &all {
         let Some(b) = bbox(c.pos.iter()) else { continue };
         let along = ((b.0[1] + b.1[1]) / 2.0 - middle) / reach;
         let bone = bones.get(c.bone).map_or("", |b| b.name.as_str());
+        if shaders.get(c.shader).is_some_and(|s| s.file == joaat("vehicle_licenseplate.sps")) {
+            let pos: Vec<[f32; 3]> = c.pos.iter().map(|v| [-v[0], -v[1], v[2]]).collect();
+            plates.extend(shine::plate(&pos, &c.idx).filter(|p| plates.iter().all(|o| o.at[1] * p.at[1] < 0.0)));
+        }
         let (Some(part), Some((s, mut look))) = (moves_with(&bones, c.bone), shaders.get(c.shader).and_then(|s| Some((s, look(s, bone, along)?)))) else {
             left_out += c.idx.len() / 3;
             continue;
@@ -664,7 +680,19 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
     }
     let groups: Vec<Group> = groups.into_values().collect();
     ensure!(!groups.is_empty(), "nothing of the car could be read");
-    write_glb(out, &groups, "Vice City Studio (a GTA V car)")?;
+    // where its lamps shine from: the game hangs its lights on bones, as this one does
+    let lights: Vec<Shine> = bones
+        .iter()
+        .filter_map(|b| {
+            let kind = shine::gta_lamp(&b.name)?;
+            let at = b.world[3];
+            let to = if kind == "platelight" { [0.0, 0.0, -1.0] } else if kind == "overheat" { [0.0, 0.0, 1.0] } else if kind == "exhaust" { [0.0, -1.0, 0.0] } else { [0.0, if at[1] > middle { 1.0 } else { -1.0 }, 0.0] };
+            // as the meshes: a glTF's front faces +z, which is -y here
+            Some(Shine { kind: kind.into(), at: [-at[0], -at[1], at[2]], to: [0.0, -to[1], to[2]], colour: None, count: 1 })
+        })
+        .chain(plates)
+        .collect();
+    write_glb_lit(out, &groups, &lights, Value::Null, "Vice City Studio (a GTA V car)")?;
     missing.sort();
     Ok(json!({
         "file": out,
@@ -672,6 +700,7 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         "triangles": groups.iter().map(|g| g.idx.len() / 3).sum::<usize>(),
         "leftOut": left_out,
         "liveries": liveries,
+        "lights": lights,
         "wheels": CORNERS.iter().filter(|c| groups.iter().any(|g| g.name == format!("Wheel{c}"))).count(),
         // textures of the base game, which a pack leaves to it
         "missing": missing,
@@ -730,8 +759,8 @@ mod tests {
         assert_eq!(of("vehicle_vehglass_inner", "gls_interior", "", true, "windscreen", 0.3), None);
         assert_eq!(of("vehicle_lightsemissive", "symbols", "", true, "steeringwheel", 0.1), Some("Plastic"));
         assert_eq!(of("vehicle_lightsemissive", "lightss", "", true, "headlight_l", 0.6), Some("Headlight"));
-        assert_eq!(of("vehicle_mesh", "black3", "chrome_s", false, "bumper_f", 0.9), Some("Metal"));
-        assert_eq!(of("vehicle_mesh", "leather_dot1", "leather_specs", false, "seat", 0.0), Some("Interior"));
+        assert_eq!(of("vehicle_mesh", "black3", "chrome_s", false, "bumper_f", 0.9), Some("Chrome"));
+        assert_eq!(of("vehicle_mesh", "leather_dot1", "leather_specs", false, "seat", 0.0), Some("Leather"));
         assert_eq!(of("vehicle_tire", "tire_diff", "tire-s", false, "wheel_lf", 0.7), Some("Tyre"));
         assert_eq!(of("vehicle_badges", "rol_badge", "", true, "boot", -0.9), None);
         assert_eq!(of("some_shader_of_a_mod", "", "", false, "bodyshell", 0.0), Some("Plastic"));
@@ -743,7 +772,7 @@ mod tests {
         assert_eq!(material("Body", "Metal", "black3", 1), "Metal black3");
         assert_eq!(material("Body", "Plastic", "doorjambs_a_ao", 7), "Plastic 7");
         for part in ["Body", "Hood", "Trunk", "DoorLF"] {
-            for look in ["Paint", "Glass", "Headlight", "Taillight", "Metal", "Interior", "Rubber", "Carbon", "Plastic"] {
+            for look in ["Paint", "Glass", "Headlight", "Taillight", "Metal", "Chrome", "Leather", "Fabric", "Carpet", "Interior", "Rubber", "Carbon", "Plastic"] {
                 for texture in ["", "brake_disk_d", "doorjambs_a_ao", "lights_n", "rear_a_ao", "red glass", "chrome_s", "black3", "paint", "tyre"] {
                     let n = material(part, look, texture, 7);
                     assert_eq!(names_say(part, &n), finish(look), "{part}, {n}");

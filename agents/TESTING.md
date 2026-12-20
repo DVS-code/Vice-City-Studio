@@ -45,9 +45,22 @@ whose exe lies under `-Own`, so the user's own copy of the app is left alone. UI
     beside the commands file.
   - `map|open`, `map|place|x|y|z`, `map|settle|frames`, `map|picture|name`, `map|add|...`,
     `map|own|<file.glb>`, `map|save|<mod>`, `map|reload`, `map|layer|...`, `map|level|...`,
-    `map|undo`/`redo`.
+    `map|undo`/`redo`, `map|click|x|y` (fractions of the view) then `map|fields` (the selection's position, turn
+    and size) or `map|field|i|value`.
+  - Navigation and Collision layers: `map|walk|pick|x|y`, `map|walk|first`/`second` (the card's buttons),
+    `map|walk|whole|on` (what the second button would take), `map|walk|fit|on` (People walk around my changes),
+    `map|walk|notes`. `map|save|<mod>` only sets the name, it doesn't copy the old mod as typing a name does: save
+    under the new name before `map|own`.
+  - Every navmesh tile, about a minute: `cargo test --release layers:: -- --include-ignored` in `backend` with
+    `VCS_GAME`, `VCS_WORK` and `VCS_NAMES` set (`VCS_STEP` takes only each so manieth).
   - `outfits|person|...`, `outfits|outfit|...`, `outfits|piece|...`, `outfits|colour|...`,
-    `outfits|forza|...`, `outfits|save|...`.
+    `outfits|forza|...`, `outfits|own|<file>|<title>|top`, `outfits|save|...`; `outfits|people|<text>` and
+    `outfits|ids` list characters and their outfits' ids (for `player.outfit` in a test script).
+    `outfits|settle|seconds` waits until the 3D look is shown (others wait at most 120 s).
+  - Each log line ends with how long the step took, `[12.3 s]`.
+  - Reading the game ahead (`Services/GameIndex.cs`) starts with the app and works on the test's work folder.
+    `index|state`, `index|start`, `index|stop`, `index|done|seconds` (wait until it ends). Set `VCS_NO_INDEX=1`
+    (Debug builds) to keep it from starting, e.g. to time the editors as they were before it.
   - `menu|open|...`, `menu|act|...` (button actions), `menu|save|...`; `scripts|new|...`, `scripts|install|...`.
   - `install|<mod>` packages and installs the edit mod; `fopen`/`tset`/`fsave` edit game files.
   - `view|...`, `character|...`, `car|...`, `convert`, `wheel|...`, `uv|...`, `light|...`.
@@ -80,3 +93,36 @@ whose exe lies under `-Own`, so the user's own copy of the app is left alone. UI
 
 State what was run and what was seen: "unit tests pass", "frames of run r24 show the tower", "not run in the
 game". The user tests too and wants to know exactly what was and wasn't checked.
+
+## Part Editor tabs, converted cars and upgrades
+
+- `wheels-tab|on`, `lamps|on`, `upgrades|on` open the tabs (`off`: back to Parts). `reopen|<mod>` opens a saved mod, `open|<vehicle>` a
+  stock one (an unknown name ends the script).
+- `upgrades|list`, `upgrades|wear|<name>`, `upgrades|bare`, `upgrades|put|<option>` (the spare that is picked into an option), `upgrades|swap`,
+  `upgrades|reset`, `upgrades|remove`, `upgrades|hides|<bones>` or `|auto`. `file|<path>|replace` and `part|<vehicle>|<part>|replace` put a model
+  in the place of what is selected.
+- `look|<yaw>,<pitch>,<distance>,<x>,<y>,<z>` puts the Part Editor's camera anywhere (degrees; yaw 0 = from behind, 180 = from the front; X side, Y up,
+  Z back), `hide|<bone>,<bone>` hides what hangs on bones until `undo`: the engine bay is `hide|bonnet,bonnet_mesh` and `look|200,42,2.1,0,0.2,-1.5`.
+- A Forza car: `page|CarConverterPage`, `workshop|pack|<zip>`, `workshop|donor|<vehicle>`, `workshop|step|Configure`, `convert`, `state`,
+  `save|<mod>`. Then `vicerpf mod check` on the mod's folder.
+- Backend tests on the real game: from `backend`, `VCS_GAME`, `VCS_NAMES` set, `cargo test --release --offline <name> -- --ignored --nocapture`.
+
+## Plates, checks, gauges and filming a car
+
+- `plates|on` (`off`), `plates|pick|<part, name or game>`, `plates|text|<text>`, `plates|front|game`, `on` or `off`, `plates|picture|<file>`,
+  `plates|fill|on`, `plates|no-picture`, `plates|find|<text>`, `plates|group|<name>`, `plates|move`, `plates|reset`, `plates|frame`.
+- `check` says what the Part Editor warns about, `check|fix` presses its button. `workshop|side|keep` or `mirror`: a right-hand-drive cabin.
+- Backend scans, ignored by default: `gauges_of_the_cars` (`VCS_CARS`: folders of Forza zips with `;` between, `VCS_OUT`), and
+  `instruments_of_the_vehicles`, `driver_sides_of_the_vehicles` on the game.
+- A car has working lamps only when it is made from a recipe: `vehicle.spawn_recipe(name, recipe, x, y, z, heading)`, or `vehicle.spawn`, which looks
+  for one. `donor_of` needs `mods\vcs\<mod>\cars.txt` for an add-on: install through the app, not with vicerpf alone.
+- An unknown button in a Larp input script refuses the whole script, and the game stays on its title screens.
+- Needles: with a script's camera the game draws none. For a film the setting 0xB1A44B74 has to be 1 (KNOWLEDGE.md, "Gauges"); that was a
+  loader built aside for the test, and is not in the shipped one.
+
+## Tuner sound and deleting mods
+
+- `tuning|heard` waits for the car's recordings and says where they are from. `tuning|run` in a test writes what would be
+  played to `<commands>.wav`. After `convert`, send `state` before `save|<mod>`: it waits for the conversion.
+- `mods|rows`, `mods|delete|<name>` on ModManagerPage. **Set `Host` to 2 (Custom) and `CustomModsFolder` in the test's
+  settings.json, and DARNER_HOME: without them the app uses Darner's real mods folder.**

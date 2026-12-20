@@ -230,7 +230,8 @@ public static class OwnModels
     /// <summary>
     /// A texture for a new model's picture: a base colour map only props no map places use (the game never shows it),
     /// in a props store, square, 256 pixels or more, and taken by no own model of this mod or of the other mods in the
-    /// projects folder. Null when there is none left (the model keeps the concrete).
+    /// projects folder. One at random: the first would be the same one in mods made on two PCs. The picture gets its size,
+    /// so one of 1024 pixels or more, or the largest of those tried. Null when there is none left (the model keeps the concrete).
     /// </summary>
     private static async Task<Look?> FreeLookAsync(string folder, IEnumerable<Look> mine)
     {
@@ -245,24 +246,34 @@ public static class OwnModels
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         _unseen ??= await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/");
-        int tried = 0;
-        foreach (var texture in _unseen.Where(t => !taken.Contains(t)))
+        var free = _unseen.Where(t => !taken.Contains(t)).ToArray();
+        var mixed = free.ToArray();
+        Random.Shared.Shuffle(mixed);
+        async Task<Look?> LargestAsync(string[] textures, int tries, uint enough)
         {
-            if (!Found.TryGetValue(texture, out var look))
+            Look? best = null;
+            foreach (var texture in textures)
             {
-                if (++tried > 60) break;
-                foreach (var store in PropStores)
-                    if (await GameFiles.StoreTextureAsync(store, texture) is { } png)
-                    {
-                        var (w, h) = await Pictures.SizeAsync(png);
-                        look = new Look(texture, store, w, h);
-                        break;
-                    }
-                Found[texture] = look;
+                if (!Found.TryGetValue(texture, out var look))
+                {
+                    if (--tries < 0) break;
+                    foreach (var store in PropStores)
+                        if (await GameFiles.StoreTextureAsync(store, texture) is { } png)
+                        {
+                            var (w, h) = await Pictures.SizeAsync(png);
+                            look = new Look(texture, store, w, h);
+                            break;
+                        }
+                    Found[texture] = look;
+                }
+                if (look is not { Width: >= 256 } l || l.Width != l.Height) continue;
+                if (best == null || l.Width > best.Width) best = l;
+                if (best.Width >= enough) break;
             }
-            if (look is { Width: >= 256 } l && l.Width == l.Height) return l;
+            return best;
         }
-        return null;
+        // should none of those tried at random do, then the first in the list's order
+        return await LargestAsync(mixed, 24, 1024) ?? await LargestAsync(free, 60, 256);
     }
 
     public static string Entry(string name) => $"{Carrier[..Carrier.LastIndexOf('/')]}/{name}.zdr";

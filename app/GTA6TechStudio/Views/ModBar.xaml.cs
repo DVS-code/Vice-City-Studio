@@ -14,7 +14,12 @@ public sealed partial class ModBar : UserControl
     internal void Bind(Page owner, Func<Task> save, Func<Task> reload)
     {
         Save = save;
-        EditMod.Register(owner.GetType(), () => Unsaved ? save() : Task.CompletedTask, reload);
+        EditMod.Register(owner.GetType(), async () =>
+        {
+            if (!Unsaved) return false;
+            await save();
+            return true;
+        }, reload);
     }
 
     private bool _busy;
@@ -37,6 +42,8 @@ public sealed partial class ModBar : UserControl
     private void Refresh()
     {
         NameBox.Text = EditMod.Name;
+        // what was said of another mod
+        if (_about != EditMod.Name) ResultBar.IsOpen = false;
         UpdateButtons();
     }
 
@@ -127,8 +134,12 @@ public sealed partial class ModBar : UserControl
     }
 #endif
 
+    /// <summary>The mod that was open when the bar said what it says.</summary>
+    private string? _about;
+
     public void Show(InfoBarSeverity severity, string title, string message)
     {
+        _about = EditMod.Name;
         ResultBar.Severity = severity;
         ResultBar.Title = title;
         ResultBar.Message = message;

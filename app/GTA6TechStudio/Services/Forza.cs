@@ -30,7 +30,18 @@ public static partial class Forza
     private const string CarsInGame = @"media\Cars";
 
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 1;
+    private const int Version = 9;
+
+    /// <summary>Cars whose steering wheel stays on the right; the cabin of any other with it there is mirrored, as the game has no such car.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> OnTheRight = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool KeepsSide(string zip) => OnTheRight.ContainsKey(zip);
+
+    public static void KeepSide(string zip, bool keep)
+    {
+        if (keep) OnTheRight[zip] = true;
+        else OnTheRight.TryRemove(zip, out _);
+    }
 
     private static readonly Dictionary<string, string> Makers = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -99,11 +110,18 @@ public static partial class Forza
         return rims.Concat(Cars(folder).Select(c => new ForzaCar { Path = c.Path, Title = c.Title, Detail = $"The car's own wheel · {c.Detail}" })).ToList();
     }
 
+    /// <summary>One file at a time: the preview and the list of game cars ask for the same car at once.</summary>
+    private static readonly object Reading = new();
+
     /// <summary>The left front wheel in a rim's or a car's zip as a glTF in the work folder, its face at +x. Not for the UI thread.</summary>
     public static string WheelToGlb(string zip)
     {
-        var info = new FileInfo(zip);
-        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza-wheels", $"{Path.GetFileNameWithoutExtension(zip)}-{info.Length:x}-{Version}.glb");
+        lock (Reading) return ReadWheel(zip);
+    }
+
+    private static string ReadWheel(string zip)
+    {
+        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza-wheels", Mark(new FileInfo(zip)) + ".glb");
         if (File.Exists(glb)) return glb;
         Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
         var part = glb + ".part";
@@ -155,22 +173,66 @@ public static partial class Forza
         return $"{maker} {name}{(number == null || number == "00" ? "" : $" #{number}")}{year}";
     }
 
-    /// <summary>Whether a zip is a car of Forza's.</summary>
+    private static readonly Dictionary<string, (DateTime Written, bool Car)> KnownZips = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether a file is a car of Forza's, wherever it lies; false for what can't be read.</summary>
+    public static bool IsCarFile(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+        var written = File.GetLastWriteTimeUtc(path);
+        lock (KnownZips)
+        {
+            if (KnownZips.TryGetValue(path, out var known) && known.Written == written) return known.Car;
+            bool car;
+            try { car = IsCar(path); }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { car = false; }
+            KnownZips[path] = (written, car);
+            return car;
+        }
+    }
+
+    /// <summary>Tells a zip from another of its name, also one changed without getting longer.</summary>
+    private static string Mark(FileInfo zip) => $"{Path.GetFileNameWithoutExtension(zip.Name)}-{zip.Length:x}-{zip.LastWriteTimeUtc.Ticks:x}-{Version}";
+
+    /// <summary>Whether a zip is a car of Forza's, or has the zip of one in it, as mods are shared (backend/src/forza_parts.rs, open).</summary>
     public static bool IsCar(string zip)
     {
         using var archive = ZipFile.OpenRead(zip);
-        return archive.Entries.Any(x => x.FullName.EndsWith(".carbin", StringComparison.OrdinalIgnoreCase));
+        if (HasScene(archive)) return true;
+        foreach (var x in archive.Entries.Where(x => x.FullName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && x.Length < int.MaxValue))
+        {
+            using var copy = new MemoryStream((int)x.Length);
+            using (var from = x.Open()) from.CopyTo(copy);
+            try
+            {
+                using var inner = new ZipArchive(copy);
+                if (HasScene(inner)) return true;
+            }
+            catch (InvalidDataException) { }
+        }
+        return false;
     }
+
+    private static bool HasScene(ZipArchive archive) => archive.Entries.Any(x => x.FullName.EndsWith(".carbin", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The car in a zip as a glTF in the work folder. Not for the UI thread.</summary>
     public static string ToGlb(string zip)
     {
-        var info = new FileInfo(zip);
-        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza", $"{Path.GetFileNameWithoutExtension(zip)}-{info.Length:x}-{Version}", Path.GetFileNameWithoutExtension(zip) + ".glb");
+        lock (Reading) return ReadCar(zip);
+    }
+
+    private static string ReadCar(string zip)
+    {
+        var keep = KeepsSide(zip);
+        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza", Mark(new FileInfo(zip)) + (keep ? "-right" : ""), Path.GetFileNameWithoutExtension(zip) + ".glb");
         if (File.Exists(glb)) return glb;
         Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
         var part = glb + ".part";
-        var node = ToolRunner.ParseJson(Task.Run(() => ToolRunner.RunAsync(Vehicles.Core, new[] { "forza-car", zip, "--out", part })).GetAwaiter().GetResult(), $"Reading {Path.GetFileName(zip)}");
+        // the game's own version of the car shows what a modified one has otherwise
+        var args = new List<string> { "forza-car", zip, "--out", part };
+        if (FindCars() is { } stock) args.AddRange(new[] { "--stock", stock });
+        if (keep) args.Add("--keep-side");
+        var node = ToolRunner.ParseJson(Task.Run(() => ToolRunner.RunAsync(Vehicles.Core, args)).GetAwaiter().GetResult(), $"Reading {Path.GetFileName(zip)}");
         foreach (var skipped in node["skipped"]?.AsArray() ?? new()) App.Log($"forza: {Path.GetFileName(zip)}: {skipped}");
         File.Move(part, glb, overwrite: true);
         return glb;

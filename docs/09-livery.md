@@ -22,7 +22,28 @@ own models, so every car of that model in the game wears the livery.
 - **Turn**, **Strength** (how much it shows), **Mirror** (flips it left to right) and **Show**.
 
 **The car in 3D** at the top shows the car with the livery on it. It follows every change, so you can turn the car and
-check how the pictures sit across doors, bonnet and bumpers before you build.
+check how the pictures sit across doors, hood and bumpers before you build.
+
+## Window stickers
+
+**Window stickers** at the top shows the stickers the game's shops offer for the car: for the windscreen, the sunstrip above
+it, the rear window and, on some cars, the side windows. The one you pick is shown on the car's glass, where the game has it.
+
+- **Colours**: most of the game's stickers are drawn in one to three colours. Click one to change it.
+- **Use own picture** puts a picture of yours in the place of the game's. **Back to the game's** undoes every change.
+- **Add sticker** adds one of your own to the list of the window that is open; the game's stickers stay. Choose its **Place**,
+  which is how large it is and where on the window. **Delete** takes it out again.
+- **Stretch it over the whole place** fills the place with your picture. Without it, the picture keeps its shape.
+
+**Save**, then **Install in game** below. You put the stickers on a car at a tuning shop in the game.
+
+Good to know:
+
+- The shops share their stickers. The card beside the car says how many vehicles have the one you picked: a change shows on all of them.
+- A PNG with a clear background works best. On the side windows, your picture goes on both sides and reads the right way on each.
+- The game has 112 unused pictures that can take yours, for all your mods together.
+- Save a car you converted earlier again in the Part Editor, or stickers do not show on its rear and side windows.
+- Not tested in the game yet.
 
 ## What to know
 
@@ -34,10 +55,17 @@ check how the pictures sit across doors, bonnet and bumpers before you build.
 - On some cars only the detailed model can carry a livery. The build then says **seen only up close**: the livery
   shows only with the camera right at the car. Some cars (Coquette among them) have no part a livery can be printed
   with at all, and the build says so.
-- The car's own small labels under the bonnet and in the cabin are not drawn while it has a livery: the livery is
+- The car's own small labels under the hood and in the cabin are not drawn while it has a livery: the livery is
   printed with the material they use.
-- A livery and the [Part Editor](06-parts.md)'s changes to the same car both write the car's models, so they can't be
-  in one mod. Make the livery in another mod. Liveries of different cars can share a mod.
+- Parts you changed on a game car in the [Part Editor](06-parts.md) and a livery of that car can't be in one mod, since
+  both write the car's models. Make the livery in another mod. Liveries of different cars can share a mod.
 - The picture goes into a texture of the game that nothing in the world shows. Each livery takes one of its own.
 - **Remove from mod** takes the livery out of the mod again. Install the mod once more and the car is plain.
-- A livery is made for one car model. Converted cars and cars of other mods are not supported yet.
+- A livery is made for one car model. Cars of other mods are not supported yet.
+
+## Cars you converted
+
+The box **Model** below the list shows the car you [converted](07-cars.md) onto the one you picked, or **The game's own**.
+With a converted car, the livery is printed on its models and goes into its own mod. Saving the car again in the Part Editor
+prints it again. A car that came from Forza with a livery of its own gets yours in its place, so the old one is gone from the preview as soon
+as you add a picture. **Remove from mod** brings it back. Not tested in the game yet.

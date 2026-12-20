@@ -93,6 +93,7 @@
 
                 <Border x:Name="OptionsCard" Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
                     <StackPanel Spacing="10">
+                        <local:CarModelBox x:Name="ModelBox"/>
                         <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="60"/>

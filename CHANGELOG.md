@@ -1,3 +1,66 @@
+## 0.6.1 - 2026-12-20
+
+Converted cars were looked at in the game: paint, cabin, gauges, lamps, license plates, and getting in. The rest has not been tested there yet, such as fitting upgrades in a tuning shop, window stickers, ride height and tunes.
+
+**Cars you converted before: convert them once more** to get the fixes below. Saving one again brings only some of them.
+
+**License plates**
+
+- **License plates tab** in the Part Editor: choose one of the game's plates, put your own text or picture on it, and add or leave out the one at the front. The other vehicle tools show it too. See [License plates](docs/06-parts.md#license-plates)
+
+**Converted cars**
+
+- **Working gauges**: the speedometer, rev counter, fuel and temperature gauges of cars from Forza move. See [Cars from Forza Horizon 6](docs/07-cars.md#cars-from-forza-horizon-6)
+- **Steering wheel on the right**: the cabin of such a car is mirrored, so the driver gets in on the left and sits at the wheel. You can turn that off when you convert it.
+- **Exhaust and license plates can be moved**: the Lights tab is now called **Lights and places**. It also shows where fumes and backfire come out, and where the plates sit. Cars from Forza bring their own places.
+- The app tells you when a car has no hood or bumper of its own because a mod turned it into an upgrade, and puts it on the car with one click. It also tells you when tail lights, brake lights or indicators are switched off.
+- Fixed: the paint of converted cars had dark smears and blotches.
+- Fixed: the donor's interior colours showed up in the cabin of converted cars.
+- Fixed: tail lights, brake lights and indicators of converted cars stayed dark.
+- Fixed: small points of light from the donor's own lamps showed on converted cars at night. Saving the car again in the Part Editor is enough for this one.
+- Fixed: a trunk lid or spoiler could be invisible in the game.
+- Fixed: the game was given wrong sizes for the parts of a car saved in the Part Editor.
+- Fixed: a mod that only changed the colour of a lamp could not be saved.
+- `vehicle.spawn` in scripts brings a car as one of the game's own versions, so its lamps work. Add-on cars too.
+
+- **Engine sounds from Forza Horizon 6**: a converted car brings its engine and exhaust, or any other engine of Forza you pick. See [The engine's sound](docs/07-cars.md#the-engines-sound)
+- The **Livery Editor**, **Car Tuning Shop** and **Vehicle Browser** show the car you converted. **Model** below the list switches between it and the game's own. Liveries can be put on converted cars.
+- Saving a converted car again in the Part Editor keeps the livery, tune and sounds that are in its mod.
+- **Upgrades**: a car from Forza Horizon 6 brings its bumpers, hoods, skirts, spoilers and roll cage as upgrades for the game's tuning shops, those of a mod too. If a mod changed the car's own parts, you choose which are on it. See [Its upgrades](docs/07-cars.md#its-upgrades)
+- **Upgrades tab** in the Part Editor: see each part the tuning shops can fit to a car, and put your own model in its place. See [Upgrades](docs/06-parts.md#upgrades)
+- Upgrades you fit on the **Upgrades tab** stay on the car in the Parts, Lights and Wheels tabs, and show in the Livery Editor, Car Tuning Shop and Vehicle Browser.
+- Fixed: installing a car with lights of its own, which every converted car has, could make the game crash while it loads. The same could happen with mods that add to the map or to outfits, and with longer animation clips. Install your mods again, or press **Build again** in the Mod Manager.
+- Fixed: **Install in game** in the Part Editor left out wheels changed on the Wheels tab after the car was saved.
+- **Lights and places tab** in the Part Editor: move and turn the headlights, tail lights, indicators and other lamps of a car, and change their colour, brightness, reach and beam, or turn them off. See [Lights](docs/06-parts.md#lights)
+- A converted car shines with the lights of its own model instead of the game car's.
+- The game's window stickers fit the windows of a converted car. Save the car again to get this.
+- Fixed: modified cars from Forza could get red trim, side windows or mirrors, and fenders that looked dark in the Car Tuning Shop.
+- Fixed: the paint of some converted cars, on the Cypher, Elegy or Jubilee for one, was patchy.
+- The **Car Tuning Shop** opens a converted car's own mod, so its tune goes where the car is.
+- Cars from Forza come with their whole engine bay and interior, with leather, fabric, carpet, plastics and metals told apart. Convert a car again to get them.
+- Fixed: a Forza mod whose `.zip` has the car's own `.zip` inside was taken for something else. It converts now, and modified cars kept outside Forza's folder find their engine sound.
+- Fixed: the lamps of cars from Forza were plain plastic. They now get the game's lamp glass in clear, amber or red. Convert a car again to get them.
+- Fixed: a converted car with very many triangles could miss parts, such as doors or body panels. It is now made lighter until all of it fits.
+- Wheels you change on a car now show in every vehicle tool, and a converted car keeps them in its own mod.
+- **Window stickers** in the Livery Editor: change the colours or the picture of the stickers the game's shops offer, or add your own. See [Window stickers](docs/09-livery.md#window-stickers)
+- Fixed: livery mods made by two people took the same place in the game, so one car showed the other's livery. New liveries take a place at random. One you made earlier keeps its place: take it off with **Remove from mod** and make it again to move it.
+- Fixed: the same for your own models in the **Map Editor**: those of two people's mods could show each other's picture. New models take a place at random, one with a sharp picture where there is one.
+- **Ride height** in the Wheels tab: raise or lower a car, front and rear apart. See [Ride height](docs/09-wheel-editor.md#ride-height)
+- The Part Editor shows the car standing on the grid instead of halfway in it.
+- The app says hood and trunk everywhere, no longer bonnet and boot in some places. Searching for either still finds them.
+
+**Faster**
+
+- Installing a mod that changes cars or the map writes only what changed. In our test the first install went from 118 to 13 seconds, and the next one took 7.
+- Checking a mod before it is saved went from 110 to 5 seconds, and saving a large converted car from 181 to 15.
+- Own pictures go into a mod faster: one of 2048 x 2048 pixels took 30 seconds in our test, and takes 4 now.
+
+**Sounds**
+
+- Several mods that give a car another car's sound can be installed together.
+- The **Mod Manager** can uninstall a mod and delete its folder in one step. See [Mod Manager](docs/13-mods.md)
+- The **Car Tuning Shop** plays a car's own recordings on the dyno, also those of a converted car, instead of a made-up engine. See [The sound](docs/09-tuning.md#the-sound)
+
 ## 0.6.0 - 2026-12-19
 
 **New**

@@ -71,6 +71,8 @@ public sealed class AppSettings
 
     /// <summary>The cars folder of Forza Horizon 6, when it was picked by hand.</summary>
     public string ForzaFolder { get; set; } = "";
+    /// <summary>A folder with other engine sound packs of Forza Horizon 6.</summary>
+    public string ForzaSounds { get; set; } = "";
 
     /// <summary>The Save Editor's platform: pc, ps5 or xbox; empty until one was picked.</summary>
     public string SavePlatform { get; set; } = "";

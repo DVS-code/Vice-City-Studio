@@ -59,6 +59,12 @@ public sealed partial class VehiclesPage : Page
         base.OnNavigatedTo(e);
         if (_all == null) await LoadAsync();
         else if (VehicleList.ItemsSource == null) ApplyFilter();
+        if (_current == null && ConvertedCars.Vehicle is { } name && (VehicleList.ItemsSource as List<VehicleInfo>)?.FirstOrDefault(v => v.Name == name) is { } vehicle)
+        {
+            VehicleList.SelectedItem = vehicle;
+            VehicleList.ScrollIntoView(vehicle);
+        }
+        else if (_current != null) await ModelBox.ShowAsync(_current);   // a car may have been saved since
     }
 
     private async Task LoadAsync(bool again = false)
@@ -129,15 +135,16 @@ public sealed partial class VehiclesPage : Page
         DetailBox.ItemsSource = details;
         DetailBox.SelectedIndex = 0;
 
-        PartList.ItemsSource = vehicle.Parts.Select(p => new VehiclePart { Entry = p, Label = VehiclePart.LabelOf(vehicle, p) }).ToList();
+        PartList.ItemsSource = vehicle.Parts.Select(p => new VehiclePart { Entry = p, Label = PartNames.Friendly(VehiclePart.LabelOf(vehicle, p).Replace(' ', '_')) }).ToList();
         PartsTitle.Text = vehicle.Parts.Count == 1 ? "1 add-on part" : $"{vehicle.Parts.Count:N0} add-on parts";
         PartsNote.Text = vehicle.Parts.Count == 0
             ? ""
-            : "Bonnets, splitters, roof racks and other extras";
+            : "Hoods, splitters, roof racks and other extras";
         PaintList.ItemsSource = null;
         PaintText.Text = "";
         OptionsCard.Visibility = PartsCard.Visibility = Visibility.Visible;
         UpdateButtons();
+        _ = ModelBox.ShowAsync(vehicle);
 
         try
         {
@@ -215,19 +222,21 @@ public sealed partial class VehiclesPage : Page
 
     private Task<string?> AssembleAsync(VehicleInfo vehicle, string entry)
     {
-        var paint = _paint;
-        return RunAsync($"Assembling {vehicle.Title}…", () => Vehicles.GlbAsync(vehicle, entry, paint));
+        var (paint, car) = (_paint, ModelBox.Car);
+        ConvertedCars.Vehicle = vehicle.Name;
+        return RunAsync($"Assembling {car?.Name ?? vehicle.Title}…", async () => await Vehicles.GlbAsync(vehicle, entry, paint, car, await CarLook.OfAsync(vehicle, car)));
     }
 
     private async void View_Click(object sender, RoutedEventArgs e)
     {
         if (_current is not { } vehicle || Entry is not { } entry) return;
-        if (await AssembleAsync(vehicle, entry) is { } glb) ViewportPage.Open(glb, vehicle.Title, ViewportPage.GameSlot);
+        if (await AssembleAsync(vehicle, entry) is { } glb) ViewportPage.Open(glb, ModelBox.Car?.Name ?? vehicle.Title, ViewportPage.GameSlot);
     }
 
     private void Edit_Click(object sender, RoutedEventArgs e)
     {
-        if (_current != null) PartsPage.Open(_current, _paint);
+        if (ModelBox.Car is { } car) PartsPage.OpenSaved(car.Folder);
+        else if (_current != null) PartsPage.Open(_current, _paint);
     }
 
     private void VehicleList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -245,7 +254,7 @@ public sealed partial class VehiclesPage : Page
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
         if (_current is not { } vehicle || Entry is not { } entry) return;
-        var picker = new FileSavePicker { SuggestedFileName = vehicle.Name };
+        var picker = new FileSavePicker { SuggestedFileName = ModelBox.Car?.Name ?? vehicle.Name };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
         var file = await picker.PickSaveFileAsync();
@@ -260,6 +269,19 @@ public sealed partial class VehiclesPage : Page
             await App.ShowMessageAsync("Export failed", ex.Message);
         }
     }
+
+#if DEBUG
+    internal async Task<string> TestAsync(string[] a)
+    {
+        for (int i = 0; i < 600 && VehicleList.ItemsSource == null; i++) await Task.Delay(100);
+        if (a.Length > 1) VehicleList.SelectedItem = ((List<VehicleInfo>)VehicleList.ItemsSource).First(v => v.Name == a[1]);
+        await Task.Delay(1500);
+        if (a.Length > 2 && a[2] != "-") ModelBox.TestPick(a[2]);
+        if (a.Length > 3) PaintList.SelectedIndex = int.Parse(a[3]);   // browse | <vehicle> | - | <which of its paints>
+        if (await AssembleAsync(_current!, Entry!) is not { } glb) return $"{_current?.Name}: nothing";
+        return $"{_current?.Name}: {ModelBox.TestState()}; {Path.GetFileName(glb)} {new FileInfo(glb).Length}";
+    }
+#endif
 
     private void Donor_Click(object sender, RoutedEventArgs e)
     {

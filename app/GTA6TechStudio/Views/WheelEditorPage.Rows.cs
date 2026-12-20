@@ -201,6 +201,13 @@ public sealed partial class WheelEditorPage
                 bool changed = Axles.Any(a => look.Of(s.Id, a) != null);
                 row.Name.FontWeight = Weight(changed);
                 row.Reset.Visibility = If(changed);
+                if (s.Id == WheelCatalog.Height)
+                {
+                    bool has = _mod.HasHeights(name);
+                    row.Number.IsEnabled = row.Slider.IsEnabled = has;
+                    row.Name.Opacity = has ? 1 : 0.5;
+                    ToolTipService.SetToolTip(row.Name, has ? s.Tip : "The game has no ride heights for this vehicle");
+                }
                 // two axles that differ have no number in common
                 row.Number.PlaceholderText = values.Count > 1 ? "differs" : s.Absolute ? "own" : "0";
                 double At(double v) => Math.Round(v * s.Scale, s.Decimals) is var r && r == 0 ? 0 : r;

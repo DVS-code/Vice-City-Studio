@@ -77,6 +77,11 @@ public sealed partial class UvEditorPage : Page
     /// </summary>
     private async Task OpenConvertedAsync(SavedPartsMod car)
     {
+        if (car.AddOn != null)
+        {
+            Mod.Show(InfoBarSeverity.Error, "It is a new car of its own", $"The UV Editor opens a converted car only where it takes a game car's place. Save {car.Name} without \"Add it as a new car\" to change its UVs.");
+            return;
+        }
         if (car.ModelEntry() is not { } entry)
         {
             Mod.Show(InfoBarSeverity.Error, "No model in it", $"{car.Name} holds no model of the {car.Vehicle}. Save it again in the Part Editor.");

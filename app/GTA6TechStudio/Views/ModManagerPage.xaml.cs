@@ -14,6 +14,9 @@ public sealed class ModRow
     /// <summary>The files other installed mods change too, in short, and what comes of each.</summary>
     public string Shared { get; init; } = "";
     public string SharedDetail { get; init; } = "";
+    /// <summary>The mod's own folder, when it is among the app's.</summary>
+    public string? Folder { get; init; }
+    public Visibility DeleteVisibility => Folder != null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility SharedVisibility => Shared.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 
@@ -40,6 +43,7 @@ public sealed partial class ModManagerPage : Page
     {
         Busy.IsActive = busy;
         StatusText.Text = text;
+        ModList.IsEnabled = !busy;
     }
 
     private async Task RefreshAsync()
@@ -68,13 +72,14 @@ public sealed partial class ModManagerPage : Page
 
         SetBusy(true, "Reading the installed mods…");
         var result = await Vicerpf.ModListAsync();
-        SetBusy(false, s.ModsFolder);
-
         var rows = new List<ModRow>();
         var own = ModActions.AllInstalled();
         static string OwnText((string Name, int Actions, int Scripts) m) => string.Join("  ·  ", new[] { m.Actions > 0 ? $"{m.Actions} button actions" : null, m.Scripts > 0 ? $"{m.Scripts} scripts" : null }.Where(x => x != null));
         int order = 1;
         var told = ToolRunner.ParseJsonLines(result.StdOut).ToList();
+        var names = told.Select(o => o["name"]?.GetValue<string>()).OfType<string>().Concat(own.Select(m => m.Name)).Distinct().ToList();
+        var folders = await Task.Run(() => names.ToDictionary(n => n, ModInstaller.ProjectOf));
+        SetBusy(false, s.ModsFolder);
         var shared = told.Where(o => o["conflict"] != null).Select(o => (File: o["conflict"]!.ToString(), Mods: o["mods"]!.AsArray().Select(m => m!.ToString()).ToList(), Outcome: o["outcome"]!.ToString())).ToList();
         (string, string) SharedOf(string name)
         {
@@ -104,12 +109,13 @@ public sealed partial class ModManagerPage : Page
             var detail = string.Join("  ·  ", new[] { version != null ? $"v{version}" : null, files, archives,
                 own.FirstOrDefault(m => m.Name == name) is { Name: not null } mine ? OwnText(mine) : null, build != null ? $"for {build}" : null }.Where(x => !string.IsNullOrEmpty(x)));
             var (also, outcomes) = SharedOf(name);
-            rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail, Shared = also, SharedDetail = outcomes });
+            rows.Add(new ModRow { Order = (obj["order"]?.ToString() ?? order.ToString()), Name = name, Detail = detail, Shared = also, SharedDetail = outcomes, Folder = folders[name] });
             order++;
         }
-        foreach (var m in own.Where(m => rows.All(r => r.Name != m.Name))) rows.Add(new ModRow { Order = $"{order++}", Name = m.Name, Detail = OwnText(m) });
+        foreach (var m in own.Where(m => rows.All(r => r.Name != m.Name))) rows.Add(new ModRow { Order = $"{order++}", Name = m.Name, Detail = OwnText(m), Folder = folders[m.Name] });
         ModList.ItemsSource = rows;
         EmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        OlderBar.IsOpen = told.Any(o => o["name"] != null) && Vicerpf.BuiltByOlder();
         if (rows.Count == 0 && !string.IsNullOrWhiteSpace(result.Combined) && !result.StdOut.TrimStart().StartsWith('{'))
             Log(result.Combined);
     }
@@ -163,9 +169,48 @@ public sealed partial class ModManagerPage : Page
         if (!await App.ConfirmAsync("Uninstall", $"Remove {name} and rebuild the archives of the other mods?", "Uninstall")) return;
         SetBusy(true, $"Uninstalling {name}…");
         var result = await Vicerpf.ModUninstallAsync(name, Log);
-        SetBusy(false, result.Ok ? $"{name} removed." : "Uninstall failed: nothing was changed.");
         await RefreshAsync();
+        StatusText.Text = result.Ok ? $"{name} removed." : "Uninstall failed: nothing was changed.";
     }
+
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string name }) await DeleteAsync(name);
+    }
+
+    private async Task DeleteAsync(string name)
+    {
+        if (ModInstaller.ProjectOf(name) is not { } folder) { await RefreshAsync(); return; }
+        var (count, size) = await Task.Run(() =>
+        {
+            var files = new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }).ToList();
+            return (files.Count, files.Sum(f => f.Length));
+        });
+        if (!await App.ConfirmAsync($"Uninstall and delete {name}?", $"This takes the mod out of the game and deletes its folder, with everything you made in it:\n\n{folder}\n{count:N0} files, {size / 1e6:N1} MB\n\n"
+            + "It does not go to the Recycle Bin and can't be undone. Your other mods stay installed.", "Uninstall and delete", careful: true)) return;
+        SetBusy(true, $"Removing {name}…");
+        var wrong = await ModInstaller.RemoveAsync(name, Log);
+        if (wrong != null) Log(wrong);
+        await RefreshAsync();
+        StatusText.Text = wrong ?? $"{name} uninstalled and deleted.";
+    }
+
+#if DEBUG
+    /// <summary>mods|rows, mods|delete|&lt;name&gt;, mods|install|&lt;name of a folder in the projects folder&gt;</summary>
+    internal async Task<string> TestAsync(string[] a)
+    {
+        for (int i = 0; i < 300 && Busy.IsActive; i++) await Task.Delay(100);
+        if (a[1] == "delete") await DeleteAsync(a[2]);
+        if (a[1] == "install")
+        {
+            var wrong = await ModInstaller.InstallAsync(ModInstaller.FolderOf(a[2]), Log);
+            await RefreshAsync();
+            return $"{wrong ?? "installed"}; older notice {OlderBar.IsOpen}";
+        }
+        if (a[1] == "rows") await RefreshAsync();
+        return $"{(OlderBar.IsOpen ? "(older) " : "")}[{string.Join(", ", (ModList.ItemsSource as List<ModRow> ?? new()).Select(r => $"{r.Name} {(r.Folder == null ? "no folder" : "in " + Path.GetFileName(r.Folder))}"))}] {StatusText.Text}";
+    }
+#endif
 
     private async void Redeploy_Click(object sender, RoutedEventArgs e)
     {

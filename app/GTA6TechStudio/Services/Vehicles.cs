@@ -25,12 +25,24 @@ public sealed class SceneAttach
     public float[] Place { get; set; } = new float[16];
 }
 
+/// <summary>Where one of the vehicle's lamps shines from: the place of its bone, which the game hangs the light on.</summary>
+public sealed class SceneLight
+{
+    public string Bone { get; set; } = "";
+    public float[] At { get; set; } = new float[3];
+    /// <summary>The bone's whole place, with the way it is turned.</summary>
+    public float[] Place { get; set; } = Array.Empty<float>();
+}
+
 /// <summary>A vehicle as a glTF with a mesh a piece.</summary>
 public sealed class VehicleScene
 {
     public string Glb { get; set; } = "";
     public List<ScenePiece> Pieces { get; set; } = new();
     public List<SceneAttach> Attach { get; set; } = new();
+    public List<SceneLight> Lights { get; set; } = new();
+    /// <summary>All of its bones: also those that nothing of the model is on.</summary>
+    public List<string> Bones { get; set; } = new();
     /// <summary>The finishes its surfaces have (hex ids) and how common each is.</summary>
     public Dictionary<string, int> Surfaces { get; set; } = new();
 }
@@ -39,7 +51,21 @@ public sealed class VehicleScene
 public sealed record Donor(string Name, float Off, float Wheelbase, float Track, float Length);
 
 /// <summary>A part of a converted car: a glTF, the finish it should have and the piece it opens with.</summary>
-public sealed record SplitPart(string Name, string File, string Finish, string? On, int Triangles);
+/// <param name="Unit">the kind of part it belongs to, when one of the car's upgrades can stand in for that</param>
+/// <param name="Loose">it only goes with that part and isn't of it, as the fenders with a bumper</param>
+/// <param name="Upgrade">the number of the upgrade it is of; null: it is on the car</param>
+public sealed record SplitPart(string Name, string File, string Finish, string? On, int Triangles, string? Unit = null, int? Upgrade = null, bool Loose = false);
+
+/// <summary>An upgrade a Forza car has, or a part as Forza has it where a mod changed the car's own (<paramref name="Original"/>).</summary>
+/// <param name="Slot">the game's tuning slot it belongs in, or null</param>
+/// <param name="Takes">the kinds of the car's own parts that go for it</param>
+/// <param name="Modified">a mod changed or added it</param>
+/// <param name="Empty">there is nothing to see of it: it only takes a part off, or a mod emptied it or left its file out</param>
+public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, string Label, List<string> Takes, bool Original, bool Modified, bool Empty = false);
+
+/// <summary>A converted car: its parts, the lights the model has of its own, and for a Forza car its upgrades.</summary>
+/// <param name="Told">all the converter found out about a Forza car's parts</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told);
 
 /// <summary>
 /// The game's vehicles as whole models: vicerpf converts the main model with its rims and tyres, gta6ts-core lists
@@ -80,30 +106,123 @@ public static class Vehicles
 
     /// <summary>
     /// The whole vehicle as one GLB: the model <paramref name="entry"/> with its wheels, in <paramref name="paint"/>
-    /// (linear RRGGBB; null for the game's first).
+    /// (linear RRGGBB; null for the game's first). <paramref name="car"/>: a converted car saved on the vehicle, in place
+    /// of the game's own model. <paramref name="look"/>: its changed wheels and the upgrades it has on.
     /// </summary>
-    public static async Task<string> GlbAsync(VehicleInfo vehicle, string entry, string? paint)
+    public static async Task<string> GlbAsync(VehicleInfo vehicle, string entry, string? paint, SavedPartsMod? car = null, CarLook? look = null)
     {
-        var raw = await ConvertAsync(entry);
-        var output = Path.Combine(S.WorkFolder, "vehicles", "whole", $"{Path.GetFileNameWithoutExtension(entry)}.glb");
+        await Making.WaitAsync();
+        try
+        {
+            var glb = await MakeAsync(vehicle, entry, paint, car, look?.Wheels);
+            return look?.Upgrades is { } on ? await DressAsync(glb, vehicle, entry, car, on, Path.ChangeExtension(glb, null) + "+upgrades.glb") : glb;
+        }
+        finally { Making.Release(); }
+    }
+
+    /// <summary>Puts the upgrades a car has on onto its glTF <paramref name="glb"/>. Where that can't be done the car is shown all the same.</summary>
+    private static async Task<string> DressAsync(string glb, VehicleInfo vehicle, string entry, SavedPartsMod? car, FittedUpgrades on, string output)
+    {
+        try
+        {
+            var plan = Path.ChangeExtension(output, ".plan.json");
+            await File.WriteAllTextAsync(plan, on.Plan());
+            var args = new List<string> { "vehicle-dress", "--game", S.GameFolder, glb, "--entry", entry, "--plan", plan, "--out", output };
+            if (car?.PlainFileOf(entry) is { } file) args.AddRange(new[] { "--from", file });
+            ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting the upgrades of {vehicle.Name}");
+            return output;
+        }
+        catch (Exception ex) when (ex is ToolException or IOException)
+        {
+            App.Log($"upgrades on {vehicle.Name}: {ex.Message}");
+            return glb;
+        }
+    }
+
+    /// <summary>Several tools can want the same car at once, and it is made in one place.</summary>
+    private static readonly SemaphoreSlim Making = new(1);
+
+    private static async Task<string> MakeAsync(VehicleInfo vehicle, string entry, string? paint, SavedPartsMod? car, ShownWheels? wheels)
+    {
+        var file = car == null ? null : car.PlainFileOf(entry) ?? throw new ToolException($"{car.Name} has no {Path.GetFileName(entry)}. Save it again in the Part Editor.");
+        var raw = wheels != null ? await ConvertWheeledAsync(entry, file, car?.Name, wheels) : file == null ? await ConvertAsync(entry) : await ConvertModAsync(entry, file, car!.Name);
+        var output = Path.Combine(S.WorkFolder, "vehicles", "whole", $"{Path.GetFileNameWithoutExtension(entry)}{(car == null ? "" : "@" + car.Name)}.glb");
         var args = new List<string> { "vehicle-finish", "--game", S.GameFolder, raw, "--entry", entry, "--out", output };
+        if (file != null) args.AddRange(new[] { "--from", file, "--pictures", car!.Folder });
         if (paint != null) args.AddRange(new[] { "--paint", paint });
+        if (wheels != null) args.AddRange(new[] { "--rims", wheels.Rims() });
         ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Assembling {vehicle.Name}");
         return output;
     }
 
-    /// <summary>The vehicle's most detailed model in pieces, kept in the work folder.</summary>
-    public static async Task<VehicleScene> SceneAsync(VehicleInfo vehicle, string? paint = null)
+    /// <summary>A mod's version of the game's model <paramref name="entry"/> as a glTF.</summary>
+    private static async Task<string> ConvertModAsync(string entry, string file, string mod)
+    {
+        var folder = Path.Combine(S.WorkFolder, "vehicles", "converted", mod);
+        var glb = Path.Combine(folder, Backend.NormalizePath(entry)) + ".glb";
+        if (File.Exists(glb)) File.Delete(glb);
+        var result = await Vicerpf.ConvertFromAsync(entry, file, folder);
+        if (!File.Exists(glb)) throw new ToolException($"{mod}'s {Path.GetFileName(entry)} could not be converted.\n{result.Combined}");
+        return glb;
+    }
+
+    /// <summary>The game's model <paramref name="entry"/>, or a mod's version of it (<paramref name="file"/>), with changed wheels.</summary>
+    private static async Task<string> ConvertWheeledAsync(string entry, string? file, string? mod, ShownWheels wheels)
+    {
+        var folder = Path.Combine(S.WorkFolder, "vehicles", "wheeled", mod ?? "game");
+        var glb = Path.Combine(folder, Backend.NormalizePath(entry)) + ".glb";
+        if (File.Exists(glb)) File.Delete(glb);
+        var result = await Vicerpf.ConvertWheeledAsync(entry, file, wheels.Parts, folder, wheels.Models);
+        if (!File.Exists(glb)) throw new ToolException($"{Path.GetFileName(entry)} could not be converted with its new wheels.\n{result.Combined}");
+        return glb;
+    }
+
+    /// <summary>The vehicle's most detailed model in pieces, kept in the work folder; <paramref name="car"/>: a converted
+    /// car saved on the vehicle, in place of the game's own; <paramref name="look"/>: its changed wheels and the upgrades it has on.</summary>
+    public static async Task<VehicleScene> SceneAsync(VehicleInfo vehicle, string? paint = null, SavedPartsMod? car = null, CarLook? look = null)
+    {
+        await Making.WaitAsync();
+        try
+        {
+            var scene = await MakeSceneAsync(vehicle, paint, car, look?.Wheels);
+            if (look?.Upgrades is not { } on) return scene;
+            var stem = Path.ChangeExtension(scene.Glb, null);
+            var glb = $"{stem}~{on.Key()}.glb";
+            var newest = new[] { scene.Glb, ToolRunner.ToolPath(Core) }.Max(File.GetLastWriteTimeUtc);
+            if (!File.Exists(glb) || File.GetLastWriteTimeUtc(glb) < newest)
+            {
+                // of what a car had on only the last is kept
+                foreach (var old in Directory.EnumerateFiles(Path.GetDirectoryName(stem)!, Path.GetFileName(stem) + "~*")) try { File.Delete(old); } catch (IOException) { }
+                glb = await DressAsync(scene.Glb, vehicle, vehicle.Models.First(), car, on, glb);
+            }
+            scene.Glb = glb;
+            return scene;
+        }
+        finally { Making.Release(); }
+    }
+
+    private static async Task<VehicleScene> MakeSceneAsync(VehicleInfo vehicle, string? paint, SavedPartsMod? car, ShownWheels? wheels)
     {
         var entry = vehicle.Models.First();
-        var glb = Path.Combine(S.WorkFolder, "vehicles", "pieces", $"{vehicle.Name}{(paint == null ? "" : "-" + paint)}.glb");
+        paint ??= car?.Paint;
+        var name = $"{vehicle.Name}{(car == null ? "" : "@" + car.Name)}";
+        var glb = Path.Combine(S.WorkFolder, "vehicles", "pieces", $"{name}{(paint == null ? "" : "-" + paint)}{(wheels == null ? "" : "+" + wheels.Key)}.glb");
         var report = glb + ".json";
+        // a mod's file can come back older than the one before it: told by what it is, not by being newer
+        var from = car?.PlainFileOf(entry) is { } f ? $"{f}|{File.GetLastWriteTimeUtc(f).Ticks}|{new FileInfo(f).Length}" : null;
+        if (from != null && File.Exists(report) && (!File.Exists(glb + ".from") || await File.ReadAllTextAsync(glb + ".from") != from)) File.Delete(report);
         var newest = new[] { Path.Combine(S.GameFolder, entry.Split('/')[0]), ToolRunner.ToolPath(Core) }.Max(File.GetLastWriteTimeUtc);
         if (!File.Exists(glb) || !File.Exists(report) || File.GetLastWriteTimeUtc(report) < newest)
         {
-            var whole = await GlbAsync(vehicle, entry, paint);
-            var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core,
-                new[] { "part-scene", "--game", S.GameFolder, whole, "--entry", entry, "--vehicle", vehicle.Name, "--out", glb }), $"Reading the parts of {vehicle.Name}");
+            // of a car's changed wheels only the last ones are kept
+            if (wheels != null && Directory.Exists(Path.GetDirectoryName(glb)))
+                foreach (var old in Directory.EnumerateFiles(Path.GetDirectoryName(glb)!, name + "*+*"))
+                    if (Path.GetFileName(old) is var n && (n[name.Length] is '+' or '-')) try { File.Delete(old); } catch (IOException) { }
+            var whole = await MakeAsync(vehicle, entry, paint, car, wheels);
+            var args = new List<string> { "part-scene", "--game", S.GameFolder, whole, "--entry", entry, "--vehicle", vehicle.Name, "--out", glb };
+            if (car?.PlainFileOf(entry) is { } file) args.AddRange(new[] { "--from", file });
+            var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Reading the parts of {vehicle.Name}");
+            if (from != null) await File.WriteAllTextAsync(glb + ".from", from);
             await File.WriteAllTextAsync(report, node.ToJsonString());
         }
         var scene = JsonSerializer.Deserialize<VehicleScene>(await File.ReadAllTextAsync(report), Json)!;
@@ -111,9 +230,25 @@ public static class Vehicles
         return scene;
     }
 
+    /// <summary>The upgrades in the converter's report of a Forza car.</summary>
+    public static List<ForzaUpgrade> UpgradesOf(JsonNode? forza) => (forza?["upgrades"].Deserialize<List<ForzaUpgrade>>(Json) ?? new()).Where(u => !u.Empty).ToList();
+
+    /// <summary>The model of a tuning option as a glTF, with its paint in the car's colour (RRGGBB).</summary>
+    public static async Task<string> PaintedAsync(string entry, string paint)
+    {
+        var glb = Path.Combine(S.WorkFolder, "vehicles", "options", $"{Path.GetFileNameWithoutExtension(entry)}-{paint}.glb");
+        var raw = await ConvertAsync(entry);
+        if (File.Exists(glb) && File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(raw)) return glb;
+        ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "vehicle-finish", "--game", S.GameFolder, raw, "--entry", entry, "--out", glb, "--paint", paint }), $"Painting {Path.GetFileName(entry)}");
+        return glb;
+    }
+
     /// <summary>A model file as the backend reads it for a part, as a glTF to look at.</summary>
     public static async Task<string> FilePartAsync(string file)
     {
+        // the converter's own pieces are what the backend would make of them
+        if (file.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(file) is { } of
+            && (Path.GetFileName(of) == "vcs-sources" || of.StartsWith(Path.Combine(S.WorkFolder, "parts", "cars"), StringComparison.OrdinalIgnoreCase))) return file;
         var glb = Path.Combine(S.WorkFolder, "parts", "seen", $"{Path.GetFileNameWithoutExtension(file)}-{Joaat(file):x8}.glb");
         if (File.Exists(glb) && File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(file)) return glb;
         ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-source", "--game", S.GameFolder, file, "--out", glb }), $"Opening {Path.GetFileName(file)}");
@@ -129,7 +264,7 @@ public static class Vehicles
 
     /// <summary>Fits a car model onto a vehicle and sorts it into parts, kept as <paramref name="name"/> in the work folder.</summary>
     /// <param name="finishes">The user's finish per material name ("none" leaves one out), in place of the converter's.</param>
-    public static async Task<List<SplitPart>> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name, IReadOnlyDictionary<string, string>? finishes = null)
+    public static async Task<SplitCar> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name, IReadOnlyDictionary<string, string>? finishes = null)
     {
         var entry = donor.Models[0];
         var args = new List<string>
@@ -140,20 +275,21 @@ public static class Vehicles
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
         if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
-        return node["parts"].Deserialize<List<SplitPart>>(Json) ?? new();
+        return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone());
     }
 
     /// <summary>
     /// Each material of a car model, as the converter takes it: its triangles, the finish it gets on the game car, the
     /// one it guessed, and whether it is a wheel's (the game car keeps its own wheels). Also the finishes there are.
     /// </summary>
-    public static async Task<(List<CarMaterial> Materials, List<string> Finishes, List<string> Warnings)> MaterialsAsync(string model, int turns)
+    /// <remarks>Of a Forza car also what of it was changed, and its upgrades.</remarks>
+    public static async Task<(List<CarMaterial> Materials, List<string> Finishes, List<string> Warnings, JsonNode? Forza)> MaterialsAsync(string model, int turns)
     {
         var args = new List<string> { "car-materials", model };
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Reading the materials of {Path.GetFileName(model)}");
         return (node["materials"].Deserialize<List<CarMaterial>>(Json) ?? new(), node["finishes"].Deserialize<List<string>>(Json) ?? new(),
-            node["warnings"].Deserialize<List<string>>(Json) ?? new());
+            node["warnings"].Deserialize<List<string>>(Json) ?? new(), node["forza"]?.DeepClone());
     }
 
     /// <summary>Writes the models of a part plan (see <see cref="PartProject.Plan"/>) into a mod's folder. Returns what could not be done.</summary>

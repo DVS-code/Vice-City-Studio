@@ -28,12 +28,14 @@ const VEHICLE: u32 = 0xFB1F_80FF;
 /// Magenta: a recipe without a paint of its own.
 const UNSET: u32 = 0xFFFF_00FF;
 /// Shaders by name hash: the body's paint, and the wiper sweep over the windscreen.
-const PAINT: u32 = 0x4AA3_8282;
+pub(crate) const PAINT: u32 = 0x4AA3_8282;
 const WIPER: u32 = 0xBD71_BDBF;
 
 /// What rims and tyres are shown with: the game's own colours for them are not known. Linear, as glTF's factors are.
 const RIM: [f64; 4] = [0.36, 0.37, 0.39, 1.0];
 const TYRE: [f64; 4] = [0.04, 0.04, 0.042, 1.0];
+/// Plastic whose colour the preview can't tell.
+const PLASTIC: [f64; 4] = [0.03, 0.03, 0.032, 1.0];
 
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -255,9 +257,9 @@ pub(crate) fn shader_names(d: &[u8], virt: usize) -> Vec<Vec<u32>> {
     out
 }
 
-/// The textures of a glTF binary (its document, and what follows its JSON chunk) that are a few pixels of white.
-fn white_textures(doc: &Value, rest: &[u8]) -> HashSet<u64> {
-    let white = |t: &Value| -> Option<()> {
+/// The textures of a glTF binary (its document, and what follows its JSON chunk) that are a few pixels, all `like` this.
+fn flat_textures(doc: &Value, rest: &[u8], like: fn([u8; 3]) -> bool) -> HashSet<u64> {
+    let flat = |t: &Value| -> Option<()> {
         let image = &doc["images"][t["source"].as_u64()? as usize];
         let view = &doc["bufferViews"][image["bufferView"].as_u64()? as usize];
         let (at, len) = (8 + view["byteOffset"].as_u64().unwrap_or(0) as usize, view["byteLength"].as_u64()? as usize);
@@ -268,14 +270,74 @@ fn white_textures(doc: &Value, rest: &[u8]) -> HashSet<u64> {
             return None;
         }
         let pixels = image::load_from_memory(png).ok()?.to_rgb8();
-        pixels.pixels().all(|p| p.0.iter().all(|&c| c >= 250)).then_some(())
+        pixels.pixels().all(|p| like(p.0)).then_some(())
     };
-    doc["textures"].as_array().into_iter().flatten().enumerate().filter(|(_, t)| white(t).is_some()).map(|(i, _)| i as u64).collect()
+    doc["textures"].as_array().into_iter().flatten().enumerate().filter(|(_, t)| flat(t).is_some()).map(|(i, _)| i as u64).collect()
+}
+
+/// The glTF binary with a mod's pictures in place of the game's: vicerpf names a picture by its texture, and a mod has
+/// its own as `<texture>.png` somewhere in its folder (a converted car's livery).
+pub fn with_pictures(glb: Vec<u8>, folder: &Path) -> Result<Vec<u8>> {
+    ensure!(glb.len() >= 20 && glb.starts_with(b"glTF"), "not a glTF binary");
+    let n = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+    let mut doc: Value = serde_json::from_slice(glb.get(20..20 + n).context("glTF: JSON chunk cut short")?)?;
+    let mut bin = glb.get(28 + n..).unwrap_or_default().to_vec();
+    let mut pictures: HashMap<String, std::path::PathBuf> = HashMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(f) = folders.pop() {
+        for e in std::fs::read_dir(&f).with_context(|| format!("reading {}", f.display()))? {
+            let path = e?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    pictures.insert(stem.to_ascii_lowercase(), path);
+                }
+            }
+        }
+    }
+    let mut changed = false;
+    for i in 0..doc["images"].as_array().map_or(0, Vec::len) {
+        let Some(path) = doc["images"][i]["name"].as_str().and_then(|s| pictures.get(&s.to_ascii_lowercase())) else { continue };
+        let png = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        let views = doc["bufferViews"].as_array_mut().context("glTF without buffers")?;
+        views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": png.len() }));
+        let view = views.len() - 1;
+        doc["images"][i]["bufferView"] = json!(view);
+        doc["images"][i]["mimeType"] = json!("image/png");
+        bin.extend(png);
+        changed = true;
+    }
+    if !changed {
+        return Ok(glb);
+    }
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    let mut text = serde_json::to_vec(&doc)?;
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF\x02\0\0\0".to_vec();
+    out.extend(((28 + text.len() + bin.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend((bin.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(bin);
+    Ok(out)
+}
+
+/// The paint of rims the user changed: their three colours (linear; none: the metal's), and which of them each of the 256
+/// pieces a rim can have takes (-1: none).
+#[derive(serde::Deserialize)]
+pub struct Rims {
+    pub colours: Vec<Option<[f64; 4]>>,
+    pub layers: Vec<i32>,
 }
 
 /// vicerpf's glTF binary `glb` of the vehicle model `entry` (decoded, virtual block `virt` bytes), made fit to look at;
-/// `paint`: linear red, green and blue instead of the first recipe's.
-pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>) -> Result<(Vec<u8>, Value)> {
+/// `paint`: linear red, green and blue instead of the first recipe's; `rims`: how wheels that were changed are painted.
+pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>, rims: Option<&Rims>) -> Result<(Vec<u8>, Value)> {
     ensure!(glb.len() >= 20 && glb.starts_with(b"glTF"), "not a glTF binary");
     let n = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
     let mut doc: Value = serde_json::from_slice(glb.get(20..20 + n).context("glTF: JSON chunk cut short")?)?;
@@ -291,7 +353,7 @@ pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>) -> 
     let plain = |m: &Value| m["pbrMetallicRoughness"]["baseColorTexture"].is_null();
     // A body can name a plain white texture instead of none (the thrax's: 4 x 4): it takes the paint as well, and the
     // texture goes, as it says nothing.
-    let white = white_textures(&doc, &glb[20 + n..]);
+    let white = flat_textures(&doc, &glb[20 + n..], |p| p.iter().all(|&c| c >= 250));
     for i in (0..materials.len()).filter(|&i| materials[i].is_some_and(|m| m.1 == PAINT)) {
         let pbr = &mut doc["materials"][i]["pbrMetallicRoughness"];
         if pbr["baseColorTexture"]["index"].as_u64().is_some_and(|t| white.contains(&t)) {
@@ -336,7 +398,21 @@ pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>) -> 
         wheels += tyre as usize;
         let its: Vec<usize> = (0..materials.len()).filter(|&i| materials[i].is_some_and(|m| m.0 == *d) && plain(&doc["materials"][i])).collect();
         for i in its {
-            doc["materials"][i]["pbrMetallicRoughness"]["baseColorFactor"] = json!(if tyre { TYRE } else { RIM });
+            // a changed rim's materials are named after the number of their piece (vicerpf --with-vehicle)
+            let piece = || doc["materials"][i]["name"].as_str()?.split_once("_shader")?.1.parse::<usize>().ok();
+            let own = rims.filter(|_| !tyre).and_then(|r| r.colours.get(usize::try_from(*r.layers.get(piece()?)?).ok()?).copied().flatten());
+            doc["materials"][i]["pbrMetallicRoughness"]["baseColorFactor"] = json!(if tyre { TYRE } else { own.unwrap_or(RIM) });
+        }
+    }
+
+    // The plastic of a body names a few pixels of (0, 255, 127): what its shader reads there is no colour, and the car
+    // would be bright green under its bumpers and around its windows.
+    let none = flat_textures(&doc, &glb[20 + n..], |p| p[0] <= 4 && p[1] >= 250 && p[2].abs_diff(127) <= 4);
+    for m in doc["materials"].as_array_mut().into_iter().flatten() {
+        let pbr = &mut m["pbrMetallicRoughness"];
+        if pbr["baseColorTexture"]["index"].as_u64().is_some_and(|t| none.contains(&t)) {
+            pbr.as_object_mut().unwrap().remove("baseColorTexture");
+            pbr["baseColorFactor"] = json!(PLASTIC);
         }
     }
 

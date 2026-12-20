@@ -62,6 +62,24 @@ public static class Vicerpf
         return ToolRunner.RunAsync(Exe, args, S.GameFolder);
     }
 
+    /// <summary>Converts a vehicle's model with the wheels a recipe of these parts has; <paramref name="file"/>: a mod's version of it.</summary>
+    public static Task<ToolResult> ConvertWheeledAsync(string entryPath, string? file, IEnumerable<string> parts, string outFolder, string? models = null)
+    {
+        var args = WithExe("convert", entryPath, "--wheels", string.Join(",", parts), "--with-vehicle", "-o", outFolder);
+        if (models != null) args.AddRange(new[] { "--wheel-models", models });
+        if (file != null) args.AddRange(new[] { "--from", file });
+        return ToolRunner.RunAsync(Exe, args, S.GameFolder);
+    }
+
+    /// <summary>Writes what VehicleData reads: the recipes, lamps and lights of all vehicles.</summary>
+    public static Task<ToolResult> VehiclesAsync(string game, string json) =>
+        ToolRunner.RunAsync(Exe, WithExe("vehicles", game, "-o", json), S.GameFolder);
+
+    /// <summary>Writes what WindowStickers reads, and the stickers' pictures (PNG).</summary>
+    /// <param name="free">the list of the pictures there are for own ones</param>
+    public static Task<ToolResult> StickersAsync(string game, string json, string free, string pictures) =>
+        ToolRunner.RunAsync(Exe, WithExe("stickers", game, "-o", json, "--free", free, "--pictures", pictures), S.GameFolder);
+
     /// <summary>Joins a ped's parts into one rigged glTF on the bones of <paramref name="skeleton"/>.</summary>
     public static Task<ToolResult> ConvertJoinAsync(string archive, IEnumerable<string> patterns, string skeleton, string outFolder,
         Action<string>? log = null)
@@ -106,10 +124,12 @@ public static class Vicerpf
 
     /// <summary>vicerpf <c>mod addon</c>: an add-on car <paramref name="name"/>, a copy of <paramref name="donor"/>, written into
     /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own.</summary>
-    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, Action<string>? log = null)
+    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, string? changes = null, bool infoOnly = false, Action<string>? log = null)
     {
         var args = WithExe("mod", "addon", S.GameFolder, "--like", donor, "--name", name, "-o", modFolder);
         if (models != null) args.AddRange(new[] { "--models", models });
+        if (changes != null) args.AddRange(new[] { "--changes", changes });
+        if (infoOnly) args.Add("--info-only");
         return ToolRunner.RunAsync(Exe, args, S.GameFolder, Tidy(log), Tidy(log));
     }
 
@@ -127,7 +147,7 @@ public static class Vicerpf
             // rebuild every archive when the installed package, manifest and game build are byte-for-byte unchanged.
             // Any sidecar actions, changed bytes, changed order/version, or an unknown game build falls through to the
             // normal atomic install path.
-            if (!ModActions.Any(modFolder) && await Task.Run(() => SameInstalledPackage(modFolder)))
+            if ((!ModActions.Any(modFolder) || ModActions.OnlyCarAsInstalled(modFolder)) && await Task.Run(() => SameInstalledPackage(modFolder)))
                 return new ToolResult(0, "already installed; nothing changed", "");
             var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
             if (!result.Ok) return result;
@@ -136,6 +156,27 @@ public static class Vicerpf
             return Own(() => ModActions.Install(modFolder)) ?? result;
         }
         return Own(() => ModActions.Install(modFolder)) ?? new ToolResult(0, "", "");
+    }
+
+    /// <summary>What vicerpf writes from the same mods, as it says in mods.json (<c>WRITER</c> in third_party/vicerpf/src/mods.rs; the two go up
+    /// together). Archives of a lower one are built again: up to 1, the game crashed on records added to its data files.</summary>
+    private const int Writer = 3;
+
+    private static bool OfThisWriter(JsonObject state) => state["writer"]?.GetValue<int>() >= Writer;
+
+    /// <summary>Whether the installed mods were built by an older vicerpf, so building them again may put something right.</summary>
+    public static bool BuiltByOlder()
+    {
+        try
+        {
+            var file = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
+            return File.Exists(file) && JsonNode.Parse(File.ReadAllText(file))?.AsObject() is { } state && state["mods"]?.AsArray().Count > 0 && !OfThisWriter(state);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        {
+            App.Log($"installed mods: {ex.Message}");
+            return false;
+        }
     }
 
     private static bool SameInstalledPackage(string source)
@@ -151,10 +192,10 @@ public static class Vicerpf
 
             var statePath = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
             var state = File.Exists(statePath) ? JsonNode.Parse(File.ReadAllText(statePath))?.AsObject() : null;
-            if (state?["built_for"]?.GetValue<string>() is not { Length: > 0 } built || GameBuild() is not { } current || built != current)
+            if (state?["built_for"]?.GetValue<string>() is not { Length: > 0 } built || GameBuild() is not { } current || built != current || !OfThisWriter(state))
                 return false;
             var installed = state["mods"]?.AsArray().FirstOrDefault(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase))?.AsObject();
-            if (installed == null || !JsonNode.DeepEquals(manifest, installed) || ModActions.IsInstalled(name)) return false;
+            if (installed == null || !JsonNode.DeepEquals(manifest, installed) || ModActions.IsInstalled(name) && !ModActions.OnlyCarAsInstalled(source)) return false;
 
             var package = Path.Combine(S.ModsFolder, "vicerpf", "packages", name);
             if (!Directory.Exists(package)) return false;

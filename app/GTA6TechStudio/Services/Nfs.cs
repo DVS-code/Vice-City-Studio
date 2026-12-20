@@ -13,7 +13,7 @@ public sealed record NfsCar(string Name, string Title);
 public static class Nfs
 {
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 1;
+    private const int Version = 2;
 
     /// <summary>Whether a file is a pack: a .zip with such parts, or with .zip files and no model of its own; or an .fbx, which stands for its folder.</summary>
     public static bool IsPack(string path)

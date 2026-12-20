@@ -108,6 +108,26 @@ public static class Sounds
         return Looks[r.Key] = Look(file, await RunAsync("Reading the recording", null, "sound-wav", "--bank", r.Bank, "--id", r.Id, "--out", file));
     }
 
+    /// <summary>The recordings a vehicle's engine is heard with: the mod's in <paramref name="folder"/> (a converted car's), or the game's. Null: it has none.</summary>
+    public static async Task<EngineRecordings?> EngineAsync(string vehicle, string? folder)
+    {
+        var output = Path.Combine(Folder, $"engine-{Guid.NewGuid():N}");
+        try
+        {
+            var args = new List<string> { "sound-engine", "--car", vehicle, "--out", output };
+            if (folder != null) args.AddRange(new[] { "--mod", folder });
+            var node = await RunAsync("Reading the engine's sound", null, args.ToArray());
+            var parts = node["parts"]!.AsArray();
+            bool changed = node["swapped"]!.GetValue<bool>() || parts.Any(p => p!["changed"]!.GetValue<bool>());
+            var files = parts.Select(p => (p!["role"]!.GetValue<string>(), p["file"]!.GetValue<string>())).ToList();
+            return await Task.Run(() => EngineRecordings.Read(files, changed));
+        }
+        finally
+        {
+            if (Directory.Exists(output)) Directory.Delete(output, true);
+        }
+    }
+
     /// <summary>A sound file from outside the game, as it is.</summary>
     public static async Task<SoundLook> SourceAsync(SoundChange c)
     {
@@ -210,6 +230,9 @@ public sealed class SoundEdits
         if (!change.Nothing) list.Add(change);
         Go(_now with { Sounds = list }, step);
     }
+
+    /// <summary>All changes at once.</summary>
+    public void Put(List<SoundSwap> swaps, List<SoundChange> changes) => Go(new(swaps, changes), true);
 
     public void Reset(string key)
     {

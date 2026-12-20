@@ -10,7 +10,8 @@
         <Grid Grid.Row="1" ColumnSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/><ColumnDefinition Width="320"/></Grid.ColumnDefinitions>
             <Grid RowSpacing="8">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <local:CarModelBox x:Name="ModelBox" Grid.Row="2"/>
                 <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search cars" QueryIcon="Find" TextChanged="Search_TextChanged"/>
                 <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
                     <ListView x:Name="VehicleList" SelectionMode="Single" SelectionChanged="Vehicle_SelectionChanged">
@@ -63,6 +64,7 @@
                                     <StackPanel Width="200" Spacing="10">
                                         <Slider x:Name="VolumeSlider" Header="Volume" Minimum="0" Maximum="100" Value="70" ValueChanged="Volume_ValueChanged"/>
                                         <ComboBox x:Name="VoiceBox" Header="Engine" HorizontalAlignment="Stretch" SelectionChanged="Voice_SelectionChanged"/>
+                                        <TextBlock x:Name="VoiceNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Flyout>
                             </Button.Flyout>

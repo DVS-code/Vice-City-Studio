@@ -36,7 +36,7 @@ use exe::Exe;
 use names::Names;
 use rayon::prelude::*;
 use rpf::{Archive, Entry};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,6 +61,37 @@ struct Cli {
 enum Cmd {
     /// Header and table-of-contents summary of an archive
     Info { path: String },
+    /// What Vice City Studio reads of all the vehicles, as JSON: their recipes, rims and tyres, lamps and light models
+    Vehicles {
+        /// The game folder
+        game: PathBuf,
+        /// The JSON file to write
+        #[arg(short, long)]
+        out: PathBuf,
+        /// The slots of rims and of tyres (two joaats)
+        #[arg(long, value_delimiter = ',', default_value = "5FBD8E4D,85BE39BE")]
+        wheel_slots: Vec<String>,
+        /// Read the data with the changes of this mod's folder (its `.vcsadd` files)
+        #[arg(long, value_name = "FOLDER")]
+        with: Option<PathBuf>,
+    },
+    /// The window stickers the vehicles' shops offer and where on the glass they are, as JSON for Vice City Studio
+    Stickers {
+        /// The game folder
+        game: PathBuf,
+        /// The JSON file to write
+        #[arg(short, long)]
+        out: PathBuf,
+        /// The textures there are to put new pictures in: a file with 16 hex digits a line; the JSON says which the stores have
+        #[arg(long, value_name = "FILE")]
+        free: Option<PathBuf>,
+        /// Also write the stickers' pictures (PNG) into this folder
+        #[arg(long, value_name = "FOLDER")]
+        pictures: Option<PathBuf>,
+        /// Read the data with the changes of this mod's folder (its `.vcsadd` files)
+        #[arg(long, value_name = "FOLDER")]
+        with: Option<PathBuf>,
+    },
     /// List the entries of an archive
     Ls {
         path: String,
@@ -105,6 +136,9 @@ enum Cmd {
         /// `rim_street_035_hi.zdr`, as `extract` names them), else from the game
         #[arg(long, value_name = "FOLDER", conflicts_with = "join")]
         wheel_models: Option<PathBuf>,
+        /// With --wheels: write the whole vehicle with these wheels, not them alone (Vice City Studio)
+        #[arg(long, requires = "wheels")]
+        with_vehicle: bool,
         /// With an entry: read its contents from this file instead (a mod's version of it, as `extract`
         /// writes it, a `VCSVIRT` tag after its contents included). The archive still gives the rest:
         /// the entry's name and the textures and names it refers to
@@ -429,6 +463,12 @@ enum ModCmd {
         /// A folder of built fragments of the donor (<donor>.zft, _mid, _hi) to use in place of its own
         #[arg(long)]
         models: Option<PathBuf>,
+        /// A .vcsadd file of what the new car has otherwise than the donor (its wheels and lamps), by the names in the donor's vehicleinfo
+        #[arg(long)]
+        changes: Option<PathBuf>,
+        /// Only write the new car's vehicleinfo again: the rest of it is in the mod folder already
+        #[arg(long, conflicts_with = "models")]
+        info_only: bool,
         /// The mod folder to write into
         #[arg(short, long)]
         out: PathBuf,
@@ -755,6 +795,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
+        Cmd::Vehicles { game, .. } | Cmd::Stickers { game, .. } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Addon { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -769,11 +810,25 @@ fn run(cli: Cli) -> Result<()> {
     let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
+        Cmd::Vehicles { game, out, wheel_slots, with } => {
+            let all = ["packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/lights_and_vehicleinfo.zmt", "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/common_vehicle.zmt", "levels.rpf/levels/americas/props/lighting/am_lights_proxy_metadata.rpf/am_lights_proxy.ztyp", "data.rpf/data/vehiclehandling.zmt"]
+                .into_iter().map(|e| data_with(&ctx, &game, e, with.as_deref())).collect::<Result<Vec<_>>>()?;
+            let slots = wheel_slots.iter().map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).with_context(|| format!("{s} is no hash"))).collect::<Result<Vec<_>>>()?;
+            let [rims, tyres] = slots[..] else { bail!("--wheel-slots takes two hashes") };
+            let of = |i: usize| (&all[i].0[..], all[i].1);
+            let v = pso::cars::dump(of(0), of(1), of(2), [rims, tyres], &pso::height::steps(&all[3].0, all[3].1)?)?;
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&out, serde_json::to_vec(&v)?).with_context(|| format!("writing {}", out.display()))
+        }
+        Cmd::Stickers { game, out, free, pictures, with } => stickers(&ctx, &game, &out, free.as_deref(), pictures.as_deref(), with.as_deref()),
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels, wheel_models, from } => {
+        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels, wheel_models, with_vehicle, from } => {
+            convert::WITH_VEHICLE.store(with_vehicle, std::sync::atomic::Ordering::Relaxed);
             if let Some(dir) = wheel_models {
                 let _ = vehicle::WHEEL_FILES.set(dir);
             }
@@ -834,8 +889,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
-        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, out } } => {
-            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), &out)?;
+        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, changes, info_only, out } } => {
+            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), changes.as_deref(), info_only, &out)?;
             for f in &files {
                 if ctx.json { emit(&mut std::io::stdout(), serde_json::json!({ "file": f }))? } else { println!("{f}") }
             }
@@ -1299,6 +1354,67 @@ fn sniff(data: &[u8]) -> &'static str {
         _ if d.starts_with(b"<") => "xml",
         _ => "bin",
     }
+}
+
+/// An entry of the game's data (decoded) and the size of its virtual block, with what the mod in the folder `with` changes of it.
+fn data_with(ctx: &Ctx, game: &Path, entry: &str, with: Option<&Path>) -> Result<(Vec<u8>, u64)> {
+    let (a, e) = ctx.open(&game.join(entry).to_string_lossy())?;
+    let e = e.with_context(|| format!("{entry} is an archive"))?;
+    let d = a.read(&ctx.exe, &e)?;
+    let Some(f) = with.map(|w| w.join(format!("{entry}.vcsadd"))).filter(|f| f.is_file()) else { return Ok((d, e.virt)) };
+    let text = std::fs::read_to_string(&f).with_context(|| format!("reading {}", f.display()))?;
+    let out = pso::items::apply(&d, e.virt, &[(f.display().to_string(), false, text)])?.context("no changes were read")?;
+    // the virtual block grows with what is added
+    let virt = e.virt + (out.len() - d.len()) as u64;
+    Ok((out, virt))
+}
+
+/// `vicerpf stickers`: the tables' part of it, and where each picture is (store, width, height, DXGI format).
+fn stickers(ctx: &Ctx, game: &Path, out: &Path, free: Option<&Path>, pictures: Option<&Path>, with: Option<&Path>) -> Result<()> {
+    let read = |entry: &str| data_with(ctx, game, entry, with);
+    let of_all = |entry: &str| read(&format!("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/{entry}"));
+    let (lights, common, layouts) = (of_all("lights_and_vehicleinfo.zmt")?, of_all("common_vehicle.zmt")?, read("data.rpf/data/sticker_layout_presets.zmt")?);
+    let mut v = pso::stickers::dump((&lights.0, lights.1), (&common.0, common.1), (&layouts.0, layouts.1))?;
+    let hash = |s: &str| u64::from_str_radix(s.trim(), 16).ok();
+    let used: BTreeSet<u64> = v["stickers"].as_object().into_iter().flatten().filter_map(|s| hash(s.1["picture"].as_str()?)).collect();
+    let spare: BTreeSet<u64> = free.map(std::fs::read_to_string).transpose().context("reading the list of free textures")?.iter().flat_map(|t| t.lines()).filter_map(hash).filter(|h| !used.contains(h)).collect();
+    let mut where_ = serde_json::Map::new();
+    let mut have = Vec::new();
+    let dir = game.join("data/ttdb/vehicles");
+    let mut stores: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|f| f.ok().map(|f| f.path())).filter(|p| p.extension().is_some_and(|x| x == "ttpf")).collect();
+    stores.sort();
+    if let Some(dir) = pictures {
+        std::fs::create_dir_all(dir)?;
+    }
+    for path in stores {
+        let st = ttpf::Store::open(&path)?;
+        let name = format!("data/ttdb/vehicles/{}", path.file_name().unwrap_or_default().to_string_lossy());
+        for t in &st.textures {
+            let key = format!("{:016x}", t.hash);
+            if !(used.contains(&t.hash) || spare.contains(&t.hash)) || where_.contains_key(&key) {
+                continue;
+            }
+            if spare.contains(&t.hash) {
+                have.push(key.clone());
+            }
+            where_.insert(key, serde_json::json!([name, t.width, t.height, t.dxgi]));
+        }
+        if let Some(dir) = pictures {
+            let todo: Vec<_> = st.textures.iter().filter(|t| used.contains(&t.hash)).map(|t| (t, dir.join(format!("{:016x}.png", t.hash)))).filter(|t| !t.1.is_file()).collect();
+            todo.par_iter().for_each(|(t, file)| {
+                // one that can't be read is shown without a picture
+                if let Err(e) = st.png(t).and_then(|png| Ok(std::fs::write(file, png)?)) {
+                    eprintln!("{:016x}: {e:#}", t.hash);
+                }
+            });
+        }
+    }
+    v["pictures"] = where_.into();
+    v["free"] = have.into();
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(out, serde_json::to_vec(&v)?).with_context(|| format!("writing {}", out.display()))
 }
 
 fn info(ctx: &Ctx, a: &Archive) -> Result<()> {

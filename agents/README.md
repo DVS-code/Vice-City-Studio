@@ -14,6 +14,8 @@ Read these in order:
 | [KNOWLEDGE.md](KNOWLEDGE.md) | What is known about the game's formats and behaviour, and how it was found out. Read it before reverse engineering anything again |
 | [RELEASE.md](RELEASE.md) | Versions, changelog, installer, commit, push and GitHub release, step by step |
 | [TODO.md](TODO.md) | What still needs adding or fixing, with how to test each item |
+| [ADD-ON-CARS-RESEARCH.md](ADD-ON-CARS-RESEARCH.md) | Add-on cars: what the game needs, and the research before it was built |
+| [FLUXER-MODS-TOOLING-REFERENCES.md](FLUXER-MODS-TOOLING-REFERENCES.md) | Other people's reverse-engineering projects, as references |
 
 ## Rules the user has set (keep to all of them)
 
@@ -30,6 +32,8 @@ Read these in order:
 - `savetool/` is the Save Garage engine by NotHGM: don't edit it. Only `savetool/techstudio_host.py` and
   `savetool/SOURCE.txt` are ours. Keep the Save Garage credit line in every release's notes.
 - Don't edit `docs/15-credits.md` unless the user asks.
+- **`docs/` is for the users of the tool.** The app shows every `.md` in it. Status, research, open questions and
+  plans go in `agents/` (owner, 2026-12-19).
 - Temporary files go in the session's scratchpad, not the repo.
 - Push, release, or post on GitHub only when the user has asked for it.
 - The user's other projects (Forza Horizon tools and so on) and the Forza Horizon 6 install are read-only.

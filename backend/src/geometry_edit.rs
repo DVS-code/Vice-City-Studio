@@ -21,8 +21,10 @@
 //!
 //! The bounds follow (read here, from ped clothing; not in vicerpf's notes): a drawable's +0x20 is a sphere
 //! (centre, radius), +0x30 and +0x40 its box (min, max; w 0); a model's +0x18 points to boxes of 32 bytes
-//! (min x y z w, max x y z w), one when the model has one geometry, else one a geometry and one for all. Left at
-//! their old size, the game drew grown clothing with blocks of wrong lighting and shadow on screen.
+//! (min x y z w, max x y z w), one when the model has one geometry, else one for all and then one a geometry (2,100 of
+//! the game's files: 1,374 models in that order, none with the one for all last). Left at their old size, the game drew
+//! grown clothing with blocks of wrong lighting and shadow on screen, and left out a car's boot lid whose mesh had a box
+//! that ended before it.
 
 use std::collections::HashMap;
 
@@ -132,6 +134,7 @@ pub(crate) struct Model {
     pub(crate) shaders: Vec<usize>,
 }
 
+#[derive(Default)]
 pub(crate) struct Layout {
     pub(crate) drawables: Vec<usize>,
     /// per drawable, its number in vicerpf's glTF (`drawable0_shader3`)
@@ -369,6 +372,58 @@ fn write_box(d: &mut [u8], o: usize, b: ([f32; 3], [f32; 3])) {
     for k in 0..3 {
         put_f32(d, o + 4 * k, b.0[k]);
         put_f32(d, o + 16 + 4 * k, b.1[k]);
+    }
+}
+
+/// How long one of a vehicle model's bone sets is: a bit a bone, for any number of them.
+const BONE_SET: usize = 144;
+
+/// The bones the triangles of a mesh follow, and the root, as a vehicle model keeps them.
+fn followed(m: &mesh_store::Mesh) -> [u8; BONE_SET] {
+    let mut set = [0; BONE_SET];
+    set[0] = 1;
+    let mut add = |b: u16| if let Some(s) = set.get_mut(b as usize / 8) { *s |= 1 << (b % 8) };
+    match m.follows {
+        Some(b) => add(b),
+        None => m.idx.iter().flat_map(|&v| m.bones(v as usize)).for_each(|b| add(b.0)),
+    }
+    set
+}
+
+/// Where each of `l`'s models keeps which bones its meshes follow: its +0x28, a set of 144 bytes a mesh. The game draws nothing that is
+/// on a bone none of them has. To be asked of the game's own model, before anything is put into it: None where the sets there
+/// aren't those of its meshes (clothing has them in another form).
+pub(crate) fn bone_sets(d: &[u8], virt: usize, l: &Layout) -> Vec<Option<usize>> {
+    let r = R { d, virt };
+    let of = |m: &Model| {
+        let at = r.v(m.at + 0x28).filter(|at| at + BONE_SET * m.geoms.len() <= virt)?;
+        let same = m.geoms.iter().enumerate().filter(|(k, g)| mesh_store::read(d, virt, l.buffers[**g].g).is_ok_and(|x| d[at + BONE_SET * k..][..BONE_SET] == followed(&x))).count();
+        // a few of the game's own have a mesh or two that are off
+        (2 * same >= m.geoms.len()).then_some(at)
+    };
+    l.models.iter().map(|(_, m)| of(m)).collect()
+}
+
+/// Tells the models at `sets` (`bone_sets`) which bones the `changed` ones of their meshes follow now.
+pub(crate) fn set_bones(d: &mut [u8], virt: usize, l: &Layout, sets: &[Option<usize>], changed: impl Fn(usize) -> bool) -> Result<()> {
+    for ((_, m), at) in l.models.iter().zip(sets) {
+        let Some(at) = at else { continue };
+        for (k, &g) in m.geoms.iter().enumerate().filter(|g| changed(*g.1)) {
+            let set = followed(&mesh_store::read(d, virt, l.buffers[g].g)?);
+            d[at + BONE_SET * k..][..BONE_SET].copy_from_slice(&set);
+        }
+    }
+    Ok(())
+}
+
+/// The boxes of a model at `b` grown to hold its meshes, which reach as far as `ext` says: the whole model's comes first,
+/// then each mesh's; a model of one mesh has only the one.
+fn grow_boxes(d: &mut [u8], b: usize, ext: &[Option<([f32; 3], [f32; 3])>]) {
+    let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
+    let each = ext.iter().copied().filter(|_| ext.len() > 1);
+    for (i, e) in std::iter::once(whole).chain(each).enumerate() {
+        let o = b + 32 * i;
+        write_box(d, o, union(Some(read_box(d, o)), e).unwrap());
     }
 }
 
@@ -949,15 +1004,7 @@ pub fn import(d: &mut [u8], virt: usize, glb: &[u8]) -> Result<ImportReport> {
         let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
         all = union(all, whole);
         let Some(b) = m.boxes else { continue };
-        if m.geoms.len() <= 1 {
-            write_box(d, b, union(Some(read_box(d, b)), whole).unwrap());
-        } else {
-            for (i, e) in ext.iter().enumerate() {
-                write_box(d, b + 32 * i, union(Some(read_box(d, b + 32 * i)), *e).unwrap());
-            }
-            let wb = b + 32 * m.geoms.len();
-            write_box(d, wb, union(Some(read_box(d, wb)), whole).unwrap());
-        }
+        grow_boxes(d, b, &ext);
     }
     if let Some(all) = all {
         for &o in &l.drawables {
@@ -1311,19 +1358,11 @@ pub(crate) fn grow_bounds(d: &mut [u8], l: &Layout) {
         let whole = ext.iter().fold(None, |acc, e| union(acc, *e));
         now[m.drawable] = union(now[m.drawable], whole);
         let Some(b) = m.boxes else { continue };
-        let wb = if m.geoms.len() <= 1 { b } else { b + 32 * m.geoms.len() };
         // every box of the model, as it was
         for i in 0..if m.geoms.len() <= 1 { 1 } else { m.geoms.len() + 1 } {
             was[m.drawable] = union(was[m.drawable], Some(read_box(d, b + 32 * i)));
         }
-        if m.geoms.len() <= 1 {
-            write_box(d, b, union(Some(read_box(d, b)), whole).unwrap());
-        } else {
-            for (i, e) in ext.iter().enumerate() {
-                write_box(d, b + 32 * i, union(Some(read_box(d, b + 32 * i)), *e).unwrap());
-            }
-            write_box(d, wb, union(Some(read_box(d, wb)), whole).unwrap());
-        }
+        grow_boxes(d, b, &ext);
     }
     for (di, &o) in l.drawables.iter().enumerate() {
         let Some(all) = now[di] else { continue };
@@ -1534,6 +1573,116 @@ pub fn names_pieces(glb: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_grows_its_own_box() {
+        let cube = |r: f32| ([-r; 3], [r; 3]);
+        // the whole, then two meshes; the second one gets a part a long way off
+        let mut d = vec![0u8; 96];
+        [cube(2.0), cube(1.0), cube(2.0)].into_iter().enumerate().for_each(|(i, b)| write_box(&mut d, 32 * i, b));
+        let far = ([-0.5, -5.0, 0.0], [0.5, -4.0, 1.0]);
+        grow_boxes(&mut d, 0, &[Some(cube(0.5)), Some(far)]);
+        assert_eq!(read_box(&d, 0), ([-2.0, -5.0, -2.0], [2.0; 3]), "the whole model");
+        assert_eq!(read_box(&d, 32), cube(1.0), "the mesh nothing happened to");
+        assert_eq!(read_box(&d, 64), ([-2.0, -5.0, -2.0], [2.0; 3]), "the mesh that grew");
+        // a model of one mesh has one box, and one without points leaves it alone
+        let mut one = vec![0u8; 64];
+        write_box(&mut one, 0, cube(1.0));
+        grow_boxes(&mut one, 0, &[Some(far)]);
+        assert_eq!((read_box(&one, 0), &one[32..]), (([-1.0, -5.0, -1.0], [1.0; 3]), &[0u8; 32][..]));
+        grow_boxes(&mut one, 0, &[None]);
+        assert_eq!(read_box(&one, 0).0[1], -5.0);
+    }
+
+    /// In how many of the models of the entries in the file VCS_LIST (one a line) the bone sets are those of the meshes (VCS_GAME,
+    /// VCS_NAMES). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn the_bones_of_the_meshes() {
+        use rayon::prelude::*;
+        let game = std::path::PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = crate::toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(std::path::PathBuf::from)).unwrap();
+        let list = std::fs::read_to_string(std::env::var("VCS_LIST").unwrap()).unwrap();
+        let found: Vec<(bool, usize, usize, usize)> = list
+            .lines()
+            .collect::<Vec<_>>()
+            .par_iter()
+            .filter_map(|e| {
+                let (d, virt, _) = crate::parts::resource(&reader, &game, e, None).ok()?;
+                let l = layout(&d, virt).ok()?;
+                let r = R { d: &d, virt };
+                let with: Vec<bool> = l.models.iter().map(|(_, m)| r.v(m.at + 0x28).is_some()).collect();
+                let sets = bone_sets(&d, virt, &l);
+                // written again from the meshes nothing is another than it was, but for the odd ones
+                let mut again = d.clone();
+                set_bones(&mut again, virt, &l, &sets, |_| true).unwrap();
+                Some((e.contains("/vehicles/"), with.iter().filter(|w| **w).count(), sets.iter().flatten().count(), (again != d) as usize))
+            })
+            .collect();
+        for vehicles in [true, false] {
+            let of = |f: fn(&(bool, usize, usize, usize)) -> usize| found.iter().filter(|x| x.0 == vehicles).map(f).sum::<usize>();
+            println!("{}: {} files, {} models with sets, {} of them by their meshes, {} files other when written again", if vehicles { "vehicles" } else { "others" }, of(|_| 1), of(|x| x.1), of(|x| x.2), of(|x| x.3));
+        }
+    }
+
+    #[test]
+    fn a_mesh_tells_its_bones() {
+        let mesh = |follows: Option<u16>, bones: &[u8]| mesh_store::Mesh {
+            pos: vec![[0.0; 3]; bones.len()],
+            streams: vec![mesh_store::Stream { slot: 20, size: 1, format: 62, data: bones.to_vec() }],
+            idx: (0..bones.len() as u32).collect(),
+            follows,
+        };
+        let set = |bones: &[usize]| {
+            let mut s = [0u8; BONE_SET];
+            bones.iter().for_each(|b| s[b / 8] |= 1 << (b % 8));
+            s
+        };
+        assert_eq!(followed(&mesh(None, &[21, 21, 3])), set(&[0, 3, 21]));
+        assert_eq!(followed(&mesh(Some(300), &[])), set(&[0, 300]));
+        // a corner no triangle uses tells nothing
+        let mut m = mesh(None, &[5, 5, 5, 9]);
+        m.idx = vec![0, 1, 2];
+        assert_eq!(followed(&m), set(&[0, 5]));
+    }
+
+    /// Which of a model's boxes is the whole model's: over the entries in the file VCS_LIST (one a line), how many models
+    /// with several meshes fit their boxes with the whole one first, and how many with it last (VCS_GAME, VCS_NAMES).
+    #[test]
+    #[ignore = "needs the game"]
+    fn the_order_of_the_boxes() {
+        use rayon::prelude::*;
+        let game = std::path::PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = crate::toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(std::path::PathBuf::from)).unwrap();
+        let list = std::fs::read_to_string(std::env::var("VCS_LIST").unwrap()).unwrap();
+        let found: Vec<(String, [usize; 4])> = list
+            .lines()
+            .collect::<Vec<_>>()
+            .par_iter()
+            .filter_map(|e| {
+                let (d, virt, _) = crate::parts::resource(&reader, &game, e, None).ok()?;
+                let l = layout(&d, virt).ok()?;
+                let mut n = [0; 4];
+                for (_, m) in &l.models {
+                    let Some(b) = m.boxes.filter(|_| m.geoms.len() > 1) else { continue };
+                    let ext: Vec<_> = m.geoms.iter().map(|&g| extent(&l.buffers[g].positions(&d, l.buffers[g].n)).unwrap()).collect();
+                    let fits = |o: usize| ext.iter().enumerate().all(|(i, e)| {
+                        let w = read_box(&d, b + 32 * (i + o));
+                        (0..3).all(|a| w.0[a] <= e.0[a] + 0.01 && w.1[a] >= e.1[a] - 0.01)
+                    });
+                    n[match (fits(1), fits(0)) { (true, false) => 0, (false, true) => 1, (true, true) => 2, _ => 3 }] += 1;
+                }
+                Some((e.rsplit('.').next().unwrap_or("").to_string(), n))
+            })
+            .collect();
+        let mut by: std::collections::BTreeMap<String, (usize, [usize; 4])> = Default::default();
+        for (k, n) in found {
+            let e = by.entry(k).or_default();
+            e.0 += 1;
+            (0..4).for_each(|i| e.1[i] += n[i]);
+        }
+        println!("kind: files, models [whole first, whole last, either, neither]\n{by:#?}");
+    }
 
     #[test]
     fn halves_round_up() {

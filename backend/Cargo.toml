@@ -20,12 +20,16 @@ openvi-formats = { git = "https://github.com/TheoBIET/OpenVI", rev = "015394dd6b
 sixng-core = { git = "https://github.com/holdmysocks/SixNG", rev = "e46a7f81053ced73e253cb693bde383efe86aa3f", default-features = false }
 # vicerpf's archive reader (MIT, Ethan Aldrich): the real, decrypted tables of contents (src/toc.rs).
 vicerpf-core = { path = "../third_party/vicerpf/core" }
-gltf = { version = "1", features = ["import", "names", "extras", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform"] }
+gltf = { version = "1", features = ["import", "names", "extras", "KHR_lights_punctual", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform"] }
 tobj = "4"
 meshopt = "0.7.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # the packed arrays of .fbx files (src/motion.rs); zip brings it already
 flate2 = "1"
+# Forza Horizon 6's locked sound packs (src/forza_lock.rs); vicerpf-core and flate2 bring them already
+aes = "0.8"
+sha2 = "0.10"
+crc32fast = "1"
 # what openvi-formats reads the world with, in src/map.rs too
 rayon = "1"
 # the sounds of cars (src/opus.rs, src/audio_file.rs): libopus in Rust (BSD-3-Clause), and the files people have (MPL-2.0)

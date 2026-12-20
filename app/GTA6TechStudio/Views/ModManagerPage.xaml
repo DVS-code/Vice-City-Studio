@@ -30,11 +30,19 @@
             </CommandBar>
         </Grid>
 
-        <InfoBar x:Name="LoaderBar" Grid.Row="1" IsOpen="True" IsClosable="False">
-            <InfoBar.ActionButton>
-                <Button x:Name="LoaderButton" Content="Install mod loader" Click="InstallLoader_Click"/>
-            </InfoBar.ActionButton>
-        </InfoBar>
+        <StackPanel Grid.Row="1" Spacing="8">
+            <InfoBar x:Name="LoaderBar" IsOpen="True" IsClosable="False">
+                <InfoBar.ActionButton>
+                    <Button x:Name="LoaderButton" Content="Install mod loader" Click="InstallLoader_Click"/>
+                </InfoBar.ActionButton>
+            </InfoBar>
+            <InfoBar x:Name="OlderBar" IsOpen="False" IsClosable="False" Severity="Warning" Title="Installed with an older version"
+                     Message="Build your mods again: cars with lights of their own could crash the game while it loads.">
+                <InfoBar.ActionButton>
+                    <Button Content="Build again" Click="Redeploy_Click"/>
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
 
         <Grid Grid.Row="2" ColumnSpacing="16">
             <Grid.ColumnDefinitions>
@@ -63,7 +71,11 @@
                                         <TextBlock Text="{x:Bind Shared}" Visibility="{x:Bind SharedVisibility}" FontSize="12" Opacity="0.65" TextWrapping="Wrap"
                                                    ToolTipService.ToolTip="{x:Bind SharedDetail}"/>
                                     </StackPanel>
-                                    <Button Grid.Column="2" Content="Uninstall" Tag="{x:Bind Name}" Click="Uninstall_Click"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Content="Uninstall" Tag="{x:Bind Name}" Click="Uninstall_Click" ToolTipService.ToolTip="Take it out of the game and keep its folder"/>
+                                        <Button Content="Delete…" Tag="{x:Bind Name}" Click="Delete_Click" Visibility="{x:Bind DeleteVisibility}"
+                                                ToolTipService.ToolTip="Uninstall it, and delete its folder for good"/>
+                                    </StackPanel>
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>

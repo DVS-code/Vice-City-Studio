@@ -32,6 +32,10 @@
 //! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
 //! and is applied that way. A `block` that is not the root's block is refused.
 
+pub(crate) mod cars;
+pub(crate) mod height;
+pub(crate) mod items;
+pub(crate) mod stickers;
 pub(crate) mod resource;
 
 use crate::psin::Dict;
@@ -434,6 +438,23 @@ impl<'a> Doc<'a> {
         Ok(Some((t, at + off, at + n)))
     }
 
+    /// What added bytes start at a multiple of in region `i` (from 0), and what its size has to be one of. The game
+    /// fixes the pointers of a region of structs by walking it from its first byte to its last, one struct at a time
+    /// (0x144E95360): bytes between two of them move all that follow, and a rest at the end is read past
+    /// (the access violation at 0x144E95730). A region of plain values isn't walked that way.
+    fn unit(&self, i: usize) -> usize {
+        match self.structs.get(&self.blocks[i].0) {
+            Some(s) if s.0 > 0 => s.0 as usize,
+            _ => 16,
+        }
+    }
+
+    /// An error when a region of structs, `len` bytes as it will be, isn't a whole number of them.
+    fn whole(&self, i: usize, len: usize) -> Result<()> {
+        ensure!(!self.structs.contains_key(&self.blocks[i].0) || len.is_multiple_of(self.unit(i)), "region {} would not be a whole number of its structs; the game would crash reading it", i + 1);
+        Ok(())
+    }
+
     fn stride(&self, m: &Member) -> Option<usize> {
         if m.ty == 5 { self.structs.get(&m.extra).map(|s| s.0 as usize) } else { size(m.ty) }
     }
@@ -725,14 +746,42 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
 /// also the items it adds at the end of arrays (`grown`), which make the virtual block longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
-    let (d, virt) = match grown(d, virt, &x)? {
+    let was = virt;
+    let (mut d, mut virt) = match grown(d, virt, &x)? {
         Some((g, v)) => (std::borrow::Cow::Owned(g), v),
         None => (std::borrow::Cow::Borrowed(d), virt),
     };
-    match more_ids(&d, virt, &x)? {
-        Some((g, v)) => values(&g, v, &x),
-        None => values(&d, virt, &x),
+    if let Some((g, v)) = more_ids(&d, virt, &x)? {
+        (d, virt) = (std::borrow::Cow::Owned(g), v);
     }
+    if virt != was {
+        let (g, v) = one_block(d.into_owned(), virt as usize)?;
+        (d, virt) = (std::borrow::Cow::Owned(g), v as u64);
+    }
+    values(&d, virt, &x)
+}
+
+/// A resource whose virtual block (`virt` bytes) was made longer, with that block padded to whole 64 KiB; and how long it
+/// is then. The game gives a virtual block two pieces of memory, its whole 64 KiB parts and the rest, which need not be
+/// neighbours (docs/FORMAT.md, "Memory map of a resource"). Where the line between them is moves with the size, and
+/// what lies across it is cut in two: the game walked a list of structs over it and read memory that wasn't there (the
+/// access violation at 0x144E95730). Whole parts have no rest. The page map has a slot for each piece of the original,
+/// and this is one.
+pub(crate) fn one_block(mut d: Vec<u8>, virt: usize) -> Result<(Vec<u8>, usize)> {
+    let nv = virt.next_multiple_of(0x1_0000);
+    ensure!(nv <= 0x7FFF_0000, "the virtual block would pass 2 GiB");
+    if nv != virt {
+        d.splice(virt..virt, std::iter::repeat_n(0, nv - virt));
+    }
+    Ok((d, nv))
+}
+
+/// The region (from 1) that lies across two pieces of the game's memory (`one_block`), if one does. None of the game's own do.
+pub(crate) fn across(d: &[u8], virt: u64) -> Option<usize> {
+    let doc = Doc::parse(d, virt).ok()??;
+    let virt = virt as usize;
+    let lines = [virt & !0xFFFF, virt + (d.len().saturating_sub(virt) & !0xFFFF)];
+    doc.blocks.iter().position(|&(_, at, n)| lines.iter().any(|&l| l != 0 && l != virt && at < l && l < at + n)).map(|i| i + 1)
 }
 
 /// The boxes of a map file, hash names as the XML has them: where they start, where they end, and the one of a batch, which
@@ -1069,21 +1118,17 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
 }
 
 /// `d` with region `bi` copied to the end of the virtual block and `extra` after it (at a multiple of
-/// 16 from the region's start): the bytes, the new virtual size, and where `extra` starts in the region.
+/// the region's `unit` from its start): the bytes, the new virtual size, and where `extra` starts in the region.
 fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize)> {
     let &(_, at, len) = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?;
     let mut region = d[at..at + len].to_vec();
-    region.resize(len.next_multiple_of(16), 0);
+    region.resize(len.next_multiple_of(doc.unit(bi - 1)), 0);
     let start = region.len();
     region.extend_from_slice(extra);
+    doc.whole(bi - 1, region.len())?;
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
-    // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a
-    // virtual block that would take one more is padded to a whole 64 KiB, which is one
-    let blocks = |v: usize| (v & 0x7FFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
-    let mut nv = virt + region.len().next_multiple_of(16);
-    if blocks(nv) > blocks(virt) {
-        nv = nv.next_multiple_of(0x1_0000);
-    }
+    // `apply` pads what all of these make (`one_block`)
+    let nv = virt + region.len().next_multiple_of(16);
     ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
     let mut out = Vec::with_capacity(d.len() + nv - virt);
     out.extend_from_slice(&d[..virt]);

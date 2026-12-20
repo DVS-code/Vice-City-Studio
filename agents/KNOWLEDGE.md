@@ -24,8 +24,8 @@ checked on the files or with the tools; **[assumed]** means not checked.
 - The game is the Xbox Series build (`game_scarlett_master.exe`), run on PC by a port. Darner (`darner.exe`,
   mods in `%LOCALAPPDATA%\darner\mods`; our `winmm.dll` beside darner.exe starts the loader) **[game]**.
   VIctory (`%LOCALAPPDATA%\victory\mods`) **[game]**. Larp (the user picks Larp's own `mods` folder; fixed
-  in 0.4.1) **[game]**. VODKA (`%LOCALAPPDATA%\VODKA\mods`, added in 0.5.0) **[assumed: VODKA not seen
-  here]**.
+  in 0.4.1) **[game]**. VODKA (a `mods` folder beside `vodka.exe`, added in 0.5.0) **[external docs; VODKA not
+  seen here]**.
 - The loader finds the title image by its contents, not its name, so it works under any port that loads DLLs
   from a mods folder **[game, for Darner, VIctory and Larp]**.
 - The archive keys come from the user's own executable. vicerpf always needs `--exe`.
@@ -56,10 +56,53 @@ checked on the files or with the tools; **[assumed]** means not checked.
   map and type files).
 - An **added** resource takes the location value of a stock resource of its type, with its own sizes, plus that
   resource's inline and array columns. It copies the first entry of its type, or the entry named by a `VCSLIKE`
-  tag at the end of the file. A file must also say where its virtual block ends (`VCSVIRT` tag). Whether the game
-  ever loads an added resource is **not proven**: see "Your own models" below.
+  tag at the end of the file. A file must also say where its virtual block ends (`VCSVIRT` tag). An added resource
+  is stored in the form (resource or file) of the entry its `VCSLIKE` names (2026-12-18: vehicle_metadata.rpf's
+  first .zmt is PSIN, every vehicleinfo a resource; an added vehicleinfo stored as a file crashed loading, ad1/ad2).
+  **Added resources are loaded by the game when something names them** (add-on cars: added vehicleinfo, its own
+  files and three fragments read and drawn, ad16-ad22) **[game]**.
 - `vicerpf mod install` rebuilds the top-level archive with nested ones inside. A levels.rpf mod means writing
-  ~76 GB (about 4 minutes). Never point `add`/`replace` at a nested path of the real levels.rpf.
+  ~76 GB (about 3 minutes). Never point `add`/`replace` at a nested path of the real levels.rpf.
+- **Patching a deployed archive (2026-12-17).** A later install or uninstall patches the deployed top-level archive in
+  place (`modpack::build_with`, `write::patch`). The changed nested archives are appended at the end; one that no mod
+  changes any more gets the game's bytes back; then the TOC is rewritten in its old room. The old start and length are
+  kept in `<archive>.undo.old` until the change is kept. `vicerpf/base/<rel>.json` records the game archive's and the
+  output's size and time, and which entries are not stock. If anything differs, the archive is rebuilt whole, and
+  also when the TOC doesn't fit or more than 64 MB and a fifth of the file is unused. Test host: whole levels.rpf
+  169 s; adding a car mod (333 MB) 6 s; uninstalling it 4 s; `verify` 0 problems; the game ran on the twice-patched
+  file (g27) **[game]**.
+
+### Reading the game ahead (item 17, `gta6ts-core index`, `Services/GameIndex.cs`), 2026-12-19
+
+- Where first-open time goes: OpenVI's carving scan (sixng `scan::build_index` + `recover_names`), cached in
+  `work/index/<archive>.json`, plus lists built from it. Measured on this PC, empty work folder, same backend:
+  - Map Editor `map-serve` `open`: **611 s** cold. levels.rpf (76 GB): the carving took about 47 s and the naming
+    about 6.5 min (levels.json at +7 min 16 s). map4 took about 2.7 min, and world3/batches2 about 12 s more.
+    `ground-picture` and `ground` took under 1 s. The same open on that folder afterwards: **2.3 s**.
+  - `characters` 64 s cold, 2.2 s warm. `character-parts hc_colombians` 111 s cold: it builds
+    `asset_drawables.json`, `grooms_packs.json` and `hair_links.json` (sixng pedlook/hairlink), which only a
+    character with outfit looks reaches (`people::parts` returns before them when it has none). `hc_colombians`
+    (`kind: character`, `outfits: 0` in the list) built them; the index tries `kind: model` characters with outfits
+    (the first is `a_f_o_beach_00`) until the three files exist: that run built them (129 s, scans already there). `character-parts hc_colombians` takes 2.9 s once they exist.
+  - `outfit-characters`, `outfit-wardrobe`, `outfit-closet`, `outfit-palettes` on a ready folder: 0.7 to 3.0 s.
+- The people archives (packs, textures, data) and the map's (levels, common) don't overlap, so the two parts never
+  build the same file.
+- Stopping safely: the carving writes each 256 MB segment's streams aside and renames them (`<stem>.segs/NNNNN_size_mtime.json`)
+  and goes on from the whole ones; the final index is written aside and renamed too. So a scan may be killed at
+  any point. map4 (`ovf::map::map_index`) and others are plain `fs::write`s, and a cut map4.bin would be read as is
+  (`MapIndex::from_points`), so `index` exits at once only inside a scan's progress callback, otherwise between steps.
+- Two processes scanning one archive at once write the same `.tmp` names; the app avoids that by making the commands
+  that build a part's files wait while the index builds that part (`GameIndex.BeforeAsync` in `ToolRunner`).
+- New map areas (measured 2026-12-19, backend/examples/linkbench.rs, 1,261 levels.rpf models into fresh folders):
+  export + bake took 20.5 + 2.5 s with every store texture written as a PNG, 14.2 + 3.4 s with them linked
+  (vendored SixNG `link_store`, the map's bake only), and 3.7 + 0.7 s with no texture work at all. What is left is
+  reading each new texture from its store for the stats the export decides materials with (alpha constant -> opaque,
+  normal-map roles); the bake reads it again. Stats from a mip of at most 256 px flip 70 of 2,654 decisions (small
+  mips decode wrong on some textures): use the mip `write_png` uses. Stats are cached as `<hash>.json` beside the
+  PNGs, so only textures new to the work folder cost this.
+- Not a TOC index: vicerpf-core's TOC (backend `toc.rs`) gives every entry's offset at once, but the pages read
+  OpenVI's carved index (kinds, resource names from `recover_names`), which the TOC doesn't hold. Replacing the
+  carving with the TOC would mean rebuilding that index's fields from it; not done.
 
 ## Metadata (PSO / PSIN)
 
@@ -68,6 +111,27 @@ checked on the files or with the tools; **[assumed]** means not checked.
   References may not change.
 - The game's PSIN index files have a stride (struct size) per type. New items must be padded to it. When this
   was wrong, the game crashed. `kit.rs` (`read_psin`, `finish_psin`, `push`) does it right **[game]**.
+- **Nothing in a PSO resource may lie across the line between its whole 64 KiB parts and the rest** (2026-12-20, the owner's crash after
+  installing `NIS-GTR-17-on-zion2`: eight runs, 04:23 to 05:22, all at image+0x4E95730). The game gives a virtual block two pieces of memory,
+  `virtual & 0x7FFF0000` and `virtual & 0xFFF0` (vicerpf `docs/FORMAT.md`, "Memory map of a resource"), which need not be neighbours. The
+  line moves with the size, so a resource that grows can get a list across it. `am_lights_proxy.ztyp` (2,692,736 bytes, line at
+  2,686,976): region 6, 24-byte records, a record 8 bytes before the line; `common_vehicle.zmt` (17,937,248, line 17,891,328): region 92, 64-byte
+  records, one 32 before it. The crash registers say the same: struct at ...fff8, its array field at the 64 KiB boundary, memory there never
+  committed **[game, the owner's crash logs]**. The loader 0x4E95360 (image base 0) walks each region of structs, 0x4E95680 fixes the pointers.
+  Now whatever grows is padded to whole 64 KiB, one piece (`pso::one_block`; `kit.rs` `finish`; `anim.rs` `apply`), `verify --deep` and every
+  install refuse a list across the line (`pso::across`), and a mod's tagged file is padded on the way in (`modpack::settled`).
+  The game loads the repaired files and runs on **[game, the owner's run of 05:42 and its loader log]**.
+- **A region is a whole number of its structs.** vicerpf's `Regions::append`/`append` and `kit.rs` `push` (resources) put added bytes at a
+  multiple of 16, which left 8 bytes over in regions of 24 and 40 byte structs. Every region of structs in the three stock files is whole
+  (306 of 306) **[offline]**. Fixed (`Doc::unit`; one that isn't whole is refused). This was taken for the cause of the crash above at first:
+  the mod was repaired for it at 04:44 and the game crashed at the same address. Compare the registers with the file before saying why.
+- The lists of these files are not sorted by name in the game's own data (common_vehicle: 46,184 of 92,126 steps go up), so an item
+  added at the end is fine **[offline]**.
+- To look into a crash: the runner's `data/7952987A/crashes.log` has the address, registers and stack of each; the image is
+  `cache/images/larp-image-<hash>.dll` (RVAs match), disassembled with capstone. Compare `+0x…` across runs first.
+- **Two caches said "unchanged" after vicerpf was fixed**: `archive_signatures` in mods.json (inputs only) and the app's
+  `SameInstalledPackage`. Both know the writer now: raise `WRITER` (`mods.rs`) and `Vicerpf.Writer` together whenever the same mod would be
+  written differently. The Mod Manager then offers **Build again**.
 - A map file lists the ids of the type files it needs, in an array beside its header (`more_ids` in vicerpf
   `src/pso.rs`). An entity whose archetype comes from a type file not on that list is probably not drawn **[assumed]**; the Map Editor adds the ids it needs.
 
@@ -84,8 +148,68 @@ checked on the files or with the tools; **[assumed]** means not checked.
     `_0xBF74DFA7`. `guid` and `ID` are unique per item.
 - The app's Map Editor reads the world through `map-serve` (backend/src/map.rs) and writes edits into a mod
   (`Services/World/MapEdits.cs`): changed map files, plus the type files they need.
-- Edits in game: the edited map and type files are read by the game (loader log) **[game]**. Whether a moved,
-  copied or removed object looks right in game **was not yet seen in a frame**.
+- Edits in game: the edited map and type files are read by the game (loader log) **[game]**. A moved entity, a
+  removed instance and a copied instance look as in the Map Editor, also after a restart (runs g1/g2, 2026-12-17,
+  frames in `IMPORTANT ARTIFACTS - KEEP/evidence/2026-12-17-run-g1-g2-map-car-clothes-menu`) **[game]**. Turn,
+  resize and the distant versions were not checked.
+- A test spot that frames reliably: on this test Larp's save the game starts in a car at (-1003, -807), with the
+  camera facing the Food & Pharmacy building to the west. It's the Map Editor's view from (-1003, -807, 3) with yaw
+  270 (Map Editor yaw: 0 north, 90 east). Anything placed between x -1030 and -1015, y -815 and -795 is in that frame.
+
+### Traffic nodes (road_nodes.rpf), 2026-12-18
+
+- `levels.rpf/levels/americas/road_nodes.rpf` holds `nodesNNNN.zmt` PSO tiles of 512 m: 784 tiles, 776 of them
+  with nodes, 219,087 nodes in all. Tile id = floor((y + 20480) / 512) · 60 + floor((x + 15360) / 512), which fits all 776
+  **[offline]**. Jason's spawn (-1004, -807) is in nodes2308.
+- Node struct `_0xA2A107F9`: position `_0x0C928991` ("x, y, z" text), flags `_0x4B621302` (hex), own address
+  `_0x65F1B6A3` {area `_0x9E70E58E`, index `_0x3DBCF2F4`}, first link `_0x83B2F509`, link count `_0x12F96053`.
+  Link struct `_0x7177E247`: from `_0xA0227AD4`, to `_0x888306FE`, length `_0x75B2CEA8` = the distance in metres
+  rounded (8.0 m gives 8), lanes `_0x5E323133` / `_0xD85153A7` **[offline]**.
+- A coarser world-wide graph sits beside the tiles (b5ba1e807ba60bba.zmt, 63,808 nodes; c27789d948118d8f.zmt,
+  145,518 links; also 17676d8d47281cdf.zmt and junctions.zmt). It was left alone: moving tile nodes alone was enough
+  for the traffic seen below. What reads it is UNVERIFIED.
+- Ambient traffic follows the tile nodes **[game]**: nodes 939/891/847 of nodes2308 moved 15 m east onto the
+  pavement. A scooter (rd3, hand-made tile) and a van (rd5, tile saved by the app) turned onto the pavement by the
+  hedge and stuck there; with the mod out (rd4) cars stayed on the road. One sample each. `game.traffic` takes a
+  density 0 to 1. Frames: `IMPORTANT ARTIFACTS - KEEP/evidence/2026-12-18-run-rd1-rd4-road-nodes`.
+- The app edits them in the Map Editor (Traffic nodes layer, `Services/World/RoadNodes.cs`): it moves nodes and
+  recomputes link lengths across the loaded 3×3 tiles. New nodes/links are not done.
+
+### Navmesh tiles (2026-12-19, all [offline]; nothing of it seen in game yet)
+
+Code: `backend/src/navmesh.rs`. Read and written unchanged, all 24,480 tiles are the same bytes.
+
+- `navmeshes.rpf/levels/americas/navmeshes/navmeshes<0-9>.rpf/navmesh[x][y].znv`, 128 m a tile: world x = (tx − 256)·128,
+  y = (ty − 256)·128, area id = ty·512 + tx. Beside them: `navmeshes_vehicles` (163), `navmeshes_swaps` (3,002),
+  `spatial<n>.rpf` `.zsp` (a sparse cell hash that names no polygons), `coverregions<n>.rpf`. None of those is edited.
+- Header: +0x60 size, lists +0x70 vertices (3 u16), +0x80 indices (u16), +0x88 edges (12 bytes), +0x98 polygons (44 bytes),
+  +0xA0 quad tree, +0xA8/+0xB0 links, +0x90 index count, +0xC0 vertex count, +0xC4 polygon count, +0xC8 area, +0xCC bytes.
+  A list head: +8 count, +0x10 parts {pointer, count}, +0x18 first items, +0x20 part count; a part is a 16 KiB page.
+- Polygon words: 0 area; 1 first index << 4 | count; 2 bit 0 = at most 2 m²; 3-5 box in whole metres, outward; 6 flags
+  (0x1000 pavement, 0x2000 road); 7 middle within the box; 8 portals (start << 6 | count); 9 low byte = index / 372, the
+  byte above it unknown.
+- Edge: area (0xFFFFFFFF = none), u16 neighbour polygon, 2 bytes of free space beyond it, flags.
+- Along a tile's border lie 4 m strip polygons: the first edge is the whole side and has no link, the others name the
+  tile's own inner polygons. Tiles never name each other's polygons, so one tile can be edited alone. That the game joins
+  them by place at run time is inferred, UNVERIFIED.
+- A tree leaf lists exactly the polygons whose box overlaps it. A polygon in no leaf is found by nobody: that is how
+  **Block it** works. 0 of 108,778 stock polygons in 9 tiles are in no leaf; strips are in none by design.
+- 1,560 of the 24,480 stock tiles have odd spots (links that go one way, links between edges that don't match, polygons
+  the wrong way round). They are kept as they are.
+- Cutting holes leaves slits about 2 cm wide at some tips without a link: about 30 m of edge after 360 cuts in 9 tiles.
+
+### Collision files (2026-12-19, [offline]; nothing of it seen in game yet)
+
+Code: `backend/src/collision.rs`. `.zbn` in levels.rpf, 88,719 files.
+
+- A composite (type 6) of 1-16 merged parts (type 5), each with 16 bytes of flags at +0x88. A triangle's +10 holds three
+  u16 neighbours, across edges v0v1, v1v2, v2v0. Other surfaces are boxes, capsules, cylinders and spheres.
+- `hi@X.zbn` is the twin of `X.zbn`, about 3 mm apart: both are edited. Files with `low_poly_collisions` in their name lie
+  over the real ground and are left alone; what the game uses them for is UNVERIFIED.
+- Taking a surface out writes a copy of the nearest one that stays over it, so sizes and the tree stay. A part with nothing
+  left gets its flags set to 0.
+- The Map Editor keeps the list of changes in the mod's `layers.json` and always builds from the stock files
+  (`backend/src/layers.rs`, `Services/World/LayerEdits.cs`), so saving twice changes nothing more.
 
 ### Your own models (0.5.0): status and what was tried
 
@@ -106,10 +230,67 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - **Caveat found afterwards**: the loader log doesn't see DirectStorage reads, and resources are read that way. So
   these counts don't prove the model wasn't loaded. The runs' camera also faced away from the test spot, so no
   frame shows the spot. **Status: unknown.** The user said they would test it in game themselves.
-- Next steps: look at frames first (stand at (-1026, -847), heading 0). If the models don't show, log DirectStorage
+- **2026-12-17 (runs g1/g2): not drawn.** An own model placed in the spawn view above did not show, before or after a
+  restart. In the same frames the mod's other map edits did show, and the new entry still had 0 reads **[game]**.
+- Next steps: if the models don't show (they don't), log DirectStorage
   requests: VIctory has `VICTORY_DSTORAGE_LOG`; check whether Larp has something similar. Or change the design
   so an own model **replaces** a stock model that no map uses, since replaced entries are proven to load. A
   model's name is not in common.rpf, data.rpf or levels.rpf's own TOC. Where the game looks models up is not found.
+- **2026-12-17 (runs g3/g4): the donor design is built and still not drawn.** `map-donors` finds the named `.zdr`
+  entries of `am_utilities.rpf` whose archetype no map file places (5: `prefab_am_rumblepatch_01a/01b/02a/02b`,
+  `prop_am_carwash_wax_01a`). Each own model takes one (the mod's `own-models.json`); its drawable replaces the donor's
+  entry and the donor's `.ztyp` item gets the model's box and draw distance; map entities use the donor's model id
+  and archetype. In game the tower still didn't show, also with Larp's DirectStorage store set aside (g4), and Larp
+  logs no DirectStorage requests even at debug. Untried: a donor that stock maps *do* place (moved away from its
+  place); a modloader-side DirectStorage request trace **[game]**.
+- **2026-12-17 (runs g14 to g16): the cause, found.** The game **has no model** for an archetype that no map places,
+  even when that archetype is in a type file the game loads. Lua `model.info` (Z-ROX `lookup_model`, the game's
+  get-archetype-from-hash) said "not known" for `prefab_am_rumblepatch_01a/01b` and `prop_am_carwash_wax_01a`. It
+  said "known, loaded" for `prefab_am_concrete_base_01`, `prop_am_utilitypole_02a` and `veg_tree_crepemyrtle_med_01`.
+  All of them are items in the same `am_utilities.ztyp`, with the same item type and fields. The answers were the same
+  at time 0 and with no mod installed (g15). So an entity that uses an unplaced donor is dropped: `object.near` found
+  no entity of it at the spot. A hand-made variant (g16) put the same tower drawable in place of the **placed**
+  `prefab_am_concrete_base_01`, its `.ztyp` item given the tower's box, and pointed the entity at it. `object.near`
+  then listed `building aa9f659fdd536f63 (-1020.0, -812.0, 2.2) drawn`, and the frames show the tower there
+  **[game]**. So the drawable, the carrier layout and the map entity were right all along. Evidence:
+  `IMPORTANT ARTIFACTS - KEEP/evidence/2026-12-17-run-g14-g16-own-model-registered-donor`.
+  - Model ids: the game's 64-bit id of a model is MurmurHash3 x64-128 (low half) of its lower-case name. Map and type
+    files print it **byte-reversed**: `.ztyp`/`.zmap` `636f53dd9f659faa` is the game's `aa9f659fdd536f63`
+    (`OwnModels.ModelId` gives the file form, gamelink `name64` the game form).
+  - **Correction (2026-12-17):** the game knows the models that maps place **near the player** (whose type data the
+    loaded map sectors pulled in), not every placed model. Codex's fallback run with `VCS_KEEP_TYPES=0`:
+    `prop_am_utilitypole_policetape_01a`, placed once far away at (-6428.5, 3313.6), was unknown at the downtown
+    spot, and the own model over it wasn't there. Implication for placed donors (route 1): a donor only registers
+    where a map near the own model also places it, so the fallback can't work in general without the type-file keep,
+    and the keep only runs on 1.0.2.1. Route 1 code is left as it is until the owner decides to keep or drop it.
+  - Consequence for the design (first reading, see the correction above): a donor has to be a model some map places. Every placement of it then shows the own
+    model, so its stock placements have to be removed (map edits) or be few and out of the way. An add-on archetype
+    that the game registers would need the type file loaded as add-on types. VISE does that with a permanent
+    MapTypesStore request from its loader (github.com/letilav0/VISE issue #300, commit 6632fdb).
+- **2026-12-17 (runs g17, g18): fixed with the type-file keep.** The stock "listed type file" loader (`0x05807E81`)
+  looks the file up in MapTypesStore (`0x07C21AC8`, file type `0x4A`), sets bit 0 of the slot's byte at `+0xC`
+  (`GetModuleSlot` `0x04DA24A0`), makes the streaming index (`MakeStrIndex` `0x04D9EDB0`, base index at store `+8`,
+  pool id at `+0xC`), and calls `0x01A24810(&lookup, &store_index, &str_index, &flags=2)`. Our build has all of these
+  at VISE's addresses. The exception is the store's vtable as the game runs, `0x061CEEA0`: the static initializer at
+  `0x05BB1EA0` replaces the base class's `0x061D0ED0`. `am_utilities` was in the store but **not loaded** at start,
+  although the models maps place from it were known. After the request, its unplaced models were known within
+  2 s and an own model's entity was drawn **[game]**. The mod loader now does this for every `.ztyp` of the installed
+  packages on the first game ticks (`keepTypes`; `VCS_KEEP_TYPES=0` turns it off for tests), so own models are
+  add-ons by default (`OwnModels.AddOns`). With donors as the fallback, a donor must be placed and have no archetype
+  extensions (vicerpf can't shorten a type file's lists).
+- **Own-model collision (2026-12-17, run g21).** A prop's drawable holds its collision, as GTA V's `gtaDrawable`:
+  header `+0xC8` points at a composite bound (type 6 at `+0x10`). `prefab_am_concrete_base_01`'s has one box child
+  (type 3). `map.rs` `fit_collision` writes the box's size in every place it is kept, and the player then stands on
+  the own model's top **[game]**. The box follows the entity's scale. No `.zbn` is needed for props.
+- **Own-model textures (2026-12-17, runs g22 to g26).** A drawable's shader names its textures by 64-bit hash
+  (32-byte records `{u32 6, u32 slot hash, ptr, u64 texture}`); the pictures are in the loose `data/ttdb/**/*.ttpf`
+  stores. **The game streams only the textures an entry lists**: column 0x97C27D974803FFEC's array of indexes into
+  the archive's chunk 4 (sorted u64 hashes) is the entry's dependency list. `prefab_am_concrete_base_01`'s list is
+  exactly its shader's textures (less the tint palette) plus one more. An own model pointed at another texture drew
+  **black** (g22) until vicerpf's `VCSDEP` tag put the texture into chunk 4 and the entry's own list (g23, g24: the
+  glb's picture shows, lit, near) **[game]**. The picture goes in place of a store texture that only unplaced props
+  use (`map-textures`), at that texture's size. A test cube wound clockwise drew dark on its sides: glTF wants
+  counter-clockwise faces.
 
 ## Characters and outfits
 
@@ -120,7 +301,38 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - Converted clothes (garment.rs): ped clothing drawables have their box 1 m higher in z than their models' boxes
   and vertices (seen on shirtpajama_mr1_000). Bounds must be grown in the drawable's own frame, or the box and
   sphere reach a metre below the feet. With the wrong bounds, converted jerseys made the world render dark with
-  huge planes **[game]**. That was fixed in `geometry_edit.rs` `grow_bounds`, but the fix **was not seen in game**.
+  huge planes **[game]**. The planes had another cause: **a clothing geometry can't take more vertices than its
+  stock version had**: the game makes room for that many, and more are drawn as world-sized planes or spikes
+  (runs g5 to g12, 2026-12-17). garment.rs now caps each level at its chosen geometry's stock vertex and triangle
+  counts, and spreads the garment over all the level's usable geometries in bands (g13: fuller, a few small spikes); then the converted jersey is drawn on the body and the world looks normal (g12, g13) **[game]**.
+- Not every clothing geometry whose shader has the flat clothes textures gives materials by vertex: the second byte
+  of colour stream 24 is `4 × material + 2` on most, but 255 on all of `tshirtcrewneck_mr1_029_disheveled`. A
+  garment written there with material numbers is drawn black (run g19). garment.rs checks the vertices.
+- Clothing vertex streams: bone numbers (20/21) are 1 byte or 4 bytes each; of 4 bytes, the low 12 bits are the bone
+  and on some vertices the upper bits carry other data, marked by `0xB21` at the top of the fourth number. Copied
+  onto other vertices it pulls them away, so garment.rs clears it. Stream 33 (on some levels, 16 bytes) starts with
+  what looks like a half float, never 0 in stock; garment.rs keeps it from the nearest stock vertex.
+- Pictures printed into a garment's triangles (2026-12-18, runs pr3 to pr7; given up 2026-12-19 for the game's own way, "Prints on clothes" below) **[game]**:
+  - The vertex cap holds here too: one extra vertex for each material wanted (10 to 25% more per geometry) drew
+    huge planes in the tee's colours around Jason (pr7).
+  - The game's clothes have no triangle whose corners differ in material (tshirtcrewneck_mr1_012,
+    tshirtscrubs_mr1_000, sweatshirtcrewneck_mr1_002, every geometry, probed offline): where colours change they
+    have vertices that differ in the material byte alone.
+  - Where corners differ, the game drew whole triangles in one material, the same as the app's layout, which takes
+    the first corner's (pr6). That the game takes the first corner is inferred, not yet tested on purpose.
+  - The tee's shader has 3 textures and they carry the stock print: unflattened, the print covered the colours
+    (pr4). The outfit must keep the worn kit item: saving the first look's item brought another print back (pr5).
+  - `parts::lighten_mesh` drops colour islands (split vertices at colour borders): a re-meshed tee kept 1627 of
+    3034 triangles (pr3), hence holes. `car_convert::write_glb` turns game axes into glTF's itself.
+
+### Animations (anim.rs, motion.rs)
+- The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
+  example 30, 15 and 10 frames a second; the window's rate makes uneven lengths fit (10 fps at rate 1.0102).
+- An import takes the file's own key times when they are evenly spaced, else 30 a second. Sampling a 10 fps animation on
+  plain 10 fps steps was 6.6 degrees off.
+- Another skeleton's movement is taken over as each bone's turn from the rest pose (top of `motion.rs`). The app names the
+  bones (`CharacterConverter.Canonical`, `Gta6Bone`). A file with the game's names but other axes goes the same way.
+- `pedskel::get` finds nothing until `names::set_work_dir` is called.
 
 ## Cars
 
@@ -128,19 +340,471 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   replaced, with recipes naming the parts (model name64 + bone joaat). Car model edits were proven in game on
   2026-12-11 (findings); check the findings and changelog before assuming any one feature was seen in game.
 - Forza Horizon 6 cars: `.carbin` scene + `.modelbin` bundles in the car's zip (forza.rs) **[offline]**.
+- Forza factory liveries (2026-12-18): 208 car zips of `media/cars` (707 files there) have `Textures/Livery/Swatches/*_Livery_*` pictures,
+  75 of them with glass livery models too. The livery meshes are in `*Livery*.modelbin` files (on BMW_98_325iFD_89 on
+  in the stock scene, no upgrade), material `carpaint_default/livery_sticker`, bucket 56; their first UV set lies on the
+  material's `...\textures\livery\swatches\..._basecoloralpha_....swatchbin` (BMW_98_325iFD_89: every mesh's
+  triangles land on artwork of that sheet; 1024 square, 37% clear) **[offline]**. Until 2026-12-18 `look` made them
+  Paint: opaque body-coloured panels over the windows, no picture. Now they are a "Livery" group with UVs and the
+  picture embedded in the .glb, `car_convert` gives them the finish `livery`, and `part-build` prints them into the
+  donor's 0x412DA645 geometry (as livery.rs) with the plan's `livery` texture. fl3 (BMW on futo, the cars at the spawn
+  distance: futo_mid) and fl4 (one next to the camera: futo_hi) show door logos, window banners and quarter-window
+  stickers in place with the glass around them clear **[game]**. Evidence `2026-12-18-run-fl-forza-livery`.
+  NIS_Skyline400R_96 has livery files but got no livery part (why not checked; likely not on the stock car).
 - Small parts went missing at a distance when the LOD had "no room left": fixed in 0.4.1 **[game]**.
+- A converted car's parts open (doors, bonnet, boot) only when the source has them as objects of their own, named so
+  (`car_convert.rs` `opens_with`, test `only_separate_parts_open`). A joined mesh / .obj export opens nothing and its
+  paint can come out patchy (wrld, 2026-12-16; the same car as a .glb in parts came out right) **[game, a user's report]**.
+- A converted finish is plain on purpose: `parts.rs` gives every vertex of an added part the donor's one UV point for
+  that finish, so a converted body's UVs are all at one point until the UV Editor lays them out (Flatten)
+  **[offline]**. Part-build files are the stock virtual block plus a grown physical block with a `VCSVIRT` tag;
+  `vicerpf convert <entry> --from <file>` reads such a file with the archive's textures, and `model-uv`/`model-uv-read`
+  work on it in place, tag kept **[offline]**.
+
+### Lamps and lights of cars (0.6.1), 2026-12-19, all **[offline]**
+
+- Where a lamp's light is kept, all in `packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf`: recipe -> its part
+  `_0x0CAEF606` -> light record `_0xDA592D57` (list `DD466DFE` of groups) -> group `_0x865400AA` (name, slot, list
+  `804FDCA7` of lamps) -> lamp (name, bone `079BABA7`, light model `Archetype`, which of its lights `066532DD`, turn,
+  place) -> `am_lights_proxy.ztyp` (`018A3B1B`: 55 light models) -> `Extensions` 0x7AF058F7, `10579DF2`, a list of `_0x76402C3C`:
+  colour `5BDC13E3`, `intensity`, reach `CC6806E8`, inner and outer cone `455C3938`/`F8D9E344`. Groups and records are shared by
+  many vehicles. 12,679 of the 19,213 lamps counted over the cars name a bone the car hasn't got. A lamp shines along its own -Z.
+- So moving a lamp's bone moves its light, for add-on cars too. That the game does so is UNVERIFIED.
+- Slots of the groups: 78AC02BC headlights, F2F2C98B tail, 998545C4 clusters, 3BFDCA20 brake, FCB5CE0A rear indicators,
+  2FC72B89 front indicators, FD337276 reversing, 63A0C8BF plate, 2CAAD537 daytime, 00C86367 fog, 3709387E markers, 7F93C8A3 middle
+  brake, A7A65C7F middle indicators, F3708993 interior, 288EA1F3 boot, 67F6B0FE door, 3DEC12D2 dash glow, C1A61532/0EE698D4/
+  FB11F65C/2F218D26 neon, AAA63C6C wheel lights, 54CCDEF5 roof, 636FB8FE truck bed, 6A05BC23 navigation/strobe, 1A36725F fixed
+  cabin lights, 3925A1D1 aux, 84D57723 sirens. The names are ours, told by the bones.
+- The Lights tab (`Views/PartsPage.Lights.cs`, `Services/Lamps.cs`) moves the bones in the model (`part-build`'s `lights`) and
+  writes colour, power, reach and cone as copies of the lights under new names, in copies of their groups, which only that
+  vehicle's record names (`.vcsadd`, below). An off lamp has no bone the game finds (backend `shine.rs`,
+  test `a_lamp_that_is_off_is_not_found`).
+- Forza's own lights: `Lights.bin` (0xDEADBEEF, 1, models, lights of 76 bytes) and `LightPresets.bin` (LDFB; field 0 = 1:
+  a beam, 2 beam colour, 17 glow colour, 3 reach, 5/6 cone). Kinds: 13/71/37 headlight, 17 high beam, 15 daytime, 70 front/side
+  running, 18 fog, 48 rear fog, 69/32 tail, 0 brake, 1 reversing, 47 plate, 20/21 indicators, 49-52 emergency. Those of all
+  705 cars are read; a converted car's lamps shine from there, else from the middle of their glass.
+- Skeleton of a drawable (+0x18): bones +0x28 (0x50 each), inverse bind +0x30, local +0x38 (floats 3, 7, 11, 15 stay),
+  parents +0x40, count +0x6C. `<lamp>_glass` is a child of `<lamp>` at 0,0,0.
+- Lamp glass is shader 389206d1. Vertex stream 24's third byte is the kind of lamp (headlight/fog 04,
+  tail/brake/reverse 05, front indicator 06, rear indicator 07, marker 08, else ff), stream 25's first byte the tint
+  (clear 02, amber 0a, red 0e); its last byte is unknown. UV (0.315, 0.425) of picture 70fdc96dc6b44b63 is a smooth spot.
+  Some cars also have an emitter shader, 29648098.
+- The converter's finishes `lamp:red|amber|clear` put such glass on the donor's `*_glass` bones; `part-build`'s `lights`
+  move the bones; `part-scene` lists them. Lights go to the median of their glass, so one high brake light doesn't
+  pull the others.
+- Forza's lamps: `glassL/RHL_a`, `glassL/RTL_a`, `glassCHMSL`, `bumperFSideMarkers*`, `fendersSideMarkers*`,
+  `bumperFTurnSignal*`, `plateLightUS*`; materials `glass/glass*`, `lamp/emitter*`, `reflector/reflector`.
+- A body's plastic names a 4x4 picture of (0, 255, 127): no colour. `vehicle-finish` shows it as dark plastic.
+- Forza's materials alone don't tell a lamp: modified cars use lamp glass for side windows, mirrors and black trim. The place decides too (3,581
+  lamp meshes of 57 modified cars looked at). A mod's author takes a mesh off by giving it no size (`Mesh::nothing`), or empties the
+  file (7,364 bytes): a car without side windows is meant that way.
+
+### Surfaces of a vehicle's model (0.6.1), 2026-12-19, all **[offline]**
+
+- The last byte of vertex stream 24 picks one of 256 surfaces: `vehicle_metadata.rpf/_common/presetmaterialtemplate.zmt`,
+  template 0x73F6267C, 256 slots -> `materialpresetpalettes` (763) -> `materialpalettes` (102). `tintnames.zmt` "caR" has the joaats
+  of 256 names for them.
+- What some are, by those names and by what wears them: 06 body chassis, 09/0a/0b plastic smooth/satin/chrome, 0f exhaust pipes, 10 exhaust
+  manifold, 13 engine paint (on 125 of 143 cars), 15 engine cables, 1e rubber, 20/21 caliper/disc, 22 mirror, 23 tyre, 28/29/2b/2c/2d
+  cabin plastics, 2a/2e/2f/30/37 leather-like, 31/32/33 carpet, 34/36 fabric, 3a springs, 55/56 gloss/matte plastic, 5b stainless,
+  5e/5f grill, 80 headlight housing, 8b fuel tank, 90 fan, 93 belt, 98/a5/a6/a7/a8 engine aluminium/carbon/stainless/plastic/
+  cover, 9c/9d hoses, a4 radiator housing, fb wheel cap. Chrome: 0b, 0c, 11, 39. Metal: 0f, 10, 16, 17, 18, 1d, 1f, 27. 12 is not a metal.
+- A body material can have pictures of its own, which then show through converted paint: 23 of 327 vehicles on the paint mesh the converter
+  takes, 84 on some body mesh (test `materials_of_the_body`). The converter takes a paint mesh without them where there is one (`bare`).
+- The bytes beside it are by far most often `[0, 0, 0, id]` and `[0, 128, 128, 63]`; paint (00) has `64, 128, 128, 155` and `63`.
+- `car_convert.rs` `FINISHES` (23) are these, with the words in material and part names that choose one. That each looks like
+  its name in the game is UNVERIFIED.
+
+### What the game does with a converted car (0.6.1), 2026-12-20, **[game]** unless it says otherwise
+
+Filmed with the GT-R 17 mod (NIS_GTR_17) on zion2 in the own test runner, and on stock cars. Addresses are offsets from the image base
+of `game_scarlett_master.exe`, build 1.0.2.1.
+
+- **Bone sets.** A model's +0x28 points to one set of 144 bytes a mesh, a bit a bone: the bones the mesh's triangles follow, plus the root
+  (bit 0). The game draws nothing on a bone that none of the sets has, so a part on a bone its donor mesh did not follow was invisible
+  (boot lid, spoiler). `geometry_edit.rs` writes them anew. 2,247 of the 2,249 stock vehicle models with sets match this rule;
+  clothes, people and props have other forms.
+- **Boxes.** +0x18 has the whole model's box first, then one for each mesh (only the one if there is one mesh).
+- **Plain surfaces.** A part with all of its UV 28 on one point shows what the bump sheet has there. On a bevel the whole cabin got
+  smears. The plain places of the sheets (parameters `84c69350`, `58b6e707`, `1e77bf4c`; shades `346394ea`, `7d4f12e2`, `4d56d7fe`,
+  `2bb2ede8`) are looked for (`parts.rs`, plain places).
+- **The donor's cabin colours.** Recipe -> kit items `_0x0CAEF606` (slots 4B9516FD, 5C667635, FAD87EE4, 6D856DCA = swatch 1-4) -> swatch
+  `_0xB94308F5` -> option `_0x501FF112` -> `respraylayouts` `_0x6225734F` -> surface numbers `_0xE9BF9F2D`. Over 282 vehicles the surfaces
+  2e/2f/30/32/33/34 are coloured on about 270, 31 on 200, 2d on 12, 2c on 1, and 25/36/07/09/0a on none: converted cabins use those.
+- **Lamps.** The glass (shader 389206d1) only tints. What shines is the emitter shader 29648098 on the lamp's own bone: stream 24
+  (255, 255, 255, 255), stream 25 (255, 0, 15, 15), UV 28 at about (0.624, 0.736) of picture `1918f352de57c135`. Brake, tail, indicators on
+  both sides, headlights, daytime and plate lights were seen working. zion2's only brake lamps are `brakelight_m1` and `_m2`.
+  A car spawned without a recipe has no working lamps: `vehicle.spawn` takes one of the car's stock recipes now.
+  `Services/Lamps.cs` gives each lamp of the donor the nearest light of the model on its side and end. The ones between the axles (`_lm`, `_rm`) often
+  sit on the front wing (sentinelclassic2): counted as front ones they took the only front light, and the front indicators were switched off.
+- **Points of light.** The game draws a small bright dot per bulb or LED of a lamp that is on. They are not in the models: they are in the vehicle's
+  class list, `vehicles_<class>.rpf/vehicles_<class>.zmt`, in the model's LOD set (type `35113883`): `D54FAEAC` (at 0x70) is a list of x, y, z and
+  which of its lamp's the point is (0 to 1), and the map at 0xA0 gives for a lamp bone's joaat the first point and how many. zion2 has 179 points on 22
+  lamps, sentinelclassic2 33 on 23. Of 12,779 LOD sets in the 48 class lists 11,322 have both empty, 12 vehicles among them (bikes, trailers); of
+  12,451 option models 1,141 have points. They follow the lamp's state and stay put when its bone moves, so on a converted car they shone where the
+  donor's bulbs were. `{"unlit": [models]}` in the class list's `.vcsadd` empties both (addon.rs `unlight`, after every mod's new cars), and
+  `VehicleLamps.PutOutOldPoints` writes it for each model of a converted car. Seen in the game: dots before, none after, the car's own lamps still shine.
+- **Plates.** `plate_r`/`plate_f` face their bone's +y, up is z. With a plate fitted and its bone missing or renamed the game crashes (a write to
+  null at +0x2215c35), so an unwanted one is shrunk to a thousandth. 189 plate styles = 94 designs in two sizes (cars `6A26F0C2`, `E01C8C71`,
+  motorcycles `AEA7F28E`) and "no plate" 6ACCED78. Style: type 0CAEF606, slot A239AC32, list `61E1E572` -> 27118382 (`A89914E5`) -> set AF8B78F0.
+  The picture is `48D0CECA/5D97C6EC` (8 bytes, lowest first), the embossing `AA94CF1F`. Mount slot E6190438, front-plate switch 18ACF659, text
+  A622A940, its control 5F2AC772. A text is 8 characters + 7 zeros + 0x88; lower case shows as capitals, `- . / !` as blanks; a recipe without
+  one gets a random text. The game's own plate pictures were not found, so the License plates tab draws likenesses.
+- **Exhaust.** `exhaust_vfxs.zmt` names the bones `exhaust`, `exhaust_2` to `_4`; they blow along -y. Of 327 vehicles 242 have the first,
+  148 the second, 29 and 27 the others; `plate_r` 206, `plate_f` 170; `overheat` 252, `overheat_2` 238.
+- **Far shapes.** Near the car the game never read the `.zbft`.
+- **Upgrades.** A stock option hides the bone it hangs on (of 14,745 option models: bumper_f 197, wing_lf 143, bumper_r 122, bonnet 39).
+  **[offline]**
+- **Wheel on the right.** Of 327 vehicles the driver's seat is on the left on 218, in the middle on 24, on the right on 17 (boats and a crane),
+  68 have none: there is no right-hand-drive car, so no way of getting into one. `forza.rs` mirrors the cabin instead (positions, normals and
+  winding; the gauges keep their UVs). An R32 on zion2: the driver sits on the left with both hands on its wheel. Forza's side is the x of `boneSteeringWheelSpindle` in the gauge or wheel model's skeleton: 517 cars left,
+  175 right, 10 middle, 60 without. **[offline]**
+
+### Gauges (0.6.1, `parts/dials.rs`, `forza/gauges.rs`), 2026-12-20
+
+- A vehicle's `vehicleinfo.zmt` names its instruments' movie in `_0x13B8309F` (joaat; zion2 3B6FB1D1 = `vit_decades_90s_10s_set_1`):
+  `data.rpf/data/ui/scaleform/scaleform_vehicle_instruments.rpf/vit_*.gfx`, table `data/ui/loose/vehicleinstrumentdata.zmt` (29 entries).
+- Two layers on model level 0, shader `5a693bbe`: a printed sheet with the dials (texture parameter `c8e8c282`, most often on bone
+  `interior`), and 1 to 1.5 mm before it a live sheet (texture `a800afccf01aa36b`, replaced by the movie; most often on bone `dials`).
+  Both have the same UVs, so a piece of a dial shows its needle wherever it lies. `SHEETS` has the places of the dials on 19 print sheets,
+  told by the stock cars' own UVs.
+- Converted: the stock meshes are emptied and get the car's own dials, round where the pivots `boneSpeed`, `boneTach`, `boneFuel`, `boneTemp`
+  are, as large as the faces there, or the whole sheet on a screen. Of 762 cars 691 have gauges or a screen that is found.
+- The needles are drawn (+0x3d3c3a0) in some states only: another kind of vehicle or camera (camera state +0x98 = 2), two named game
+  states, or the setting 0xB1A44B74, which is 0. **With a script's camera there are no needles, on stock cars either.** For tests a
+  loader built aside set it to 1; the dials of a stock sultan then had needles, and those of the
+  converted GT-R followed its engine: 0 off, 1 idling, 6 while it pulled away **[game]**. UNVERIFIED in the game's own first-person view.
+  Instruments: manager at +0x74f8b08, update +0x27f90a0, its queues register +0x28, release +0x48, data +0x68.
+
+### Changing the vehicles' data: `.vcsadd`, `vicerpf vehicles` (0.6.1), 2026-12-20
+
+- `lights_and_vehicleinfo.zmt` is 130 MB as XML. An `<entry>.vcsadd` names only the items changed (`copies`, `lists`, `values`;
+  third_party/vicerpf/src/pso/items.rs), is a few KB, and several mods' are put together at install: wheels, lamps and options
+  all use it (`Services/VehicleData.cs` `VehicleChanges`). Each editor takes out what is its own and leaves the rest.
+- `vicerpf vehicles <game> -o <json>` reads recipes, wheels, lamps, lights and options of all vehicles in 0.8 s (8.1 MB). With
+  `--with <mod folder>` as the mod changes them; an add-on car isn't listed.
+- An add-on car's changes are for its own `vehicleinfo.zmt`: kept in the mod as `vcs-sources/new-car-data.json`, written for the donor's
+  names, and put in by `mod addon --changes`.
+- A list that grew leaves its old copy in the file: harmless.
+- Times on the owner's PC, the same mod before and after: first install 118 -> 13 s, a second wheel mod 6.5 s, `mod check` 110 -> 5 s. Saving
+  the RX-7 (150 model files) 181 -> 15 s: `part-build` reads and writes its models in parallel, 157 -> 4.6 s, the same files byte for byte.
+
+### Fitted upgrades in every vehicle tool (0.6.1), 2026-12-20, **[offline]**
+
+- `Services/CarUpgrades.cs` keeps what each car has on (`FittedUpgrades`: the bones it hides, the models it adds, the paint), in memory for the
+  app's run and, for a saved converted car, in `<work>/vehicles/fitted/<vehicle>@<mod>.json`. The Part Editor tells it (`TellFitted`);
+  `CarLook` = changed wheels + upgrades is what the other tools ask for. Nothing of it goes into a mod.
+- `gta6ts-core vehicle-dress` (`fitted.rs`) makes the car's glTF with them, cached as `<stem>~<key>.glb`; `livery-guide --hide` leaves the
+  hidden bones' paint out of the mask. A livery's layer positions come from the paint's box, not the car's, so the layout may show upgrades.
+
+### Tuning options (Upgrades tab, 0.6.1), 2026-12-20, all **[offline]**
+
+- Kit `_0x78814510` (parts `381BAF1B`), named by a recipe's `7204A391` (its vehicle is `FB1F80FF`); part `_0x0CAEF606` (slot, elements); element
+  `_0x77F2B89E` (list `B411FA7E`: model name64 `8605BF0E`, bone `079BABA7`, hidden bones `2B490AB7`). 339 vehicles have options: 8,492
+  with 14,745 models. 7,775 of the 11,604 elements hide nothing.
+- Hidden bones are named one by one; their children stay drawn. 186 front bumpers hang on the bone they hide.
+- Bones that neither move nor come off, of the 166 vehicles with a bonnet, front bumper and wheels: `overheat` 165, `overheat_2` 163, `fuel_tank` 162,
+  `archliner_rf` 96, `sill_r` 24. Pieces that only go with an upgrade hang there (fenders in Forza's bumper group, 20 of its 705 cars).
+- The rest, with the Forza side, the mapping and what the owner's run has to show: `UPGRADE-PARTS-CONVERSION.md`.
+
+### Window stickers (0.6.1), 2026-12-20, all **[offline]** unless it says otherwise
+
+- `vicerpf stickers <game> -o <json> [--free <list>] [--pictures <folder>] [--with <mod folder>]` (`pso/stickers.rs`) reads them all in
+  about 1 s. 339 vehicles, 45 lists, 343 parts (176 windscreen, 108 rear, 29 small rear, 21 sides, 9 sunstrip), 295 stickers, 14 layouts.
+- All in `common_vehicle.zmt`, list `B411FA7E`: part `_0x0CAEF606` (its `61E1E572` -> placement; some rear parts name a set `_0xF5E9D7DF` of
+  small ones instead: not shown) -> placement `_0x86CDF3DF` (layout `B13F2C2F`, shape `2F19C989`, sticker `22C10B34`, window `1903684E`) -> sticker
+  `_0xED9CF5DF`: picture `3950A760` (8 bytes, lowest first in XML), colours `9DBBD803`/`9B5DCD73`/`B5752AE0` for the picture's red,
+  green and blue (decimal u32, 0xAABBGGRR; a fourth, `9E679616`, unknown), `54EC9205` tint (false: the picture's own colours),
+  `8DE4F2EC` shape (0 1:1, 1 2:1, 2 4:1, 3 8:1, 4 1:2, 5 1:4, 6 1:8), `718A6BBB` size (0 = 128 .. 4 = 2048). 268 are tinted, 27 in full colour.
+- Slots: AE6293FD windscreen, 6AE72F96 sunstrip, 574AC2CD rear, 12E67559 small rear, B341236F sides. Lists are shared: BBAF185C (137
+  windscreen) by 244 cars, 82D352B5 (81) by 335, EE26CC0D (48) by 336, 40EE6953 (21 sides) by 22.
+- Where they go: `data.rpf/data/sticker_layout_presets.zmt`; place on the sheet = (uv31 + offset - 0.5) * scale + 0.5, on the window glass's
+  (shader fa9cc069) UV set 31. The first byte of stream 24 is the pane: 93/94 windscreen, 97/98 rear, 101/105 front, 103/107 rear door,
+  104/108 quarter windows (left/right), 63 no window.
+- **All cars lie on that sheet the same way** (24 measured, test `glass_of_the_cars`): the windscreen around u 0.25 and the rear window around 0.75,
+  v 0.016 at the upper edge to 0.25, not stretched; left side windows stand on v 0.491, right ones head down on 0.507. `parts.rs`
+  `Surface::windows` lays new glass out so. (The nearest stock glass's UVs bent and cut the stickers; before that every pane was 93.)
+- A layout lists panes too, but the place seems to decide: of the 22 cars with side stickers, 20 were looked at (two have no known name), and 8 (dominator, vigero3, infernus2...) have their only
+  side window under 103 where others have the quarter window; by the pane number none of the 21 would fit them. In game UNVERIFIED.
+- Parts are named in four other places (test `who_names`, 799,574 entries searched): per-vehicle pieces, `_common/stickers_*.zmt`, `_common/
+  modshop_styling_sticker_recipes.zmt` (what street cars get at random) and the older `data.rpf/data/vehicles/common_vehicle.zmt`. No shop
+  list or price list was found. That the game reads the merged `common_vehicle.zmt`, which we change, is UNVERIFIED for stickers.
+- The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures go
+  into the 112 of `data/free-sticker-pictures.txt`, BC7 pictures that nothing in the game names: any of those of the right shape with 512 pixels or
+  more, so that mods made on two PCs seldom take the same one. Two mods that each add to
+  the end of one list are put together (`pso/items.rs`). Sources: `vcs-sources/window-stickers.json` and `vcs-sources/stickers/`.
+- A side picture is the left side's in the upper half and the right side's, turned by 180 degrees, in the lower one. 15 of the 21 have the same
+  on both; 6 have others on the right (61badc38, f0c95519, 9900c195, 1a82ac62, e06ef1d6, 1a3b5fe8). An own picture goes on both.
+
+### Ride height (0.6.1), 2026-12-20, all **[offline]**
+
+- Feature B8A87455; slots 5DABD1FE front, D2BA6A19 rear. 60 steps each, every cm from -0.30 to +0.30 m, which 215 of the 339
+  vehicles' kits offer (`pso/height.rs`; `vicerpf vehicles` lists them). A step names a handling entry of `vehiclehandling.zmt`, whose `9534DE4A` says
+  which wheels: 1 front, 2 middle, 4 rear, 8 all. Lowered steps also stiffen the springs.
+- The app writes the step into the vehicle's record with the wheels (`WheelMod.cs`), so a stock car's own step shows only once its wheels
+  were changed. How it looks and drives in the game is UNVERIFIED.
+
+### A converted car in every vehicle tab (0.6.1)
+
+- The wheels of the Wheels tab show in every vehicle tool, saved or not: one `WheelMod` of the mod being edited for the whole app
+  (`Services/CarWheels.cs`). A converted car has those of its own mod. `vehicle-finish --rims` gives them their colours.
+- `ConvertedCars.Vehicle`/`Pick`/`Shown` hold which vehicle and which conversion is shown; `CarModelBox` is the **Model**
+  box. `vehicle-finish`, `part-scene` and `livery-guide` take `--from <model file>`.
+- `vcs-sources/parts-files.json` lists what the Part Editor wrote; the rest of the mod is other editors' and is kept on
+  the next save. Models without the livery: `vcs-sources/livery-base/`. Engine sound: `vcs-sources/engine-sound.json`.
+- An add-on car has no handling or sound of its own: tuning it tunes the donor.
+
+### Prints on clothes (decor.rs), 2026-12-19, all **[offline]**
+
+- An item's tag `d9f1087b` (a list, mostly of one) names a **decoration preset** in
+  `data.rpf/data/decoration_presets.zmt` (7,509 of them). Its layers name up to five pictures each in
+  `data/ttdb/peds/decorations_{0..3}_3.ttpf`.
+- The LEONIDA tank top: item `0b83a3f0` (Jason), preset `5dfea7f7`, picture `b4d7055ed30a7e00` (1024², BC3 sRGB).
+- The preset's matrix takes the garment's second UVs (vertex slot 29, TEXCOORD_1) to the picture. They are laid out
+  alike on clothes of a kind, about 0.17 a metre. Worked out for LEONIDA it lands where a game screenshot has it.
+- Layout: references are the block number (low 20 bits, from 1) and the offset above them. A preset is 224 bytes:
+  name at 4, matrix 32 (3 rows of 16), zone 108, sizes 150, layers 160, names 176. A layer is 320: pictures 8, opacity
+  212 and 216, matrix 224. Presets are the last list of the file, so one can be added.
+- The zone says what clothes a preset is for; an item's is at its offset 24, or its parent's.
+- A store's textures can be replaced, not added to. Free for that: 2 sRGB ones of 1024² that nothing in `data.rpf`
+  names, then 141 that only `shop_swatches.zmt` names. Format 98 (BC7 without sRGB) is left alone: the wrong brightness.
+- Not proven in game: an added preset, the tag on an item of ours, a replaced picture.
+
+### The editors' 3D views, 2026-12-19
+
+- Helix's PBR writes light x colour without encoding it: give factors, vertex colours and lights in screen space. With
+  `VertexColorBlendingFactor = 1` vertex colours stand in place of the picture, not on it.
+- A model is up to three times in packs.rpf under one name: the finest is the largest, then the first (`People::best`).
+- Texture swaps of an outfit are for one part, not the person. The alpha of an eye picture is the iris's mask.
+- Hair is drawn far thinner than the game's, so the skin under it gets a cap in its colour (`scalp`). The green of a
+  head's `SpecularTex` is its roughness.
+
+### GTA V add-on cars (fivem.rs), 2026-12-19
+
+- Read off `references/Models/5m cars/wraith19.rar` **[offline]**. `.yft` and `.ytd` are RSC7: magic, version (162 fragment,
+  13 textures), system flags, graphics flags, then raw deflate. Offsets are in fivem.rs. The geometries' own index and
+  vertex counts are 0 (ZModeler): the buffers' are right. `_hi.yft` and `.yft` are the same file in this pack.
+- The car is one skinned model, every triangle on one bone (0 mixed): doors, bonnet and boot go by bone. The wheel is a
+  physics child's own drawable (`wheel_lf` only), drawn at all four, half turned on the right.
+- Not taken: hubs, brakes and suspension, badges, plates, the glass's inner copy (53,279 triangles here).
+- `<car>_sign_N` textures are liveries, on the second UV set of the paint whose `DiffuseSampler2` names one. The paint stays
+  under the livery: models without the stickers' shader get no livery, and would have holes.
+- The pack's metas aren't used: the converter has no field for seats or colours, and GTA V's drive force has no checked
+  conversion into this game's torque. Handling stays the donor's.
+- Locked cars start with `FXAP` (asset escrow): refused, on purpose.
+- Windows' own tar.exe (bsdtar 3.8.9 here) unpacks .rar, .7z and .zip. **UNVERIFIED**: whether older Windows versions' do.
+
+### Need for Speed Unbound cars (nfs.rs), 2026-12-19
+
+- `references/Models/NFS Unbound.zip` holds **no Frostbite files**: exported binary FBX meshes (7500; 7200 in the Mustang),
+  metres, y up, front +z, left +x, no materials, vertex normals **[offline]**. `CARS.zip` inside is stored, so it is read
+  in place; packed inner zips up to 1 GiB are opened in memory, so MAPS.zip and TEXTURES.zip never are: no textures.
+- `car_<make>_<model>_<year>[_<slot>_set<X>[_alt<Y>]]_mesh.fbx`. No slot: the shell. Set A without alt: the part it is
+  sold with; other sets are the tuning shop's. 138 whole cars, 44 shells only (versions of other cars), not offered.
+- Shell: each vertex on one bone `PART_n`. Every intact window's bone is followed by its smashed version (dropped: same
+  box within 4 cm). Doors are in the shell or in `doorl/doorr_seta`. Traffic shells are the whole car.
+- What moves on a pivot lies at the origin (pop-up lamps, some spoilers, vents): its place isn't in the files, left out.
+- The wheel's place comes from the arches: the lower edge of the bodywork, a circle fitted to it; the rounder of eight
+  tries wins. An arch that isn't round takes the other axle's. No arches: armoured truck and garbage truck.
+- The 2017 M5's cabin is stored 1.5 m too far back: moved under its windscreen.
+
+### Liveries (livery.rs, Livery Editor), 2026-12-18
+
+- The game's only stock liveries are the golf caddies' (`caddy_*_livery(_hi/_mid).zft`, vehicles_utility.rpf): kit
+  elements in a part whose slot is joaat("livery") 0x805D8F10, drawn by shader 0x4D2B05E7 with params 346394ea,
+  7d4f12e2, 84c69350, 58b6e707 all naming one BC7 logo sheet with alpha **[offline]**. A spawned caddy has no livery
+  part (lv3), so the stock logo was never seen in game.
+- **A car's colours come from its finishes (last byte of stream 24, one id a panel: 00 shell, 01 bonnet, 02/03
+  bumpers, 05 boot, 3b-40 doors and wings, 4a-4d door edges), not from textures.** The body and decal shaders'
+  picture slots hold packed normal maps (R and G, B 0, a mask in alpha; the shocks' 8ce7e8a7bef07ce3). A picture
+  put in 0x4D2B05E7's four slots on a futo drew only dark marks / grey gloss patches, no colour (lv2, lv3) **[game]**.
+- **Shader 0x412DA645 (the stickers': labels under the bonnet and in the cabin) shows a picture's colours**: its
+  DiffuseTex 0xC8E8C282 is a full-colour BC7 sheet with alpha; BumpTex 0x1E77BF4C. Livery triangles copied 4 mm
+  (12 mm on middle models) out from the paint into a geometry of that shader, DiffuseTex pointed at a props-store
+  texture with a `VCSDEP` tag, drew the picture in its colours on both sides, the roof, bonnet and boot (lv4, lv5,
+  lv6 made in the app) **[game]**. Evidence: `IMPORTANT ARTIFACTS - KEEP/evidence/2026-12-18-run-lv-livery`.
+- futo: 0x412DA645 is in futo_hi (g31 chassis sticker, 2 tris, no bone numbers; g33 cabin labels, 1-byte bone
+  stream) and futo_mid (also g65 at level 1), not in futo.zft: **no livery far away**. Its bones go past 255 (296), so
+  vertices on such bones are numbered to the chassis and bound to their own bone through stream 33 (`bind`); that a
+  door's livery then opens with the door is **UNVERIFIED** (no door was opened in a run).
+- **Which model the game draws: futo_mid even for a futo 4 m from Jason (the follow camera a few metres behind
+  him); futo_hi only for a car right under the camera.** A livery on futo_mid only showed on the spawned futos
+  (lv9); a livery on futo_hi only did not show on futos 4 m and 12 m away, but did on a futo next to the camera
+  (lv10) **[game]**. So a car mod that changes only the `_hi` model is hardly ever seen: change `_mid` too.
+- livery-build run on all 143 `cars*` vehicles of `gta6ts-core vehicles` (2026-12-18): 88 take the livery on
+  `_hi` and `_mid`, 50 on `_hi` only (no 0x412DA645 in `_mid`, e.g. bogan), 5 on none (bison3800, buffalo6,
+  coquette, hermes, slamvan; the build now refuses them); none on the far model; no other build error **[offline]**. Only futo was seen in game; that
+  a `_hi`-only car's livery shows only up close is inferred from futo's lv10, not seen on bogan.
+- The chosen shader's stock triangles look at a clear patch of the picture, so the car's own labels of that shader
+  are not drawn. Its BumpTex is set to ad54f974b44dd962 (the plain stickers' bump, in no store) so the livery isn't
+  embossed with the dash icons' bump **[offline]**.
+- The vehicle archives' chunk 4 has kind 1 (props: 2); vicerpf keeps either (VCS-CHANGES.md).
+- The cube sculpture near the test spot turns plain brown after cars are spawned, with or without a livery (w1, w3,
+  lv3, lv5): the game's streaming, not a mod. Cars near it can draw black or purple for a while too, the player's own
+  car included, also before an add-on car was spawned (ad19, ad20, ad21; textured again later in ad21): likely the
+  same streaming, **UNVERIFIED** (no run without mods compared).
+
+### Add-on cars (vicerpf `mod addon`, item 13), 2026-12-18
+
+- A new car beside its donor needs no pack folder or dlclist entry: every file is **added inside the stock archives**
+  (vicerpf `mod addon`, `src/addon.rs`). Test: ambulance -> vcsamb (test-addon), the Forza R32 on bogan -> gtr32
+  (R32-addon, made in the app) **[game]**.
+- What the game needs, each found by a run: the new `<name>/vehicleinfo` in vehiclecontent.zmt's root file list
+  (root struct 0x3021E8C0 +0x80; else it is never read); a copy of the donor's vehicleinfo with **both** model strings,
+  the 12 model keys, **member 0x42A27F04 of record 0xE59AA857** (joaats of `<model>/vehicleinfostr`, `/hullinfo`,
+  `/handlinginfo`: with the donor's, the game reads the donor's files on the spawn and draws only the floating
+  interior props, no body: ad4-ad15) and **every record `name`** renamed (they are the vehicle's own: with two
+  vehicles sharing them, spawning the second crashes at image+0x33058b, a lookup in a sorted list finding nothing:
+  ad3, ad17); copies of vehicleinfostr, hullinfo, handlinginfo, lights with the model key changed; the fragments
+  (`_hi`, `_mid`, base) under the new name; the donor's records in the class manifest vehicles_<class>.zmt copied
+  (0x06B510A2 + LOD set 0x35113883; a donor's add-on part has the LOD set only) **[game]**.
+- Broke it: inserting the name into vehiclecontent's names/lights lists or renaming the donor's joaats (0x45D56ADA)
+  made it explode on the spawn (ad12-ad14); joaat renames with record renames crashed (ad15).
+- The model strings are written in place, so **the new name is at most as long as the donor's** (the app and vicerpf
+  refuse longer). The new car keeps the donor's handling, sounds and damage (so a new engine sound is the donor's too); traffic, garages and shops not checked.
+- vehiclecontent.zmt and the class manifests get `<entry>.vcsadd` files (JSON `root_files` / `models`), applied in
+  load order at install, so add-on mods merge: R32-addon + test-addon both in the deployed index, both spawned (ad22)
+  **[game]**. `mod addon` reproduces the prototype that ran (ad18) byte for byte (test `the_additions_the_game_ran`).
+- The Part Editor writes a converted car's hidden donor parts (`<donor>_bonnet_01`...); for an add-on they become
+  `<new>_...` with their keys changed in the new vehicleinfo, so the donor's parts stay: bogan drew as itself beside
+  gtr32 (ad22) **[game]**.
+- Evidence: frames `D:\vcs-audit-vcs-audit-aa782941\ad16`..`ad22` (ad16 4757, ad18 4689, ad21 4724, ad22 4582).
+
+### Wheel models and imported wheels (backend `wheel.rs`, item 14), 2026-12-18
+
+- Rims and tyres are models of `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf`, each as base, `_mid` and `_hi`
+  (569 rims, 52 tyres, counted in the archive). Rim and tyre parts are in `_common/wheels.zmt` (586 rim parts, 61 tyre
+  parts; 51 tyre parts in use). Every tyre model is on some stock recipe; many rim models are on none **[offline]**.
+- A rim is a unit wheel: axle along x, face (hub) at -x, radius 0.5 (rim_street_035_hi: x -0.268..0.25). One skinned
+  geometry on 17 bones; joint 13 `rim_inside_edge` holds the barrel's inner edge at +x. tyre_car_001: x ±0.27,
+  radius 0.787. The paint number is the last byte of vertex colour stream 24 (face 0xF1, lip 0xEF) **[offline]**.
+- `wheel-build` (backend) fits a .glb wheel into such a model in place: axle = the box's shortest side, face = the side
+  the hub vertices (radius < 0.3R) are on, turned to -x (`--flip` the other way); tyre = parts named
+  tyre/tire/rubber/tread/sidewall, else the outer ring (reaching >= 0.97R, inner radius 0.55..0.88R); brake parts left
+  out; each material's paint from the nearest stock vertex (majority). A Forza car .zip goes through `Forza.ToGlb`
+  with mesh `WheelLF` **[offline]**.
+- FH6 wheels (2026-12-19): the aftermarket rims are `media/Cars/_library/scene/wheels/*.zip` (527 zips; 197 tyre zips
+  in `.../scene/tires`), each holding `<name>_WheelLF.modelbin` and an AO swatch, no .carbin; a car's zip has its own
+  `Scene/_library/scene/Wheels/<car>_WheelLF.modelbin`. The models are one unit wide along the axle at any size,
+  radius 0.1395 (R32 and 5ZI_5ZRCopse), face at +x once turned as `car` turns axes. The library
+  rims' solid meshes are bucket 25, a car wheel's 17 (both also have 28 and 56 meshes, skipped); what flag 8 means is
+  UNVERIFIED. Backend `forza-wheel` writes one glTF group a material (Copse: chrome, chrome_ch1, steel_ch1, plastic,
+  rubber (a valve, 160 triangles), blackframe, wheelpaint), x scaled to 0.45 of the height; the app builds it with
+  `--face high` **[offline]**. Game: 5ZI_5ZRCopse on bogan (test-fh6-rims, wi13) at 12-150 m and close: red
+  five-spoke with a darker centre, on every wheel **[game]**.
+- vicerpf `convert --wheel-models <dir>` draws a vehicle with the wheel models of a folder in place of the archive's
+  (the app's previews of a mod with imports).
+- Game proof: the Forza R32 rim (in rim_donk_002) and a knobby test tyre (in tyre_drift_004) on bogan, test-wheels:
+  wi2 frame 4614 close; wi10 (script camera above the road at heading 159.7 from the bogan) frames 4311 (5 m),
+  4591 (25 m), 4771/4851 (50 m), 4911/4991 (90 m), 5071/5151 (150 m wide/zoomed): red R32 rims on every wheel at
+  every distance, no stock rim, no wheel missing **[game]**. The Jugular shares tyre_drift_004 in only 1 of its 15
+  recipes, so the stock jugular shown had stock tyres.
+- Limits: every tyre model is in use, so an imported tyre always reaches other vehicles (the app asks and names them);
+  other mods that write the same model aren't checked; only .glb and Forza .zip are read (not .gltf/.obj). Whether the
+  game's tuning shop lists an imported rim under the replaced rim's name: **UNVERIFIED**.
+
+### Handling and performance upgrades (Car Tuning Shop, `Services/Handling.cs`, item 16), 2026-12-19
+
+All of this is **[offline]**: read from the files, no game run (no-launch rule from 2026-12-19).
+- `data.rpf/data/vehiclehandling.zmt` is PSIN. Converted, it is 11,633,490 bytes of XML with 1097 entries (`_0xD7D2768D`
+  items, type `_0x90779A14`). Each entry has a name `_0x93DB5464`: the joaat of a model name, sometimes written as text
+  (`VEHICLE`, `Bus`). It also has a parent `_0x49A01A86` (0 = none) and typed blocks under `_0x41C8DEC7`. One name,
+  0xA851F143, has two entries; the app takes the first.
+- 309 of the 327 vehicles with a vehicleinfo have an entry under joaat(their name). The 18 without are trains, trailers
+  and `_dmg`/`_frag` variants. An entry missing a block is taken to inherit it from its parent chain (per block,
+  **assumed**): 277 have their own engine block, and 2 more resolve through a parent. 243 have their own gearbox, and 49
+  more resolve through a parent. None of the vehicles the page lists as cars shares an engine or gearbox. Five gearbox
+  entries are shared by several vehicles (planes, boats, bikes, trailers, and clarion/nepa/hemming/rhode/airgator).
+- Engine `_0x88D3A1A3`:
+  - Curve points `_0x175B6EEB`: rpm `_0x4AA61533`, share of peak `_0x38CF7186`.
+  - `_0x81B322E1` is read as peak torque in N·m (futo 147, bogan 240, akane 230, mule 877).
+  - `_0x17C18A65` and `_0x3DD36F76` are equal in all 328 engine entries but often 0. Meaning unknown; probably not a rev limit (italirsx 21800).
+- Gearbox `_0x6FDD2F18`:
+  - `_0x15ADD5EF` holds the ratios, reverse first (negative).
+  - `_0x50FEE6C4` is read as final drive.
+  - `_0xB52D7A76` reads as m/s and looks like a top speed (bogan 54.43). It is not the limiter speed in top gear
+    (70 m/s on bogan's 0.324 m tyres).
+- Body `_0xB4E0F8B0`: `_0x23762435` is read as mass in kg.
+- **Upgrades.** The modifier block `_0xE6CE26EA` holds items `_0x53902009`. Each has a field (`name`, hex bytes, read
+  little-endian), a kind `_0x98B0F52D` and a value `_0xD76D5429`.
+  - Every modifier names a field the handling has. `e122b381` is 0x81B322E1, peak torque; `767a2db5` is 0xB52D7A76.
+  - Kind 2 values are fractions (0.05, -0.25), so kind 2 is read as scale by 1 + value, kind 1 as add, kind 0 as set
+    (**assumed**).
+- **A car's upgrade list.** The game's performance upgrades are the 11 `vehicle_metadata.rpf/_common/power_mod_*.zmt`
+  files (exhausts, intake_manifolds, camshafts, …). In each file:
+  - A group (`_0x63368D27`) lists its levels in `_0xBF340AAB`.
+  - A level is a kit item (`_0x0CAEF606`, slot `power_mod_exhaust` etc.) with an element (`_0xB8A87455`), whose `HASH`
+    names a handling entry with the modifiers.
+  - Names check out by joaat: `power_mod_exhaust`, `power_mod_exhaust_1..3`, `power_exhaust_1`.
+- **Which car gets which upgrades.** Its groups are the vehicleinfo's own `_0xAB8E6E7D` list, plus the `_0xAB8E6E7D`
+  lists of its mod-set collections. The vehicleinfo names those collections in `_0xAEB6536D`; they are in
+  `_common/modsetcollections.zmt`. `_0x59A59C3E` beside each list holds slots, not groups.
+  - Most cars get only the exhaust group, through collection 0x6671C8A4.
+  - 14 cars name all the other kinds themselves: akane, bison, buccaneer, carbonizzare, ganado and others.
+  - comet7 and tailgater2 name 2-level groups.
+- **What the levels hold.** The exhaust and air filter add +15 peak torque at each level; the intake manifold adds +20.
+  Camshafts, cylinder heads, pistons and valves hold peak torque ×1 (kind 2, value 0). Cooling, exhaust manifold, fuel
+  and ignition have no numbers. In this data, levels 1 to 3 hold the same numbers.
+- **Writing.** The app writes into the mod's `data.rpf/data/vehiclehandling.zmt.xml`: the whole file, changing only the
+  car's own entry, only numbers that differ. It is saved without a BOM, with vicerpf's LF line ends.
+  - `mod check`: 0 errors.
+  - `mod pack`, then `convert` back: identical to stock except the edited numbers (bogan torque, final drive and first
+    gear, akane final drive; tu3).
+  - Whether the game drives differently with them is **UNVERIFIED**. Game proof waits for the owner's run.
 
 ## Menus, scripts and buttons
 
 - Menus are `pause_menu/screens/...zmt` in `data.rpf/data/ui/ui_content.rpf`, with textures in
   `textures.rpf/textures/ui/*.rpf/*.ztd`. Text is in `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`.
 - Button actions: the Menu Editor writes `<mods>/vcs/<mod>/actions.txt`, and the loader does what a pressed
-  button should do (`modloader/scripts.cpp`).
+  button should do (`modloader/scripts.cpp`). Lua and program actions on the pause menu's buttons work in game
+  (run g1, 2026-12-17) **[game]**. Larp's pad script: `MENU` opens the pause menu with Map selected, `DOWN`/`A` move
+  and press, and `Y` gets out of the car.
 - Lua: `<mods>/vcs/<mod>/scripts/*.lua`. The API is in `docs/09-scripts.md`. Test runs used `game.ready`, `player.teleport`,
   `player.heading`, `player.outfit`, `game.time` and `game.weather`; the outfit change was seen in frames **[game]**.
-  For the others, check the script log lines before relying on them.
+  For the others, check the script log lines before relying on them. `vehicle.spawn("bogan")` put the installed
+  conversion in the road nearby **[game]**. `player.vehicle()` still gave an entity after the player got out with `Y`.
+  `player.teleport` worked from the car in g1/g2, but in g0 it returned true without moving the player.
+- The game camera on the test host keeps its world direction (about Jason's start heading, 115.5); `player.heading` turns
+  him only partly and the camera doesn't follow (wi1-wi7). For views from a set place use `camera.look(x,y,z, tx,ty,tz
+  [,fov])` / `camera.off()` (gamelink `camera_look`: a scripted camera, `render_cameras`): it worked in wi8-wi10
+  **[game]**. The field of view narrowed at 28.7 and 14.3 but hardly below that (7.2 and 4.0 looked about 14);
+  why is not known. Behind and beside the spawn the camera runs into buildings; above the road at heading 159.7 from
+  (-1011.2, -811.1) it is open to 150 m.
+- `vehicle.speed(car)` (gamelink `vehicle_speed`, m/s): in run hd1 it read the bogan's speed, called with the car's
+  handle **[game, hd1 2026-12-19, from the session's notes]**. The form without a car is not run in the game.
+  A `vehicle.drive` (zrox `drive_to`, the player driving a car to a point) was tried in hd1. It did not move the car,
+  and the police (2 stars) attacked. It was taken out of gamelink and the prelude; an in-game pull for the Car Tuning
+  Shop needs another way.
 
-## Sound (hidden, deferred)
+## Sound (beta)
 
-The Sound Editor is built (sounds.rs, bank.rs, xma.rs, opus.rs, grains.rs, `Views/SoundsPage`) but hidden from the
-menu. Its user doc waits in `docs/later/06-sounds.md`. The user asked to leave it for a later update.
+The Sound Editor (sounds.rs, bank.rs, xma.rs, opus.rs, grains.rs, `Views/SoundsPage`) is in the menu as
+**Sound Editor (beta)** since 2026-12-17; its doc is `docs/07-sounds.md`. The user tests it themselves: agents don't
+test it, and release notes call it a beta build and say to expect bugs. Nothing about it is proven in game.
+
+### Engines from Forza Horizon 6 (forza_sound.rs), 2026-12-19, all **[offline]**
+
+- `media/Audio/ModularCars/<car>-Engine.xml` names the packs (`<Channel Name="Engine|Exhaust|Intake" Stock="...">`);
+  a pack is `media/Audio/EngineSynth/<name>.zip`. Every one of Forza's own there is zip method 22, the publisher's
+  encryption. Since 2026-12-19, on the owner's word ("its fine to keep the crypto keys inside VCS, please put them in there
+  as a bin file"), `forza_lock.rs` opens them with the archive key from the owner's public ForzaCryptoTool (GPL-3):
+  `backend/src/forza_keys.bin` has that key and the HKDF salt and info, none of the tool's other keys (saves, GameDB).
+  In the lock is a deflate stream; the zip's CRC checks it. All 1,100 engine packs open (the `Supercharger*` ones are no engines and are left out; test `every_pack_of_the_game_opens`,
+  ignored, VCS_FORZA); 687 of 705 cars have both engine and exhaust. Sound mods' plain packs in
+  `mediapc/audio/enginesynth` are read first. A modified car kept elsewhere is looked up in the game's list by its zip's name, then by the car named in its
+  scene (`forza-engine <zip> --stock <cars folder>`).
+- The Car Tuning Shop plays these recordings (`sound-engine`, `EngineRecordings.cs`): turn by turn at the speed the car
+  has. A converted car's come from its mod's bank (`sounds.json` has the swap). Until then it made the sound up.
+- A pack: a text for `ThrottleLevel,Acc` and one for `Dec`, each with `Granular,<turns>.dat,<sound>.wav` (the .dat: where
+  each engine turn, two shaft rounds, starts, in samples) and `Loop,<rpm>,<wav>,<turns>`; `Idle*_<rpm>*.wav`. The sounds are
+  MS ADPCM or 16-bit PCM, 48 kHz mono. `Dec` goes from slow to fast, the game's own decel recordings from fast to
+  slow: `in_order` turns them round, turn by turn.
+- A .wav of ours can carry its turns in a chunk `VCSt` (u32 sample, f32 turns a second): `sounds.rs` then takes them as
+  they are and doesn't look for them.
+- Of 214 engine objects in the index, 19 have ramps that no other object plays. The new engine goes into one of those
+  (`host`, fewest recordings first: the journey's) and the two cars swap their `engine` rows; parts Forza doesn't give
+  are copied from the donor, starting and stopping too. `NO_HOSTS` are a tank, an electric car and two-wheelers.
+- Which car sounds how is now written as `<entry>.vcsadd` (`{"words": [[offset, was, now]]}`), not as the whole 20 MB table, so
+  that several mods merge. It is refused when the game's table has changed.
+- UNVERIFIED: that the game plays any of it, and whether idling at another speed than the donor's sounds right.

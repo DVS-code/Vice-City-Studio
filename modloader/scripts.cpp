@@ -172,7 +172,7 @@ int gameCall(lua_State* L) {
     size_t len = 0;
     const char* name = luaL_checklstring(L, 1, &len);
     if (!g_call) return luaL_error(L, "the functions of the game aren't available with this version of the game");
-    Value args[16]{}, out[4]{};
+    Value args[16]{}, out[8]{};
     int n = lua_gettop(L) - 1;
     if (n > 16) return luaL_error(L, "too many values");
     while (n > 0 && lua_isnil(L, n + 1)) n--;
@@ -200,7 +200,7 @@ int gameCall(lua_State* L) {
             }
         }
     }
-    int got = g_call(name, len, args, n, out, 4);
+    int got = g_call(name, len, args, n, out, 8);
     if (got == -2) return luaL_error(L, "the game isn't running yet");
     if (got == -1) { lua_pushlstring(L, reinterpret_cast<const char*>(out[0].a), out[0].len); return lua_error(L); }
     for (int i = 0; i < got; i++) {
@@ -295,6 +295,29 @@ int loadText(lua_State* L) {
     return 1;
 }
 
+// donor_of("mycar"): the game's vehicle an add-on car was made of, as its mod says (mods\vcs\<mod>\cars.txt: a line "mycar<tab>zion2"), or nil
+int donorOf(lua_State* L) {
+    size_t n = 0;
+    const char* name = luaL_tolstring(L, 1, &n);
+    for (auto& folder : modFolders()) {
+        std::string text;
+        if (!readFile(folder + L"\\cars.txt", text)) continue;
+        for (size_t at = 0; at < text.size();) {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::string line = text.substr(at, end - at);
+            at = end + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t tab = line.find('\t');
+            if (tab != n || _strnicmp(line.c_str(), name, n) != 0) continue;
+            lua_pushlstring(L, line.data() + tab + 1, line.size() - tab - 1);
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
 // include("other.lua"): runs another script of the same mod, and gives what it returns
 bool scriptPath(const std::wstring& folder, const std::string& name, std::wstring& path) {
     if (name.empty() || name.find("..") != std::string::npos || name.find(':') != std::string::npos || name[0] == '/' || name[0] == '\\') return false;
@@ -315,8 +338,8 @@ int includeFile(lua_State* L) {
 void tooLong(lua_State* L, lua_Debug*) { luaL_error(L, "the script ran too long without wait()"); }
 
 const char kPrelude[] = R"lua(
-local call = game_call
-game_call = nil
+local call, donor_of = game_call, donor_of
+game_call, _G.donor_of = nil, nil
 local function group(prefix, names)
   local t = {}
   for name in names:gmatch("%S+") do
@@ -326,17 +349,33 @@ local function group(prefix, names)
   return t
 end
 game = group("", "notify help subtitle message time freeze_time weather slow_motion traffic explosion waypoint set_waypoint vehicle_names weapon_names")
-player = group("player_", "position heading teleport to_waypoint heal invincible wanted weapon vehicle ped enter outfit wears")
-vehicle = group("vehicle_", "repair flip boost speed")
-entity = group("", "position move turn delete")
+player = group("player_", "position heading teleport to_waypoint heal invincible wanted weapon vehicle ped enter walk_in outfit wears")
+vehicle = group("vehicle_", "repair flip boost speed dirt engine lights door recipe")
+entity = group("", "position move turn heading delete")
 model = group("model_", "info")
 types = group("types_", "info keep")
 object = group("object_", "spawn near")
 camera = group("camera_", "look off")
 function native(hash, ...) return call("native", hash, ...) end
-function vehicle.spawn(...)
+function vehicle.spawn_recipe(name, recipe, x, y, z, heading)
+  local asked = false
+  for _ = 1, 600 do
+    asked = asked or call("vehicle_request", name, recipe, x, y, z, heading or 0)
+    local car = asked and call("vehicle_made", recipe, x, y, z)
+    if car then return car end
+    wait(25)
+  end
+  error("the vehicle didn't come in time", 2)
+end
+function vehicle.spawn(name, x, y, z, heading)
+  local recipe, px, py, pz, way = call("vehicle_plan", name, donor_of(name), x, y, z, heading)
+  if recipe then
+    local ok, car = pcall(vehicle.spawn_recipe, name, recipe, px, py, pz, way)
+    if ok then return car end
+    log("vehicle.spawn: " .. tostring(car) .. "; made without a recipe")
+  end
   for _ = 1, 400 do
-    local car = call("vehicle_spawn", ...)
+    local car = call("vehicle_spawn", name, px, py, pz, way)
     if car then return car end
     wait(25)
   end
@@ -383,7 +422,7 @@ bool openLua() {
     lua_setfield(L, -2, "__eq");
     lua_pop(L, 1);
     const luaL_Reg own[] = {{"game_call", gameCall}, {"wait", waitMs}, {"log", logLine}, {"print", logLine}, {"open_website", openWebsite},
-                            {"key_down", keyDown}, {"save", saveText}, {"load_saved", loadText}, {"include", includeFile}};
+                            {"key_down", keyDown}, {"donor_of", donorOf}, {"save", saveText}, {"load_saved", loadText}, {"include", includeFile}};
     for (auto& f : own) lua_register(L, f.name, f.func);
     if (luaL_dostring(L, kPrelude) != LUA_OK) {
         vcsLog(L"scripts: %s", wide(lua_tostring(L, -1)).c_str());

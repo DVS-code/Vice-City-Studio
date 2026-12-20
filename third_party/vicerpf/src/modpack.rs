@@ -130,6 +130,7 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
 pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
     match contents(pf, d, name, virt, !crate::convert::pso_resource(d)) {
         Some((k, _, Err(err))) => Some(format!("{k} that does not read: {err:#}")),
+        _ if crate::convert::pso_resource(d) => crate::pso::across(d, virt).map(|i| format!("a PSO resource whose region {i} lies across two pieces of the game's memory: the game would crash reading it")),
         _ => None,
     }
 }
@@ -238,6 +239,19 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     Ok(n)
 }
 
+/// A mod's resource that says where its virtual block ends: one whose block was made longer than the entry's (`stock`), or
+/// that has a list across two pieces of the game's memory, gets it padded to whole 64 KiB (`pso::one_block`). Vice City
+/// Studio wrote such files up to 0.6.0, and they would crash the game.
+fn settled((bytes, virt): (Vec<u8>, Option<u64>), stock: Option<u64>) -> Result<(Vec<u8>, Option<u64>)> {
+    match virt {
+        Some(v) if v % 0x1_0000 != 0 && (stock.is_some_and(|s| v > s) || crate::convert::pso_resource(&bytes) && crate::pso::across(&bytes, v).is_some()) => {
+            let (bytes, v) = crate::pso::one_block(bytes, v as usize)?;
+            Ok((bytes, Some(v as u64)))
+        }
+        _ => Ok((bytes, virt)),
+    }
+}
+
 /// What `rebuild` puts into `a`: the changes of its own entries (each with the file it came from), the
 /// archives nested in it built (`built`) or only checked, and how many files went in.
 fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built: bool, r: &mut Report) -> Result<(usize, Vec<(String, write::Change)>)> {
@@ -257,7 +271,7 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
                 let e = &a.entries[i];
-                let (bytes, virt) = if e.virt > 0 { write::virtual_tag(read(&file)?) } else { (read(&file)?, None) };
+                let (bytes, virt) = if e.virt > 0 { settled(write::virtual_tag(read(&file)?), Some(e.virt))? } else { (read(&file)?, None) };
                 check_raw(ctx, a, e, &bytes, virt, &path, r);
                 converted.remove(&i);
                 raws.insert(i, (path, bytes, virt));
@@ -279,7 +293,7 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
                 // a new resource says where its virtual block ends, as a replacing one may
-                let (bytes, virt) = write::virtual_tag(read(&file)?);
+                let (bytes, virt) = settled(write::virtual_tag(read(&file)?), None)?;
                 changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -876,6 +890,27 @@ pub(crate) mod tests {
         assert!(contents(pf, &bad, "x.zmt", virt, false).unwrap().2.is_err());
         // what verify --deep says of an entry: nothing when it reads, why when it does not
         assert_eq!((unreadable(pf, &d, "x.zmt", virt), unreadable(pf, &table(), "t", 0), unreadable(pf, b"text", "x.txt", 0)), (None, None, None));
+        // a list over the line between the whole 64 KiB parts and the rest, as the first versions wrote them: refused when it
+        // is in an archive, put right when a mod's file says where its virtual block ends
+        let one: &[_] = &[(0x61, 0, 21, 0, 0)];
+        let lists = [(0xB2, [7u32.to_le_bytes(); 8].concat()), (0xB2, 7u32.to_le_bytes().to_vec())];
+        let (g, gv) = crate::pso::resource::tests::resource(&[(0xB2, 4, one)], (0xE1, &[]), &lists, 2);
+        assert_eq!(unreadable(pf, &g, "x.zmt", gv), None);
+        let mut long = g[..gv as usize].to_vec();
+        long.resize(0x1_0100, 0);
+        let table = u64::from_le_bytes(long[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
+        let from = u64::from_le_bytes(long[table + 8..table + 16].try_into().unwrap()) as usize - 0x5000_0000;
+        long.copy_within(from..from + 32, 0xFFF0);
+        long[table + 8..table + 16].copy_from_slice(&0x5000_FFF0u64.to_le_bytes());
+        long.extend_from_slice(&g[gv as usize..]);
+        assert!(unreadable(pf, &long, "x.zmt", 0x1_0100).is_some_and(|p| p.contains("region 1 lies across two pieces")));
+        let (better, v) = settled((long.clone(), Some(0x1_0100)), None).unwrap();
+        assert_eq!((v, better.len()), (Some(0x2_0000), long.len() + 0xFF00));
+        assert_eq!(unreadable(pf, &better, "x.zmt", 0x2_0000), None);
+        // one as the game has it stays, and so does one that says nothing; any that is longer than the game's is padded
+        assert_eq!(settled((g.clone(), Some(gv)), Some(gv)).unwrap(), (g.clone(), Some(gv)));
+        assert_eq!(settled((g.clone(), None), Some(gv)).unwrap(), (g.clone(), None));
+        assert_eq!(settled((vec![1; 48], Some(32)), Some(16)).unwrap().1, Some(0x1_0000));
         assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
         assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
     }

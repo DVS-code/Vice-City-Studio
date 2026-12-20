@@ -451,14 +451,12 @@ impl Kit {
 
     // ---- writing ----
 
-    /// `bytes` at the end of region `r`; where they start. In a resource that is at a multiple of 16. In a PSIN file a
-    /// block is an array of its type, and the game fixes the references of each element by striding through it at
-    /// the type's size (0x140C0F8E0 lists where they are in a type): what is added starts where an element would.
+    /// `bytes` at the end of region `r`; where they start. A region is an array of its type, in a resource as in a PSIN
+    /// file, and the game fixes the references of each element by striding through it at the type's size (0x140C0F8E0
+    /// lists where they are in a type, 0x144E95360 walks a resource): what is added starts where an element would.
     fn push(&mut self, r: usize, bytes: &[u8]) -> At {
-        let unit = match self.form {
-            Form::Resource => 16,
-            Form::Psin(_) => self.shape(self.regions[r].ty).map_or(8, |s| s.size.max(1)),
-        };
+        let plain = if matches!(self.form, Form::Resource) { 16 } else { 8 };
+        let unit = self.shape(self.regions[r].ty).map_or(plain, |s| s.size.max(1));
         let region = &mut self.regions[r];
         region.changed = true;
         region.data.resize(region.data.len().next_multiple_of(unit), 0);
@@ -778,6 +776,10 @@ impl Kit {
     pub fn finish(self) -> Result<(Vec<u8>, usize)> {
         ensure!(matches!(self.form, Form::Resource), "this kit is a PSIN file");
         ensure!(self.regions.len() <= 0xFFFF && self.shapes.len() <= 0xFFFF, "too many structures");
+        for region in self.regions.iter().filter(|r| r.changed) {
+            let size = self.shape(region.ty).map_or(1, |s| s.size.max(1));
+            ensure!(region.data.len().is_multiple_of(size), "the {:08x} of the outfit file would not be whole; the game would crash reading them", region.ty);
+        }
         let mut v = self.d[..self.virt].to_vec();
         let add = |v: &mut Vec<u8>, bytes: &[u8]| -> usize {
             v.resize(v.len().next_multiple_of(16), 0);
@@ -820,13 +822,9 @@ impl Kit {
             let at = table(&v, 0x38)?;
             put(&mut v, at, &rows);
         }
-        // the page map has a slot for each memory block of the original, and what lies past the used size is freed
-        // (vicerpf's `append`)
-        let blocks = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFF0 != 0) as usize;
-        let mut size = v.len().next_multiple_of(16);
-        if blocks(size) > blocks(self.virt) {
-            size = size.next_multiple_of(0x1_0000);
-        }
+        // whole 64 KiB: the game has the rest in another piece of memory, and crashes on a list across the two. What lies
+        // past the used size is freed (vicerpf's `one_block` and `append`)
+        let size = v.len().next_multiple_of(0x1_0000);
         v.resize(size, 0);
         put(&mut v, 0x4e, &[0, 0]);
         v.extend_from_slice(&self.d[self.virt..]);

@@ -24,17 +24,27 @@ public sealed class PartRow : INotifyPropertyChanged
     public bool Hidden { get; private set; }
     public bool Changed { get; private set; }
 
+    public bool Light { get; init; }
+    /// <summary>The colour a lamp shines in.</summary>
+    public SolidColorBrush? Lamp { get; private set; }
+    public Visibility Lamps => Light ? Visibility.Visible : Visibility.Collapsed;
     public string Eye => Hidden ? "" : "";
     public double Fade => Hidden ? 0.4 : 1;
     public Visibility Dot => Changed ? Visibility.Visible : Visibility.Collapsed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public void Show(PartState p)
+    /// <param name="lamp">the colour a lamp shines in</param>
+    public void Show(PartState p, Windows.UI.Color? lamp)
     {
-        if (Hidden == p.Hidden && Changed == p.IsChanged) return;
+        if (lamp is { } c && Lamp?.Color != c)
+        {
+            Lamp = new SolidColorBrush(c);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Lamp)));
+        }
+        if (Hidden == p.Hidden && Changed == p.IsEdited) return;
         Hidden = p.Hidden;
-        Changed = p.IsChanged;
+        Changed = p.IsEdited;
         foreach (var n in new[] { nameof(Eye), nameof(Fade), nameof(Dot) }) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
     }
 }
@@ -57,7 +67,9 @@ public sealed partial class PartsPage : Page
 
     private static VehicleInfo? _pending;
     private static string? _pendingPaint;
-    private static (List<SplitPart> Parts, string Name)? _pendingCar;
+    private static (SplitCar Car, string Name)? _pendingCar;
+    /// <summary>Whether the parts a mod changed go on the car (true) or into the upgrades, Forza's own on the car; null: whichever suits it.</summary>
+    private static bool? _pendingMods;
     /// <summary>The model name of the new car a converted car becomes (the Car Converter's choice), or null.</summary>
     private static string? _pendingAddOn;
     /// <summary>A saved mod's folder to open the next time the page is shown (the Car Converter's saved conversions).</summary>
@@ -81,6 +93,12 @@ public sealed partial class PartsPage : Page
     private Dictionary<int, PartState> _dragStart = new();
     private bool _syncing, _busy, _working;
     private string? _savedAs;
+    /// <summary>The mod's folder this car was saved to or opened from, also after it was changed since.</summary>
+    private string? _folder;
+    /// <summary>The engine sound of the converted car, when it isn't the game car's.</summary>
+    private EngineSound? _engine;
+    private static EngineSound? _pendingEngine;
+    private string? _engineSaid;   // whose sound changed with it
     private List<string> _notes = new();   // what the last save could not do
 
     public PartsPage()
@@ -88,8 +106,7 @@ public sealed partial class PartsPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
         PartList.ItemsSource = _rows;
-        foreach (var g in PartNames.Groups) GroupBox.Items.Add(g);
-        GroupBox.SelectedIndex = 0;
+        FillGroups();
 
         _orbit = new OrbitCamera(InputSurface);
         _orbit.FrameRequested += FrameSelected;
@@ -128,9 +145,11 @@ public sealed partial class PartsPage : Page
 
     /// <summary>Opens the page with a converted car in place of the vehicle's body; <paramref name="addOn"/>: the model
     /// name of the new car it becomes, the vehicle staying as it is, or null to replace the vehicle.</summary>
-    public static void Open(VehicleInfo vehicle, List<SplitPart> car, string name, string? addOn = null)
+    public static void Open(VehicleInfo vehicle, SplitCar car, string name, string? addOn = null, EngineSound? engine = null, bool? mods = null)
     {
         _pending = vehicle;
+        _pendingMods = mods;
+        _pendingEngine = engine;
         _pendingPaint = null;
         _pendingCar = (car, name);
         _pendingAddOn = addOn;
@@ -141,8 +160,15 @@ public sealed partial class PartsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is Wheels) await ShowViewAsync(true);
+        if (e.Parameter is Wheels) await ShowViewAsync(WheelsItem);
         if (IsLoaded) await OpenPendingAsync();
+        if (!OnWheels) await ShowWheelsAsync();   // they may have been changed elsewhere
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        TellFitted();   // what is on may have been edited since it was put on
     }
 
     /// <summary>What the shell gives to go to the Wheels tab (the menu's Wheel Editor of before, the home page's tile).</summary>
@@ -162,6 +188,14 @@ public sealed partial class PartsPage : Page
             if (!_busy && CheckGame() && await MayLeaveAsync()) await OpenProjectAsync(folder);
             return;
         }
+        if (_pending == null && _project == null && !_busy && ConvertedCars.Vehicle is { } shown && App.Settings.GameFolderValid
+            && (await Vehicles.AllAsync()).FirstOrDefault(v => v.Name == shown && v.Models.Count > 0) is { } last && _pending == null && _project == null && !_busy)
+        {
+            // nothing is open here: the vehicle the other tools have open
+            if (ConvertedCars.Shown(shown, await ConvertedCars.OfAsync(last)) is { } saved) await OpenProjectAsync(saved.Folder);
+            else await OpenAsync(last, null);
+            return;
+        }
         if (_pending is not { } vehicle) return;
         var car = _pendingCar;
         _pending = null;
@@ -170,21 +204,29 @@ public sealed partial class PartsPage : Page
         var addOn = _pendingAddOn;
         _pendingAddOn = null;
         if (!await MayLeaveAsync() || !await OpenAsync(vehicle, _pendingPaint, more: car != null) || car == null) return;
-        await PutCarAsync(car.Value.Parts);
+        await PutCarAsync(car.Value.Car, _pendingMods);
+        ConvertedCars.Unsaved = vehicle.Name;
         NameBox.Text = car.Value.Name;
         SetAddOn(addOn);
-        if (OnWheels) await ShowViewAsync();
+        _engine = _pendingEngine;
+        _pendingEngine = null;
+        if (OnWheels) await ShowViewAsync(); else await ShowWheelsAsync();
+        // the tabs say it in full
+        var tabs = new[] { _upgradeNote == null ? null : "Upgrades", _lampNote == null ? null : "Lights and places" }.OfType<string>().ToList();
+        if (tabs.Count > 0) await CheckedAsync(InfoBarSeverity.Informational, "Converted", $"See what came with the car on the {PartNames.List(tabs)} tab{(tabs.Count > 1 ? "s" : "")}.");
+        else if (await CheckAsync() != null) await CheckedAsync(InfoBarSeverity.Informational, "Converted");
     }
 
     /// <summary>Puts a converted car on: the vehicle keeps its wheels and what holds them.</summary>
-    private async Task PutCarAsync(List<SplitPart> car)
+    /// <param name="mods">the parts a mod changed are on the car, not among the upgrades; null: if they can't all be upgrades</param>
+    private async Task PutCarAsync(SplitCar converted, bool? mods = null)
     {
         SetBusy("Putting the car on…");
         try
         {
             var project = _project!;
-            string? Surface(params string[] ids) => ids.FirstOrDefault(_scene!.Surfaces.ContainsKey) is { } id ? "#" + id : null;
-            string? Like(params string[] pieces) => pieces.Select(n => project.Parts.Where(p => p.IsStock && p.Bone.StartsWith(n)).MinBy(p => p.Bone.Length)?.Bone).FirstOrDefault(n => n != null);
+            var car = converted.Parts;
+            string? Like(params string[] pieces) => pieces.Select(n => project.Parts.Where(p => p.IsStock && p.OnCar && p.Bone.StartsWith(n)).MinBy(p => p.Bone.Length)?.Bone).FirstOrDefault(n => n != null);
             // a door's glass is its own window's: that is the one that breaks with it
             string Window(string? on) => on?.Split('_') switch
             {
@@ -198,19 +240,24 @@ public sealed partial class PartsPage : Page
             {
                 "paint" => PaintFinish,
                 LiveryFinish => LiveryFinish,
+                GaugesFinish => GaugesFinish,
                 "glass" => Like(Window(on), "windscreen", "window"),
-                "headlight" => Like("headlight", "drlight"),
-                "taillight" => Like("taillight", "brakelight"),
-                _ => Surface(Finishes.First(f => f.Name.EndsWith(finish, StringComparison.OrdinalIgnoreCase)).Ids)
-            } ?? Surface("09", "07", "0a", "00");
-            var added = new List<PartState>();
-            foreach (var part in car)
+                _ when finish.StartsWith(LampFinish) => finish,
+                _ => PartFinishes.Named(finish).Value
+            } ?? PartFinishes.Named("plastic").Value;
+            var assigned = Assign(converted, mods ?? (bool?)converted.Told?["shell"] == true, (part, seat) =>
             {
-                var source = new PartSource { From = part.File, Label = PartNames.Friendly(part.Name.Replace('-', '_')) };
-                await ShapeAsync(source);
-                added.Add(new PartState { Bone = part.On ?? BodyBone(), Label = source.Label, Source = source, Finish = Look(part.Finish, part.On), Whole = true });
-            }
-            project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner"));
+                // a lamp's glass is called after the lamp it lights up with
+                bool lamp = part.Finish.StartsWith(LampFinish) && part.On != null;
+                var tint = car.Count(p => p.On == part.On && p.Upgrade == part.Upgrade && p.Finish.StartsWith(LampFinish)) > 1 ? $" ({part.Finish[LampFinish.Length..]})" : "";
+                var source = new PartSource { From = part.File, Label = lamp ? PartNames.Friendly(part.On!) + tint : CarOptions.NameOf(part) };
+                return new PartState { Bone = seat, Label = source.Label, Source = source, Finish = Look(part.Finish, part.On), Whole = true };
+            });
+            // what isn't on the car is read when it is fitted
+            foreach (var (_, part) in assigned.Where(a => a.Part.OnCar)) await ShapeAsync(part.Source!);
+            project.Forza = converted.Told?.DeepClone();
+            var added = assigned.Select(a => a.Part).ToList();
+            project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner"), await LightsForAsync(added.Where(p => p.OnCar).ToList(), converted.Lights));
             FillBones();
             Sync();
         }
@@ -238,7 +285,18 @@ public sealed partial class PartsPage : Page
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
+        PutGrid();
         Sync();
+    }
+
+    private static SDX.Vector3 Sharp(Vector3 v) => new(v.X, v.Y, v.Z);
+
+    /// <summary>The grid goes under the wheels, or under the lowest part of a vehicle without any.</summary>
+    private void PutGrid()
+    {
+        if (_grid == null || _view == null) return;
+        var wheels = _drawn.Where(d => d.Key < 0).Select(d => new SDX.BoundingBox(Sharp(d.Value.Shape.Min), Sharp(d.Value.Shape.Max))).ToList();
+        _grid.HxTransform3D = wheels.Count > 0 ? SceneViewport.Under(wheels) : SDX.Matrix.Translation(0, _view.Bounds.Minimum.Y, 0);
     }
 
     private void ReleaseViewport()
@@ -251,6 +309,8 @@ public sealed partial class PartsPage : Page
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);
         _materials.Clear();
+        _beams.Clear();
+        _platesShown.Clear();
         foreach (var d in _drawn.Values) d.Skin = "";
     }
 
@@ -286,15 +346,15 @@ public sealed partial class PartsPage : Page
     private async void ViewBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => await ShowViewAsync();
 
     /// <summary>
-    /// The car as it stands here, for the Wheels tab: a converted car's body, moved, added and hidden parts and all, not the game's own vehicle again.
+    /// The car as it stands here, for the Wheels tab: a converted car's body, moved, added and hidden parts, upgrades and all, not the game's own vehicle again.
     /// </summary>
     private WheelCar? CarForWheels()
     {
         if (_project is not { } project || _vehicle is not { } vehicle) return null;
-        return new WheelCar(vehicle.Name, (project.Parts, _paint), () =>
+        var shown = project.Parts.Where(p => !p.Light && InView(p) && ShapeOf(p) != null).ToList();
+        return new WheelCar(vehicle.Name, (project.Parts, _paint, shown.Count, string.Join("\n", _worn.Values)), () =>
         {
             var body = new GroupModel3D();
-            var shown = project.Parts.Where(p => !p.Hidden && ShapeOf(p) != null).ToList();
             foreach (var p in shown)
             {
                 var shape = ShapeOf(p)!;
@@ -315,23 +375,86 @@ public sealed partial class PartsPage : Page
         });
     }
 
-    /// <summary>Shows the parts or the wheels; the wheels of the car open here, else the Wheel Editor's list.</summary>
-    internal async Task ShowViewAsync(bool? wheels = null)
+    internal Task ShowWheelsTabAsync() => ShowViewAsync(WheelsItem);
+
+    /// <summary>Shows the parts, the lamps or the wheels; the wheels of the car open here, else the Wheel Editor's list.</summary>
+    private async Task ShowViewAsync(SelectorBarItem? tab = null)
     {
-        if (wheels is { } w && OnWheels != w)
+        if (tab != null && ViewBar.SelectedItem != tab)
         {
             // the bar's own SelectionChanged comes back here
-            ViewBar.SelectedItem = w ? WheelsItem : PartsItem;
+            ViewBar.SelectedItem = tab;
             return;
         }
         bool on = OnWheels;
         PartsView.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         WheelFrame.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         foreach (var b in new FrameworkElement[] { AddButton, UndoButton, RedoButton, PartsSeparator, ResetAllButton }) b.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        if (!on) return;
+        if (!on)
+        {
+            if (OnLights || OnPlates) AddButton.Visibility = Visibility.Collapsed;
+            await Task.WhenAll(ShowTabAsync(), ShowWheelsAsync());
+            return;
+        }
         // one Wheel Editor for the whole app: it registers its saving once, by its type
         if (WheelPage == null) WheelFrame.Navigate(typeof(WheelEditorPage));
+        await OpenCarsModAsync();
         await WheelPage!.FollowAsync(CarForWheels());
+    }
+
+    /// <summary>The wheels of a converted car that was saved go into its own mod, as its livery does. Those it was shown with until
+    /// now, changed in the mod that was open, go along.</summary>
+    private async Task OpenCarsModAsync()
+    {
+        if (_folder is not { } folder || _vehicle is not { } vehicle || CarWheels.SameFolder(folder, EditMod.Folder) || SavedPartsMods.Read(folder) is not { Converted: true } car) return;
+        try
+        {
+            if (await CarWheels.ModOfAsync(vehicle.Name, car) is { } from && from == CarWheels.Live)
+            {
+                var changes = VehicleChanges.Open(folder);
+                await from.CopyToAsync(folder, changes, vehicle.Name);
+                await changes.SaveAsync();
+                from.Forget(vehicle.Name);
+            }
+            await WheelPage!.OpenModAsync(car.Name);
+        }
+        catch (Exception ex)
+        {
+            App.Log($"parts: wheels of {folder}: {ex}");
+            await App.ShowMessageAsync("The car's mod could not be opened", $"Its wheels are saved into \"{EditMod.Name}\" for now.\n{ex.Message}");
+        }
+    }
+
+    /// <summary>The changed wheels the view shows (<see cref="ShownWheels.Key"/>), or null for the game's.</summary>
+    private string? _wheelsShown;
+    private int _wheelRound;
+
+    /// <summary>Shows the car with its wheels as they were changed on the Wheels tab.</summary>
+    private async Task ShowWheelsAsync()
+    {
+        if (_vehicle is not { } vehicle || _scene is not { } scene) return;
+        int round = ++_wheelRound;
+        bool Old() => round != _wheelRound || _scene != scene;
+        try
+        {
+            var wheels = await CarWheels.OfAsync(vehicle, _folder == null ? null : SavedPartsMods.Read(_folder));
+            if (Old() || wheels?.Key == _wheelsShown) return;
+            var view = wheels == null ? null : await CarWheels.SceneAsync(vehicle, wheels);
+            if (Old()) return;
+            var shapes = view == null
+                ? scene.Pieces.Where(p => p.Wheel).Select(p => _shapes.GetValueOrDefault(StockKey(p.Name)))
+                : view.Meshes.GroupBy(m => m.Piece).Select(g => MakeShape(view, g));
+            foreach (var id in _drawn.Keys.Where(id => id < 0).ToList())
+            {
+                foreach (var v in _drawn[id].Views) _viewport?.Items.Remove(v);
+                _drawn.Remove(id);
+            }
+            foreach (var s in shapes.OfType<Shape>().ToList()) Draw(-1 - _drawn.Count, s);
+            _wheelsShown = wheels?.Key;
+            PutGrid();
+            Sync();
+        }
+        catch (Exception ex) { App.Log($"parts: wheels of {vehicle.Name}: {ex}"); }
     }
 
     private static bool CheckGame()
@@ -349,9 +472,13 @@ public sealed partial class PartsPage : Page
         {
             var scene = await Vehicles.SceneAsync(vehicle, paint);
             var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
+            var options = await OptionsOfAsync(vehicle, scene);
 
             foreach (var d in _drawn.Values)
                 foreach (var v in d.Views) _viewport?.Items.Remove(v);
+            foreach (var d in _platesShown.Values)
+                foreach (var v in d.Views) _viewport?.Items.Remove(v);
+            ForgetPlates();
             _drawn.Clear();
             _shapes.Clear();
             _materials.Clear();
@@ -361,22 +488,39 @@ public sealed partial class PartsPage : Page
             _scene = scene;
             _view = view;
             _paint = paint;
+            (_options, _boneNames) = (options, null);
             foreach (var p in scene.Pieces)
                 if (MakeShape(view, view.Meshes.Where(m => m.Piece == p.Name)) is { } shape) _shapes[StockKey(p.Name)] = shape;
-            _project = new PartProject(vehicle.Name, vehicle.Models, scene.Pieces.Where(p => !p.Wheel).Select(p => p.Name));
-            _savedAs = null;
+            _project = new PartProject(vehicle.Name, vehicle.Models, scene.Pieces.Where(p => !p.Wheel).Select(p => p.Name), scene.Lights, options);
+            _savedAs = _folder = null;
+            ConvertedCars.Vehicle = vehicle.Name;
+            ConvertedCars.Unsaved = null;
             CarText.Text = vehicle.Title;
+            ForgetLamps();
+            ForgetUpgrades();
+            FillGroups();
             NameBox.Text = $"{vehicle.Name}-parts";
             SetAddOn(null);
+            _engine = null;
             ResultBar.IsOpen = false;
             FillBones();
 
             // the wheels are other models in the game: shown, not edited
             foreach (var w in scene.Pieces.Where(p => p.Wheel)) Draw(-1 - _drawn.Count, _shapes[StockKey(w.Name)]);
+            _wheelsShown = null;
+            PutGrid();
             FillRows();
             Sync();
             _orbit.Frame(view.Bounds);
+            if (!more)
+            {
+                WearAgain();
+                Sync();
+            }
             if (OnWheels && !more) await ShowViewAsync();
+            else if (!more) _ = ShowWheelsAsync();
+            if (OnLights) _ = LoadLampsAsync();
+            if (OnPlates) _ = LoadPlatesAsync();
             return true;
         }
         catch (Exception ex)
@@ -388,6 +532,7 @@ public sealed partial class PartsPage : Page
         finally
         {
             SetBusy(null);
+            if (!more) ReadFitted();
         }
     }
 
@@ -416,7 +561,7 @@ public sealed partial class PartsPage : Page
         if (_shapes.TryGetValue(KeyOf(s), out var known)) return known;
         string glb;
         if (!s.FromGame) glb = await Vehicles.FilePartAsync(s.From);
-        else if (s.Pieces.Count == 0) glb = await Vehicles.ConvertAsync(s.From);
+        else if (s.Pieces.Count == 0) glb = await InCarsPaintAsync(s.From);
         else if (_vehicle!.Models[0] == s.From) glb = _scene!.Glb;
         else
         {
@@ -431,12 +576,15 @@ public sealed partial class PartsPage : Page
 
     // ---------- parts on the screen ----------
 
-    private Shape? ShapeOf(PartState p) => _shapes.GetValueOrDefault(p.IsStock ? StockKey(p.Bone) : KeyOf(p.Source!));
+    private Shape? ShapeOf(PartState p) => p.Light ? SymbolOf(p) : _shapes.GetValueOrDefault(p.IsStock ? StockKey(p.Bone) : KeyOf(p.Source!));
+
+    /// <summary>The lamps are in the view on their own tab; of the tuning options those that are fitted, in place of what they hide.</summary>
+    private bool InView(PartState p) => !p.Hidden && (p.Light ? OnLights : p.Option != null ? _fitted.Contains(p.Option) : !_covered.Contains(p.Bone));
 
     /// <summary>A part's centre before its pose.</summary>
-    private Vector3 Pivot(PartState p) => ShapeOf(p) is { } s ? Vector3.Transform((s.Min + s.Max) / 2, p.Fit) : Vector3.Zero;
+    private Vector3 Pivot(PartState p) => p.Light ? p.Fit.Translation : ShapeOf(p) is { } s ? Vector3.Transform((s.Min + s.Max) / 2, p.Fit) : Vector3.Zero;
 
-    private Matrix4x4 Place(PartState p) => p.Fit * p.Pose.Matrix(Pivot(p));
+    private Matrix4x4 Place(PartState p) => (p.Light ? WayOf(p) * p.Fit : p.Fit) * p.Pose.Matrix(Pivot(p));
 
     /// <summary>A part's box as it stands now.</summary>
     private (Vector3 Min, Vector3 Max) BoxOf(IEnumerable<PartState> parts)
@@ -484,9 +632,11 @@ public sealed partial class PartsPage : Page
     private SDX.Color4? Plain(PartState p)
     {
         if (p.IsStock || (p.Finish == null && p.Source!.FromGame)) return null;
-        var finish = p.Finish ?? p.Replaces.FirstOrDefault() ?? p.Bone;
+        if (p.Finish == GaugesFinish) return new SDX.Color4(0.02f, 0.02f, 0.022f, 1);
+        var finish = p.Option != null && p.Finish is null or LiveryFinish ? PaintFinish : p.Finish ?? p.Replaces.FirstOrDefault() ?? p.Bone;
+        if (LampFinishes.FirstOrDefault(f => f.Ids[0] == finish) is { } lamp) return lamp.Colour;
         if (finish.StartsWith('#') && finish != PaintFinish)
-            return Finishes.First(f => f.Ids.Contains(finish[1..])).Colour;
+            return PartFinishes.Of(finish) is { } known ? Rgb(known.Colour) : new SDX.Color4(0.09f, 0.09f, 0.09f, 1);
         if (PartNames.Group(finish) == "Glass") return new SDX.Color4(0.08f, 0.1f, 0.12f, 0.5f);
         if (PartNames.Group(finish) == "Lights")
             return finish.StartsWith("tail") || finish.StartsWith("brake") ? new SDX.Color4(0.45f, 0.03f, 0.03f, 1) : new SDX.Color4(0.7f, 0.72f, 0.75f, 1);
@@ -517,7 +667,8 @@ public sealed partial class PartsPage : Page
             foreach (var v in _drawn[id].Views) _viewport?.Items.Remove(v);
             _drawn.Remove(id);
         }
-        _selection.RemoveAll(id => _project[id] == null);
+        Dress();
+        _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option));
 
         foreach (var p in _project.Parts)
         {
@@ -525,16 +676,17 @@ public sealed partial class PartsPage : Page
             if (!_drawn.TryGetValue(p.Id, out var d)) d = Draw(p.Id, shape);
             var place = Place(p);
             bool selected = _selection.Contains(p.Id);
-            var colour = Plain(p);
+            var colour = p.Light ? ColourOf(p) : Plain(p);
             var skin = $"{selected} {colour}";
             for (int i = 0; i < d.Views.Count; i++)
             {
                 var view = d.Views[i];
                 if (d.Place != place) view.HxTransform3D = X(place);
-                view.Visibility = p.Hidden ? Visibility.Collapsed : Visibility.Visible;
+                view.Visibility = InView(p) ? Visibility.Visible : Visibility.Collapsed;
                 if (d.Skin == skin) continue;
                 view.IsTransparent = colour == null ? shape.Meshes[i].Transparent : colour.Value.Alpha < 1;
-                view.Material = colour == null ? Material(shape.Scene, shape.Meshes[i].MaterialIndex, selected) : PlainMaterial(colour.Value, selected);
+                view.Material = p.Light ? Glow(colour!.Value, selected) : colour == null ? Material(shape.Scene, shape.Meshes[i].MaterialIndex, selected) : PlainMaterial(colour.Value, selected);
+                if (p.Light) view.DepthBias = -100_000;   // over the glass it is behind
             }
             d.Skin = skin;
             d.Place = place;
@@ -547,44 +699,55 @@ public sealed partial class PartsPage : Page
         }
 
         if (!_rows.Select(r => r.Id).SequenceEqual(Listed().Select(p => p.Id))) FillRows();
-        else foreach (var r in _rows) r.Show(_project[r.Id]!);
+        else foreach (var r in _rows) ShowRow(r, _project[r.Id]!);
+        FillUpgrades();
+        SyncBeams();
+        SyncPlates();
         SyncRowSelection();
         ShowSelected();
+        ShowPlatePanel();
         UpdateGizmo();
         UpdateButtons();
+        if (_fitted.Count > 0) ReadFitted();
+        TellPlates();
     }
 
     private void UpdateGizmo()
     {
         var p = Primary;
-        _gizmo.Update(p == null || p.Hidden ? null : Pivot(p) + p.Pose.Move, _orbit);
+        _gizmo.Update(p == null || p.Hidden || p.Light && _gizmo.Mode == GizmoMode.Size ? null : Pivot(p) + p.Pose.Move, _orbit);
     }
 
     private void UpdateButtons()
     {
         bool ready = !_busy && !_working && _project != null;
-        AddButton.IsEnabled = ready;
+        AddButton.IsEnabled = ready && (!OnUpgrades || OptionOf(_upgrade) != null);
         UndoButton.IsEnabled = ready && _project!.CanUndo;
         RedoButton.IsEnabled = ready && _project!.CanRedo;
-        ResetAllButton.IsEnabled = ready && _project!.IsChanged;
+        ResetAllButton.IsEnabled = ready && (OnPlates ? !Look.IsStock : OnLights ? _project!.Parts.Any(p => p.Light && p.IsEdited)
+            : OnUpgrades ? !_project!.IsConverted && _project.Parts.Any(p => p.Option != null && p.IsChanged) : _project!.IsChanged);
         SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
             && (AddOnName is not { } addOn || Vehicles.AddOnProblem(addOn, _project.Vehicle) == null);
-        ModeBar.Visibility = _project != null ? Visibility.Visible : Visibility.Collapsed;
-        HintText.Text = _project == null ? "" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
+        ModeBar.Visibility = _project != null && !OnPlates ? Visibility.Visible : Visibility.Collapsed;
+        HintText.Text = _project == null ? "" : OnPlates ? "Drag: look around  ·  Shift+drag: pan" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
     }
 
     // ---------- list ----------
 
     private IEnumerable<PartState> Listed()
     {
-        if (_project == null) return Array.Empty<PartState>();
+        if (_project == null || OnUpgrades || OnPlates) return Array.Empty<PartState>();
         var text = SearchBox.Text.Trim();
         var group = GroupBox.SelectedItem as string ?? PartNames.Main;
-        return _project.Parts.Where(p =>
+        if (OnLights)
+            return _project.Parts.Where(p => p.Light && (text.Length > 0 ? p.Label.Contains(text, StringComparison.OrdinalIgnoreCase) || p.Bone.Contains(text, StringComparison.OrdinalIgnoreCase)
+                    : group == AllLamps || VehicleLamps.KindOf(p.Bone).Name == group))
+                .OrderBy(p => Array.IndexOf(VehicleLamps.Kinds, VehicleLamps.KindOf(p.Bone)) is var i and >= 0 ? i : 99).ThenBy(p => p.Label, StringComparer.CurrentCultureIgnoreCase);
+        return _project.Parts.Where(p => p.OnCar).Where(p =>
         {
             if (text.Length > 0) return p.Label.Contains(text, StringComparison.OrdinalIgnoreCase) || p.Bone.Contains(text, StringComparison.OrdinalIgnoreCase);
-            if (!p.IsStock || group == PartNames.Everything) return true;
             if (group == PartNames.Changed) return p.IsChanged;
+            if (!p.IsStock || group == PartNames.Everything) return true;
             var own = PartNames.Group(p.Bone);
             return group == PartNames.Main ? own != PartNames.Mechanical : group == own;
         }).OrderBy(p => p.IsStock).ThenBy(p => p.Label, StringComparer.CurrentCultureIgnoreCase);
@@ -596,12 +759,18 @@ public sealed partial class PartsPage : Page
         _rows.Clear();
         foreach (var p in Listed())
         {
-            var row = new PartRow { Id = p.Id, Bone = p.IsStock ? p.Bone : p.Source!.From, Label = p.Label };
-            row.Show(p);
+            var row = new PartRow { Light = p.Light, Id = p.Id, Bone = p.IsStock ? p.Bone : p.Source!.From, Label = p.Label };
+            ShowRow(row, p);
             _rows.Add(row);
         }
         _syncing = false;
         SyncRowSelection();
+    }
+
+    private void ShowRow(PartRow row, PartState p)
+    {
+        static byte B(float v) => (byte)(Math.Clamp(v, 0, 1) * 255);
+        row.Show(p, p.Light && ColourOf(p) is var c ? Windows.UI.Color.FromArgb(255, B(c.Red), B(c.Green), B(c.Blue)) : null);
     }
 
     private void SyncRowSelection()
@@ -617,9 +786,17 @@ public sealed partial class PartsPage : Page
         _syncing = false;
     }
 
-    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => FillRows();
+    private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => FillList();
 
-    private void GroupBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => FillRows();
+    private void FillList()
+    {
+        if (OnPlates) FillPlates(); else if (OnUpgrades) FillUpgrades(); else FillRows();
+    }
+
+    private void GroupBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_syncing) FillList();
+    }
 
     private void PartList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -638,7 +815,7 @@ public sealed partial class PartsPage : Page
     private void Eye_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: int id } || _project?[id] is not { } p) return;
-        Change(new[] { id }, x => x with { Hidden = !p.Hidden });
+        Change(OtherSides(new[] { p }).Select(o => o.Other.Id).Append(id).ToList(), x => x with { Hidden = !p.Hidden });
     }
 
     // ---------- selection ----------
@@ -661,19 +838,37 @@ public sealed partial class PartsPage : Page
 
     private void Viewport_Clicked(Vector2 at, bool more)
     {
-        if (_project == null || _busy) return;
+        if (_project == null || _busy || OnPlates) return;
+        if (OnLights)
+        {
+            if (LampAt(at) is var lamp && (lamp != 0 || !more)) Select(lamp, more);
+            return;
+        }
+        if (OnUpgrades)
+        {
+            ClickUpgrade(at, more);
+            return;
+        }
         var ray = _orbit.Ray(at);
-        var hit = _project.Parts.Where(p => !p.Hidden && ShapeOf(p) != null)
-            .Select(p => (p.Id, Far: ShapeOf(p)!.Meshes.Min(m => Picking.Hit(ray, m.Geometry, Place(p)))))
-            .Where(h => h.Far != null).OrderBy(h => h.Far).FirstOrDefault();
-        if (hit.Id == 0 && more) return;
-        Select(hit.Id, more);
+        var hit = _project.Parts.Where(p => !p.Light && InView(p) && ShapeOf(p) != null)
+            .Select(p => (Part: p, Far: ShapeOf(p)!.Meshes.Min(m => Picking.Hit(ray, m.Geometry, Place(p)))))
+            .Where(h => h.Far != null).OrderBy(h => h.Far).Select(h => h.Part).FirstOrDefault();
+        if (hit?.Option != null)
+        {
+            if (more) return;
+            Select(0);
+            NothingText.Text = $"{NameOfWorn(KeyOf(hit)!)} is fitted to the car. Change it on the Upgrades tab.";
+            return;
+        }
+        if (hit == null && more) return;
+        Select(hit?.Id ?? 0, more);
     }
 
     /// <summary>The stock pieces that hang on <paramref name="p"/> (its window, mirror, glass...), all the way down.</summary>
     private List<int> Attached(PartState p)
     {
-        if (!p.IsStock || _scene == null) return new();
+        if (IsPlate(p)) return PlateLights(p).ToList();
+        if (!p.IsStock || !p.OnCar || _scene == null) return new();
         var on = _scene.Pieces.ToLookup(x => x.On, x => x.Name);
         var names = new HashSet<string>();
         var todo = new Stack<string>(new[] { p.Bone });
@@ -681,7 +876,7 @@ public sealed partial class PartsPage : Page
             foreach (var child in on[todo.Pop()])
                 if (names.Add(child)) todo.Push(child);
         // the new parts put on any of them too
-        return _project!.Parts.Where(x => x.IsStock ? names.Contains(x.Bone) && !x.Hidden : names.Contains(x.Bone) || x.Bone == p.Bone).Select(x => x.Id).ToList();
+        return _project!.Parts.Where(x => x.Light ? names.Contains(x.Bone) || x.Bone == p.Bone : x.IsStock ? names.Contains(x.Bone) && !x.Hidden : names.Contains(x.Bone) || x.Bone == p.Bone).Select(x => x.Id).ToList();
     }
 
     /// <summary>The parts an edit moves: the selected ones, and what hangs on them.</summary>
@@ -701,6 +896,8 @@ public sealed partial class PartsPage : Page
             return;
         }
         var (min, max) = BoxOf(Selected);
+        // a light's place is a small thing: the lamp around it is what to see
+        if (Selected.Any(p => p.Light)) (min, max) = (min - new Vector3(0.35f), max + new Vector3(0.35f));
         _orbit.GoTo(new SDX.BoundingBox(new SDX.Vector3(min.X, min.Y, min.Z), new SDX.Vector3(max.X, max.Y, max.Z)));
     }
 
@@ -746,7 +943,13 @@ public sealed partial class PartsPage : Page
     private void SetPose(PartState lead, PartPose pose, IReadOnlyDictionary<int, PartState> from, string key)
     {
         var pivot = Pivot(lead);
-        Change(from.Keys, p => p with { Pose = p.Id == lead.Id ? pose : from[p.Id].Pose.Follow(lead.Pose, pose, pivot, Pivot(p)) }, key);
+        PartState Moved(PartState p)
+        {
+            var to = p.Id == lead.Id ? pose : from[p.Id].Pose.Follow(lead.Pose, pose, pivot, Pivot(p));
+            return p with { Pose = p.Light ? to with { Size = Vector3.One } : to };
+        }
+        var across = OtherSides(from.Values).ToDictionary(o => o.Other.Id, o => MirroredPose(Moved(o.Of), o.Other));
+        Change(from.Keys.Concat(across.Keys).ToList(), p => across.TryGetValue(p.Id, out var other) ? p with { Pose = other } : Moved(p), key);
     }
 
     /// <summary>Changes the selected part's pose, and the others' with it.</summary>
@@ -772,20 +975,26 @@ public sealed partial class PartsPage : Page
 
     // ---------- the selected part's panel ----------
 
-    private const string PaintFinish = "#00";
+    private static readonly string PaintFinish = PartFinishes.Named("paint").Value;
     /// <summary>A converted car's livery: printed with its own picture (parts.rs <c>livery</c>).</summary>
     private const string LiveryFinish = "livery";
 
+    /// <summary>Where a converted car's gauges are: the game draws the vehicle's own working dials there (backend parts/dials.rs).</summary>
+    private const string GaugesFinish = "gauges";
+
+    /// <summary>Lamp glass, which lights up with the lamp the part is attached to (parts.rs <c>lens_tint</c>).</summary>
+    private const string LampFinish = "lamp:";
+
+    private static readonly Finish[] LampFinishes =
+    {
+        new("Lamp glass, clear", new[] { "lamp:clear" }, new SDX.Color4(0.75f, 0.8f, 0.85f, 0.35f)),
+        new("Lamp glass, amber", new[] { "lamp:amber" }, new SDX.Color4(0.95f, 0.4f, 0.03f, 0.55f)),
+        new("Lamp glass, red", new[] { "lamp:red" }, new SDX.Color4(0.65f, 0.02f, 0.02f, 0.55f))
+    };
+
     private sealed record Finish(string Name, string[] Ids, SDX.Color4 Colour);
 
-    /// <summary>The surfaces of the game's vehicles that are plain, by the id in their vertex colours; the first a vehicle has is used.</summary>
-    private static readonly Finish[] Finishes =
-    {
-        new("Body paint", new[] { "00" }, default),
-        new("Black plastic", new[] { "07", "09", "0a" }, new SDX.Color4(0.09f, 0.09f, 0.09f, 1)),
-        new("Metal", new[] { "17", "0f", "12", "11", "1f" }, new SDX.Color4(0.56f, 0.57f, 0.59f, 1)),
-        new("Rubber", new[] { "1e" }, new SDX.Color4(0.05f, 0.05f, 0.05f, 1))
-    };
+    private static SDX.Color4 Rgb(int c) => new((c >> 16 & 255) / 255f, (c >> 8 & 255) / 255f, (c & 255) / 255f, 1);
 
     private sealed record Choice(string Text, string? Value)
     {
@@ -795,14 +1004,17 @@ public sealed partial class PartsPage : Page
     private void FillBones()
     {
         _syncing = true;
-        BoneBox.ItemsSource = _project!.Parts.Where(p => p.IsStock).OrderBy(p => p.Label).Select(p => new Choice(p.Label, p.Bone)).ToList();
+        BoneBox.ItemsSource = _project!.Parts.Where(p => p.IsStock && p.OnCar).OrderBy(p => p.Label).Select(p => new Choice(p.Label, p.Bone)).ToList();
         var finishes = new List<Choice> { new("Automatic", null) };
-        foreach (var f in Finishes)
-            if (f.Ids.FirstOrDefault(_scene!.Surfaces.ContainsKey) is { } id) finishes.Add(new(f.Name, "#" + id));
-        finishes.AddRange(_project.Parts.Where(p => p.IsStock && PartNames.Group(p.Bone) is "Bodywork" or "Exhaust and engine" or "Interior" && !p.Bone.Contains("glass"))
+        finishes.AddRange(PartFinishes.All.Where(f => PartFinishes.Has(f, _scene!.Surfaces)).Select(f => new Choice(f.Name, f.Value)));
+        // what a part has though the vehicle has nothing like it (it is plastic then)
+        finishes.AddRange(_project!.Parts.Select(p => PartFinishes.Of(p.Finish)).OfType<PartFinish>().Distinct().Where(f => finishes.All(c => c.Value != f.Value)).Select(f => new Choice(f.Name, f.Value)).ToList());
+        if (_scene!.Lights.Count > 0) finishes.AddRange(LampFinishes.Select(f => new Choice(f.Name, f.Ids[0])));
+        finishes.AddRange(_project.Parts.Where(p => p.IsStock && p.OnCar && PartNames.Group(p.Bone) is "Bodywork" or "Exhaust and engine" or "Interior" && !p.Bone.Contains("glass"))
             .OrderBy(p => p.Label).Select(p => new Choice($"Like {char.ToLowerInvariant(p.Label[0])}{p.Label[1..]}", p.Bone)));
         // a converted car's livery parts: their own picture, only for parts that have one
         if (_project.Parts.Any(p => p.Finish == LiveryFinish)) finishes.Insert(1, new("The car's livery picture", LiveryFinish));
+        if (_project.Parts.Any(p => p.Finish == GaugesFinish)) finishes.Add(new("Working gauges", GaugesFinish));
         FinishBox.ItemsSource = finishes;
         _syncing = false;
     }
@@ -810,16 +1022,52 @@ public sealed partial class PartsPage : Page
     private void ShowSelected()
     {
         var p = Primary;
-        PartPanel.Visibility = p != null ? Visibility.Visible : Visibility.Collapsed;
-        NothingText.Visibility = p == null && _project != null ? Visibility.Visible : Visibility.Collapsed;
-        if (p == null) return;
+        var upgrade = OnUpgrades ? _upgrade : null;
+        PartPanel.Visibility = p != null || upgrade != null ? Visibility.Visible : Visibility.Collapsed;
+        NothingText.Visibility = p == null && upgrade == null && _project != null ? Visibility.Visible : Visibility.Collapsed;
+        NothingText.Text = OnUpgrades ? _options.Count == 0 ? "The game has no tuning parts for this vehicle" : "Pick an upgrade on the left to see it on the car" + (_upgradeNote == null ? "" : $"\n\n{_upgradeNote}")
+            : !OnLights ? "Click a part to edit it" : "Click a lamp, an exhaust or a license plate to edit it" + (_lampNote == null ? "" : $"\n\n{_lampNote}");
+        UpgradePanel.Visibility = upgrade != null ? Visibility.Visible : Visibility.Collapsed;
+        PosePanel.Visibility = p != null ? Visibility.Visible : Visibility.Collapsed;
+        if (upgrade == null)
+        {
+            PutIntoButton.Visibility = ReplaceUpgrade.Visibility = Visibility.Collapsed;
+            RemoveButton.IsEnabled = ResetButton.IsEnabled = true;
+            ResetButton.Content = "Reset";
+        }
+        else ShowUpgrade(upgrade);
+        if (p == null)
+        {
+            DuplicateButton.Visibility = OtherSideButton.Visibility = LampPick.Visibility = NewPartPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
         _syncing = true;
-        PartTitle.Text = _selection.Count > 1 ? $"{_selection.Count} parts" : p.Label;
-        var (min, max) = BoxOf(new[] { p });
-        var size = (max - min) * 100;
-        PartDetail.Text = _selection.Count > 1 ? string.Join(", ", Selected.Select(x => x.Label))
-            : $"{size.X:0.#} × {size.Y:0.#} × {size.Z:0.#} cm  ·  {ShapeOf(p)?.Triangles:N0} triangles";
-        RemoveButton.Content = Selected.All(x => x.Hidden) ? "Put back" : "Remove";
+        bool gone = Selected.All(x => x.Hidden);
+        if (upgrade == null)
+        {
+            PartTitle.Text = _selection.Count > 1 ? $"{_selection.Count} {(!p.Light ? "parts" : Selected.Any(IsPlace) ? "places" : "lamps")}" : p.Label;
+            var (min, max) = BoxOf(new[] { p });
+            var size = (max - min) * 100;
+            PartDetail.Text = _selection.Count > 1 ? string.Join(", ", Selected.Select(x => x.Label))
+                : p.OnCar && !p.Hidden && _covered.Contains(p.Bone) ? $"Not drawn while {NameOfWorn(_worn.Values.First(k => HiddenFor(k).Contains(p.Bone)))} is fitted (Upgrades tab)"
+                : $"{size.X:0.#} × {size.Y:0.#} × {size.Z:0.#} cm  ·  {ShapeOf(p)?.Triangles:N0} triangles";
+        }
+        else if (_selection.Count == 1 && In(upgrade).Count(x => !x.Hidden) > 1) PartDetail.Text = $"{p.Label}, one part of it. Click it in the list for all.";
+        RemoveButton.Content = IsPlate(p) ? gone ? "Put back" : "Take off" : p.Light ? gone ? "Switch on" : "Switch off" : gone ? "Put back" : "Remove";
+        if (p.Light && _selection.Count == 1)
+        {
+            var at = (Pivot(p) + p.Pose.Move) * 100;
+            PartDetail.Text = $"{MathF.Abs(at.X):0.#} cm {(at.X < 0 ? "left" : "right")}, {MathF.Abs(at.Y):0.#} {(at.Y < 0 ? "down" : "up")}, {MathF.Abs(at.Z):0.#} to the {(at.Z < 0 ? "front" : "back")}";
+        }
+        bool light = Selected.Any(x => x.Light);
+        foreach (var b in new UIElement[] { DuplicateButton, FlipButton, KeepShape, SX, SY, SZ, SizeText }) b.Visibility = light ? Visibility.Collapsed : Visibility.Visible;
+        if (upgrade == null) ReplaceButton.Visibility = DuplicateButton.Visibility;
+        Grid.SetColumn(OtherSideButton, light ? 0 : 1);
+        Grid.SetColumnSpan(OtherSideButton, light ? 2 : 1);
+        OtherSideButton.Content = light ? "Mirror to other side" : "Copy to other side";
+        OtherSideButton.Visibility = light && Selected.All(x => OtherLamp(x) == null) ? Visibility.Collapsed : Visibility.Visible;
+        LampPick.Visibility = light ? Visibility.Visible : Visibility.Collapsed;
+        if (p.Light) ShowLamp(p);
 
         var turn = p.Pose.Degrees;
         var values = new[] { p.Pose.Move.X * 100, p.Pose.Move.Y * 100, p.Pose.Move.Z * 100, turn.X, turn.Y, turn.Z, p.Pose.Size.X * 100, p.Pose.Size.Y * 100, p.Pose.Size.Z * 100 };
@@ -830,13 +1078,15 @@ public sealed partial class PartsPage : Page
         }
         int attached = Selected.SelectMany(Attached).Distinct().Count(id => !_selection.Contains(id));
         TakeAlong.Visibility = attached > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TakeAlong.Content = attached == 1 ? "Take the attached part along" : $"Take {attached} attached parts along";
+        TakeAlong.Content = IsPlate(p) ? "Take its light along" : attached == 1 ? "Take the attached part along" : $"Take {attached} attached parts along";
 
         NewPartPanel.Visibility = p.IsStock || _selection.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
+        BoneBox.Visibility = p.OnCar ? Visibility.Visible : Visibility.Collapsed;
         if (!p.IsStock)
         {
             var finishes = (List<Choice>)FinishBox.ItemsSource;
-            FinishBox.SelectedItem = finishes.FirstOrDefault(c => c.Value == p.Finish) ?? finishes[0];
+            var finish = PartFinishes.Of(p.Finish)?.Value ?? p.Finish;
+            FinishBox.SelectedItem = finishes.FirstOrDefault(c => c.Value == finish) ?? finishes[0];
             BoneBox.SelectedItem = ((List<Choice>)BoneBox.ItemsSource).FirstOrDefault(c => c.Value == p.Bone);
         }
         _syncing = false;
@@ -885,15 +1135,24 @@ public sealed partial class PartsPage : Page
     /// <summary>The turn a mirror across x = 0 makes of <paramref name="q"/>.</summary>
     private static Quaternion MirrorTurn(Quaternion q) => new(q.X, -q.Y, -q.Z, q.W);
 
-    private void Reset_Click(object sender, RoutedEventArgs e) =>
-        Change(Moved(), p => p with { Pose = PartPose.None, Hidden = p.IsStock ? false : p.Hidden });
+    private void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        if (OnLights) ChangeLamps(p => p.AsItWas());
+        else if (OnUpgrades) ResetUpgrade();
+        else Change(Moved(), p => p.AsItWas());
+    }
 
     private void Remove_Click(object sender, RoutedEventArgs e) => RemoveSelected();
 
     private void RemoveSelected()
     {
         if (_project == null || _busy || _selection.Count == 0) return;
-        if (Selected.All(p => p.Hidden)) Change(_selection.ToList(), p => p with { Hidden = false });
+        if (OnLights)
+        {
+            bool off = Selected.Any(p => !p.Hidden);
+            ChangeLamps(p => p with { Hidden = off });
+        }
+        else if (Selected.All(p => p.Hidden)) Change(_selection.ToList(), p => p with { Hidden = false });
         else
         {
             _project.Remove(Moved());
@@ -903,12 +1162,18 @@ public sealed partial class PartsPage : Page
 
     /// <summary>A part as an added one, so that it can be there twice.</summary>
     private PartState AsAdded(PartState p) => p.IsStock
-        ? new PartState { Bone = p.Bone, Label = p.Label, Pose = p.Pose, Source = new PartSource { From = _vehicle!.Models[0], Pieces = new[] { p.Bone }, Label = p.Label, FromGame = true } }
+        ? p.Option != null
+            ? new PartState
+            {
+                Bone = p.Bone, Option = p.Option, Label = p.Label, Pose = p.Pose, Fit = p.Fit,
+                Source = new PartSource { From = _options.SelectMany(o => o.Models).First(m => m.Name == p.Option).Entry, Label = p.Label, FromGame = true }
+            }
+            : new PartState { Bone = p.Bone, Label = p.Label, Pose = p.Pose, Source = new PartSource { From = _vehicle!.Models[0], Pieces = new[] { p.Bone }, Label = p.Label, FromGame = true } }
         : p with { Replaces = Array.Empty<string>() };
 
     private void Copy(Func<PartState, PartState> change)
     {
-        if (_project == null || _busy || _selection.Count == 0) return;
+        if (_project == null || _busy || _selection.Count == 0 || Selected.Any(p => p.Light)) return;
         var ids = new List<int>();
         foreach (var p in Selected.ToList())
         {
@@ -922,9 +1187,25 @@ public sealed partial class PartsPage : Page
     }
 
     private void Duplicate_Click(object sender, RoutedEventArgs e) =>
-        Copy(p => p with { Label = p.Label + " copy", Pose = p.Pose with { Move = p.Pose.Move + new Vector3(0, 0.1f, 0) } });
+        Copy(p => p.Light ? p : p with { Label = p.Label + " copy", Pose = p.Pose with { Move = p.Pose.Move + new Vector3(0, 0.1f, 0) } });
 
-    private void OtherSide_Click(object sender, RoutedEventArgs e) => Copy(p =>
+    private void OtherSide_Click(object sender, RoutedEventArgs e)
+    {
+        if (Selected.Any(p => p.Light)) MirrorLights();
+        else CopyToOtherSide();
+    }
+
+    /// <summary>Puts the lamps on the other side where the selected ones are, seen in a mirror.</summary>
+    private void MirrorLights()
+    {
+        if (_project == null) return;
+        var to = new Dictionary<int, PartState>();
+        foreach (var p in Selected.Where(p => p.Light).ToList())
+            if (OtherLamp(p) is { } other) to[other.Id] = other with { Pose = MirroredPose(p, other), Hidden = p.Hidden, Tune = p.Tune };
+        Change(to.Keys.ToList(), p => to[p.Id]);
+    }
+
+    private void CopyToOtherSide() => Copy(p =>
     {
         // the same thing seen in a mirror at the vehicle's middle: move its centre over, then flip it there
         var pivot = Pivot(p);
@@ -974,8 +1255,9 @@ public sealed partial class PartsPage : Page
             return;
         }
         var source = new PartSource { From = path, Label = Path.GetFileNameWithoutExtension(path) };
-        await PutAsync(source, replace, (shape, old) => old is { } box
+        await PutAsync(source, replace, (shape, old) => old is { } box && !(OnUpgrades && Fits(shape, box))
             ? PartFit.File(shape.Min, shape.Max, box.Min, box.Max)
+            : old != null ? Matrix4x4.Identity
             : PartFit.File(shape.Min, shape.Max, AboveRoof(0.5f).Min, AboveRoof(0.5f).Max));
     }
 
@@ -990,7 +1272,7 @@ public sealed partial class PartsPage : Page
     private async Task AddFromVehicleAsync(bool replace)
     {
         if (_project == null || _busy) return;
-        var dialog = new PartPickerDialog(withPart: true, replace ? Primary?.Bone : null, replace ? null : _vehicle);
+        var dialog = new PartPickerDialog(withPart: true, replace ? OnUpgrades ? SlotWord() : Primary?.Bone : null, replace && !OnUpgrades ? null : _vehicle);
         if (await dialog.PickAsync() && dialog.Part is { } part) await AddPickedAsync(part, replace);
     }
 
@@ -1017,11 +1299,7 @@ public sealed partial class PartsPage : Page
             }
         }
         var place = Matrix4x4.Identity;
-        if (at is { Place.Length: 16 })
-        {
-            var f = at.Place;
-            place = new Matrix4x4(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
-        }
+        if (at is { Place.Length: 16 }) place = PartProject.Matrix(at.Place);
         await PutAsync(source, replace, (shape, old) =>
         {
             if (own || old == null) return place;   // where its vehicle has it
@@ -1041,6 +1319,8 @@ public sealed partial class PartsPage : Page
     {
         var project = _project!;
         var old = replace ? Selected.ToList() : new();
+        var option = OnUpgrades ? OptionOf(_upgrade) : null;
+        if (OnUpgrades && option == null) return;
         SetBusy($"Opening {source.Label}…");
         Shape shape;
         try
@@ -1058,6 +1338,14 @@ public sealed partial class PartsPage : Page
             SetBusy(null);
         }
         if (_project != project) return;
+        if (option != null)
+        {
+            var box = await PlaceInAsync(option);
+            if (_project != project) return;
+            project.Fill(option, new[] { new PartState { Label = source.Label, Source = source, Fit = fit(shape, box) } }, beside: !replace);
+            Picked(option.Slot, option.Key);
+            return;
+        }
         int id = project.Add(new PartState
         {
             Bone = (bone != null && project.Parts.Any(p => p.IsStock && p.Bone == bone) ? bone : null) ?? old.FirstOrDefault()?.Bone ?? BodyBone(),
@@ -1092,7 +1380,7 @@ public sealed partial class PartsPage : Page
 
     private void ResetAll_Click(object sender, RoutedEventArgs e)
     {
-        _project?.ResetAll();
+        if (OnPlates) ChangePlate(_ => PlateLook.Stock); else if (OnLights) _project?.ResetLights(); else if (OnUpgrades) _project?.ResetOptions(); else _project?.ResetAll();
         Edited();
     }
 
@@ -1109,7 +1397,7 @@ public sealed partial class PartsPage : Page
             case VirtualKey.Q when !ctrl: SetMode(GizmoMode.None); break;
             case VirtualKey.G or VirtualKey.W when !ctrl: SetMode(GizmoMode.Move); break;
             case VirtualKey.R or VirtualKey.E when !ctrl: SetMode(GizmoMode.Turn); break;
-            case VirtualKey.S when !ctrl: SetMode(GizmoMode.Size); break;
+            case VirtualKey.S when !ctrl && !OnLights: SetMode(GizmoMode.Size); break;
             case VirtualKey.F when !ctrl: FrameSelected(); break;
             case VirtualKey.Escape: Select(0); break;
             default: return;
@@ -1162,6 +1450,7 @@ public sealed partial class PartsPage : Page
         ResultBar.Severity = severity;
         ResultBar.Title = title;
         ResultBar.Message = message;
+        ResultBar.ActionButton = null;
         ResultBar.IsOpen = true;
     }
 
@@ -1178,7 +1467,7 @@ public sealed partial class PartsPage : Page
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
         if (await SaveAsync() is not { } folder) return;
-        if (_notes.Count == 0) Result(InfoBarSeverity.Success, "Saved", folder);
+        if (_notes.Count == 0) await CheckedAsync(InfoBarSeverity.Success, "Saved", _engineSaid == null ? folder : $"{folder}\n{_engineSaid}");
         else Result(InfoBarSeverity.Warning, "Saved, but something is missing", string.Join("\n", _notes));
     }
 
@@ -1187,7 +1476,9 @@ public sealed partial class PartsPage : Page
     private async Task InstallAsync()
     {
         var expected = ModInstaller.FolderOf(NameBox.Text.Trim());
-        var folder = _savedAs == expected && File.Exists(Path.Combine(expected, "vicerpf-mod.json")) ? expected : await SaveAsync();
+        // wheels changed on the Wheels tab since the car was saved go into the mod as well
+        bool wheels = _project is { } shown && CarWheels.Live?.IsUnsaved(shown.Vehicle) == true;
+        var folder = _savedAs == expected && !wheels && File.Exists(Path.Combine(expected, "vicerpf-mod.json")) ? expected : await SaveAsync();
         if (folder == null) return;
         var addOn = AddOnName;
         Working("Installing… 00:00\nRebuilding the affected game archives…");
@@ -1214,7 +1505,7 @@ public sealed partial class PartsPage : Page
             }
 
             if (await ModInstaller.InstallAsync(folder, InstallProgress) is { } wrong) Result(InfoBarSeverity.Error, "Not installed", wrong);
-            else Result(InfoBarSeverity.Success, "Installed", addOn != null ? $"Start the game and spawn {addOn}." : "Start the game and find the vehicle.");
+            else await CheckedAsync(InfoBarSeverity.Success, "Installed", addOn != null ? $"Start the game and spawn {addOn}." : "Start the game and find the vehicle.");
         }
         catch (Exception ex)
         {
@@ -1266,21 +1557,55 @@ public sealed partial class PartsPage : Page
             catch { other = "It holds another mod."; }
             if (other != null && !await App.ConfirmAsync("Replace the mod?", $"{folder}\n\n{other}", "Replace")) return null;
         }
+        // what other editors put into this mod stays: not what was another mod's, which is replaced
+        bool again = File.Exists(own) && PartProject.Read(own).Vehicle == project.Vehicle;
         Working("Building…");
         var build = Path.Combine(App.Settings.WorkFolder, "parts", "build", name);
         try
         {
             if (Directory.Exists(build)) Directory.Delete(build, true);
             Directory.CreateDirectory(build);
-            var plan = project.Plan(Pivot, _vehicle!.Parts);
+            // what the other editors have open of this mod stays as well
+            bool open = CarWheels.SameFolder(folder, EditMod.Folder);
+            if (again && open) await EditMod.RunAsync(EditMod.SaveEditorsAsync);
+            // a part that was moved turns about its middle
+            foreach (var p in project.Parts.Where(p => p.Option != null && !p.Hidden && !p.IsSpare && !p.Pose.IsNone)) await ReadShapeAsync(p);
+            var plan = project.Plan(Pivot, _vehicle!.Parts, _options);
             // a converted car's livery (its own pictures, from Forza) goes into a texture of its own
-            if (project.Parts.Any(p => !p.IsStock && !p.Hidden && p.Finish == LiveryFinish))
+            if (project.Parts.Any(p => !p.IsStock && p.OnCar && !p.Hidden && p.Finish == LiveryFinish))
                 plan["livery"] = await Liveries.ConvertedPlanAsync(folder, build);
+            // what is only in the game's data, or a new car that is as the one it is made of, changes no model
+            if (addOn != null || project.Parts.Any(p => p.Tune != null || p.Plate != null || p.Hides != null)) plan["data"] = true;
             var notes = await Vehicles.BuildPartsAsync(plan, build);
             if (addOn != null)
             {
                 Working($"Making it a new car, {addOn}…");
                 await Vehicles.MakeAddOnAsync(build, project.Vehicle, addOn);
+            }
+            if (project.IsConverted) await Task.Run(() => VehicleLamps.PutOutOldPoints(build, addOn ?? project.Vehicle));
+            if (project.Plate?.Picture is { } platePicture) await Plates.PutPictureAsync(build, platePicture, again ? folder : null);
+            await Task.Run(() => PartProject.OwnFiles(build));
+            if (again && await Task.Run(() => PartProject.KeepOthers(folder, build)) > 0) await KeepLiveryAsync(project, build, addOn, notes);
+            ModActions.WriteCar(build, addOn, project.Vehicle);
+            // the wheels it is shown with are its own from now on
+            var wheels = await CarWheels.ModOfAsync(project.Vehicle, again ? SavedPartsMods.Read(folder) : null);
+            var changes = new VehicleChanges(build, project.Vehicle, addOn);
+            if (wheels != null) await wheels.CopyToAsync(build, changes, project.Vehicle);
+            await VehicleLamps.WriteAsync(build, changes, project.Vehicle, addOn ?? project.Vehicle, project.Tunes());
+            await CarOptions.WriteAsync(changes, project.Vehicle, _options, project.HidesOf,
+                project.Parts.Where(p => project.IsConverted && !p.IsStock && p.OnCar && !p.Hidden).Select(p => p.Bone).ToHashSet());
+            await Plates.WriteAsync(build, changes, project.Vehicle, project.Plate, PlatePlaces().Any(p => p.Bone == "plate_r"), PlatePlaces().Any(p => p.Bone == "plate_f"));
+            await changes.SaveAsync();
+            _engineSaid = null;
+            if (_engine != null || again)
+            {
+                if (_engine != null) Working("Making the engine's sound…");
+                try { _engineSaid = await EngineSounds.PutAsync(again ? folder : null, folder, build, project.Vehicle, _engine); }
+                catch (Exception ex)
+                {
+                    App.Log($"parts: engine sound: {ex}");
+                    notes.Add($"The engine sound was left out: {ex.Message}");
+                }
             }
             Working("Checking…");
             if (await ModInstaller.PackageAsync(build, name, Progress) is { } wrong)
@@ -1292,9 +1617,15 @@ public sealed partial class PartsPage : Page
             await Task.Run(() => project.Save(Path.Combine(build, PartProject.FileName), _paint, addOn));
             await ProjectFolder.ReplaceAsync(folder, false, stage => Task.Run(() => MoveFolder(build, stage)));
             App.Log($"parts: saved {project.Vehicle} to {folder}");
+            if (wheels != null && !open) wheels.Forget(project.Vehicle);
+            if (open && !again) await EditMod.ReloadAsync();
+            ConvertedCars.Unsaved = null;
+            ConvertedCars.Pick(project.Vehicle, folder);
             _notes = notes;
             foreach (var n in notes) App.Log($"parts: {n}");
-            return _savedAs = folder;
+            _savedAs = _folder = folder;
+            TellFitted();
+            return folder;
         }
         catch (Exception ex)
         {
@@ -1318,6 +1649,25 @@ public sealed partial class PartsPage : Page
         finally
         {
             Working(null);
+        }
+    }
+
+    /// <summary>Prints the car's livery from the Livery Editor on the models just built: the old ones it was on are gone.</summary>
+    private async Task KeepLiveryAsync(PartProject project, string build, string? addOn, List<string> notes)
+    {
+        if (!File.Exists(LiveryProject.FileOf(build, project.Vehicle))) return;
+        var livery = await LiveryProject.LoadAsync(build, project.Vehicle);
+        if (livery.Built.Count == 0 || !livery.Layers.Any(l => l.Enabled)) return;
+        Working("Printing the livery…");
+        try
+        {
+            livery.Built = new();   // of the old models
+            await Liveries.BuildAsync(_vehicle!, livery, build, new SavedPartsMod(build, project.Vehicle, true, DateTime.UtcNow, _paint, addOn));
+        }
+        catch (Exception ex)
+        {
+            App.Log($"parts: livery again: {ex}");
+            notes.Add($"The livery could not be put on again: {ex.Message} Build it in the Livery Editor.");
         }
     }
 
@@ -1351,24 +1701,33 @@ public sealed partial class PartsPage : Page
     {
         try
         {
-            var (name, paint, parts) = PartProject.Read(Path.Combine(folder, PartProject.FileName));
+            var (name, paint, parts, forza) = PartProject.Read(Path.Combine(folder, PartProject.FileName));
             var vehicle = (await Vehicles.AllAsync()).FirstOrDefault(v => v.Name == name) ?? throw new ToolException($"{name} is not in the game.");
             if (!await OpenAsync(vehicle, paint, more: true)) return;
             SetBusy("Opening the parts…");
             var lost = new List<string>();
-            foreach (var p in parts.Where(p => !p.IsStock))
+            // what isn't on the car is read when it is fitted
+            foreach (var p in parts.Where(p => p.Option != null && p.Source is { FromGame: false } s && !File.Exists(s.From))) lost.Add($"{p.Label}: {p.Source!.From} is gone.");
+            foreach (var p in parts.Where(p => !p.IsStock && p.Option == null))
             {
                 try { await ShapeAsync(p.Source!); }
                 catch (Exception ex) { lost.Add($"{p.Label}: {ex.Message}"); }
             }
-            int missing = _project!.Restore(parts.Where(p => p.IsStock || _shapes.ContainsKey(KeyOf(p.Source!))).ToArray());
+            _project!.Forza = forza;
+            int missing = _project.Restore(parts.Where(p => p.IsStock || (p.Option == null ? _shapes.ContainsKey(KeyOf(p.Source!)) : p.Source!.FromGame || File.Exists(p.Source.From))).ToArray());
             if (missing > 0) lost.Add($"{missing} of the vehicle's parts were not found.");
             NameBox.Text = Path.GetFileName(folder);
             SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)));
+            _engine = EngineSounds.Of(folder);
             FillBones();
             Sync();
             _savedAs = lost.Count == 0 ? folder : null;
-            if (OnWheels) await ShowViewAsync();
+            _folder = folder;
+            WearAgain();
+            Sync();
+            // the other vehicle tools show the car that is open here
+            ConvertedCars.Pick(vehicle.Name, (await ConvertedCars.OfAsync(vehicle)).FirstOrDefault(c => Path.GetFullPath(c.Folder).Equals(Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase)));
+            if (OnWheels) await ShowViewAsync(); else _ = ShowWheelsAsync();
             if (lost.Count > 0) await App.ShowMessageAsync("Some parts are missing", string.Join("\n", lost));
         }
         catch (Exception ex)
@@ -1378,6 +1737,7 @@ public sealed partial class PartsPage : Page
         finally
         {
             SetBusy(null);
+            ReadFitted();
         }
     }
 }

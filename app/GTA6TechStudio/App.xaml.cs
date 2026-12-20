@@ -109,7 +109,7 @@ public partial class App : Application
         try { await dialog.ShowAsync(); } catch { }
     }
 
-    public static async Task<bool> ConfirmAsync(string title, string message, string primary)
+    public static async Task<bool> ConfirmAsync(string title, string message, string primary, bool careful = false)
     {
 #if DEBUG
         if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 })
@@ -126,7 +126,7 @@ public partial class App : Application
             Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = primary,
             CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary
+            DefaultButton = careful ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
         try { return await dialog.ShowAsync() == ContentDialogResult.Primary; } catch { return false; }
     }

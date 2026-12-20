@@ -4216,6 +4216,7 @@ dependencies = [
  "ratatui",
  "rayon",
  "roxmltree",
+ "serde",
  "serde_json",
  "tantivy",
  "tao",

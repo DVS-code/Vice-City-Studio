@@ -31,7 +31,7 @@ public sealed class GltfDocument
         var ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".zip")
         {
-            if (Forza.IsCar(path)) return Load(Forza.ToGlb(path));
+            if (Forza.IsCarFile(path)) return Load(Forza.ToGlb(path));
             var folder = Path.Combine(Path.GetTempPath(), "GTA6TechStudio", "zip", Path.GetFileNameWithoutExtension(path) + "_" +
                                       File.GetLastWriteTimeUtc(path).Ticks.ToString("x"));
             if (!Directory.Exists(folder)) ZipFile.ExtractToDirectory(path, folder, overwriteFiles: true);

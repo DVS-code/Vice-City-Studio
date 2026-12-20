@@ -22,7 +22,7 @@ public sealed record EngineVoice(int Cylinders, bool Turbo, bool Diesel, bool Sh
 /// An engine's sound made from its turning: a pressure pulse down the exhaust each time a cylinder fires, the pipe's echo of it, the intake, the
 /// turbo, and the rollers. Nothing is recorded, so it follows any speed and load.
 /// </summary>
-public sealed class EngineSynth
+public sealed class EngineSynth : EngineSource
 {
     public const int Rate = 44100;
     private readonly EngineVoice _voice;
@@ -40,9 +40,6 @@ public sealed class EngineSynth
     private float _spool, _blow, _pop, _dc, _lastThrottle;
     private readonly float[][] _echo = { new float[1931], new float[2473], new float[3251] };
     private readonly int[] _echoAt = new int[3];
-
-    /// <summary>What to play next; the sound glides there.</summary>
-    public volatile float Rpm = 800, Throttle, Load, Speed, Volume = 0.7f, Redline = 6000;
 
     public EngineSynth(EngineVoice voice)
     {
@@ -74,7 +71,7 @@ public sealed class EngineSynth
 
     private float Noise() => (float)_random.NextDouble() * 2 - 1;
 
-    public void Fill(Span<float> to)
+    public override void Fill(Span<float> to)
     {
         float glide = 1 - MathF.Exp(-1f / (Rate * 0.012f));
         float big = _voice.Cylinders >= 8 ? 1.15f : 1f;
@@ -160,15 +157,15 @@ public sealed class EngineSynth
     }
 }
 
-/// <summary>Plays an <see cref="EngineSynth"/> on the PC's speakers until disposed. In the app's own tests it writes a .wav instead: nothing is heard.</summary>
+/// <summary>Plays an <see cref="EngineSource"/> on the PC's speakers until disposed. In the app's own tests it writes a .wav instead: nothing is heard.</summary>
 public sealed class EnginePlayer : IDisposable
 {
     private const int Block = 1024, Blocks = 4;
-    private readonly EngineSynth _synth;
+    private readonly EngineSource _synth;
     private readonly Thread _thread;
     private volatile bool _stop;
 
-    public EnginePlayer(EngineSynth synth)
+    public EnginePlayer(EngineSource synth)
     {
         _synth = synth;
         _thread = new Thread(Run) { IsBackground = true, Name = "Engine sound", Priority = ThreadPriority.AboveNormal };

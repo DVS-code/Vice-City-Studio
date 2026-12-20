@@ -292,7 +292,11 @@ impl Mesh {
     }
 
     pub(crate) fn uvs(&self) -> Option<Vec<[f32; 2]>> {
-        let s = self.stream(28)?;
+        self.uv_set(28)
+    }
+
+    pub(crate) fn uv_set(&self, slot: usize) -> Option<Vec<[f32; 2]>> {
+        let s = self.stream(slot)?;
         let n = self.pos.len();
         match (s.size, s.format) {
             (4, 0x26) => Some(
@@ -377,7 +381,12 @@ impl Mesh {
     /// Tangents (three 10-bit fields, `v / 1023 * 2 - 1`) and the bitangent's side (3 or 0 in the top two bits) of
     /// `vertices`, from the triangles' UVs.
     pub(crate) fn remake_tangents(&mut self, vertices: std::ops::Range<usize>) {
-        let Some(uv) = self.uvs() else { return };
+        self.remake_tangents_along(28, vertices);
+    }
+
+    /// The same along another UV set: a vehicle's follow 29 on every stock model.
+    pub(crate) fn remake_tangents_along(&mut self, slot: usize, vertices: std::ops::Range<usize>) {
+        let Some(uv) = self.uv_set(slot).or_else(|| self.uvs()) else { return };
         let n = self.pos.len();
         let (mut tan, mut bit) = (vec![[0f32; 3]; n], vec![[0f32; 3]; n]);
         for t in self.idx.chunks_exact(3) {
@@ -441,9 +450,26 @@ impl Mesh {
         (self.pos.len() - 1) as u32
     }
 
+    /// Adds a copy of vertex `v` (every stream) of `other`, the same geometry at another time, at `pos`.
+    pub(crate) fn push_from(&mut self, other: &Mesh, v: usize, pos: [f32; 3]) -> u32 {
+        self.pos.push(pos);
+        for (s, o) in self.streams.iter_mut().zip(&other.streams) {
+            s.data.extend_from_slice(&o.data[o.size * v..o.size * (v + 1)]);
+        }
+        (self.pos.len() - 1) as u32
+    }
+
     /// Leaves out the vertices no triangle uses. At least one vertex stays.
     pub(crate) fn compact(&mut self) {
+        self.compact_but(&[]);
+    }
+
+    /// The same, but the vertices `stay` stay too; returns each vertex's new number (`u32::MAX`: gone).
+    pub(crate) fn compact_but(&mut self, stay: &[usize]) -> Vec<u32> {
         let mut to = vec![u32::MAX; self.pos.len()];
+        for &v in stay {
+            to[v] = 0;
+        }
         let mut keep: Vec<usize> = Vec::new();
         for &i in &self.idx {
             if to[i as usize] == u32::MAX {
@@ -466,6 +492,7 @@ impl Mesh {
         for i in self.idx.iter_mut() {
             *i = to[*i as usize];
         }
+        to
     }
 }
 
@@ -658,6 +685,12 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
             old
         } else {
             moved = true;
+            // nothing of the old mesh stays behind, unless another buffer still reads there
+            let here = PHYS + (old - virt) as u64;
+            let others = d[..virt].chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).filter(|w| (here..here + room as u64).contains(w)).count();
+            if others == 1 {
+                d[old..old + room].fill(0);
+            }
             let start = virt + (d.len() - virt).next_multiple_of(16);
             d.resize((start + bytes.len()).next_multiple_of(16), 0);
             start
@@ -698,6 +731,19 @@ pub(crate) fn open(mut d: Vec<u8>) -> (Vec<u8>, Option<usize>) {
     let virt = u64::from_le_bytes(d[n - 8..].try_into().unwrap()) as usize;
     d.truncate(n - 16);
     (d, Some(virt))
+}
+
+/// A file of a mod as `finish` and the livery write it: its contents, the virtual size it says, and the textures it
+/// says it uses (`VCSDEP`, in their order).
+pub(crate) fn modded(d: Vec<u8>) -> (Vec<u8>, Option<usize>, Vec<u64>) {
+    let (mut d, virt) = open(d);
+    let mut uses = Vec::new();
+    while let Some(at) = d.len().checked_sub(16).filter(|&at| &d[at..at + 8] == b"VCSDEP\0\0") {
+        uses.push(u64::from_le_bytes(d[at + 8..].try_into().unwrap()));
+        d.truncate(at);
+    }
+    uses.reverse();
+    (d, virt, uses)
 }
 
 /// Writes every geometry of `d` back over itself, then once more with its mesh twice over (so that it must move), and

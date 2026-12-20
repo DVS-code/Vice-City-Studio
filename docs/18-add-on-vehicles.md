@@ -25,7 +25,7 @@ vehicle.spawn("mycar")
 
 ## What it takes from the donor
 
-Its handling, seats, sounds and damage. Choose a donor that is close in size and drives the way you want.
+Its handling, seats, sounds and damage. If you give the new car an engine sound from Forza, or tune it, that changes the donor too. Choose a donor that is close in size and drives the way you want.
 
 It isn't in traffic. Whether garages and tuning shops take it hasn't been tested.
 

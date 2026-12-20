@@ -17,10 +17,16 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-use crate::car_convert::{Group, IDENTITY, Mat4, apply, bbox, mul, normal_matrix, normalize, smooth_normals, write_glb};
+use crate::car_convert::{Group, IDENTITY, Mat4, Tag, apply, bbox, mul, normal_matrix, normalize, smooth_normals, write_glb, write_glb_lit};
+use crate::forza_parts::{self, Car, Version};
+
+mod gauges;
 
 /// The detail the game drives the car with (bit 0 is the showroom's, bits 2 to 6 the ones further away).
 const DETAIL: u16 = 2;
+/// The bit of the showroom's: the whole engine and engine bay, the inner sides of hood, boot and doors. Its models are
+/// those called `__slod`, where the same thing has a plainer one for driving.
+const SHOWROOM: u16 = 1;
 
 struct R<'a> {
     b: &'a [u8],
@@ -82,38 +88,55 @@ impl<'a> R<'a> {
 
 // ---- .carbin ----
 
-struct Model {
+pub(crate) struct Model {
     /// the part it belongs to (2: the body, 4: brakes, 43: wheels, 34 to 37: bumpers, bonnet, skirts, ...)
-    part: u32,
+    pub part: u32,
     /// the upgrades it is there for; none: always
-    upgrades: Option<Vec<i32>>,
-    path: String,
-    matrix: Mat4,
-    detail: u16,
-    assembly: String,
+    pub upgrades: Option<Vec<i32>>,
+    pub path: String,
+    pub matrix: Mat4,
+    pub detail: u16,
+    pub assembly: String,
+    /// the bone it hangs on; the matrix has its place already
+    pub bone: String,
+    pub ao: Vec<Shade>,
+    /// the number each of its materials goes by
+    pub materials: Vec<(String, u64)>,
 }
 
-struct Upgrade {
-    id: i32,
-    stock: bool,
-    body: i32,
+/// A picture of the shade on a model, and the upgrade it is for (-1: any).
+pub(crate) struct Shade {
+    pub path: String,
+    pub part: i32,
+    pub id: i32,
 }
 
-struct Scene {
-    models: Vec<Model>,
-    parts: Vec<(u32, Vec<Upgrade>)>,
+pub(crate) struct Upgrade {
+    pub id: i32,
+    pub level: u8,
+    pub stock: bool,
+    /// the car body it goes with; -1: any
+    pub body: i32,
+}
+
+pub(crate) struct Scene {
+    /// the car's number, which its upgrades' ids start with
+    pub ordinal: u32,
+    pub models: Vec<Model>,
+    pub parts: Vec<(u32, Vec<Upgrade>)>,
 }
 
 impl Scene {
-    fn read(b: &[u8]) -> Result<Scene> {
+    pub(crate) fn read(b: &[u8]) -> Result<Scene> {
         let r = &mut R::new(b, 0);
         let version = r.u16()?;
         ensure!((5..=7).contains(&version), "its scene is version {version}, which isn't read");
-        r.take(16 + 1 + 4)?;
+        r.take(16 + 1)?;
+        let ordinal = r.u32()?;
         r.text()?;
         r.text()?;
         r.u16()?;
-        let mut scene = Scene { models: Vec::new(), parts: Vec::new() };
+        let mut scene = Scene { ordinal, models: Vec::new(), parts: Vec::new() };
         for _ in 0..r.count(11)? {
             r.u8()?;
             let v = r.u16()?;
@@ -131,7 +154,7 @@ impl Scene {
             let mut list = Vec::new();
             for _ in 0..r.count(13)? {
                 let uv = r.u16()?;
-                r.u8()?;
+                let level = r.u8()?;
                 let stock = r.u8()? != 0;
                 let (id, body) = (r.i32()?, r.i32()?);
                 r.u8()?;
@@ -143,7 +166,7 @@ impl Scene {
                 if uv >= 2 {
                     r.take(32)?;
                 }
-                list.push(Upgrade { id, stock, body });
+                list.push(Upgrade { id, level, stock, body });
             }
             scene.parts.push((part, list));
             if v >= 3 {
@@ -161,25 +184,29 @@ impl Scene {
         let path = r.text()?;
         let matrix = r.matrix()?;
         let detail = r.u16()?;
-        r.text()?; // the bone it hangs on; the matrix has its place already
+        let bone = r.text()?;
         r.take(2 + 1 + 4)?;
         for _ in 0..r.count(8)? {
             r.text()?;
             let n = r.count(1)?;
             r.take(n)?;
         }
+        let mut materials = Vec::new();
         for _ in 0..r.count(8)? {
-            r.text()?;
-            r.take(if version >= 21 { 8 } else { 4 })?;
+            let name = r.text()?;
+            let number = if version >= 21 { u64::from_le_bytes(r.take(8)?.try_into().unwrap()) } else { r.u32()? as u64 };
+            materials.push((name, number));
         }
         if r.u8()? != 0 {
             r.take(8)?;
         }
         r.take(4)?;
+        let mut ao = Vec::new();
         for _ in 0..r.count(10)? {
             let v = r.u16()?;
-            r.text()?;
-            r.take(8 + if v >= 2 { 16 } else { 3 } + 1 + if v >= 3 { 2 } else { 0 })?;
+            let path = r.text()?;
+            ao.push(Shade { path, part: r.i32()?, id: r.i32()? });
+            r.take(if v >= 2 { 16 } else { 3 } + 1 + if v >= 3 { 2 } else { 0 })?;
         }
         r.take(1 + 2 + 16)?;
         let assembly = r.text()?;
@@ -190,11 +217,11 @@ impl Scene {
             r.take(4)?;
             r.text()?;
         }
-        Ok(Model { part, upgrades, path, matrix, detail, assembly })
+        Ok(Model { part, upgrades, path, matrix, detail, assembly, bone, ao, materials })
     }
 
     /// The upgrade each part has on the car as it is sold.
-    fn stock(&self) -> HashMap<u32, i32> {
+    pub(crate) fn stock(&self) -> HashMap<u32, i32> {
         let first = |list: &[Upgrade]| list.iter().find(|u| u.stock).or(list.first()).map(|u| u.id);
         let body = self.parts.iter().find(|(p, _)| *p == 2).and_then(|(_, l)| first(l));
         let body = body.or_else(|| self.parts.iter().flat_map(|(_, l)| l.iter()).filter(|u| u.stock && u.body > 0).map(|u| u.body).min());
@@ -277,6 +304,11 @@ const SEE_THROUGH: u16 = 28;
 const DECAL: u16 = 56;
 
 impl Mesh {
+    /// Modders take a mesh off by making it no size at all: the file keeps its length.
+    fn nothing(&self) -> bool {
+        self.scale[..3].iter().all(|s| s.abs() < 1e-6)
+    }
+
     fn read(b: &Blob) -> Result<Mesh> {
         let v = b.version;
         ensure!(v >= (1, 9), "a mesh of version {}.{} isn't read", v.0, v.1);
@@ -455,9 +487,51 @@ fn templates(blobs: &[Blob]) -> HashMap<i32, String> {
 
 // ---- the car ----
 
+/// A mesh of a model as it is seen, to tell whether a modified car's is another than the game's.
+pub(crate) struct Piece {
+    pub triangles: usize,
+    /// the corners of its box and the mean of its vertices, in the model's space
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub mean: [f32; 3],
+    /// nothing of it can be seen: its size was set to nothing, or it is in no detail level
+    pub hidden: bool,
+    pub made_of: String,
+    /// of its material's values and pictures
+    pub material: u32,
+}
+
+/// The meshes of a model at the level a converted car has it in (those only there for a shadow are left out), and those
+/// that were taken off in place: no size, or metres away from the car.
+pub(crate) fn pieces(bytes: &[u8]) -> Result<Vec<Piece>> {
+    let blobs = bundle(bytes)?;
+    let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
+    let materials = templates(&blobs);
+    let mut out = Vec::new();
+    let meshes: Vec<(&Blob, Mesh)> = blobs.iter().filter(|b| &b.tag == b"Mesh").map(|b| Ok((b, Mesh::read(b)?))).collect::<Result<_>>()?;
+    let level = if meshes.iter().any(|m| m.1.detail & SHOWROOM != 0) { SHOWROOM } else { DETAIL };
+    for (_, mesh) in &meshes {
+        let Some(made_of) = materials.get(&mesh.material) else { continue };
+        if mesh.detail & level == 0 || mesh.indices < 3 {
+            continue;
+        }
+        let m = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i)).map_or(IDENTITY, |b| b.2);
+        let s = triangles(mesh, &blobs)?;
+        let pos: Vec<[f32; 3]> = s.pos.iter().map(|p| apply(&m, *p)).collect();
+        let Some((low, high)) = bbox(pos.iter()) else { continue };
+        let n = pos.len() as f32;
+        let mean = std::array::from_fn(|k| pos.iter().map(|p| p[k]).sum::<f32>() / n);
+        let values = blobs.iter().find(|b| &b.tag == b"MatI" && b.id() == mesh.material).map_or(0, |b| crc32fast::hash(b.data));
+        let away = mean.iter().any(|v| v.abs() > 8.0);
+        out.push(Piece { triangles: mesh.indices / 3, low, high, mean, hidden: mesh.nothing() || away, made_of: made_of.clone(), material: values });
+    }
+    Ok(out)
+}
+
 /// What a mesh looks like on the game car; None: there is nothing to see of it without its picture, or it isn't wanted.
-fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, livery: bool) -> Option<&'static str> {
+fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, livery: bool, model: &str) -> Option<&'static str> {
     let (folder, name) = template.split_once('/').unwrap_or(("", template));
+    let engine = assembly.starts_with("engine");
     if livery && !livery_sticker(template, bucket, assembly) {
         // A livery model is usually a copy of a body panel. Keep the decal/glass candidates only, or it z-fights
         // the ordinary body model and still cannot carry the panel's stock material.
@@ -476,9 +550,22 @@ fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, 
     {
         return None;
     }
-    let lamp = match assembly {
-        "primarylights" => "Headlight",
-        "secondarylights" => "Taillight",
+    let named = lamp_named(model);
+    let by_place = by_place(assembly, model);
+    // the dark glass when it isn't see-through is the black gloss car mods put on grilles and window frames
+    if by_place && bucket != SEE_THROUGH && (name == "glass_limotint" || name.starts_with("glass_wind")) {
+        return Some("Plastic");
+    }
+    if by_place && !inside && name.starts_with("glass_wind") {
+        return Some("Glass");
+    }
+    let lamp = match (named, assembly) {
+        (Some(lamp), _) => lamp,
+        (_, "primarylights") => "Headlight",
+        // what shines in a tail light goes with the brakes, its glass with the lights
+        (_, "secondarylights") if folder == "lamp" => "Brakelight",
+        (_, "secondarylights") => "Taillight",
+        (_, "doors") if model.to_lowercase().contains("mirror") => "Indicator",
         _ if front => "Headlight",
         _ => "Taillight",
     };
@@ -488,7 +575,8 @@ fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, 
         }
         return Some(match assembly {
             _ if inside => return None,
-            "secondarylights" => "Taillight",
+            _ if named.is_some() => lamp,
+            "primarylights" | "secondarylights" => lamp,
             "bumperf" | "bumperr" | "fenders" | "platform" | "sideskirts" => lamp,
             _ if name == "glass_edge" => "Plastic",
             _ => "Glass",
@@ -499,12 +587,55 @@ fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, 
         "lamp" => lamp,
         "carpaint_default" => "Paint",
         _ if name == "trafficcarpaint" => "Paint",
-        _ if name.starts_with("mirror_") => "Mirror",
-        "leather" | "fabric" | "wood" => "Interior",
-        "metal" | "wheel" | "brake" | "reflector" => "Metal",
+        _ if name.starts_with("mirror_") => "Chrome",
+        "leather" => "Leather",
+        "fabric" if name.starts_with("carpet") => "Carpet",
+        "fabric" => "Fabric",
+        "metal" if name.starts_with("chrome") => "Chrome",
+        "reflector" => "Chrome",
+        "metal" if ["gunmetal", "titanium", "heat_treated", "copper", "bronze"].iter().any(|m| name.starts_with(m)) => "Darkmetal",
+        // coloured parts of an engine: covers, caps, pipes
+        "metal" if engine && (name.starts_with("anodized") || name.starts_with("gold")) => "Enginepaint",
+        "paint" if engine => "Enginepaint",
+        "metal" if engine => "Enginemetal",
+        "metal" | "wheel" | "brake" => "Metal",
         "rubber" => "Rubber",
         "carbonfiber" => "Carbon",
+        _ if inside => "Softtrim",
         _ => "Plastic",
+    })
+}
+
+/// What a model is, from its file's name: `enginebay` of `enginebay_a__slod` and of `enginebay_b`.
+fn thing(short: &str) -> &str {
+    let s = short.strip_suffix("__slod").unwrap_or(short);
+    s.rsplit_once('_').filter(|x| x.1.len() == 1).map_or(s, |x| x.0)
+}
+
+/// Whether only its place on the car can say which lamp a model is.
+fn by_place(assembly: &str, model: &str) -> bool {
+    !matches!(assembly, "primarylights" | "secondarylights") && lamp_named(model).is_none()
+}
+
+/// The lamp a model is, told by its file's name (`bumperfsidemarkers_a`, `glasschmsl_a`, `bumperfturnsignal_g`); None: the
+/// name doesn't say, or it is a head or tail light, which its assembly says.
+fn lamp_named(model: &str) -> Option<&'static str> {
+    let name = model.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    Some(if has(&["chmsl"]) {
+        "Brakelight"
+    } else if has(&["platelight", "licenselight"]) {
+        "Platelight"
+    } else if has(&["turnsignal", "indicator", "blinker"]) {
+        "Indicator"
+    } else if has(&["marker"]) {
+        "Marker"
+    } else if has(&["foglight", "foglamp"]) {
+        "Foglight"
+    } else if has(&["reverselight", "backuplight"]) {
+        "Reverselight"
+    } else {
+        return None;
     })
 }
 
@@ -524,13 +655,26 @@ pub(crate) fn colour(look: &str) -> [f32; 4] {
         "Paint" => [0.62, 0.05, 0.05, 1.0],
         "Glass" => [0.1, 0.12, 0.14, 0.45],
         "Headlight" => [0.85, 0.87, 0.9, 1.0],
-        "Taillight" => [0.55, 0.02, 0.02, 1.0],
-        "Metal" | "Mirror" | "Rim" => [0.55, 0.56, 0.58, 1.0],
-        "Interior" => [0.12, 0.11, 0.1, 1.0],
+        "Foglight" | "Reverselight" | "Platelight" => [0.85, 0.87, 0.9, 1.0],
+        "Taillight" | "Brakelight" => [0.55, 0.02, 0.02, 1.0],
+        "Gauges" => [0.02, 0.02, 0.022, 1.0],
+        "Indicator" | "Marker" => [0.85, 0.3, 0.02, 1.0],
+        "Metal" | "Rim" => [0.55, 0.56, 0.58, 1.0],
+        "Chrome" => [0.8, 0.81, 0.83, 1.0],
+        "Enginemetal" => [0.45, 0.45, 0.46, 1.0],
+        "Darkmetal" => [0.2, 0.2, 0.21, 1.0],
+        "Enginepaint" => [0.3, 0.05, 0.04, 1.0],
+        "Leather" => [0.1, 0.085, 0.075, 1.0],
+        "Fabric" => [0.14, 0.14, 0.15, 1.0],
+        "Carpet" => [0.07, 0.07, 0.075, 1.0],
+        "Softtrim" | "Interior" => [0.09, 0.09, 0.095, 1.0],
         "Rubber" | "Tyre" => [0.025, 0.025, 0.025, 1.0],
         _ => [0.06, 0.06, 0.065, 1.0],
     }
 }
+
+/// How far in from an end of the car its lamps reach, in metres.
+const LAMP_DEEP: f32 = 1.0;
 
 #[derive(Default)]
 struct Shape {
@@ -545,6 +689,36 @@ struct Shape {
 type Shapes = BTreeMap<(String, &'static str), Shape>;
 
 impl Shape {
+    /// As it would be on the other side of the car.
+    fn mirror(&mut self) {
+        self.pos.iter_mut().chain(&mut self.nrm).for_each(|v| v[0] = -v[0]);
+        self.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
+
+    /// Its triangles in front of `front` on the car `m` puts it on, those between, and those behind `rear`.
+    fn ends(&self, m: &Mat4, front: f32, rear: f32) -> [Shape; 3] {
+        let z: Vec<f32> = self.pos.iter().map(|p| apply(m, *p)[2]).collect();
+        let mut sorted: [Vec<&[u32]>; 3] = Default::default();
+        for t in self.idx.chunks_exact(3) {
+            let at = t.iter().map(|&i| z[i as usize]).sum::<f32>() / 3.0;
+            sorted[if at > front { 0 } else if at < rear { 2 } else { 1 }].push(t);
+        }
+        let of = |t: Vec<&[u32]>| {
+            let mut to = Shape::default();
+            let mut at: HashMap<u32, u32> = HashMap::new();
+            for &i in t.into_iter().flatten() {
+                let v = *at.entry(i).or_insert_with(|| {
+                    to.pos.push(self.pos[i as usize]);
+                    to.nrm.push(self.nrm[i as usize]);
+                    to.pos.len() as u32 - 1
+                });
+                to.idx.push(v);
+            }
+            to
+        };
+        sorted.map(of)
+    }
+
     /// Adds another, moved by `m`.
     fn add(&mut self, s: &Shape, m: &Mat4) {
         let base = self.pos.len() as u32;
@@ -600,63 +774,183 @@ fn corner(x: f32, z: f32) -> &'static str {
 }
 
 /// Reads the car in `zip` and writes it to `out` (.glb).
-pub fn car(zip: &Path, out: &Path) -> Result<Value> {
-    let file = std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).context("opening the zip")?;
-    let names: HashMap<String, String> = zip.file_names().map(|n| (n.to_lowercase().replace('\\', "/"), n.to_owned())).collect();
-    let scene = names.iter().filter(|n| n.0.ends_with(".carbin")).min_by_key(|n| (n.0.len(), n.0.clone())).context("this zip isn't a Forza car: there is no .carbin in it")?.1.clone();
-    let mut open = |name: &str| -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        zip.by_name(name)?.read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let scene = Scene::read(&open(&scene)?).context("reading the car's scene")?;
-    let stock = scene.stock();
+/// Every model of a car there is to see with some upgrades: which, and the detail it is taken in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Shown {
+    /// its number in the scene
+    pub model: usize,
+    pub level: u16,
+}
 
-    let mut shapes = Shapes::new();
+impl Scene {
+    /// What there is to see of the car when its parts have the upgrades `ids`. What only the driving level has is taken from there,
+    /// but not the stand-in of something the showroom has. Wheels are always there for driving only.
+    pub(crate) fn shown(&self, ids: &HashMap<u32, i32>) -> Vec<Shown> {
+        let on: Vec<(usize, &Model, String)> = self
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.upgrades.as_ref().is_none_or(|its| ids.get(&m.part).is_some_and(|s| its.contains(s))))
+            .map(|(i, m)| (i, m, crate::forza_parts::short(&m.path)))
+            .collect();
+        let showroom: HashSet<&str> = on.iter().filter(|x| x.1.detail & SHOWROOM != 0).map(|x| thing(&x.2)).collect();
+        on.iter()
+            .filter_map(|(i, m, short)| {
+                let level = if m.is_wheel() {
+                    DETAIL
+                } else if m.detail & SHOWROOM != 0 {
+                    SHOWROOM
+                } else if showroom.contains(thing(short)) || thing(short) == "enginebay" && showroom.contains("engine") {
+                    return None;
+                } else {
+                    DETAIL
+                };
+                (m.detail & level != 0).then_some(Shown { model: *i, level })
+            })
+            .collect()
+    }
+}
+
+impl Model {
+    fn is_wheel(&self) -> bool {
+        self.part == 43 || self.assembly.eq_ignore_ascii_case("wheels")
+    }
+}
+
+/// The most triangles an upgrade is kept with, and a body kit, which can be all of the car: an option's model has less than
+/// this in the game.
+const UPGRADE: usize = 100_000;
+const KIT: usize = 400_000;
+/// How much of the car's length an upgrade is of, from where on it is no hood, bumper or spoiler but a body.
+const WHOLE_CAR: f32 = 0.66;
+
+/// A Forza car's zip as a glTF: the car as it is sold, and each of its upgrades beside it (forza_parts.rs). `stock`: the game's own
+/// zip of the car, or the folder it is in, to tell what a modified car has otherwise. A car with its wheel on the right gets
+/// its cabin mirrored, as the game has only cars with it on the left, unless `keep_side`.
+pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Result<Value> {
+    let mut car = Car::open(path)?;
+    let ids = car.scene.stock();
+    let stock = stock.map(|s| if s.is_dir() { s.join(format!("{}.zip", car.name)) } else { s.to_owned() }).filter(|s| s.is_file() && !same_file(s, path));
+    let mut skipped: Vec<String> = Vec::new();
+    let mut original = stock.and_then(|s| Car::open(&s).map_err(|e| skipped.push(format!("the game's own {}: {e:#}", s.display()))).ok());
+    let found = forza_parts::detect(&mut car, original.as_mut())?;
+    // a car as the game has it needs no second one, and one that says nothing of this car can't be one
+    if found.by != "the game's car" || found.files.is_empty() {
+        original = None;
+    }
+    let up = forza_parts::upgrades(&car.scene, &found, original.as_ref().map(|o| &o.scene));
+    let mut told = forza_parts::report(&car, original.as_ref().map(|o| &o.scene), &found, &up);
+
+    // what of the car goes when an upgrade is put on is kept apart
+    let units: HashMap<usize, &'static str> = up.stock.iter().flat_map(|(k, l)| l.iter().map(move |v| (v.shown.model, *k))).collect();
     let mut pictures: Vec<String> = Vec::new();
     let mut wheels: BTreeMap<&str, (Mat4, String)> = BTreeMap::new();
-    let mut skipped: Vec<String> = Vec::new();
+    let mut sets: BTreeMap<Option<Tag>, Shapes> = BTreeMap::new();
+    let on = car.scene.shown(&ids).into_iter().map(|shown| (units.get(&shown.model).map(|k| Tag::Unit(k.to_string(), forza_parts::is_loose(&car.scene.models[shown.model], k))), Version { original: false, shown }));
+    let more = up.list.iter().enumerate().flat_map(|(i, u)| u.models.iter().map(move |v| (Some(Tag::Upgrade(i, u.kind.into())), *v)));
     let mut done: HashSet<String> = HashSet::new();
-    for m in &scene.models {
-        let path = m.path.to_lowercase().replace('\\', "/");
-        let short = path.rsplit('/').next().unwrap_or("").trim_end_matches(".modelbin").to_owned();
-        let on = m.upgrades.as_ref().is_none_or(|ids| stock.get(&m.part).is_some_and(|s| ids.contains(s)));
-        if !on || short.ends_with("__slod") || m.detail & DETAIL == 0 {
-            continue;
-        }
-        let Some(entry) = path.find("/scene/").and_then(|i| names.get(&path[i + 1..])) else {
-            skipped.push(format!("{short}: not in the zip"));
+    // its number plates, which the game hangs its own in the place of
+    let mut plates: Vec<(Mat4, u16, String)> = Vec::new();
+    // and its gauges, in the place of which the game's come
+    let mut cluster = gauges::Cluster::default();
+    let mut wheel: Option<f32> = None;
+    let mut read: HashMap<(bool, String), Vec<u8>> = HashMap::new();
+    let all: Vec<(Option<Tag>, Version)> = on.chain(more).collect();
+    // what a body kit has is told apart by kind, so that each can go back to its place
+    let all: Vec<(Option<Tag>, Version)> = all
+        .into_iter()
+        .map(|(tag, v)| match tag {
+            Some(Tag::Upgrade(n, k)) if k == "kit" => {
+                let from = if v.original { original.as_ref().unwrap() } else { &car };
+                (Some(Tag::Upgrade(n, forza_parts::kind_of(&from.scene.models[v.shown.model]).unwrap_or("body").into())), v)
+            }
+            tag => (tag, v),
+        })
+        .collect();
+    for (tag, v) in &all {
+        let from = if v.original { original.as_ref().unwrap() } else { &car };
+        let m = &from.scene.models[v.shown.model];
+        let short = forza_parts::short(&m.path);
+        let Some(entry) = forza_parts::file_of(&m.path).filter(|f| from.has(f)) else {
+            let note = format!("{short}: not in the zip");
+            if !skipped.contains(&note) {
+                skipped.push(note);
+            }
             continue;
         };
         let assembly = m.assembly.to_lowercase();
-        if m.part == 43 || assembly == "wheels" {
-            wheels.insert(corner(m.matrix[3][0], m.matrix[3][2]), (m.matrix, entry.clone()));
+        if m.is_wheel() {
+            wheels.insert(corner(m.matrix[3][0], m.matrix[3][2]), (m.matrix, entry));
             continue;
         }
         // Livery files also contain the picture geometry for window stickers. `add` keeps those decal/glass meshes
         // and drops the solid panel copies, so an opaque livery still follows the ordinary body path.
         let livery = short.contains("livery");
-        // the game car keeps its own brakes, suspension and plates; windows have an inner side of their own here
-        if matches!(assembly.as_str(), "brakes" | "controlarm" | "interiorwindows" | "plate") || !done.insert(format!("{short} {:?}", m.matrix)) {
+        if assembly == "plate" && short.starts_with("plate") && !short.starts_with("platelight") && !short.contains("bracket") && !v.original && !matches!(tag, Some(Tag::Upgrade(..))) {
+            plates.push((m.matrix, v.shown.level, entry));
             continue;
         }
-        if let Err(e) = open(entry).and_then(|b| add(&b, m, &assembly, path.contains("/interior/"), livery, &mut shapes, &mut pictures)) {
+        // the game car keeps its own brakes, suspension and plates; windows have an inner side of their own here
+        if matches!(assembly.as_str(), "brakes" | "controlarm" | "interiorwindows" | "plate") || !done.insert(format!("{:?} {short} {:?}", tag.as_ref().filter(|t| matches!(t, Tag::Upgrade(..))), m.matrix)) {
+            continue;
+        }
+        let key = (v.original, entry.clone());
+        if !read.contains_key(&key) {
+            match (if v.original { original.as_mut().unwrap() } else { &mut car }).read(&entry) {
+                Ok(b) => read.insert(key.clone(), b),
+                Err(e) => {
+                    skipped.push(format!("{short}: {e:#}"));
+                    continue;
+                }
+            };
+        }
+        let m = &if v.original { original.as_ref().unwrap() } else { &car }.scene.models[v.shown.model];
+        if wheel.is_none() && !v.original {
+            wheel = steering(&read[&key], m);
+        }
+        if forza_parts::plain(&m.path).contains("gauge")
+            && !matches!(tag, Some(Tag::Upgrade(..)))
+            && let Err(e) = cluster.read(&read[&key], m, v.shown.level, &assembly)
+        {
+            skipped.push(format!("{short}: its gauges: {e:#}"));
+        }
+        if let Err(e) = add(&read[&key], m, v.shown.level, &assembly, forza_parts::plain(&m.path).contains("/interior/"), livery, sets.entry(tag.clone()).or_default(), &mut pictures) {
             skipped.push(format!("{short}: {e:#}"));
         }
     }
-    if !shapes.keys().any(|(_, look)| *look == "Paint") {
+    drop(read);
+    let worn = |t: &Option<Tag>| !matches!(t, Some(Tag::Upgrade(..)));
+    if !sets.iter().filter(|s| worn(s.0)).any(|s| s.1.keys().any(|(_, look)| *look == "Paint")) {
         // bare carbon all over: that is the bodywork
-        for (part, _) in shapes.keys().filter(|(part, look)| *look == "Carbon" && part != "Cabin").cloned().collect::<Vec<_>>() {
-            let s = shapes.remove(&(part.clone(), "Carbon")).unwrap();
-            shapes.insert((part, "Paint"), s);
+        for shapes in sets.values_mut() {
+            for (part, _) in shapes.keys().filter(|(part, look)| *look == "Carbon" && part != "Cabin").cloned().collect::<Vec<_>>() {
+                let s = shapes.remove(&(part.clone(), "Carbon")).unwrap();
+                shapes.insert((part, "Paint"), s);
+            }
         }
     }
-    ensure!(!shapes.is_empty(), "nothing of the car could be read ({})", skipped.first().map_or("it has no models", |s| s));
+    ensure!(sets.iter().any(|s| worn(s.0) && !s.1.is_empty()), "nothing of the car could be read ({})", skipped.first().map_or("it has no models", |s| s));
+
+    let right = wheel.is_some_and(|x| x > 0.1);
+    if right && !keep_side {
+        sets.values_mut().flatten().filter(|(k, _)| k.0 == "Cabin").for_each(|(_, s)| s.mirror());
+        cluster.swap_sides();
+    }
+    told["wheel"] = json!(match wheel {
+        Some(x) if x > 0.1 => "right",
+        Some(x) if x < -0.1 => "left",
+        Some(_) => "middle",
+        None => "",
+    });
+    told["mirrored"] = json!(right && !keep_side);
+    let gauges = cluster.spots();
+    if !gauges.is_empty() {
+        sets.entry(None).or_default().insert(("Cabin".into(), "Gauges"), gauges::part(&gauges));
+    }
 
     // the livery: one picture (the game car's livery is one texture), the one most of its triangles are on
     let mut used = vec![0usize; pictures.len()];
-    for ((_, look), s) in &shapes {
+    for ((_, look), s) in sets.iter().filter(|s| worn(s.0)).flat_map(|s| s.1) {
         if *look == "Livery" {
             for t in s.idx.chunks_exact(3) {
                 used[s.pic[t[0] as usize] as usize] += 1;
@@ -666,8 +960,8 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
     let chosen = (0..pictures.len()).max_by_key(|&i| used[i]);
     let picture = chosen.and_then(|i| {
         let file = pictures[i].to_lowercase().replace('\\', "/");
-        let name = names.keys().find(|n| n.starts_with("textures/") && file.ends_with(n.as_str()))?.clone();
-        match open(&names[&name]).and_then(|b| swatch(&b)) {
+        let name = car.names().find(|n| n.starts_with("textures/") && file.ends_with(n.as_str()))?.clone();
+        match car.read(&name).and_then(|b| swatch(&b)) {
             Ok((w, h, rgba)) => {
                 let mut png = Vec::new();
                 image::RgbaImage::from_raw(w as u32, h as u32, rgba)?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
@@ -679,7 +973,7 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
             }
         }
     });
-    for ((_, look), s) in shapes.iter_mut().filter(|(k, _)| k.1 == "Livery") {
+    for ((_, look), s) in sets.values_mut().flatten().filter(|(k, _)| k.1 == "Livery") {
         let keep = |t: &[u32]| picture.is_some() && t.iter().all(|&v| Some(s.pic[v as usize] as usize) == chosen);
         let before = s.idx.len() / 3;
         s.idx = s.idx.chunks_exact(3).filter(|t| keep(t)).flatten().copied().collect();
@@ -687,15 +981,57 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
             skipped.push(format!("{look}: {} triangles on another livery picture or none", before - s.idx.len() / 3));
         }
     }
-    shapes.retain(|_, s| !s.idx.is_empty());
+    sets.values_mut().for_each(|s| s.retain(|_, s| !s.idx.is_empty()));
+
+    // an upgrade has the detail of one part, whatever a mod brings
+    let mut totals: HashMap<usize, usize> = HashMap::new();
+    for (tag, shapes) in &sets {
+        if let Some(Tag::Upgrade(n, _)) = tag {
+            *totals.entry(*n).or_default() += shapes.values().map(|s| s.idx.len() / 3).sum::<usize>();
+        }
+    }
+    for (tag, shapes) in &mut sets {
+        let Some(Tag::Upgrade(n, _)) = tag else { continue };
+        let (most, total) = (if up.list[*n].kind == "kit" { KIT } else { UPGRADE }, totals[n]);
+        for s in shapes.values_mut().filter(|s| total > most && s.uv.is_empty()) {
+            let want = (s.idx.len() / 3 * most / total).max(60);
+            let (keep, idx) = crate::parts::lighten_mesh(&s.pos, &s.idx, want, usize::MAX, usize::MAX);
+            (s.pos, s.nrm) = (keep.iter().map(|&v| s.pos[v]).collect(), keep.iter().map(|&v| s.nrm[v]).collect());
+            s.idx = idx;
+        }
+    }
+
+    // a mod's whole body can be in the file of its hood: that goes on with its kit, not as a hood
+    let long = |of: &dyn Fn(&Option<Tag>) -> bool| {
+        let z = sets.iter().filter(|s| of(s.0)).flat_map(|s| s.1.values()).flat_map(|s| s.idx.iter().map(|&i| s.pos[i as usize][2]));
+        let (lo, hi) = z.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        (hi - lo).max(0.0)
+    };
+    let length = long(&worn).max(0.1);
+    for n in 0..up.list.len() {
+        // a mod hides a part by emptying it, or leaves its file out; an upgrade can also only take a part off
+        if !sets.iter().any(|s| matches!(s.0, Some(Tag::Upgrade(i, _)) if *i == n) && !s.1.is_empty()) {
+            told["upgrades"][n]["empty"] = json!(true);
+        }
+    }
+    for (n, u) in up.list.iter().enumerate().filter(|(_, u)| !matches!(u.kind, "kit" | "body")) {
+        let share = long(&|t| matches!(t, Some(Tag::Upgrade(i, _)) if *i == n)) / length;
+        let row = &mut told["upgrades"][n];
+        row["length"] = json!((share * 100.0).round() / 100.0);
+        if share > WHOLE_CAR && matches!(u.kind, "bonnet" | "bumper_f" | "bumper_r" | "spoiler") {
+            row["slot"] = Value::Null;
+        }
+    }
 
     // the wheels: the rim as wide and high as the arch above it asks for, with a tyre around it
     let mut radii: Vec<f32> = wheels
         .values()
         .map(|(m, _)| {
             let c = m[3];
-            let arch = shapes
+            let arch = sets
                 .iter()
+                .filter(|s| worn(s.0))
+                .flat_map(|s| s.1)
                 .filter(|((_, look), _)| matches!(*look, "Paint" | "Carbon" | "Plastic"))
                 .flat_map(|(_, s)| s.pos.iter())
                 .filter(|p| p[0] * c[0] > 0.0 && p[0].abs() > c[0].abs() - 0.08 && (p[2] - c[2]).abs() < 0.07 && p[1] - c[1] > 0.22)
@@ -707,11 +1043,12 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
     // one size for all: the converter takes their mean, and an arch that covers its wheel says little
     radii.sort_by(f32::total_cmp);
     let radius = radii.get(radii.len() / 2).copied();
+    let shapes = sets.entry(None).or_default();
     for (at, (matrix, entry)) in &wheels {
         let (radius, width) = (radius.unwrap(), 0.24);
         let (pos, nrm, idx) = tyre(radius, radius * 0.72, width);
         shapes.entry((format!("Wheel{at}"), "Tyre")).or_default().add(&Shape { pos, nrm, idx, ..Default::default() }, matrix);
-        match open(entry).and_then(|b| rim(&b)) {
+        match car.read(entry).and_then(|b| rim(&b)) {
             Ok(r) => {
                 let b = bbox(r.pos.iter()).unwrap();
                 let (wide, high) = (width / (b.1[0] - b.0[0]).max(1e-3), radius * 0.73 / b.1[1].max(1e-3));
@@ -724,10 +1061,12 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
 
     // Forza's axes are left-handed: x is turned round. The writer takes the game's axes, (x, -z, y) of glTF's
     let turn = |v: &[f32; 3]| [-v[0], -v[2], v[1]];
-    let groups: Vec<Group> = shapes
+    let groups: Vec<Group> = sets
         .into_iter()
-        .map(|((part, look), s)| {
+        .flat_map(|(tag, shapes)| shapes.into_iter().map(move |(k, s)| (tag.clone(), k, s)))
+        .map(|(tag, (part, look), s)| {
             let livery = look == "Livery" && s.uv.len() == s.pos.len();
+            let told = livery || look == "Gauges";
             Group {
                 name: part,
                 material: Some(look.into()),
@@ -735,50 +1074,115 @@ pub fn car(zip: &Path, out: &Path) -> Result<Value> {
                 pos: s.pos.iter().map(turn).collect(),
                 nrm: s.nrm.iter().map(turn).collect(),
                 idx: s.idx,
-                uv: livery.then_some(s.uv),
+                uv: told.then_some(s.uv),
                 picture: if livery { picture.as_ref().map(|p| p.1.clone()) } else { None },
+                tag,
             }
         })
         .collect();
-    write_glb(out, &groups, "Vice City Studio (a Forza car)")?;
+    // where its lamps shine from
+    let lights = if car.has("lights.bin") && car.has("lightpresets.bin") {
+        car.read("lights.bin").and_then(|a| crate::shine::forza(&a, &car.read("lightpresets.bin")?)).unwrap_or_else(|e| {
+            skipped.push(format!("its lights: {e:#}"));
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    // and what else goes to a place of it: the exhausts' fumes, the number plates
+    let mut lights = lights;
+    if car.has("locators.xml") {
+        match car.read("locators.xml") {
+            Ok(b) => lights.extend(crate::shine::forza_places(&String::from_utf8_lossy(&b))),
+            Err(e) => skipped.push(format!("where its exhausts are: {e:#}")),
+        }
+    }
+    let mut hung: Vec<crate::shine::Shine> = Vec::new();
+    for (matrix, level, entry) in plates {
+        let place = car.read(&entry).and_then(|b| whole(&b, level)).map(|(pos, idx)| {
+            let pos: Vec<[f32; 3]> = pos.iter().map(|p| turn(&apply(&matrix, *p))).collect();
+            crate::shine::plate(&pos, &idx)
+        });
+        match place {
+            // one at each end of the car: the zip has the plates of several countries in one place
+            Ok(Some(p)) if hung.iter().all(|h| h.at[1] * p.at[1] < 0.0) => hung.push(p),
+            Ok(_) => {}
+            Err(e) => skipped.push(format!("where its number plate is: {e:#}")),
+        }
+    }
+    lights.extend(hung);
+    write_glb_lit(out, &groups, &lights, told.clone(), "Vice City Studio (a Forza car)")?;
+    let groups = groups.iter().filter(|g| !matches!(g.tag, Some(Tag::Upgrade(..)))).collect::<Vec<_>>();
     Ok(json!({
+        "forza": told,
         "file": out,
         "triangles": groups.iter().map(|g| g.idx.len() / 3).sum::<usize>(),
         "wheelRadius": radius,
         "wheels": wheels.len(),
         "skipped": skipped,
         "livery": picture.as_ref().map(|p| p.0.clone()),
+        "lights": lights,
+        "gauges": gauges.iter().map(|s| json!({ "kind": format!("{:?}", s.kind), "at": s.mid, "half": s.half })).collect::<Vec<_>>(),
         "parts": groups.iter().map(|g| json!({ "part": g.name, "look": g.material, "triangles": g.idx.len() / 3 })).collect::<Vec<_>>(),
     }))
 }
 
+/// Where a car's steering wheel is across it (negative: on the left), by the skeleton one of its models comes with.
+fn steering(bytes: &[u8], model: &Model) -> Option<f32> {
+    let blobs = bundle(bytes).ok()?;
+    let bones = skeleton(blobs.iter().find(|b| &b.tag == b"Skel")?).ok()?;
+    let b = bones.iter().find(|b| b.0.eq_ignore_ascii_case("boneSteeringWheelSpindle"))?;
+    Some(mul(&model.matrix, &b.2)[3][0]).filter(|x| x.is_finite())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// All of a model that shows at `level`, as one mesh in the model's own space.
+fn whole(bytes: &[u8], level: u16) -> Result<(Vec<[f32; 3]>, Vec<u32>)> {
+    let model = Model { part: 0, upgrades: None, path: String::new(), matrix: crate::car_convert::IDENTITY, detail: level, assembly: "body".into(), bone: String::new(), ao: Vec::new(), materials: Vec::new() };
+    let mut shapes = Shapes::default();
+    add(bytes, &model, level, "body", false, false, &mut shapes, &mut Vec::new())?;
+    let (mut pos, mut idx) = (Vec::new(), Vec::new());
+    for s in shapes.into_values() {
+        let base = pos.len() as u32;
+        pos.extend(s.pos);
+        idx.extend(s.idx.into_iter().map(|i| i + base));
+    }
+    Ok((pos, idx))
+}
+
 /// Adds one model's meshes to the shapes of the parts they move with.
-fn add(bytes: &[u8], model: &Model, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<String>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<String>) -> Result<()> {
     let blobs = bundle(bytes)?;
     let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
     let materials = templates(&blobs);
-    for b in blobs.iter().filter(|b| &b.tag == b"Mesh") {
-        let mesh = Mesh::read(b)?;
+    let meshes: Vec<(&Blob, Mesh)> = blobs.iter().filter(|b| &b.tag == b"Mesh").map(|b| Ok((b, Mesh::read(b)?))).collect::<Result<_>>()?;
+    // a model of the showroom whose meshes are all for driving
+    let level = if meshes.iter().any(|m| m.1.detail & level != 0) { level } else { DETAIL };
+    for (_, mesh) in &meshes {
         let Some(made_of) = materials.get(&mesh.material) else { continue }; // there for its shadow only
-        if mesh.detail & DETAIL == 0 || mesh.indices < 3 {
+        if mesh.detail & level == 0 || mesh.indices < 3 || mesh.nothing() {
             continue;
         }
         let bone = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i));
         let m = mul(&model.matrix, bone.map_or(&IDENTITY, |b| &b.2));
-        let shape = triangles(&mesh, &blobs)?;
+        let shape = triangles(mesh, &blobs)?;
         let Some(bx) = bbox(shape.pos.iter()) else { continue };
         let mid = apply(&m, std::array::from_fn(|k| (bx.0[k] + bx.1[k]) / 2.0));
         // a whip aerial: the car's height would be its
         if model.path.to_lowercase().contains("antenna") && (bx.1[1] - bx.0[1]) > 0.15 {
             continue;
         }
-        let Some(look) = look(made_of, mesh.bucket, inside, assembly, mid[2] > 0.0, livery) else { continue };
+        let Some(look) = look(made_of, mesh.bucket, inside, assembly, mid[2] > 0.0, livery, &model.path) else { continue };
         let mut shape = shape;
         if look == "Livery" {
             // its UVs on the car's livery picture; a livery copy of a panel or a window without one is left out
             let material = blobs.iter().find(|b| &b.tag == b"MatI" && b.id() == mesh.material);
-            let (Some(picture), Ok((numbered_shape, numbers))) = (material.and_then(livery_picture), numbered(&mesh, &blobs)) else { continue };
-            let Some(uv) = uv0(&mesh, &blobs, &numbers) else { continue };
+            let (Some(picture), Ok((numbered_shape, numbers))) = (material.and_then(livery_picture), numbered(mesh, &blobs)) else { continue };
+            let Some(uv) = uv0(mesh, &blobs, &numbers) else { continue };
             let at = pictures.iter().position(|p| *p == picture).unwrap_or_else(|| {
                 pictures.push(picture);
                 pictures.len() - 1
@@ -804,6 +1208,22 @@ fn add(bytes: &[u8], model: &Model, assembly: &str, inside: bool, livery: bool, 
             at = usize::try_from(*parent).ok().and_then(|p| bones.get(p));
         }
         let part = part.unwrap_or_else(|| if inside { "Cabin" } else { "Body" }.into());
+        // the lamps of the whole car in one mesh: each end's are its own, and what lies between is gloss black trim
+        if matches!(look, "Headlight" | "Taillight") && by_place(assembly, &model.path) {
+            if assembly == "platform" && mesh.bucket != SEE_THROUGH && mid[2].abs() < 0.9 && bx.1[2] - bx.0[2] < 1.0 {
+                shapes.entry((part, "Plastic")).or_default().add(&shape, &m);
+                continue;
+            }
+            let (low, high) = bbox(shape.pos.iter().map(|p| apply(&m, *p)).collect::<Vec<_>>().iter()).unwrap_or_default();
+            if low[2] < -1.0 && high[2] > 1.0 {
+                for (look, shape) in ["Headlight", "Plastic", "Taillight"].into_iter().zip(shape.ends(&m, high[2] - LAMP_DEEP, low[2] + LAMP_DEEP)) {
+                    if !shape.idx.is_empty() {
+                        shapes.entry((part.clone(), look)).or_default().add(&shape, &m);
+                    }
+                }
+                continue;
+            }
+        }
         shapes.entry((part, look)).or_default().add(&shape, &m);
     }
     Ok(())
@@ -862,6 +1282,7 @@ pub fn wheel(zip: &Path, out: &Path) -> Result<Value> {
             idx: s.idx,
             uv: None,
             picture: None,
+            tag: None,
         })
         .collect();
     write_glb(out, &groups, "Vice City Studio (a Forza wheel)")?;
@@ -1048,15 +1469,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lamps_of_both_ends_part() {
+        let p = |z: f32| [0.0, 0.0, z];
+        let at = [2.0, 2.1, 1.9, -2.0, -2.1, -1.9, 0.1, 0.2, -0.1];
+        let s = Shape { pos: at.map(p).to_vec(), nrm: vec![[0.0, 1.0, 0.0]; 9], idx: vec![3, 4, 5, 6, 7, 8, 0, 1, 2], ..Default::default() };
+        let parts = s.ends(&IDENTITY, 1.2, -1.2).map(|s| (s.pos, s.idx));
+        assert_eq!(parts, [0, 6, 3].map(|k| (at[k..k + 3].iter().map(|z| p(*z)).collect(), vec![0, 1, 2])));
+    }
+
+    #[test]
     fn materials_tell_looks() {
-        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "platform", true, false), Some("Paint"));
-        assert_eq!(look("glass/glass_windshield", SEE_THROUGH, false, "windows", true, false), Some("Glass"));
-        assert_eq!(look("glass/glass_detailed_ch1", SEE_THROUGH, false, "secondarylights", false, false), Some("Taillight"));
-        assert_eq!(look("lamp/emitter_ch1", SOLID, false, "bumperf", true, false), Some("Headlight"));
-        assert_eq!(look("badge/mfr_badge_ch1", DECAL, false, "bumperf", true, false), None);
-        assert_eq!(look("detail/grille", DECAL, false, "bumperf", true, false), Some("Plastic"));
-        assert_eq!(look("glass/glass", SEE_THROUGH, true, "gauges", true, false), None);
-        assert_eq!(look("leather/leather", SOLID, true, "seats", true, false), Some("Interior"));
+        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "platform", true, false, ""), Some("Paint"));
+        assert_eq!(look("glass/glass_windshield", SEE_THROUGH, false, "windows", true, false, ""), Some("Glass"));
+        assert_eq!(look("glass/glass_detailed_ch1", SEE_THROUGH, false, "secondarylights", false, false, ""), Some("Taillight"));
+        assert_eq!(look("lamp/emitter_ch1", SOLID, false, "bumperf", true, false, ""), Some("Headlight"));
+        assert_eq!(look("lamp/emitter", SOLID, false, "secondarylights", false, false, ""), Some("Brakelight"));
+        assert_eq!(look("glass/glass", SEE_THROUGH, false, "fenders", true, false, "x/glassFendersSideMarkers_a.modelbin"), Some("Marker"));
+        assert_eq!(look("lamp/emitter", SOLID, false, "bumperf", true, false, "x/bumperFTurnSignal_g.modelbin"), Some("Indicator"));
+        assert_eq!(look("glass/glass_limotint", SOLID, false, "platform", false, false, "x/body_a.modelbin"), Some("Plastic"));
+        assert_eq!(look("glass/glass_window_side", SEE_THROUGH, false, "platform", false, false, "x/body_a.modelbin"), Some("Glass"));
+        assert_eq!(look("lamp/emitter_ch1", SOLID, false, "doors", false, false, "x/wingMirrorL_a.modelbin"), Some("Indicator"));
+        assert_eq!(look("glass/glass_limotint", SOLID, false, "secondarylights", false, false, ""), Some("Taillight"));
+        assert_eq!(look("badge/mfr_badge_ch1", DECAL, false, "bumperf", true, false, ""), None);
+        assert_eq!(look("detail/grille", DECAL, false, "bumperf", true, false, ""), Some("Plastic"));
+        assert_eq!(look("glass/glass", SEE_THROUGH, true, "gauges", true, false, ""), None);
+        assert_eq!(look("leather/leather", SOLID, true, "seats", true, false, ""), Some("Leather"));
+        assert_eq!(look("fabric/carpet", SOLID, true, "floor", true, false, ""), Some("Carpet"));
+        assert_eq!(look("fabric/alcantara_ch1", SOLID, true, "seats", true, false, ""), Some("Fabric"));
+        assert_eq!(look("plastic/plastic", SOLID, true, "dash", true, false, ""), Some("Softtrim"));
+        assert_eq!(look("plastic/plastic", SOLID, false, "engine", true, false, ""), Some("Plastic"));
+        assert_eq!(look("metal/aluminum", SOLID, false, "engine", true, false, ""), Some("Enginemetal"));
+        assert_eq!(look("metal/aluminum", SOLID, true, "dash", true, false, ""), Some("Metal"));
+        assert_eq!(look("metal/anodizedmetal", SOLID, false, "engine", true, false, ""), Some("Enginepaint"));
+        assert_eq!(look("metal/chrome", SOLID, false, "exhaust", true, false, ""), Some("Chrome"));
+        assert_eq!((thing("enginebay_a__slod"), thing("enginebay_b"), thing("engine_a"), thing("body")), ("enginebay", "enginebay", "engine", "body"));
     }
 
     #[test]
@@ -1071,22 +1517,22 @@ mod tests {
     /// panels: opaque, the car's colour, no picture (BMW_98_325iFD_89, 2026-12-18). They are the livery now.
     #[test]
     fn livery_stickers_are_the_livery_not_paint() {
-        assert_eq!(look("carpaint_default/livery_sticker", DECAL, false, "windows", true, true), Some("Livery"));
-        assert_eq!(look("carpaint_default/livery_sticker", DECAL, false, "doors", true, true), Some("Livery"));
-        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "body", true, true), None);
-        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "body", true, false), Some("Paint"));
+        assert_eq!(look("carpaint_default/livery_sticker", DECAL, false, "windows", true, true, ""), Some("Livery"));
+        assert_eq!(look("carpaint_default/livery_sticker", DECAL, false, "doors", true, true, ""), Some("Livery"));
+        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "body", true, true, ""), None);
+        assert_eq!(look("carpaint_default/carpaint", SOLID, false, "body", true, false, ""), Some("Paint"));
     }
 
     #[test]
     fn stock_parts_follow_the_stock_body() {
-        let u = |id, stock, body| Upgrade { id, stock, body };
+        let u = |id, stock, body| Upgrade { id, level: 0, stock, body };
         let parts = vec![
             (2, vec![u(100, true, -1), u(200, false, -1)]),
             (34, vec![u(201, true, 200), u(101, true, 100)]),
             (9, vec![u(7, true, -1)]),
             (41, vec![u(5, false, 1)]),
         ];
-        let s = Scene { models: Vec::new(), parts }.stock();
+        let s = Scene { ordinal: 0, models: Vec::new(), parts }.stock();
         assert_eq!((s[&2], s[&34], s[&9], s[&41]), (100, 101, 7, 5));
     }
 
@@ -1103,5 +1549,87 @@ mod tests {
     fn other_files_are_refused() {
         assert!(bundle(b"PK\x03\x04aaaaaaaaaaaaaaaaaaaaaa").is_err());
         assert!(Scene::read(&[7, 0, 1, 2, 3]).is_err());
+    }
+
+    /// The meshes and bones of a car's models whose path has VCS_WHAT in it, in the car's space (VCS_CARS: zips, or folders of them, with
+    /// `;` between; VCS_OUT: a JSON file). Only looks.
+    #[test]
+    #[ignore = "needs Forza Horizon 6"]
+    fn meshes_of_some_models() {
+        use rayon::prelude::*;
+        let what = std::env::var("VCS_WHAT").unwrap().to_lowercase();
+        let mut zips: Vec<std::path::PathBuf> = Vec::new();
+        for p in std::env::var("VCS_CARS").unwrap().split(';').map(std::path::PathBuf::from) {
+            if p.is_dir() {
+                zips.extend(std::fs::read_dir(&p).unwrap().filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"))));
+            } else {
+                zips.push(p);
+            }
+        }
+        let one = |path: &std::path::PathBuf| -> Result<Value> {
+            let mut car = Car::open(path)?;
+            let shown = car.scene.shown(&car.scene.stock());
+            let mut rows = Vec::new();
+            for s in shown {
+                let (short, matrix, entry, assembly) = {
+                    let m = &car.scene.models[s.model];
+                    let p = m.path.to_lowercase().replace('\\', "/");
+                    let Some(e) = forza_parts::file_of(&m.path).filter(|f| p.contains(&what) && car.has(f)) else { continue };
+                    (forza_parts::short(&m.path).to_string(), m.matrix, e, m.assembly.clone())
+                };
+                let b = car.read(&entry)?;
+                let blobs = bundle(&b)?;
+                let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
+                let mats = templates(&blobs);
+                let mut meshes = Vec::new();
+                for x in blobs.iter().filter(|b| &b.tag == b"Mesh") {
+                    let mesh = Mesh::read(x)?;
+                    let bone = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i));
+                    let m = mul(&matrix, bone.map_or(&IDENTITY, |b| &b.2));
+                    let at = triangles(&mesh, &blobs).ok().and_then(|s| bbox(s.pos.iter().map(|p| apply(&m, *p)).collect::<Vec<_>>().iter()));
+                    let shape = std::env::var("VCS_SHAPES").is_ok().then(|| triangles(&mesh, &blobs).ok().map(|s| json!([s.pos.iter().map(|p| apply(&m, *p)).collect::<Vec<_>>(), s.idx]))).flatten();
+                    meshes.push(json!({ "bone": bone.map(|b| b.0.clone()), "template": mats.get(&mesh.material), "bucket": mesh.bucket, "detail": mesh.detail & s.level, "triangles": mesh.indices / 3, "box": at, "shape": shape }));
+                }
+                let names: Vec<_> = bones.iter().map(|b| json!([b.0, b.1, mul(&matrix, &b.2)])).collect();
+                rows.push(json!({ "model": short, "assembly": assembly, "level": s.level, "bones": names, "meshes": meshes }));
+            }
+            Ok(json!({ "car": car.name, "models": rows }))
+        };
+        let all: Vec<Value> = zips.par_iter().map(|p| one(p).unwrap_or_else(|e| json!({ "car": p.file_stem().map(|s| s.to_string_lossy().into_owned()), "error": format!("{e:#}") }))).collect();
+        std::fs::write(std::env::var("VCS_OUT").unwrap(), serde_json::to_string(&all).unwrap()).unwrap();
+        println!("{} cars", all.len());
+    }
+
+    /// What each detail bit of a car holds (VCS_CAR: its zip). Only looks.
+    #[test]
+    #[ignore = "needs Forza Horizon 6"]
+    fn what_the_details_hold() {
+        let path = std::env::var("VCS_CAR").unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let names: HashMap<String, String> = zip.file_names().map(|n| (n.to_lowercase().replace('\\', "/"), n.to_owned())).collect();
+        let mut open = |n: &str| { let mut b = Vec::new(); zip.by_name(n).unwrap().read_to_end(&mut b).unwrap(); b };
+        let scene = names.iter().filter(|n| n.0.ends_with(".carbin")).min_by_key(|n| n.0.len()).unwrap().1.clone();
+        let scene = Scene::read(&open(&scene)).unwrap();
+        let stock = scene.stock();
+        let mut sum = [0usize; 8];
+        for m in &scene.models {
+            let p = m.path.to_lowercase().replace('\\', "/");
+            if !m.upgrades.as_ref().is_none_or(|ids| stock.get(&m.part).is_some_and(|s| ids.contains(s))) { continue }
+            let Some(e) = p.find("/scene/").and_then(|i| names.get(&p[i + 1..])) else { println!("- {p} not in zip"); continue };
+            let b = open(e);
+            let blobs = bundle(&b).unwrap();
+            let mats = templates(&blobs);
+            let mut n = [0usize; 8];
+            let mut used: BTreeMap<String, usize> = BTreeMap::new();
+            for x in blobs.iter().filter(|b| &b.tag == b"Mesh") {
+                let Ok(mesh) = Mesh::read(x) else { continue };
+                let Some(t) = mats.get(&mesh.material) else { continue };
+                for k in 0..8 { if mesh.detail & m.detail & (1 << k) != 0 { n[k] += mesh.indices / 3 } }
+                if mesh.detail & 1 != 0 { *used.entry(format!("{t}:{}", mesh.bucket)).or_default() += mesh.indices / 3 }
+            }
+            (0..8).for_each(|k| sum[k] += n[k]);
+            println!("{:>16} {:<32} {:08b} {:?} {}", m.assembly, p.rsplit('/').next().unwrap(), m.detail, &n[..4], if p.contains("engine") || p.contains("interior") { format!("{used:?}") } else { String::new() });
+        }
+        println!("SUM {sum:?}");
     }
 }

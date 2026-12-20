@@ -16,6 +16,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use bcpack::format::Mode;
 use bcpack::pixels;
+use rayon::prelude::*;
 use vicerpf_core::platform::{Format, Place, Platform};
 
 /// One texture of a dictionary.
@@ -297,9 +298,20 @@ fn half(img: &Image) -> Image {
     Image { width: w, height: h, kind: img.kind, px }
 }
 
+/// Whole blocks (4x4 RGBA pixels, rows of `width`) in a block format. No block depends on another, so bands of rows are
+/// done at the same time: BC7 takes some 25 s for 2048x2048 pixels on one core.
+fn compress(rgba: &[u8], width: usize, variant: block_compression::CompressionVariant) -> Vec<u8> {
+    const ROWS: usize = 16;
+    let (w, pitch) = (width as u32, width * 4);
+    let mut out = vec![0u8; variant.blocks_byte_size(w, (rgba.len() / pitch) as u32)];
+    let band = variant.blocks_byte_size(w, ROWS as u32);
+    out.par_chunks_mut(band).zip(rgba.par_chunks(pitch * ROWS)).for_each(|(o, i)| block_compression::encode::compress_rgba8(variant, i, o, w, (i.len() / pitch) as u32, pitch as u32));
+    out
+}
+
 /// The elements (row-major) of `img` in DXGI format `dxgi`: the inverse of `decode` for the pixel formats.
 fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
-    use block_compression::{encode::compress_rgba8, BC7Settings, CompressionVariant as V};
+    use block_compression::{BC7Settings, CompressionVariant as V};
     // 8-bit RGBA (of 16-bit samples the top byte)
     let rgba = || -> Result<Vec<u8>> {
         Ok(match img.kind {
@@ -349,9 +361,7 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
                     padded[(y * pw + x) * 4..][..4].copy_from_slice(&src[o..o + 4]);
                 }
             }
-            let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
-            compress_rgba8(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
-            out
+            compress(&padded, pw, variant)
         }
     })
 }
@@ -621,6 +631,19 @@ mod tests {
 
     fn gfx10() -> &'static Tiling {
         (XBOX_SERIES.tiling)(5).unwrap()
+    }
+
+    /// Compressed in bands, an image has the blocks it has compressed in one go, also when its height is no whole number of bands.
+    #[test]
+    fn bands_of_blocks_are_the_whole_picture() {
+        use block_compression::{BC7Settings, CompressionVariant as V};
+        for (variant, w, h) in [(V::BC7(BC7Settings::alpha_basic()), 24usize, 44usize), (V::BC1, 64, 36), (V::BC3, 8, 4), (V::BC7(BC7Settings::alpha_basic()), 16, 32)] {
+            let px: Vec<u8> = (0..w * h * 4).map(|i| ((i * 7919) >> 3) as u8 ^ (i / 97) as u8).collect();
+            let mut whole = vec![0u8; variant.blocks_byte_size(w as u32, h as u32)];
+            block_compression::encode::compress_rgba8(variant, &px, &mut whole, w as u32, h as u32, w as u32 * 4);
+            assert!(whole.iter().any(|b| *b != 0));
+            assert_eq!(compress(&px, w, variant), whole);
+        }
     }
 
     /// An image put into a texture with a full mip chain reads back as level 0, in a pixel format and

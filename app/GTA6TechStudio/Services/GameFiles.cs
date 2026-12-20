@@ -244,7 +244,9 @@ public static class EditMod
         {
             var path = Path.GetRelativePath(Folder, f).Replace('\\', '/');
             if (!path.Contains('/') || ModActions.IsProjectDirectory(path.Split('/')[0])) continue;
-            if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
+            // the editors' lists of changes are of the file they are named after
+            if (path.EndsWith(".vcsadd", StringComparison.OrdinalIgnoreCase)) path = path[..^7];
+            else if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
             else if ((path.EndsWith(".xml") || path.EndsWith(".json")) && GameFiles.CanEdit(path[..path.LastIndexOf('.')])) path = path[..path.LastIndexOf('.')];
             list.Add(path);
         }
@@ -259,11 +261,13 @@ public static class EditMod
     /// <summary>What the pages do when another mod is opened: save into the old one, then read what they show from the new one.</summary>
     // Required pages stay alive when the frame evicts optional views. Keep one binding
     // per editor, and snapshot before awaiting so navigation cannot invalidate a save.
-    private static readonly Dictionary<Type, (Func<Task> Save, Func<Task> Reload)> Pages = new();
-    internal static void Register(Type page, Func<Task> save, Func<Task> reload) => Pages[page] = (save, reload);
+    private static readonly Dictionary<Type, (Func<Task<bool>> Save, Func<Task> Reload)> Pages = new();
+    /// <param name="save">saves what isn't saved yet; false when there was nothing</param>
+    internal static void Register(Type page, Func<Task<bool>> save, Func<Task> reload) => Pages[page] = (save, reload);
 
     private static bool _busy;
     internal static bool Busy => _busy;
+    internal static Task RunAsync(Func<Task<bool>> operation) => RunAsync(async () => { _ = await operation(); });
     internal static async Task RunAsync(Func<Task> operation)
     {
         if (_busy) throw new ToolException("Another editor is saving or opening this mod. Try again when it finishes.");
@@ -272,9 +276,12 @@ public static class EditMod
         finally { _busy = false; }
     }
 
-    internal static async Task SaveEditorsAsync()
+    /// <summary>Saves what the editors have open; whether there was anything to save.</summary>
+    internal static async Task<bool> SaveEditorsAsync()
     {
-        foreach (var page in Pages.Values.ToArray()) await page.Save();
+        bool any = false;
+        foreach (var page in Pages.Values.ToArray()) any |= await page.Save();
+        return any;
     }
 
     public static bool Exists(string name) => Directory.Exists(ModInstaller.FolderOf(name));
@@ -301,15 +308,30 @@ public static class EditMod
     public static Task OpenAsync(string name) => RunAsync(async () =>
     {
         if (!ModInstaller.IsValidName(name)) throw new ToolException("Invalid mod name.");
-        await SaveEditorsAsync();
-        if (HasContent && await ModInstaller.PackageAsync(Folder, Name) is { } error)
+        // the old mod is checked when something more went into it, not each time another one is opened
+        if ((await SaveEditorsAsync() || !File.Exists(Path.Combine(Folder, "vicerpf-mod.json"))) && HasContent && await ModInstaller.PackageAsync(Folder, Name) is { } error)
             throw new ToolException(error);
         Name = name;
         await ReloadEditorsAsync();
     });
 
+    /// <summary>The files of the open mod were replaced: the editors read them again.</summary>
+    internal static Task ReloadAsync() => RunAsync(ReloadEditorsAsync);
+
+    /// <summary>A mod's folder was deleted: when it is the open one, the editors show an empty mod, and don't save the old one again.</summary>
+    internal static async Task GoneAsync(string folder)
+    {
+        if (string.Equals(Path.GetFullPath(folder), Path.GetFullPath(Folder), StringComparison.OrdinalIgnoreCase))
+        {
+            try { await ReloadEditorsAsync(); }
+            catch (ToolException ex) { App.Log($"editors after a mod was deleted: {ex.Message}"); }
+        }
+        Changed?.Invoke();
+    }
+
     private static async Task ReloadEditorsAsync()
     {
+        CarWheels.Drop();
         var errors = new List<string>();
         foreach (var (type, page) in Pages.ToArray())
         {
@@ -366,6 +388,11 @@ public static class EditMod
         var at = file.In(Folder);
         if (file.Form == "/") { if (Directory.Exists(at)) Directory.Delete(at, true); }
         else if (File.Exists(at)) File.Delete(at);
+        if (DataChanges.FileIn(Folder, file.Entry) is var list && File.Exists(list))
+        {
+            File.Delete(list);
+            CarWheels.Drop();
+        }
         Changed?.Invoke();
     }
 }

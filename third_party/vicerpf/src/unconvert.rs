@@ -3,7 +3,9 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
-//! - `<entry>.vcsadd` (Vice City Studio, the vehicle index and class manifests): add-on vehicles, `addon::apply`.
+//! - `<entry>.vcsadd` (Vice City Studio, the vehicle index and class manifests): add-on vehicles, `addon::apply`; of a data
+//!   resource: what it changes of the items it names, `pso::items::apply`. For
+//!   any other file: some of its u32s by where they are, `words`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -40,6 +42,21 @@ fn utf8(b: &[u8], p: &Path) -> Result<String> {
     }
 }
 
+/// `{"words": [[offset, the game's u32 there, the new one], ...]}` put into `out`. `data` is the game's own: when a word
+/// isn't what it was, the game has another version of the file, and nothing in it is where it was.
+fn words(data: &[u8], out: &mut [u8], text: &str) -> Result<()> {
+    let v: serde_json::Value = serde_json::from_str(text)?;
+    let list = v.get("words").and_then(|w| w.as_array()).context("no list of words")?;
+    for w in list {
+        let n = |i: usize| w.get(i).and_then(|x| x.as_u64()).and_then(|x| u32::try_from(x).ok()).context("a word is [offset, was, now]");
+        let (at, was, now) = (n(0)? as usize, n(1)?, n(2)?);
+        let there = data.get(at..at + 4).context("a word past the end of the file")?;
+        ensure!(there == was.to_le_bytes(), "made for another version of the game: save the mod again in Vice City Studio");
+        out[at..at + 4].copy_from_slice(&now.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
 pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
@@ -58,7 +75,40 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ => m.clone(),
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
+    // `{"words": ...}` is the other form a `.vcsadd` has
+    let resource = data.get(0x10..0x14) == Some(b"0DRP") && !data.starts_with(b"PSIN")
+        && !files.iter().any(|(m, p)| m == ".vcsadd" && read(p).is_ok_and(|b| b.windows(7).any(|w| w == b"\"words\"")));
     match &files[..] {
+        // the changes to a data resource, its XML's and those that name what they change, put straight into it, several mods'
+        // put together (Vice City Studio); map and type files, whose mods add objects, go the longer way below
+        _ if resource && files.iter().all(|f| f.0 == ".vcsadd" || f.0 == ".xml") => {
+            // of one mod the XML first: what it names comes on top
+            let mut files: Vec<&(String, PathBuf)> = files.iter().collect();
+            for i in 1..files.len() {
+                if files[i].0 == ".xml" && files[i - 1].0 == ".vcsadd" && files[i].1.parent() == files[i - 1].1.parent() {
+                    files.swap(i - 1, i);
+                }
+            }
+            let mut all = files.iter().map(|(m, p)| Ok((p.display().to_string(), m == ".xml", utf8(&read(p)?, p)?))).collect::<Result<Vec<_>>>()?;
+            let maps = ["map", "typ"].iter().any(|x| name.to_ascii_lowercase().ends_with(&platform.ext(x)));
+            if !(maps && all.iter().any(|f| f.1)) {
+                if let Some(out) = crate::pso::items::apply(data, virt, &all)? {
+                    return Ok(out);
+                }
+            }
+            // an XML that does more: the XMLs first, the others' changes into what they make
+            let xmls: Vec<(String, String)> = all.iter().filter(|f| f.1).map(|f| (f.0.clone(), f.2.clone())).collect();
+            all.retain(|f| !f.1);
+            let out = match &xmls[..] {
+                [one] => crate::pso::apply(data, virt, &one.1)?,
+                _ => crate::pso::apply(data, virt, &crate::pso::merge(data, virt, &xmls, maps)?)?,
+            };
+            if all.is_empty() {
+                return Ok(out);
+            }
+            let grown = out.len() as u64 - (data.len() as u64 - virt);
+            crate::pso::items::apply(&out, grown, &all)?.context("no changes were read")
+        }
         // several (one per mod): what each changed is put together (Vice City Studio)
         [_, _, ..] if files.iter().all(|f| f.0 == ".xml") && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
             let all = files.iter().map(|(_, p)| Ok((p.display().to_string(), utf8(&read(p)?, p)?))).collect::<Result<Vec<_>>>()?;
@@ -80,6 +130,14 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ if files.iter().all(|f| f.0 == ".vcsadd") && data.starts_with(b"PSIN") => {
             let adds = files.iter().map(|(_, p)| Ok((utf8(&read(p)?, p)?, p.clone()))).collect::<Result<Vec<_>>>()?;
             crate::addon::apply(data, &adds)
+        }
+        // the rows of a table that mods change (Vice City Studio, which car sounds how): several (one per mod) applied in order
+        _ if files.iter().all(|f| f.0 == ".vcsadd") => {
+            let mut out = data.to_vec();
+            for (_, p) in &files {
+                words(data, &mut out, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?;
+            }
+            Ok(out)
         }
         [(m, p)] if m == ".xml" && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
             let xml = utf8(&read(p)?, p)?;
@@ -155,6 +213,20 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mods_change_words_of_one_table() {
+        let data: Vec<u8> = (1u32..6).flat_map(u32::to_le_bytes).collect();
+        let mut out = data.clone();
+        words(&data, &mut out, r#"{"words":[[4,2,90]]}"#).unwrap();
+        // another mod, of which the later wins where both change one
+        words(&data, &mut out, r#"{"words":[[4,2,91],[16,5,92]]}"#).unwrap();
+        let now: Vec<u32> = out.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(now, [1, 91, 3, 4, 92]);
+        for bad in [r#"{"words":[[4,7,90]]}"#, r#"{"words":[[18,5,1]]}"#, r#"{"words":[[4,2]]}"#, "{}"] {
+            assert!(words(&data, &mut out, bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn an_rbf_entry_is_written_again_from_its_xml() {

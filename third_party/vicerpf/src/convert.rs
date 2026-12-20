@@ -207,7 +207,12 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         if let Some(g) = GAME.get() {
             ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names, WHEELS.get().map(Vec::as_slice)));
         }
-        if WHEELS.get().is_some() {
+        let whole = WITH_VEHICLE.load(std::sync::atomic::Ordering::Relaxed);
+        if WHEELS.get().is_some() && whole {
+            // a geometry for each piece that is painted on its own, as they have alone
+            let wheels: Vec<_> = ds.drain(own..).map(crate::vehicle::by_paint).collect();
+            ds.extend(wheels);
+        } else if WHEELS.get().is_some() {
             // --wheels: them alone
             ds.drain(..own);
             ensure!(!ds.is_empty(), "{name} has no wheels with these parts");
@@ -381,6 +386,8 @@ static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// `--wheels`: the parts whose wheels are written instead of the vehicle (unset without the option).
 static WHEELS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+/// `--with-vehicle`: the vehicle is written with them.
+pub static WITH_VEHICLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)

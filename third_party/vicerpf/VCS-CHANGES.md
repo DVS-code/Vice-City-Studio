@@ -22,8 +22,22 @@ An added entry is stored in the form (resource or plain file) of the entry its `
 
 `mod addon <game> --like <donor> --name <new> -o <mod>` writes an add-on vehicle into a mod folder: a copy of a stock vehicle under a new model name (at most as long as the donor's), every file added beside the donor's, and built models of the donor (`--models`) used in place of its own, its add-on parts included. The vehicle index and the class manifest get a new converted form, `<entry>.vcsadd` (JSON: `root_files` for vehiclecontent.zmt, `models` for vehicles_<class>.zmt), which every installed mod's are applied from, in load order, so add-on mods merge. `checksum` in `src/pso.rs` is `pub(crate)` for it. See `src/addon.rs`, and the `.vcsadd` arm of `src/unconvert.rs`.
 
+A `.vcsadd` beside any other file holds `{"words": [[offset, was, now], ...]}`: u32s changed where they are, every installed mod's in load order, refused when the game's file doesn't have `was` there. The sound table of which car sounds how is changed this way. See `words` in `src/unconvert.rs`.
+
 `convert --wheel-models <folder>` draws vehicles with the wheel models of that folder (`<name><level>.zdr`, read with the tag above) in place of the archive's: the Wheel Editor's pictures of a mod's own rims and tyres. See `WHEEL_FILES` in `src/vehicle.rs`.
 
 Several mods can change one PSIN file or PSO resource through `.xml` files; before, the second mod was refused. Each file is compared with the game's own, what each changed is put together, and the later mod wins where two changed one value. Map and type files take the items every mod adds, and the boxes of a map file are as large as any mod made them. For other entries only one mod may add items, since the game finds them by number. See `merge` in `src/pso.rs`.
+
+A `.vcsadd` beside a PSO resource can also name the items it changes: `{"copies": [...], "lists": [...], "values": [...]}`, where a path goes from the root by member and `[<name's hash>]` is the item of an array with that name. `copies` adds a copy of an item under a new name with some values and lists of its own, `lists` replaces a list of hashes (it can be emptied, and an empty one filled), `values` one value; `was` must be what the game has, else the file is refused as made for another version. They go straight into the data, and those of several mods are put together, the later mod's where two change the same thing. An edited XML that changes only values and lists of hashes takes the same way, so the vehicles' recipes (130 MB as XML) go in within a second or two. See `src/pso/items.rs` and the PSO arm of `src/unconvert.rs`.
+
+`vehicles <game> -o <json>` writes what Vice City Studio needs of all vehicles at once, straight from the data: recipes and parts, rims and tyres, light records with their groups of lamps, the light models, and the tuning options with the model, the bone and the hidden bones of each. `--with <mod folder>` reads it as that mod changes it. See `src/pso/cars.rs`.
+
+`convert --wheels <parts> --with-vehicle` writes the whole vehicle with those wheels instead of the wheels alone. See `WITH_VEHICLE` in `src/convert.rs`.
+
+A PSO resource that grows has its virtual block padded to whole 64 KiB. The game gives a virtual block two pieces of memory, its whole 64 KiB parts and the rest, and they need not be neighbours; the line between them moves with the size, and a list across it crashed the game while loading. `verify --deep` and every install refuse a resource with a list across the line, and a mod's file that says where its virtual block ends (the tag above) is padded on the way in. See `one_block` and `across` in `src/pso.rs`, and `settled` in `src/modpack.rs`.
+
+What is added to a PSO resource starts where a struct of its region would: a region is an array of its type, and the game walks it from its first byte to its last by the struct's size. It was put at a multiple of 16, which left a region of 24 or 40 byte structs with bytes between two of them. A region that would not be whole is refused. See `Doc::unit` in `src/pso.rs`. mods.json says which `writer` built the archives, and those of an earlier one are built again instead of being taken for unchanged. See `WRITER` in `src/mods.rs`.
+
+`mod addon --changes <json>` gives the new vehicle's own data the changes of such a `.vcsadd`, written for the donor's names, and `--info-only` writes that data again without the models. See `src/addon.rs`.
 
 Its `.github` folder is left out.

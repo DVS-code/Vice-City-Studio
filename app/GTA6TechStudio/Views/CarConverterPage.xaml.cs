@@ -79,6 +79,13 @@ public sealed partial class CarConverterPage : Page
         _previewViewport.SizeChanged += (_, _) => _orbit.Apply();
         _previewViewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_previewViewport);
+        PutGrid();
+    }
+
+    /// <summary>The grid goes under the model.</summary>
+    private void PutGrid()
+    {
+        if (_previewGrid != null && _workshop != null) _previewGrid.HxTransform3D = SDX.Matrix.Translation(0, _workshop.Scene.Bounds.Minimum.Y, 0);
     }
 
     private void ReleasePreview()
@@ -160,13 +167,13 @@ public sealed partial class CarConverterPage : Page
         string? warning = null;
         var ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".obj")
-            warning = "An .obj has no separate doors, bonnet or boot: nothing will open. Use a .glb in parts.";
+            warning = "An .obj has no separate doors, hood or trunk: nothing will open. Use a .glb in parts.";
         else if (read != null)
         {
             var names = read.Scene.Meshes.Select(m => m.Piece.ToLowerInvariant()).Distinct().ToList();
             bool door = names.Any(n => n.Contains("door")), front = names.Any(n => n.Contains("hood") || n.Contains("bonnet")),
                 back = names.Any(n => n.Contains("trunk") || n.Contains("tailgate") || n.Contains("bootlid") || n.Contains("hatch") || n.Contains("boot"));
-            var missing = new[] { door ? null : "doors", front ? null : "bonnet", back ? null : "boot" }.OfType<string>().ToList();
+            var missing = new[] { door ? null : "doors", front ? null : "hood", back ? null : "trunk" }.OfType<string>().ToList();
             if (read.Stats.Parts <= 1)
                 warning = "This model is one single part: nothing on it will open.";
             else if (missing.Count > 0)
@@ -224,6 +231,19 @@ public sealed partial class CarConverterPage : Page
             var box = MaterialsPanel.Children.OfType<Grid>().SelectMany(g => g.Children.OfType<ComboBox>()).First(b => ((CarMaterial)b.Tag).Name == a[2]);
             box.SelectedIndex = _finishList.IndexOf(a[3]);
             return string.Join(", ", _finishes.Select(f => $"{f.Key}={f.Value}"));
+        }
+        if (a[1] == "engine")   // workshop|engine[|<engine pack>|<exhaust pack>], - for the game car's own
+        {
+            for (int i = 0; i < 300 && EngineText.Text.StartsWith("Looking"); i++) await Task.Delay(100);
+            foreach (var (box, at) in new[] { (EngineBox, 2), (ExhaustBox, 3) })
+                if (a.Length > at) box.SelectedItem = box.Items.OfType<ComboBoxItem>().First(i => a[at] == "-" ? i.Tag == null : $"{i.Content}".Contains(a[at]));
+            string Of(ComboBox b) => $"{(b.SelectedItem as ComboBoxItem)?.Content} of {b.Items.Count} [{string.Join(", ", b.Items.OfType<ComboBoxItem>().Skip(1).Take(3).Select(i => i.Content))}]";
+            return $"card {EngineCard.Visibility}; {EngineText.Text}; engine {Of(EngineBox)}; exhaust {Of(ExhaustBox)}";
+        }
+        if (a[1] == "side")   // workshop|side[|keep or mirror]: whether a right-hand-drive car's cabin stays as it is
+        {
+            if (a.Length > 2) { KeepSideBox.IsChecked = a[2] == "keep"; while (PreviewBusy.IsActive) await Task.Delay(100); }
+            return $"{SidePanel.Visibility} keep {KeepSideBox.IsChecked} {Path.GetFileName(Path.GetDirectoryName(ModelFile.Open(ModelPath)))}";
         }
         if (a[1] == "mode") { ViewModeBox.SelectedItem = a[2]; await Task.Delay(500); return "ok"; }
         if (a[1] == "addon")   // workshop|addon|<model name>, or workshop|addon|- to replace the donor
@@ -283,6 +303,7 @@ public sealed partial class CarConverterPage : Page
         int step = Step;
         SavedCard.Visibility = ImportCard.Visibility = step == 0 ? Visibility.Visible : Visibility.Collapsed;
         DonorCard.Visibility = FitCard.Visibility = step == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ShowEngineCard();
         MaterialsCard.Visibility = step == 2 ? Visibility.Visible : Visibility.Collapsed;
         BuildCard.Visibility = step == 3 ? Visibility.Visible : Visibility.Collapsed;
         WorkshopHint.Text = step switch
@@ -317,13 +338,14 @@ public sealed partial class CarConverterPage : Page
             try
             {
                 var model = await Task.Run(() => ModelFile.Open(key.ModelPath));
-                var (list, finishes, warnings) = await Vehicles.MaterialsAsync(model, key.Item2);
+                var (list, finishes, warnings, forza) = await Vehicles.MaterialsAsync(model, key.Item2);
                 if ((ModelPath, SelectedTurns()) != key) return;
                 _materials = list;
                 _finishList = finishes;
                 _materialsOf = key;
                 foreach (var gone in _finishes.Keys.Where(k => list.All(m => m.Name != k)).ToList()) _finishes.Remove(gone);
                 MaterialsText.Text = string.Join(" ", warnings);
+                ShowUpgrades(forza);
             }
             catch (Exception ex)
             {
@@ -337,8 +359,10 @@ public sealed partial class CarConverterPage : Page
 
     private static readonly Dictionary<string, string> FinishNames = new()
     {
-        ["paint"] = "Paint", ["glass"] = "Glass", ["headlight"] = "Headlight", ["taillight"] = "Tail light", ["metal"] = "Metal",
-        ["rubber"] = "Rubber", ["plastic"] = "Plastic", ["livery"] = "Livery", ["none"] = "None (left out)"
+        ["paint"] = "Paint", ["glass"] = "Glass", ["headlight"] = "Headlight", ["taillight"] = "Tail light", ["brakelight"] = "Brake light",
+        ["indicator"] = "Indicator", ["marker"] = "Side marker", ["reverselight"] = "Reversing light", ["foglight"] = "Fog light", ["platelight"] = "Plate light", ["metal"] = "Metal",
+        ["chrome"] = "Chrome", ["darkmetal"] = "Dark metal", ["enginemetal"] = "Engine metal", ["enginepaint"] = "Engine paint", ["softtrim"] = "Soft plastic",
+        ["leather"] = "Leather", ["fabric"] = "Fabric", ["carpet"] = "Carpet", ["rubber"] = "Rubber", ["plastic"] = "Black plastic", ["livery"] = "Livery", ["gauges"] = "Working gauges", ["none"] = "None (left out)"
     };
 
     private void FillMaterials()
@@ -385,13 +409,24 @@ public sealed partial class CarConverterPage : Page
     {
         "paint" => new(0.75f, 0.12f, 0.1f, 1),
         "glass" => new(0.45f, 0.7f, 0.95f, 1),
-        "headlight" => new(1f, 0.95f, 0.6f, 1),
-        "taillight" => new(0.9f, 0.25f, 0.5f, 1),
+        "headlight" or "foglight" or "reverselight" or "platelight" => new(1f, 0.95f, 0.6f, 1),
+        "taillight" or "brakelight" => new(0.9f, 0.25f, 0.5f, 1),
+        "indicator" or "marker" => new(1f, 0.55f, 0.1f, 1),
         "metal" => new(0.7f, 0.72f, 0.75f, 1),
         "rubber" => new(0.08f, 0.08f, 0.08f, 1),
         "livery" => new(0.95f, 0.95f, 0.95f, 1),
+        "gauges" => new(0.2f, 0.75f, 0.4f, 1),
         "wheel" => new(0.95f, 0.6f, 0.1f, 1),
         "none" => new(0.2f, 0.2f, 0.22f, 1),
+        // spread out a little, so that they can be told apart
+        "chrome" => new(0.85f, 0.9f, 0.95f, 1),
+        "darkmetal" => new(0.4f, 0.42f, 0.48f, 1),
+        "enginemetal" => new(0.55f, 0.6f, 0.5f, 1),
+        "enginepaint" => new(0.2f, 0.35f, 0.3f, 1),
+        "leather" => new(0.55f, 0.32f, 0.18f, 1),
+        "fabric" => new(0.35f, 0.4f, 0.6f, 1),
+        "carpet" => new(0.35f, 0.25f, 0.4f, 1),
+        "softtrim" => new(0.22f, 0.24f, 0.3f, 1),
         _ => new(0.3f, 0.32f, 0.35f, 1),
     };
 
@@ -480,7 +515,7 @@ public sealed partial class CarConverterPage : Page
     }
 
     /// <summary>What reads a file that is a pack of cars; null when it is a model.</summary>
-    private Func<string, Task<string?>>? PackReader(string path) => Fivem.IsPack(path) ? FivemCarAsync : Nfs.IsPack(path) ? NfsCarAsync : null;
+    private Func<string, Task<string?>>? PackReader(string path) => ForzaCar(path) ? null : Fivem.IsPack(path) ? FivemCarAsync : Nfs.IsPack(path) ? NfsCarAsync : null;
 
     private void View_Click(object sender, RoutedEventArgs e) => ViewportPage.Open(ModelPath, Path.GetFileName(ModelPath));
 
@@ -489,6 +524,7 @@ public sealed partial class CarConverterPage : Page
         UpdateButtons();
         ResultBar.IsOpen = false;
         _ = LoadPreviewAsync(ModelPath);
+        _ = LoadEngineAsync();
         if (PackReader(ModelPath) is { } read)
         {
             await ImportPackAsync(ModelPath, read);
@@ -526,7 +562,7 @@ public sealed partial class CarConverterPage : Page
     {
         var asked = ++_previewAsked;
         _workshop = null;
-        if (_materialsOf?.Path != path) { _materials = null; _materialsOf = null; _finishes.Clear(); }
+        if (_materialsOf?.Path != path) { _materials = null; _materialsOf = null; _finishes.Clear(); ShowUpgrades(null); }
         ClearPreview();
         StatsText.Text = "No model loaded";
         PreviewEmpty.Visibility = Visibility.Visible;
@@ -545,9 +581,10 @@ public sealed partial class CarConverterPage : Page
             PreviewEmpty.Visibility = Visibility.Collapsed;
             if (Step == 0) WorkshopHint.Text = $"Imported {Path.GetFileName(path)}. Next: the game car it replaces.";
             // the classes come from the converter: read them for the preview's Part classes
-            _ = Task.Run(async () => { try { var (list, f, _) = await Vehicles.MaterialsAsync(opened, SelectedTurnsSafe); DispatcherQueue.TryEnqueue(() => { if (asked == _previewAsked && _materials == null) { _materials = list; _finishList = f; _materialsOf = (path, SelectedTurnsSafe); RenderPreview(); } }); } catch (Exception ex) { App.Log($"converter classes: {ex}"); } });
+            _ = Task.Run(async () => { try { var (list, f, _, forza) = await Vehicles.MaterialsAsync(opened, SelectedTurnsSafe); DispatcherQueue.TryEnqueue(() => { if (asked == _previewAsked && _materials == null) { _materials = list; ShowUpgrades(forza); _finishList = f; _materialsOf = (path, SelectedTurnsSafe); RenderPreview(); } }); } catch (Exception ex) { App.Log($"converter classes: {ex}"); } });
             EnsurePreview();
             RenderPreview();
+            PutGrid();
             _orbit.Frame(snapshot.Scene.Bounds);
         }
         catch (Exception ex)
@@ -562,8 +599,7 @@ public sealed partial class CarConverterPage : Page
         }
     }
 
-    private static bool ForzaCar(string path) =>
-        Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) && path.Contains(Path.Combine("media", "Cars"), StringComparison.OrdinalIgnoreCase);
+    private static bool ForzaCar(string path) => Forza.IsCarFile(path);
 
     private static string FormatStats(CarWorkshopStats s) =>
         $"{s.Triangles:N0} triangles · {s.Vertices:N0} vertices\n" +
@@ -698,6 +734,115 @@ public sealed partial class CarConverterPage : Page
         return stem == donor ? stem[..^1] + "x" : stem;
     }
 
+    // ---------- the engine's sound (Forza's cars) ----------
+
+    private int _engineAsked;
+
+    private void ShowEngineCard()
+    {
+        EngineCard.Visibility = Step == 1 && ForzaCar(ModelPath) ? Visibility.Visible : Visibility.Collapsed;
+        UpgradesCard.Visibility = Step == 1 && UpgradesText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---------- the car's upgrades (Forza's cars) ----------
+
+    /// <summary>Says which upgrades a Forza car brings, and what of it a mod changed.</summary>
+    private void ShowUpgrades(System.Text.Json.Nodes.JsonNode? forza)
+    {
+        var all = Vehicles.UpgradesOf(forza).Where(u => u.Kind != "body").ToList();
+        string Counted(IEnumerable<ForzaUpgrade> of) => string.Join(", ", of.GroupBy(u => CarOptions.KindName(u.Kind)).Select(g => g.Count() == 1 ? g.Key.ToLowerInvariant() : $"{g.Key.ToLowerInvariant()} ({g.Count()})"));
+        var (own, mods, swaps) = (all.Where(u => !u.Original).ToList(), all.Where(u => u.Modified && !u.Original).ToList(), all.Where(u => u is { Original: true, Slot: not null }).ToList());
+        var said = new List<string>();
+        if (own.Count > 0) said.Add($"{own.Count} upgrade{(own.Count == 1 ? " comes" : "s come")} with it for the tuning shops: {Counted(own)}.");
+        if (mods.Count > 0) said.Add($"From a mod: {Counted(mods)}.");
+        if (swaps.Count > 0) said.Add($"A mod changed the car's {Counted(swaps)}; Forza's own {(swaps.Count == 1 ? "is" : "are")} kept as well.");
+        UpgradesText.Text = string.Join(" ", said);
+        ModsBox.Visibility = swaps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ModsBox.SelectedIndex = (bool?)forza?["shell"] == true ? 1 : 0;
+        SidePanel.Visibility = (string?)forza?["wheel"] == "right" ? Visibility.Visible : Visibility.Collapsed;
+        KeepSideBox.IsChecked = Forza.KeepsSide(ModelPath);
+        ShowEngineCard();
+    }
+
+    /// <summary>Reads a right-hand-drive car again, with its cabin as it is or mirrored.</summary>
+    private async void KeepSide_Changed(object sender, RoutedEventArgs e)
+    {
+        var keep = KeepSideBox.IsChecked == true;
+        if (SidePanel.Visibility != Visibility.Visible || Forza.KeepsSide(ModelPath) == keep) return;
+        Forza.KeepSide(ModelPath, keep);
+        await LoadPreviewAsync(ModelPath);
+    }
+
+    /// <summary>Looks for what the car is heard with, and fills the two lists.</summary>
+    private async Task LoadEngineAsync()
+    {
+        int asked = ++_engineAsked;
+        EngineBox.Items.Clear();
+        ExhaustBox.Items.Clear();
+        ShowEngineCard();
+        var zip = ModelPath;
+        if (!ForzaCar(zip)) return;
+        EngineText.Text = "Looking for the car's engine sound…";
+        try
+        {
+            var found = await EngineSounds.LookAsync(zip);
+            if (asked != _engineAsked) return;
+            Fill(EngineBox, found.Engine, found.Packs, "_Eng");
+            Fill(ExhaustBox, found.Exhaust, found.Packs, "_Exh");
+            EngineText.Text = About(found);
+        }
+        catch (Exception ex)
+        {
+            if (asked != _engineAsked) return;
+            App.Log($"converter engine: {ex}");
+            EngineText.Text = $"The engine sounds can't be read: {ex.Message}";
+        }
+    }
+
+    private static void Fill(ComboBox box, EngineChannel? own, List<EnginePack> packs, string kind)
+    {
+        // an engine's place gets engines and an exhaust's exhausts, or whatever there is when there are none
+        if (packs.Where(p => p.Name.EndsWith(kind, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } fits) packs = fits;
+        box.Items.Add(new ComboBoxItem { Content = "The game car's own" });
+        if (own?.File != null) box.Items.Add(new ComboBoxItem { Content = $"This car's own ({own.Name})", Tag = own.File });
+        // those most like the car's own come first: the same engine, then the same maker's
+        var words = (own?.Name ?? "").Split('_');
+        foreach (var p in packs.Where(p => p.File != own?.File)
+                     .OrderByDescending(p => p.Name.Split('_').Zip(words).TakeWhile(w => w.First.Equals(w.Second, StringComparison.OrdinalIgnoreCase)).Count())
+                     .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+            box.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.File });
+        box.SelectedIndex = own?.File != null ? 1 : 0;
+    }
+
+    private static string About(ForzaEngine found)
+    {
+        bool engine = found.Engine?.File != null, exhaust = found.Exhaust?.File != null;
+        var others = found.Packs.Count == 0 ? "" : " You can also choose another engine here.";
+        const string room = " Installing it makes a changed copy of the game's sounds, which takes 28 GB on the mods folder's drive.";
+        if (engine && exhaust) return $"The car's own engine and exhaust come with it.{room}";
+        if (found.Engine == null && found.Exhaust == null) return $"Forza has no engine sound for this car.{others}";
+        if (engine || exhaust) return $"The car's own {(engine ? "engine" : "exhaust")} comes with it, but Forza has no {(engine ? "exhaust" : "engine")} sound for it.{others}{room}";
+        return $"The car's own sound isn't in Forza's folder. Choose the folder it is in.{others}";
+    }
+
+    private EngineSound? ChosenEngine()
+    {
+        if (!ForzaCar(ModelPath)) return null;
+        var (engine, exhaust) = ((EngineBox.SelectedItem as ComboBoxItem)?.Tag as string, (ExhaustBox.SelectedItem as ComboBoxItem)?.Tag as string);
+        return engine == null && exhaust == null ? null : new(engine, exhaust);
+    }
+
+    private async void EngineFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FolderPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        picker.FileTypeFilter.Add("*");
+        if (await picker.PickSingleFolderAsync() is not { } picked) return;
+        App.Settings.ForzaSounds = picked.Path;
+        App.Settings.Save();
+        await LoadEngineAsync();
+    }
+
     private async void Convert_Click(object sender, RoutedEventArgs e) => await ConvertAsync();
 
     private async Task ConvertAsync()
@@ -713,7 +858,8 @@ public sealed partial class CarConverterPage : Page
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 SelectedTurns(), name, _finishes);
             _asksFor = false;
-            PartsPage.Open(donor, car, AddOnName is { } addOn ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", AddOnName);
+            PartsPage.Open(donor, car, AddOnName is { } addOn ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", AddOnName, ChosenEngine(),
+                ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : null);
         }
         catch (Exception ex)
         {

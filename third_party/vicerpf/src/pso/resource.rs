@@ -233,7 +233,8 @@ pub(crate) mod tests {
         let nv = e.len() - (d.len() - virt as usize);
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
         // the numbers, the two arrays again with what they got, each at a multiple of 16
-        assert!(nv - virt as usize <= 32 + 16 + 16 + 16);
+        assert!(super::parse(&e, nv).unwrap().blocks[0].2 <= 32 + 16 + 16 + 16);
+        assert_eq!(nv, 0x1_0000);
     }
 
     /// An item added to an array of references (as a map file's entities are): the struct the last
@@ -258,6 +259,8 @@ pub(crate) mod tests {
         let e = apply(&d, virt, &added).unwrap();
         let nv = e.len() - (d.len() - virt as usize);
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
+        // the new struct right after the old one of 8 bytes: the game walks the region struct by struct
+        assert_eq!(super::parse(&e, nv).unwrap().blocks[0].2, 16);
     }
 
     /// With VICERPF_GAME_DIR: the PSO resources of the package (`0DRP` at +0x10), by top archive and

@@ -2,10 +2,11 @@
 
 Lists the installed mods. When two change the same thing, the one installed last wins.
 
-Two mods can change the same file, for example each a car's handling, or each a part of the map. Both changes are kept, as long as they aren't to the same value or object. The list says which files a mod shares with others; point at the line to see what comes of each. A few files can't take additions from two mods, such as the list of wheel designs. The second install then stops and changes nothing: make both changes in one mod. The shared-file merge has not been checked in the game yet.
+Two mods can change the same file, for example each a car's handling, or each a part of the map. Both changes are kept, as long as they aren't to the same value or object. The list says which files a mod shares with others; point at the line to see what comes of each. A few files can't take additions from two mods, and neither can wheel mods saved before version 0.6.1. The second install then stops and changes nothing: make both changes in one mod, or save the wheel mod again. The shared-file merge has not been checked in the game yet.
 
-- **Install mod folder** adds a mod; **Uninstall** takes one out.
-- **Redeploy** builds all mods again. Do this after a game update.
+- **Install mod folder** adds a mod; **Uninstall** takes one out and keeps its folder, so you can install it again.
+- **Delete…** uninstalls a mod and deletes its folder from your Vice City Studio mods folder. This is permanent: the folder does not go to the Recycle Bin. The button only shows for mods whose folder is there. A mod you installed from somewhere else keeps its files.
+- **Redeploy** builds all mods again. Do this after a game update, or when the page says that mods were installed with an older version.
 - **Last run** shows which changes the game took in its last run.
 
 A mod can also bring [scripts](09-scripts.md) and buttons that open a website or start a program. The app says so before it installs one from a folder. Only install what you trust.

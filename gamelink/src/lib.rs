@@ -7,6 +7,7 @@
 #![no_std]
 extern crate alloc;
 
+mod recipes;
 mod types;
 
 use alloc::format;
@@ -74,6 +75,18 @@ struct Kept(UnsafeCell<Vec<String>>);
 // SAFETY: used inside the tick only, which one thread runs.
 unsafe impl Sync for Kept {}
 static KEPT: Kept = Kept(UnsafeCell::new(Vec::new()));
+
+/// The cars of a recipe that were there before the last one was asked for (`vehicle_request`): not the new one.
+struct There(UnsafeCell<Vec<[u64; 2]>>);
+// SAFETY: as KEPT.
+unsafe impl Sync for There {}
+static THERE: There = There(UnsafeCell::new(Vec::new()));
+
+/// The cars made from a recipe, with where they are.
+fn of_recipe<'a>(g: &'a Game<'_>, recipe: u32) -> Vec<(ScriptHandle, Vec3, Vehicle<'a>)> {
+    g.vehicles().into_iter().filter(|c| matches!(c.creation_config(), Ok(Some((of, _))) if of == recipe))
+        .filter_map(|c| Some((c.entity().handle().ok()?, c.position().ok()?, c))).collect()
+}
 
 enum Out {
     Int(i64),
@@ -311,6 +324,14 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
             alloc::vec![Out::Entity(h)]
         }
         "player_ped" => alloc::vec![Out::Entity(zrox::commands::player_ped(g))],
+        // walks to the car and gets in, as a person does
+        "player_walk_in" => {
+            let car = vehicle(g, v, 0)?;
+            let seat = zrox::Seat::from_script_index(if v.has(1) { v.int(1)? as i32 } else { -1 }).ok_or("a seat is -1 (the driver's) or 0 and up")?;
+            let me = g.ped_from_handle(zrox::commands::player_ped(g)).ok_or("there is no player")?;
+            me.enter_vehicle(&car, seat, zrox::Gait::Walk, None).map_err(e)?;
+            return none;
+        }
         "player_enter" => {
             let car = vehicle(g, v, 0)?;
             g.player().map_err(e)?.enter(&car).map_err(e)?;
@@ -329,11 +350,90 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
             };
             alloc::vec![Out::Entity(car.entity().handle().map_err(e)?)]
         }
+        // how to make a vehicle: one of its recipes (false: it has none) and where to, 6 m ahead of the player unless told.
+        // An add-on car has its donor's recipes under names of its own
+        "vehicle_plan" => {
+            let model = vehicle_model(g, v, 0)?;
+            let all: Vec<u32> = match v.has(1) {
+                true => recipes::of(name64(v.text(1)?)).into_iter().map(|r| v.text(0).map(|n| recipes::on_add_on(n, r))).collect::<Result<_, _>>()?,
+                false => recipes::of(model.hash()),
+            };
+            let me = g.player().map_err(e)?;
+            let (at, heading) = if v.has(2) { (v.vec(2)?, if v.has(5) { v.num(5)? } else { 0.0 }) } else { (me.ahead(6.0).map_err(e)?, me.heading().map_err(e)?.to_degrees()) };
+            // another one each time, as in the streets
+            // SAFETY: every x64 processor has the counter.
+            let turn = unsafe { core::arch::x86_64::_rdtsc() } >> 12;
+            let recipe = if all.is_empty() { Out::Bool(false) } else { Out::Int(i64::from(all[turn as usize % all.len()])) };
+            alloc::vec![recipe, Out::Num(at.x.into()), Out::Num(at.y.into()), Out::Num(at.z.into()), Out::Num(heading.into())]
+        }
+        // asks the game for a car of one of its recipes, as the cars in the streets are made: with its trim, lamps and colours.
+        // It comes a moment later (`vehicle_made`); "busy" (false) while the model loads
+        "vehicle_request" => {
+            let model = vehicle_model(g, v, 0)?;
+            let recipe = v.int(1)? as u32;
+            let (at, heading) = (v.vec(2)?, if v.has(5) { v.num(5)?.to_radians() } else { 0.0 });
+            let there = of_recipe(g, recipe).into_iter().map(|c| c.0.0).collect();
+            alloc::vec![Out::Bool(match g.spawn_vehicle_configured(model, recipe, 0, at, heading) {
+                Ok(_) => {
+                    // SAFETY: inside the tick.
+                    unsafe { *THERE.0.get() = there };
+                    true
+                }
+                Err(zrox::Error::ModelStreaming) => false,
+                Err(error) => return Err(e(error)),
+            })]
+        }
+        // the car that was asked for: of that recipe, new, within 8 m of the place; or false
+        "vehicle_made" => {
+            let (recipe, at) = (v.int(0)? as u32, v.vec(1)?);
+            // SAFETY: inside the tick.
+            let there = unsafe { &*THERE.0.get() };
+            let new = of_recipe(g, recipe).into_iter().filter(|c| !there.contains(&c.0.0) && c.1.distance(at) < 8.0);
+            let best = new.min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)));
+            alloc::vec![best.map_or(Out::Bool(false), |c| Out::Entity(c.0))]
+        }
+        // the recipe a car was made from, or false
+        "vehicle_recipe" => match vehicle(g, v, 0)?.creation_config().map_err(e)? {
+            Some((recipe, _)) => alloc::vec![Out::Int(i64::from(recipe))],
+            None => alloc::vec![Out::Bool(false)],
+        },
         "vehicle_repair" => { vehicle(g, v, 0)?.repair().map_err(e)?; return none }
         "vehicle_flip" => { vehicle(g, v, 0)?.flip_upright().map_err(e)?; return none }
         "vehicle_boost" => { vehicle(g, v, 1)?.boost(v.num(0)?).map_err(e)?; return none }
         // how fast it goes, in metres a second
         "vehicle_speed" => alloc::vec![Out::Num(vehicle(g, v, 0)?.speed().map_err(e)?.into())],
+        // how dirty it is, 0 clean to 1; with a number it becomes that
+        "vehicle_dirt" => {
+            let (car, to) = if v.at(0).kind == ENTITY { (vehicle(g, v, 0)?, 1) } else { (g.player().map_err(e)?.ped_vehicle(g)?, 0) };
+            if v.has(to) {
+                car.set_dirt(v.num(to)?.clamp(0.0, 1.0)).map_err(e)?;
+                return none;
+            }
+            alloc::vec![Out::Num(car.dirt().map_err(e)?.into())]
+        }
+        // the engine on or off, at once
+        "vehicle_engine" => {
+            let (car, at) = if v.at(0).kind == ENTITY { (vehicle(g, v, 0)?, 1) } else { (g.player().map_err(e)?.ped_vehicle(g)?, 0) };
+            car.set_engine_on(v.on(at), true, !v.on(at)).map_err(e)?;
+            return none;
+        }
+        // headlights on or off, high beams on or off
+        "vehicle_lights" => {
+            let (car, at) = if v.at(0).kind == ENTITY { (vehicle(g, v, 0)?, 1) } else { (g.player().map_err(e)?.ped_vehicle(g)?, 0) };
+            car.set_headlights(false, v.on(at)).map_err(e)?;
+            if v.has(at + 1) {
+                car.set_headlights(true, v.on(at + 1)).map_err(e)?;
+            }
+            return none;
+        }
+        // a door by its number: 0 and 1 the front ones, 2 and 3 the rear ones, 4 the hood, 5 the trunk
+        "vehicle_door" => {
+            let (car, at) = if v.at(0).kind == ENTITY { (vehicle(g, v, 0)?, 1) } else { (g.player().map_err(e)?.ped_vehicle(g)?, 0) };
+            let all = [zrox::extra::Door::FrontLeft, zrox::extra::Door::FrontRight, zrox::extra::Door::RearLeft, zrox::extra::Door::RearRight, zrox::extra::Door::Hood, zrox::extra::Door::Trunk];
+            let door = *all.get(v.int(at)? as usize).ok_or("a door is 0 to 5")?;
+            car.door(door, v.on(at + 1), false).map_err(e)?;
+            return none;
+        }
         "vehicle_names" => {
             let names: Vec<String> = g.vehicle_models().iter().map(|m| m.label()).collect();
             alloc::vec![Out::Text(names.join("\n"))]
@@ -422,6 +522,7 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
         "position" => three(g.entity_from_handle(v.entity(0)?).map_err(e)?.position().map_err(e)?),
         "move" => { g.entity_from_handle(v.entity(0)?).map_err(e)?.set_position(v.vec(1)?).map_err(e)?; return none }
         "turn" => { g.entity_from_handle(v.entity(0)?).map_err(e)?.set_heading(v.num(1)?.to_radians()).map_err(e)?; return none }
+        "heading" => alloc::vec![Out::Num(f64::from(g.entity_from_handle(v.entity(0)?).map_err(e)?.heading().map_err(e)?).to_degrees())],
         "delete" => { g.entity_from_handle(v.entity(0)?).map_err(e)?.delete().map_err(e)?; return none }
         // ---- any command of the game's scripts, by its hash ----
         "native" => {

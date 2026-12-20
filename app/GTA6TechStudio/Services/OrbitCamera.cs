@@ -97,6 +97,13 @@ public sealed class OrbitCamera : IViewCamera
         Apply();
     }
 
+    /// <summary>Looks at a part of the scene from a side (radians around y, 0 from +z) and a height.</summary>
+    public void LookFrom(SharpDX.BoundingBox bounds, float yaw, float pitch, float room)
+    {
+        (_yaw, _pitch) = (yaw, pitch);
+        GoTo(bounds, room);
+    }
+
 #if DEBUG
     /// <summary>Tests: looks at a box from a given side (radians around y, 0 towards +z) and nearly level.</summary>
     internal void TestLook(SharpDX.BoundingBox bounds, float yaw, float room)
@@ -138,6 +145,15 @@ public sealed class OrbitCamera : IViewCamera
 
     private Vector3 Right => new((float)Math.Cos(_yaw), 0, (float)-Math.Sin(_yaw));
     private Vector3 Up => Vector3.Cross(Outward, Right);
+
+#if DEBUG
+    /// <summary>Looks at a point from a side (degrees) and a distance, for test pictures.</summary>
+    public void Look(float yaw, float pitch, float distance, Vector3 at)
+    {
+        (_yaw, _pitch, _distance, _target) = (yaw * MathF.PI / 180, pitch * MathF.PI / 180, distance, at);
+        Apply();
+    }
+#endif
 
     public void Apply()
     {

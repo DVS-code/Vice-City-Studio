@@ -196,6 +196,8 @@ struct State {
     archive_signatures: BTreeMap<String, String>,
     /// the game version they were built from
     built_for: String,
+    /// the `WRITER` that built them (1: from before it was written down)
+    writer: u32,
     /// the mods' files that name a game entry whole though they end as a converted form does (the game's
     /// own `w_fog.xml`), as the last deploy found them in the game
     entries: Vec<String>,
@@ -283,6 +285,7 @@ impl State {
             archive_signatures: v["archive_signatures"].as_object().into_iter().flatten()
                 .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned()))).collect(),
             built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
+            writer: v["writer"].as_u64().unwrap_or(1) as u32,
             entries: strings("entries"),
             types: strings("types"),
             live: v["live"].as_str().map(String::from),
@@ -301,7 +304,7 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "archive_signatures": self.archive_signatures, "undo_archive_signatures": self.undo_archive_signatures }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "writer": self.writer, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "archive_signatures": self.archive_signatures, "undo_archive_signatures": self.undo_archive_signatures }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -508,6 +511,11 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
 /// reading tens of gigabytes to avoid rebuilding it would cost as much as the rebuild.
 const CACHE_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
+/// What is written from the same mods: raised when that changes, so an archive an earlier vicerpf built isn't taken for
+/// one that is as it should be. 2: what is added to a PSO resource starts where a struct would (`Doc::unit`; before, the
+/// game crashed on it). The app's own check before an install reads it from mods.json (`Vicerpf.Writer`).
+const WRITER: u32 = 3;
+
 fn file_fingerprint(path: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Result<bool> {
     let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
     meta.len().hash(h);
@@ -533,7 +541,7 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
             let archive = rel.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase();
             let h = hashes.entry(archive.clone()).or_insert_with(std::collections::hash_map::DefaultHasher::new);
             cacheable.entry(archive.clone()).or_insert(true);
-            order.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
+            WRITER.hash(h); order.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
             built.hash(h); exts.hash(h);
             let path = rel.split('/').fold(dir.clone(), |p, part| p.join(part));
             match file_fingerprint(&path, h) {
@@ -620,6 +628,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
     deployed.extend(kept);
     st.deployed = deployed;
     st.built_for = game_build(game)?;
+    st.writer = WRITER;
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
@@ -1233,6 +1242,42 @@ mod tests {
             final_state.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
             after.iter().map(|f| f.0.as_str()).collect::<Vec<_>>()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same mod installed again leaves its archive as it is, unless another `WRITER` built that: then it is built anew,
+    /// and what that one got wrong is put right. Other commands don't say that the archives are this one's.
+    #[test]
+    fn an_archive_of_an_earlier_writer_is_built_again() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let (root, state) = (dir.join("mods"), dir.join("mods").join("vicerpf").join("mods.json"));
+        let m1 = a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]);
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        let a = root.join("rpf").join("a.rpf");
+        let time = || std::fs::metadata(&a).unwrap().modified().unwrap();
+        let first = time();
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        assert_eq!(time(), first);
+        // as an earlier one left it: no `writer`, and a fingerprint of its own
+        let mut v = read_json(&state).unwrap();
+        assert_eq!(v["writer"], json!(WRITER));
+        v.as_object_mut().unwrap().remove("writer");
+        let stamp = output_stamp(&a).unwrap();
+        v["archive_signatures"]["a.rpf"] = json!(format!("0123456789abcdef|{stamp}"));
+        write_json(&state, &v).unwrap();
+        list(false, &root, None, &[]).unwrap();
+        let mut st = State::load(&root).unwrap();
+        assert_eq!(st.writer, 1);
+        st.save().unwrap();
+        assert_eq!(State::load(&root).unwrap().writer, 1);
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        assert_eq!(read_json(&state).unwrap()["writer"], json!(WRITER));
+        assert!(State::load(&root).unwrap().archive_signatures["a.rpf"].split('|').next() != Some("0123456789abcdef"));
+        st = State::load(&root).unwrap();
+        assert_eq!(st.deployed, ["a.rpf"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -166,7 +166,7 @@ struct Tables {
 }
 
 /// What an engine's group of recordings is for; more than these: extras.
-const ROLES: [&str; 6] = ["engine_accel", "exhaust_accel", "engine_decel", "exhaust_decel", "engine_idle", "exhaust_idle"];
+pub const ROLES: [&str; 6] = ["engine_accel", "exhaust_accel", "engine_decel", "exhaust_decel", "engine_idle", "exhaust_idle"];
 
 impl Tables {
     /// Everything that a slot's object is heard with: (bank, recording) → the part it plays in an engine, if any.
@@ -192,13 +192,13 @@ impl Tables {
 }
 
 /// The archives of `audio.rpf` this needs.
-struct Audio {
+pub struct Audio {
     reader: toc::Reader,
     archive: vicerpf_core::rpf::Archive,
 }
 
 impl Audio {
-    fn open(game: &Path, names: Option<PathBuf>) -> Result<Self> {
+    pub fn open(game: &Path, names: Option<PathBuf>) -> Result<Self> {
         let reader = toc::Reader::new(game, names)?;
         let archive = reader.open(&game.join(ARCHIVE))?;
         Ok(Self { reader, archive })
@@ -219,7 +219,7 @@ impl Audio {
     }
 
     /// The bank at `core.vehicles.engines/xls.awc`, as the index spells them.
-    fn bank(&self, path: &str) -> Result<Bank> {
+    pub fn bank(&self, path: &str) -> Result<Bank> {
         let (archive, name) = path.split_once('/').context("a bank is archive/name")?;
         ensure!(BANKS.contains(&archive), "{archive} isn't an archive of car sounds");
         let inner = self.inner(&format!("sfx/{archive}"))?;
@@ -436,7 +436,14 @@ impl Change {
                     ensure!((200.0..=20_000.0).contains(&rpm), "an engine's speed has to be 200 to 20,000 rpm");
                     Ok(rpm / 120.0)
                 };
-                Some(if let Some(v) = self.steady {
+                let said = (self.rpm_from, self.rpm_to, self.steady) == (None, None, None);
+                Some(if let Some((rate, list)) = said.then(|| audio_file::turns(file)).flatten() {
+                    // those that are left of the part that is taken, counted from where it starts
+                    let by = f64::from(crate::xma::RATE) / f64::from(rate);
+                    let start = self.from.max(0.0) * f64::from(crate::xma::RATE);
+                    let list: Vec<(u32, f32)> = list.iter().filter_map(|t| Some((f64::from(t.0) * by - start, t.1)).filter(|t| t.0 >= 0.0)).map(|t| (t.0.round() as u32, t.1)).collect();
+                    grains::known(&x, &list, &was)?
+                } else if let Some(v) = self.steady {
                     let (y, g) = grains::sweep(&x, turns(v)?, own, old.len() as f32 / head.rate as f32, &was)?;
                     x = y;
                     g
@@ -499,13 +506,19 @@ fn outline(x: &[f32], channels: usize) -> Vec<f64> {
 }
 
 /// A recording of a bank as a sound file.
-fn put(bank: &Bank, id: u32, out: &Path) -> Result<Value> {
+pub fn put(bank: &Bank, id: u32, out: &Path) -> Result<Value> {
     let (head, x) = bank.decode(id)?;
     let turns = bank.grains(id)?.unwrap_or_default().grains;
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p)?;
     }
-    std::fs::write(out, audio_file::wav(&x, u16::from(head.channels), head.rate)).with_context(|| format!("writing {}", out.display()))?;
+    let file = if turns.is_empty() || head.channels != 1 {
+        audio_file::wav(&x, u16::from(head.channels), head.rate)
+    } else {
+        // put in another place of its kind, it needs no turns found
+        audio_file::engine_wav(&x, head.rate, &turns.iter().map(|g| (g.at, g.pitch)).collect::<Vec<_>>())
+    };
+    std::fs::write(out, file).with_context(|| format!("writing {}", out.display()))?;
     Ok(json!({
         "seconds": head.seconds(),
         "outline": outline(&x, usize::from(head.channels)),
@@ -518,6 +531,52 @@ fn put(bank: &Bank, id: u32, out: &Path) -> Result<Value> {
 /// A recording of the game as a sound file.
 pub fn wav(game: &Path, names: Option<PathBuf>, bank: &str, id: &str, out: &Path) -> Result<Value> {
     put(&Audio::open(game, names)?.bank(bank)?, unhex(id)?, out)
+}
+
+/// The recordings a car's engine is heard with, as sound files with their turns in `out`: one for each part it plays.
+/// `folder`: the mod the car is in, whose sounds go before the game's.
+pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, folder: Option<&Path>, out: &Path) -> Result<Value> {
+    #[derive(Deserialize)]
+    struct Kept {
+        #[serde(default)]
+        swaps: Vec<Swap>,
+    }
+    let index = index(game, names.clone(), index_dir)?;
+    let own = hex(joaat(&car.to_ascii_lowercase()));
+    let kept = folder.map(|f| f.join("sounds.json")).filter(|f| f.is_file());
+    let swaps = match &kept {
+        Some(f) => serde_json::from_slice::<Kept>(&std::fs::read(f)?).with_context(|| f.display().to_string())?.swaps,
+        None => Vec::new(),
+    };
+    let heard = swaps.iter().find(|s| s.car == own && s.slot == "engine").map_or(own.as_str(), |s| s.from.as_str());
+    let object = index["cars"].as_array().into_iter().flatten().find(|c| c["hash"] == heard).and_then(|c| c["slots"]["engine"].as_str());
+    let mut best: BTreeMap<u8, &Value> = BTreeMap::new();
+    let width = |r: &Value| (r["rpmTo"].as_f64().unwrap_or(0.0) - r["rpmFrom"].as_f64().unwrap_or(0.0)).abs();
+    for (role, r) in object.map(|o| crate::forza_sound::ramps(&index, o)).unwrap_or_default() {
+        let to = best.entry(role).or_insert(r);
+        if width(r) > width(to) {
+            *to = r;
+        }
+    }
+    let audio = Audio::open(game, names)?;
+    let mut banks: HashMap<String, (Bank, bool)> = HashMap::new();
+    let mut parts = Vec::new();
+    for (role, r) in best {
+        let (path, id) = (r["bank"].as_str().unwrap_or_default(), r["id"].as_str().unwrap_or_default());
+        if !banks.contains_key(path) {
+            let changed = folder.zip(path.split_once('/')).map(|(f, (archive, name))| f.join(ARCHIVE).join("sfx").join(format!("{archive}.rpf")).join(name)).filter(|f| f.is_file());
+            let bank = match &changed {
+                Some(f) => Bank::new(std::fs::read(f)?).with_context(|| f.display().to_string())?,
+                None => audio.bank(path)?,
+            };
+            banks.insert(path.to_owned(), (bank, changed.is_some()));
+        }
+        let (bank, changed) = &banks[path];
+        let to = out.join(format!("{}.wav", ROLES[usize::from(role)]));
+        put(bank, unhex(id)?, &to)?;
+        parts.push(json!({ "role": ROLES[usize::from(role)], "file": to, "changed": changed }));
+    }
+    Ok(json!({ "parts": parts, "swapped": heard != own }))
 }
 
 /// What takes the place of a recording, as the game will have it: through the game's own form and back.
@@ -553,22 +612,34 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
     if !plan.swaps.is_empty() {
         status("Changing which car sounds how...");
         let objects = audio.tables()?.objects;
-        let mut d = objects.d.clone();
+        let mut words = BTreeMap::new();
         for s in &plan.swaps {
             ensure!(SLOTS.contains(&s.slot.as_str()), "{} isn't a sound of cars", s.slot);
             let slot = joaat(&s.slot);
             let (car, from) = (objects.car(unhex(&s.car)?)?, objects.car(unhex(&s.from)?)?);
             match (car.slots.get(&slot), from.slots.get(&slot)) {
                 // from the game's own table, not from what a swap before this one has changed
-                (Some(a), Some(b)) => d[a.0..a.0 + 4].copy_from_slice(&objects.d[b.0..b.0 + 4]),
+                (Some(a), Some(b)) => {
+                    words.insert(a.0, (u32_at(&objects.d, a.0)?, u32_at(&objects.d, b.0)?));
+                }
                 _ => missing.push(json!({ "car": s.car, "slot": s.slot })),
             }
+        }
+        // what is already so stays out
+        words.retain(|_, w| w.0 != w.1);
+        let mut d = objects.d;
+        for (at, w) in &words {
+            d[*at..at + 4].copy_from_slice(&w.1.to_le_bytes());
         }
         let back = Objects::new(d, false)?;
         for s in &plan.swaps {
             back.car(unhex(&s.car)?).context("the changed table doesn't read back")?;
         }
-        write(format!("{ARCHIVE}/{METADATA}.rpf/{GAME_OBJECTS:016x}"), &back.d)?;
+        // only the rows that change, so that several mods can each change some (vicerpf, unconvert.rs)
+        let words: Vec<Value> = words.iter().map(|(at, w)| json!([at, w.0, w.1])).collect();
+        if !words.is_empty() {
+            write(format!("{ARCHIVE}/{METADATA}.rpf/{GAME_OBJECTS:016x}.vcsadd"), &serde_json::to_vec(&json!({ "words": words }))?)?;
+        }
     }
     let mut limited = Vec::new();
     let banks: BTreeSet<&str> = plan.sounds.iter().map(|s| s.bank.as_str()).collect();
