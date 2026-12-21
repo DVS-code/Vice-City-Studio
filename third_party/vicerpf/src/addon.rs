@@ -1,5 +1,5 @@
 //! Vice City Studio: add-on vehicles, a new car that keeps its donor (docs/FORMAT.md has no section yet;
-//! Vice City Studio's agents/KNOWLEDGE.md "Add-on cars" has the game runs).
+//! Vice City Studio's KNOWLEDGE.md "Add-on cars" has the game runs).
 //!
 //! An add-on is a copy of a stock vehicle (the donor) under a new name, every file of it added to the archives
 //! the donor's are in, so the donor stays as it is:

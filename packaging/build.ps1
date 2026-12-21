@@ -43,7 +43,7 @@ if (-not (Test-Path $packages)) {
 # 3. the app, into a new folder; "build", because "publish" leaves out the pages (.xbf, .pri) of an app without a package
 $run = "$Stage\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $app = "$run\app"
-Invoke-Tool dotnet @('build', '-c', 'Release', '--nologo', '-v', 'q', '-p:DebugType=none', "-p:PathMap=$root=C:\src", '-o', $app) "$root\app\GTA6TechStudio"
+Invoke-Tool dotnet @('build', '-c', 'Release', '--nologo', '-v', 'q', '-p:DebugType=none', "-p:PathMap=$root=C:\src", '-o', $app) "$root\app\ViceCityStudio"
 if (-not (Test-Path "$app\Vice City Studio.pri") -or -not (Test-Path "$app\Views\ShellPage.xbf")) { throw 'The pages are missing from the build' }
 Get-ChildItem $app -Recurse -Filter *.pdb | Remove-Item
 Expand-Archive $zip "$app\tools\python"

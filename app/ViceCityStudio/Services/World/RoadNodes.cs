@@ -30,7 +30,7 @@ public sealed class RoadLink
 }
 
 /// <summary>
-/// The traffic's road nodes, for moving them (agents/KNOWLEDGE.md, "Traffic"). They are in 512 m tiles,
+/// The traffic's road nodes, for moving them (KNOWLEDGE.md, "Traffic"). They are in 512 m tiles,
 /// levels.rpf/levels/americas/road_nodes.rpf/nodes&lt;row × 60 + column&gt;.zmt, edited in the form vicerpf converts them
 /// to (XML). A node is at its own tile and index; a link's length is the distance between its nodes in whole metres, as
 /// the game's are (run rd3, 2026-12-18: with three nodes moved off the road, a scooter left the road there).

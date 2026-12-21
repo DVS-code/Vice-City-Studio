@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="app/GTA6TechStudio/Assets/logo.png" width="96" alt="Vice City Studio logo">
+  <img src="app/ViceCityStudio/Assets/logo.png" width="96" alt="Vice City Studio logo">
 
   # Vice City Studio
 
@@ -84,7 +84,7 @@ Needs the .NET 8 SDK, Rust (stable), CMake with the MSVC build tools, and Python
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-This builds the tools, the mod loader, the app and the installer, `dist\Vice City Studio Setup.exe`. For work on the app alone, run it once, then use `dotnet build` in `app\GTA6TechStudio`.
+This builds the tools, the mod loader, the app and the installer, `dist\Vice City Studio Setup.exe`. For work on the app alone, run it once, then use `dotnet build` in `app\ViceCityStudio`.
 
 | Folder | What is in it |
 |---|---|

@@ -1,4 +1,6 @@
-## 0.6.3 - 2026-12-21
+## 0.6.2 - 2026-12-21
+
+Your own models with all their pictures in the game, shadows and the time of day in the Map Editor, converted cars whose hood opens and whose lamps have their points of light, eyebrows, eyelashes and stubble in the Character Editor, and a fix for larp-more-better.
 
 **Converted cars**
 
@@ -7,12 +9,14 @@
 - The game car's gas struts for the hood and trunk are hidden with the rest of it: they popped up when the hood opened.
 - **No stray white dot**: a converted car could show a bright dot that never went out, such as one at the foot of the rear window of a car made on the Willard. It was a lamp of the game car's that is always on (its boot light) borrowing one of the converted car's points of light. **Install the car again** to get the fix; no need to save it again.
 - A lamp on the body takes a lamp of the game car's that is on the body too, where the game car has that kind of lamp on its body and on its trunk lid. Some cars have their only brake lamps on the trunk lid (the Zion Cabrio): there the converted car's brake lamps still rise with it, or they would not light up when you brake.
+- **Their own points of light**: the bright dots the game draws on the bulbs and LEDs of a lamp that is on are now on the converted car's own LEDs, rings and bulbs, one each. Before, a converted car had none. **Open a converted car in the Car Workshop and save it again** to get them. See [Cars from Forza Horizon 6](docs/07-cars.md#cars-from-forza-horizon-6)
 
 **Character Editor**
 
 - **Stubble**: Jason has his stubble. It is drawn fine and see-through over his face, as the game paints most of it into the face and grows short hairs over it.
 - **No seam at the neck**: where a body has no skin picture in the game's files (the game paints it while it runs, as for Lucia), it now has the colour of the face right up to the neck, and the legs' picture is toned to match. Before, Lucia's neck showed where her face ended.
 - **Skin has its bumps**: faces an outfit puts on had no bump map, and Lucia's body had one made for another part of the body. Clothes whose outfit gives them their own bump map now use it too. Skin shines a little less.
+- Characters have their eyebrows and eyelashes, as the game gives every character whatever the outfit. Lucia and Jason had none before. The edge of short hair fades out instead of ending in a hard line. Full beards are still missing; Lucia's eyelashes look like a brown fuzz over her lids for now.
 
 **Map Editor**
 
@@ -22,31 +26,15 @@
 - **Every material its own picture in the game**: your own models wore one picture in the game, that of their first material. Now each material wears its own, as in the Map Editor, and see-through parts of a picture (leaves, fences, trusses drawn on flat cards) are cut out. Their colours are the picture's own: the game's concrete no longer greys them. Checked in the game with a Forza stage made of 13 materials. **Save the map mod again** and install it again to get it. See [Your own models](docs/09-map.md#your-own-models)
 - **Your own model from an .obj**: **Your own model (.glb or .obj)…** takes an .obj too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS). It is made into a .glb with the pictures in it.
 - **Your own models show their pictures** in the Map Editor: a .glb with its pictures inside it, as Blender exports them, was drawn in plain colours.
-
-**Livery Editor**
-
-- **Add to the shop** works: the side window stickers it offered were not in the game's shop, because they were put in the wrong list. Open the window stickers of a mod made with 0.6.2 once, and it is put right; then install the mod again.
-
-## 0.6.2 - 2026-12-20
-
-Points of light on converted cars, the time of day in the Map Editor, eyebrows and eyelashes in the Character Editor, and a fix for larp-more-better.
-
-**Converted cars**
-
-- **Their own points of light**: the bright dots the game draws on the bulbs and LEDs of a lamp that is on are now on the converted car's own LEDs, rings and bulbs, one each. Before, a converted car had none. **Open a converted car in the Car Workshop and save it again** to get them. See [Cars from Forza Horizon 6](docs/07-cars.md#cars-from-forza-horizon-6)
-- **Add to the shop** in the Livery Editor's window stickers: a car whose shop has no stickers for a window (most have none for the side windows, and some none for the windscreen or sunstrip) can be offered the game's, so a converted car isn't limited to what the car it was made of had. Not tested in the game yet. See [Window stickers](docs/09-livery.md#window-stickers)
-
-**Map Editor**
-
 - **Time of day**: the sun, the sky, the haze and the light follow the time you pick, and at night the street lights glow. The view has a sky now, and its colours are toned as a camera would take them, so sunlit walls no longer turn flat white. See [Time of day](docs/09-map.md#time-of-day)
-
-**Character Editor**
-
-- Characters have their eyebrows and eyelashes, as the game gives every character whatever the outfit. Lucia and Jason had none before. The edge of short hair fades out instead of ending in a hard line. Beards are still missing.
 
 **Mods**
 
 - Fixed: with larp-more-better, the game stopped at startup (exit code 0x80000003) when mods were installed. The mod loader now starts before the game does, as that runner loads mods only just before the game runs. The app puts the new mod loader in your mods folder when it starts, while the game is closed.
+
+**Livery Editor**
+
+- **Add to the shop** in the Livery Editor's window stickers: a car whose shop has no stickers for a window (most have none for the side windows, and some none for the windscreen or sunstrip) can be offered the game's, so a converted car isn't limited to what the car it was made of had. See [Window stickers](docs/09-livery.md#window-stickers) If you made one with the 0.6.2 that was out for a few hours on 2026-12-20, open its window stickers once (the side ones were put in the wrong list) and install the mod again.
 
 ## 0.6.1 - 2026-12-20
 

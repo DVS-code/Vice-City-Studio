@@ -11,7 +11,7 @@ Vice City Studio is under the [GPL-3.0](LICENSE). It is built on the work of oth
 | `third_party/sixng` | [SixNG](https://github.com/holdmysocks/SixNG) by holdmysocks, the format decoders OpenVI and the backend use, [with changes](third_party/sixng/VCS-CHANGES.md) | GPL-3.0-only, with ported MIT code (AMD addrlib); its own notices are in its folder and in `SixNG.txt` |
 | `third_party/zrox`, which `gamelink` is built on | Z-ROX 0.2.7, the mod runtime of VITrainer: three of its crates, see [SOURCE.txt](third_party/zrox/SOURCE.txt) | GPL-3.0-or-later |
 | `savetool` | The GTA VI Save Tool, with parts of Save Garage, GarlicTransfer, XBsync and others | GPL-3.0, with additional terms for Save Garage's parts; see below |
-| `app/GTA6TechStudio` | Design and some controls after ForzaTech Studio and the FH6 Character Converter | MIT |
+| `app/ViceCityStudio` | Design and some controls after ForzaTech Studio and the FH6 Character Converter | MIT |
 | `backend/src/xma.rs`, `backend/src/xma_tables.rs` | The decoder and the tables of WMA Pro and XMA2, after FFmpeg's `wmaprodec.c` and `wmaprodata.h` (Copyright 2007 Baptiste Coudurier, Benjamin Larsson, Ulion; 2008 - 2011 Sascha Sommer, Benjamin Larsson) | LGPL 2.1 or later, used here under the GPL-3.0 |
 | `backend/src/forza.rs` | How the car files of Forza are read, after ForzaTools and ForzaTechStudio (Copyright 2023 Nenkai) | MIT |
 

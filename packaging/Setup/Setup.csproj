@@ -12,14 +12,14 @@
     <AssemblyName Condition="'$(Payload)' == ''">Uninstall</AssemblyName>
     <AssemblyTitle>Vice City Studio Setup</AssemblyTitle>
     <Product>Vice City Studio</Product>
-    <ApplicationIcon>..\..\app\GTA6TechStudio\Assets\app.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\app\ViceCityStudio\Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DebugType>none</DebugType>
     <GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.IO.Compression" />
-    <Resource Include="..\..\app\GTA6TechStudio\Assets\logo.png" Link="logo.png" />
+    <Resource Include="..\..\app\ViceCityStudio\Assets\logo.png" Link="logo.png" />
     <EmbeddedResource Include="$(Payload)" LogicalName="payload.zip" Condition="'$(Payload)' != ''" />
   </ItemGroup>
 </Project>

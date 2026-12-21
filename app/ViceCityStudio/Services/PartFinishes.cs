@@ -2,7 +2,7 @@ namespace GTA6TechStudio.Services;
 
 /// <summary>
 /// A surface a part can have: what its paint, metal or cloth is made of in the game. The vehicles' own surfaces are numbers
-/// in their vertex colours (agents/KNOWLEDGE.md "Surfaces of the vehicles"); each detail level of the vehicle takes the first of
+/// in their vertex colours (KNOWLEDGE.md "Surfaces of the vehicles"); each detail level of the vehicle takes the first of
 /// <paramref name="Ids"/> it has.
 /// </summary>
 /// <param name="Key">as the converter calls it (car_convert.rs <c>FINISHES</c>)</param>

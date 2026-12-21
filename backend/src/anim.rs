@@ -3,7 +3,7 @@
 //! a glTF file, written back in the game's own format as a mod file (`<mod>/anim.rpf/.../<dictionary>.zcd`).
 //!
 //! What a clip dictionary holds (SixNG's `anim.rs` reads it; what is written here was measured over the game's own,
-//! agents/KNOWLEDGE.md "Animations"):
+//! KNOWLEDGE.md "Animations"):
 //! - a clip map (+0x48 buckets, +0x50 count) of clips; a clip (+0x10 = 1) has its name at +0x28, its length at
 //!   +0x78 and its sections at +0x68 (+0x70 count), 0x18 bytes each `{ptr windows, u16 count, .., f32 length}`;
 //!   a window (0x38 bytes) is `{ptr animation, u32 key, .., +0x28 start, +0x2C end, +0x30 rate}`;

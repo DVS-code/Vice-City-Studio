@@ -17,6 +17,5 @@ __pycache__/
 *.user
 *.log
 
-# Internal notes stay on disk: only agents/KNOWLEDGE.md is in the repo
-agents/*
-!agents/KNOWLEDGE.md
+# Internal notes stay on disk; the knowledge notes are one file, KNOWLEDGE.md at the top
+agents/

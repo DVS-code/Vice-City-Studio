@@ -72,7 +72,7 @@ public sealed record UpgradeSlot(string Kind, string Name, IReadOnlyList<Upgrade
 /// <summary>
 /// The game's handling of every vehicle (<see cref="Entry"/>, PSIN): one entry a vehicle, named by the joaat of its model name, with typed blocks
 /// (engine, gearbox, body, …). An entry without a block takes it from its parent entry. The numbers' meanings are read off the data and are not
-/// named by the game; see agents/KNOWLEDGE.md "Handling". A mod's edits go into its copy of the whole file as XML, changing only the vehicle's own
+/// named by the game; see KNOWLEDGE.md "Handling". A mod's edits go into its copy of the whole file as XML, changing only the vehicle's own
 /// entry, so the other vehicles that share a parent stay as they are.
 /// </summary>
 public static class Handling
