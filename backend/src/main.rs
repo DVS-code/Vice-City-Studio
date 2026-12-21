@@ -103,6 +103,7 @@ mod opus;
 mod parts;
 mod motion;
 mod navmesh;
+mod obj_glb;
 mod nfs;
 mod people;
 mod presets;
@@ -136,7 +137,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -622,8 +623,22 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 }
                 None => None,
             };
-            map::own_model(&args.path("game")?, names, &args.path("gltf")?, args.opt("name")?, args.opt("carrier")?, &args.path("out")?, instead, picture.as_ref())?
+            // --material <n|none>: only that material's meshes (a piece of the model), --cutout keeping its picture's
+            // alpha; --collision: the piece that only carries the model's collision
+            let piece = match args.opts.get("material") {
+                _ if args.flag("collision") => Some(map::Piece { material: None, cutout: false, collision: true }),
+                Some(m) => Some(map::Piece {
+                    material: if m == "none" { None } else { Some(m.parse().context("--material is a number or none")?) },
+                    cutout: args.flag("cutout"),
+                    collision: false,
+                }),
+                None => None,
+            };
+            map::own_model(&args.path("game")?, names, &args.path("gltf")?, args.opt("name")?, args.opt("carrier")?, &args.path("out")?, instead, picture.as_ref(), piece.as_ref())?
         }
+
+        // The pieces an own model is built in: the collision, then one a material.
+        "map-own-pieces" => map::own_pieces(&args.path("gltf")?)?,
 
         // A rim or tyre of a glTF in the place of one of the game's wheel models (wheel.rs).
         "wheel-build" => {
@@ -744,6 +759,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
             json!({ "donors": parts::donors(&reader, &game, Path::new(args.word(0, "car model")?))? })
         }
+
+        // A model of your own for the Map Editor: an OBJ, its materials and pictures as one .glb (obj_glb.rs).
+        "obj-glb" => obj_glb::obj_to_glb(Path::new(args.word(0, "file.obj")?), Path::new(args.opt("out")?))?,
 
         "materials" => {
             let glb = PathBuf::from(args.word(0, "file.glb")?);

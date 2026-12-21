@@ -56,7 +56,18 @@ public sealed partial class LiveryEditorPage
         {
             _game ??= await WindowStickers.GetAsync();
             if (vehicle != _vehicle) return;
-            _stickers ??= StickerProject.Load(EditMod.Folder);
+            if (_stickers == null)
+            {
+                _stickers = StickerProject.Load(EditMod.Folder);
+                // a mod made with 0.6.2: the lists it offers were not in the game's shop
+                if (_stickers.OfferedAsParts(EditMod.Folder))
+                {
+                    await _stickers.SaveAsync(EditMod.Folder, _game, vehicle.Name);
+                    App.Log($"stickers: {EditMod.Name} offers {string.Join(",", _stickers.Offered)} in the shop's list of groups now");
+                    Mod.Show(InfoBarSeverity.Informational, "Stickers added to the shop again",
+                        $"The window stickers {EditMod.Name} adds to the car's shop were not shown there. They are now: install the mod again.");
+                }
+            }
             var was = Window;
             _tilesFilling = true;
             WindowBar.Items.Clear();

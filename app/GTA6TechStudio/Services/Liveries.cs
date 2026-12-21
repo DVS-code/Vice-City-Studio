@@ -248,7 +248,7 @@ public static class Liveries
             _donors ??= new();
         }
         Dictionary<string, Donor?> read = _donors;
-        var unseen = (await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/")).Where(t => !taken.Contains(t)).ToArray();
+        var unseen = (await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/")).Select(t => t.Texture).Where(t => !taken.Contains(t)).ToArray();
         var mixed = unseen.ToArray();
         Random.Shared.Shuffle(mixed);
         async Task<Donor?> FirstAsync(string[] textures, int tries)

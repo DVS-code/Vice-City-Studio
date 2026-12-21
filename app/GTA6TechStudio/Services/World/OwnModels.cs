@@ -201,8 +201,7 @@ public static class OwnModels
     /// <summary>A store's texture an own model's picture goes into: its hash (16 hex digits), its store, its size.</summary>
     public sealed record Look(string Texture, string Store, uint Width, uint Height);
 
-    private static List<string>? _unseen;
-    private static readonly Dictionary<string, Look?> Found = new();
+    private static List<Backend.UnseenTexture>? _unseen;
 
     private static Dictionary<string, Look> Looks(string folder)
     {
@@ -228,12 +227,13 @@ public static class OwnModels
     }
 
     /// <summary>
-    /// A texture for a new model's picture: a base colour map only props no map places use (the game never shows it),
-    /// in a props store, square, 256 pixels or more, and taken by no own model of this mod or of the other mods in the
-    /// projects folder. One at random: the first would be the same one in mods made on two PCs. The picture gets its size,
-    /// so one of 1024 pixels or more, or the largest of those tried. Null when there is none left (the model keeps the concrete).
+    /// A texture for a new picture: a base colour map only props no map places use (the game never shows it), in a props
+    /// store, square, 256 pixels or more, and taken by no own model of this mod or of the other mods in the projects folder;
+    /// for a cut-out one that keeps alpha. One at random: the first would be the same one in mods made on two PCs. The
+    /// picture gets its size, so one of 1024 pixels or more if there is one. Null when there is none left (the model keeps
+    /// the concrete).
     /// </summary>
-    private static async Task<Look?> FreeLookAsync(string folder, IEnumerable<Look> mine)
+    private static async Task<Look?> FreeLookAsync(string folder, IEnumerable<Look> mine, bool alpha)
     {
         var taken = mine.Select(l => l.Texture).ToHashSet(StringComparer.OrdinalIgnoreCase);
         try
@@ -245,36 +245,45 @@ public static class OwnModels
                 taken.UnionWith(Liveries.TexturesIn(mod));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        // the list says where each is and its size, so no picture has to be read out to choose (one was, up to 24 times)
         _unseen ??= await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/");
-        var free = _unseen.Where(t => !taken.Contains(t)).ToArray();
-        var mixed = free.ToArray();
-        Random.Shared.Shuffle(mixed);
-        async Task<Look?> LargestAsync(string[] textures, int tries, uint enough)
-        {
-            Look? best = null;
-            foreach (var texture in textures)
-            {
-                if (!Found.TryGetValue(texture, out var look))
-                {
-                    if (--tries < 0) break;
-                    foreach (var store in PropStores)
-                        if (await GameFiles.StoreTextureAsync(store, texture) is { } png)
-                        {
-                            var (w, h) = await Pictures.SizeAsync(png);
-                            look = new Look(texture, store, w, h);
-                            break;
-                        }
-                    Found[texture] = look;
-                }
-                if (look is not { Width: >= 256 } l || l.Width != l.Height) continue;
-                if (best == null || l.Width > best.Width) best = l;
-                if (best.Width >= enough) break;
-            }
-            return best;
-        }
-        // should none of those tried at random do, then the first in the list's order
-        return await LargestAsync(mixed, 24, 1024) ?? await LargestAsync(free, 60, 256);
+        var free = _unseen.Where(t => !taken.Contains(t.Texture) && t.Store != null && PropStores.Contains(t.Store, StringComparer.OrdinalIgnoreCase)
+            && t.Width == t.Height && t.Width >= 256 && (!alpha || t.Alpha)).ToArray();
+        if (free.Length == 0) return null;
+        Random.Shared.Shuffle(free);
+        var pick = free.FirstOrDefault(t => t.Width >= 1024) ?? free.MaxBy(t => t.Width)!;
+        return new Look(pick.Texture, pick.Store!, pick.Width, pick.Height);
     }
+
+    // ---------- pieces: each material of a model its own drawable, so each shows its own picture ----------
+
+    /// <summary>The name of piece <paramref name="k"/> of an own model (the first is the model's own name).</summary>
+    public static string PieceName(string name, int k) => k == 0 ? name : $"{name}_m{k}";
+
+    /// <summary>The highest number a piece may have.</summary>
+    private const int MostPieces = 64;
+
+    private static readonly Dictionary<string, (DateTime When, List<Backend.OwnPiece?> Pieces)> KnownPieces = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The pieces the model of <paramref name="file"/> (in the mod's folder) is built in: one a material, as an add-on;
+    /// one piece (null: the whole model, as before 0.6.3) in a donor's place.
+    /// </summary>
+    public static async Task<List<Backend.OwnPiece?>> PiecesAsync(string folder, string file, bool addOn)
+    {
+        if (!addOn) return new() { null };
+        var glb = Path.Combine(folder, file);
+        var when = File.GetLastWriteTimeUtc(glb);
+        if (KnownPieces.TryGetValue(glb, out var known) && known.When == when) return known.Pieces;
+        var pieces = (await Backend.MapOwnPiecesAsync(glb)).Take(MostPieces).Select(p => (Backend.OwnPiece?)p).ToList();
+        if (pieces.Count == 0) pieces.Add(null);
+        KnownPieces[glb] = (when, pieces);
+        return pieces;
+    }
+
+    /// <summary>The names of the pieces of the own model <paramref name="name"/>, as the map files place them.</summary>
+    public static async Task<List<string>> PieceNamesAsync(string folder, string name, string file, bool addOn) =>
+        (await PiecesAsync(folder, file, addOn)).Select((_, k) => PieceName(name, k)).ToList();
 
     public static string Entry(string name) => $"{Carrier[..Carrier.LastIndexOf('/')]}/{name}.zdr";
 
@@ -357,39 +366,60 @@ public static class OwnModels
             if (!(used.ContainsKey(name) && !donors.ContainsKey(name)) && File.Exists(At(folder, Entry(name)))) File.Delete(At(folder, Entry(name)));
         foreach (var donor in freed)
             if (File.Exists(At(folder, donor.Entry))) File.Delete(At(folder, donor.Entry));
+        // and the further pieces of models gone
+        foreach (var name in had.Where(n => !used.ContainsKey(n)))
+            for (int k = 1; k < MostPieces; k++)
+                if (File.Exists(At(folder, Entry(PieceName(name, k))))) File.Delete(At(folder, Entry(PieceName(name, k))));
 
-        // the pictures of models gone
         var looks = Looks(folder);
-        foreach (var gone in looks.Keys.Where(n => !used.ContainsKey(n)).ToList())
-        {
-            DropLook(folder, looks[gone]);
-            looks.Remove(gone);
-        }
 
         var built = new Dictionary<string, JsonNode>();
+        var wanted = new HashSet<string>();
         foreach (var (name, file) in used)
         {
             var glb = Path.Combine(folder, file);
             if (!File.Exists(glb)) throw new ToolException($"{file} isn't in the mod's folder any more, so {name} can't be built. Put it back, or delete what uses it.");
             var box = Path.Combine(folder, Path.ChangeExtension(file, ".json"));
-            var drawable = At(folder, EntryOf(name));
+            var addOn = !donors.ContainsKey(name);
+            var pieces = await PiecesAsync(folder, file, addOn);
+            var names = pieces.Select((_, k) => PieceName(name, k)).ToList();
+            wanted.UnionWith(names);
+            // the pieces of an earlier build that this one hasn't
+            for (int k = pieces.Count; k < MostPieces; k++)
+                if (File.Exists(At(folder, Entry(PieceName(name, k))))) File.Delete(At(folder, Entry(PieceName(name, k))));
             var known = File.Exists(box) ? JsonNode.Parse(await File.ReadAllTextAsync(box)) : null;
-            // built before models had looks of their own: built again
-            if (File.Exists(drawable) && known?["look"] != null && File.GetLastWriteTimeUtc(drawable) >= File.GetLastWriteTimeUtc(glb))
-                built[name] = known;
-            else
+            var drawables = names.Select((n, k) => At(folder, k == 0 ? EntryOf(name) : Entry(n))).ToList();
+            // built before models had looks, or pieces, of their own: built again
+            if (known?["pieces"] is JsonArray prior && prior.Count == names.Count && drawables.All(f => File.Exists(f) && File.GetLastWriteTimeUtc(f) >= File.GetLastWriteTimeUtc(glb)))
             {
-                looks.TryGetValue(name, out var look);
-                look ??= await FreeLookAsync(folder, looks.Values);
-                var picture = look == null ? null : At(folder, $"{look.Store}/{look.Texture}.png");
-                var made = await Backend.MapOwnAsync(glb, name, Carrier, folder, donors.TryGetValue(name, out var d) ? d.Name : null,
-                    look == null ? null : (look.Texture, look.Width, look.Height, picture!));
-                // a model without a picture or colour of its own keeps the concrete, and no texture
-                if (look != null && made["texture"] == null) { DropLook(folder, look); looks.Remove(name); }
-                else if (look != null) looks[name] = look;
-                await File.WriteAllTextAsync(box, new JsonObject { ["min"] = made["min"]!.DeepClone(), ["max"] = made["max"]!.DeepClone(), ["look"] = made["texture"]?.GetValue<string>() ?? "" }.ToJsonString());
-                built[name] = made;
+                for (int k = 0; k < names.Count; k++) built[names[k]] = prior[k]!;
+                continue;
             }
+            var made = new JsonArray();
+            for (int k = 0; k < pieces.Count; k++)
+            {
+                var piece = pieces[k];
+                looks.TryGetValue(names[k], out var look);
+                // the collision piece draws nothing, so it needs no picture
+                if (piece?.Collision == true) { if (look != null) { DropLook(folder, look); looks.Remove(names[k]); look = null; } }
+                else look ??= await FreeLookAsync(folder, looks.Values, piece?.Cutout == true);
+                var picture = look == null ? null : At(folder, $"{look.Store}/{look.Texture}.png");
+                var one = await Backend.MapOwnAsync(glb, names[k], Carrier, folder, k == 0 && donors.TryGetValue(name, out var d) ? d.Name : null,
+                    look == null ? null : (look.Texture, look.Width, look.Height, picture!), piece);
+                // a piece without a picture or colour of its own keeps the concrete, and no texture
+                if (look != null && one["texture"] == null) { DropLook(folder, look); looks.Remove(names[k]); }
+                else if (look != null) looks[names[k]] = look;
+                var entry = new JsonObject { ["min"] = one["min"]!.DeepClone(), ["max"] = one["max"]!.DeepClone(), ["look"] = one["texture"]?.GetValue<string>() ?? "" };
+                made.Add(entry);
+                built[names[k]] = entry.DeepClone();
+            }
+            await File.WriteAllTextAsync(box, new JsonObject { ["pieces"] = made }.ToJsonString());
+        }
+        // the pictures of pieces gone
+        foreach (var gone in looks.Keys.Where(n => !wanted.Contains(n)).ToList())
+        {
+            DropLook(folder, looks[gone]);
+            looks.Remove(gone);
         }
         SaveLooks(folder, looks);
 
@@ -398,7 +428,7 @@ public static class OwnModels
         var xml = XDocument.Load(File.Exists(mine) ? mine : types.Stock, LoadOptions.PreserveWhitespace);
         var list = xml.Root!.Element(Archetypes) ?? throw new ToolException($"{types.Name} has no archetypes.");
         // the add-ons' items
-        var ours = had.Concat(used.Keys).Select(n => $"0x{Vehicles.Joaat(n):X8}").ToHashSet();
+        var ours = had.Concat(used.Keys).SelectMany(n => Enumerable.Range(0, MostPieces).Select(k => PieceName(n, k))).Select(n => $"0x{Vehicles.Joaat(n):X8}").ToHashSet();
         foreach (var item in list.Elements("Item").Where(i => ours.Contains(i.Element(NameHash)?.Value.Trim() ?? "")).ToList())
         {
             if (item.PreviousNode is XText space) space.Remove();

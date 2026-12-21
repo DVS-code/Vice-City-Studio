@@ -89,6 +89,33 @@ whose exe lies under `-Own`, so the user's own copy of the app is left alone. UI
 - Plan the camera before a run. In past runs the script turned the player away from the objects under test,
   so whole runs showed nothing. The heading is in degrees, with 0 facing north (+y).
 
+## The game through larp-more-better (since 2026-12-20)
+
+The owner's runner is larp-more-better 0.8.0 in `C:\Games\LarpMoreBetter-0.8.0` (Series X, DLSS). It is theirs: never run it, never
+write to it. Tests run a copy of their own. The scripts: [test-kit/lmb-run.ps1](test-kit/lmb-run.ps1) and
+[test-kit/sh/](test-kit/sh/) (`build.sh`, `app.sh`, `lmbgame.sh`, all reading `KIT_SCRATCH`, your scratchpad).
+
+- **The copy** (about 400 MB; delete it when done): `L=$KIT_SCRATCH/lmb; R=/c/Games/LarpMoreBetter-0.8.0; mkdir -p $L/mods/vcs/rig/scripts;
+  cp -r $R/bin $L/; rm -rf $L/bin/logs; cp $R/lmb.toml $R/recomplauncher.json $L/; cp -r $R/data $L/`, then the loader
+  `modloader/build/Release/vicerpf_mods.dll` into `$L/mods/` and the game link `gamelink/target/x86_64-pc-windows-msvc/release/vcs_gamelink.dll` into `$L/mods/vcs/`.
+  The data folder has the owner's save: the game starts with Jason in a car. Leave other mods of theirs out of the copy.
+- **Mods**: install what you test into `$L/mods` (`vicerpf ... mod install <game folder> <mod folder> --mods <$L/mods>`, or the app's
+  install with the test settings' mods folder pointed there). A levels.rpf mod takes ~4 minutes; delete `$L/mods/rpf` when done.
+- **A run**: `KIT_SCRATCH=<scratch> PAD=<pad>.txt bash agents/test-kit/sh/lmbgame.sh <shots> <seconds> <rig>.lua '<lua set first>'`.
+  The script is [rigs/head.lua](test-kit/rigs/head.lua) (noon, frozen time, no traffic, the player at one lot (-2754.6, 827.2), and
+  `place(name, ahead, side, turn)`, `view(...)`) followed by the rig: `car.lua` (around and inside `CAR`), `cmp.lua` (a stock cabin
+  then the converted one), `lamps.lua` and `wall.lua` (lamps at night), `accel.lua` (drives and logs speed), `dash.lua` (gauges),
+  `plates.lua`, `board.lua`, `face.lua` (the player's face), `walk.lua`, `check.lua` (a converted `CAR` beside `STOCK`, default
+  comet7: shadows, cabin, 30 and 70 m, lamps at night, every door open; holds the player near the lot, as the save takes him back
+  about 10 s in), `stage.lua` (an own model: `SX SY SZ`, holds the car by it, optional `DROP`). The text before it sets globals,
+  e.g. `'CAR="zion2"'`. Use `PAD=start.txt` (A at 20/30/40 s only: presses later reload the save). Between runs wait for the last
+  game to close (`tasklist`), or the next run finds its log busy.
+  `PAD` is a timed controller script (`rigs/*.txt`: `20s press A 100`, `88s trigger r 1.0`), isolated from the owner's controller
+  (`LARP_INPUT_SCRIPT_ISOLATE_HOST_PAD`). The runner captures the world every 20 frames into `$L/<shots>`; the rig ends the run
+  early by logging `RIG DONE`; the log is `$L/<shots>.log`.
+- Never while the owner plays (it takes their GPU): `tasklist | findstr game_scarlett` first. The game script API can't switch the
+  player model or spawn a person (so Lucia can't be seen in game).
+
 ## Before you call something done
 
 State what was run and what was seen: "unit tests pass", "frames of run r24 show the tower", "not run in the

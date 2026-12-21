@@ -541,10 +541,20 @@ public sealed partial class PartsPage
         var taken = new HashSet<string>();
         var homes = new Dictionary<int, (string? Key, IReadOnlyList<string>? Takes)>();
         var off = new Dictionary<string, (string Key, IReadOnlyList<string> Takes)>();   // the car's own kinds that go into an option
-        var (inGame, swapped, beside) = (0, new List<string>(), 0);
+        var own = new HashSet<string>();   // the kinds the car had none of, that Forza's own are on the car for
+        var (inGame, swapped, beside, put) = (0, new List<string>(), 0, new List<string>());
         foreach (var u in upgrades.OrderBy(u => u.Original ? 0 : u.Modified ? 1 : 2))
         {
             var takes = u.Kind == "kit" ? u.Takes : u.Takes.Append(u.Kind).Distinct().ToList();
+            // Forza's own hood or bumper of a car that has none goes on the car: in an option the car would drive without it, and a hood there
+            // would not open (the owner's GT-R, 2026-12-20: the mod changed its hood, which then was nowhere on the car)
+            if (u.Original && u.Kind != "kit" && takes.All(k => !own.Contains(k) && !off.ContainsKey(k)) && !car.Any(p => p.Unit != null && takes.Contains(p.Unit)))
+            {
+                homes[u.N] = (null, null);
+                own.UnionWith(takes);
+                put.Add(CarOptions.KindName(u.Kind).ToLowerInvariant());
+                continue;
+            }
             var free = u.Slot == null ? null : _options.FirstOrDefault(o => o.Slot == CarOptions.SlotNamed(u.Slot) && !taken.Contains(o.Key));
             if (free != null) taken.Add(free.Key);
             if (u.Original && !mods && free != null && takes.All(k => !off.ContainsKey(k)) && car.Any(p => p.Unit != null && takes.Contains(p.Unit)))
@@ -570,6 +580,7 @@ public sealed partial class PartsPage
         }
         var said = new List<string>();
         if (inGame > 0) said.Add($"{inGame} of the car's upgrades {(inGame == 1 ? "is" : "are")} in {_vehicle!.Title}'s tuning options.");
+        if (put.Count > 0) said.Add($"The car had no {PartNames.List(put)} of its own: Forza's {(put.Count == 1 ? "is" : "are")} on it.");
         if (swapped.Count > 0) said.Add(swapped.Count == 1 ? $"Forza's own {swapped[0]} is on the car and the mod's is an upgrade." : $"Forza's own {PartNames.List(swapped)} are on the car and the mod's are upgrades.");
         if (beside > 0) said.Add($"{beside} more had no free option: they are at the end of the list, to put into one.");
         _upgradeNote = said.Count > 0 ? string.Join(" ", said) : null;

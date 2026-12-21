@@ -2,17 +2,94 @@
 
 ## RESUME HERE
 
+**2026-12-21, night: the owner's overnight list is [OVERNIGHT-BRIEF-2026-12-21.md](OVERNIGHT-BRIEF-2026-12-21.md)** (textures of own models in the game, shadows, flawless converted cars, review, faster and easier, release 0.6.3).
+
+**2026-12-21: 0.6.2 taken down by the owner** (turned back into a draft on GitHub; the tag `v0.6.2` stays). Side window stickers were not in the shop.
+Fixed since, not released (see CHANGELOG Unreleased). Game launches allowed again by the owner later on 2026-12-21 (own runner copy):
+- [x] Window stickers' Add to the shop: lists into the kit's `AB8E6E7D` (KNOWLEDGE, Window stickers). In game: UNVERIFIED.
+- [x] Hood on the car, lid struts hidden, lamps of the same part first (KNOWLEDGE, Hood and trunk of the owner's GT-R). In game
+  2026-12-21: a fresh GT-R's hood opens over its engine bay, no struts show (`agents/evidence-2026-12-21/car-gtr-zion2-game.jpg`).
+- [x] GT-R tune, owner **[game]** 2026-12-21: 200% torque, "only goes fast in reverse", forward as slow as reverse was. Offline: the mod's
+  zion2 handling differs from the game's in two numbers only, peak torque 302 -> 604 and final drive 4 -> 3.19; the ratios are untouched,
+  reverse first (-2.98, 4.17, 2.34, 1.66, 1.23, 1, 0.85), and `Handling` writes forward gears only. Nothing is flipped. Torque at the
+  wheels (peak x gear x final): stock 1st 5037, reverse 3600; tuned 1st 8035, 2nd 4509, reverse 5742. Likely (UNVERIFIED): 1st gear has more
+  than the tyres take and the game cuts power, while reverse, a taller gear, pulls clean. To try: 150%, or a taller 1st gear. The shop
+  could show torque at the wheels per gear against the stock 1st gear.
+  **Later the same day the owner said another converted car does it too, untuned** (the BMW on the willard, never on the dyno): that
+  mod has no handling file at all (only lamp lists, a lamp copy and the engine sound), and the GT-R's wheel, hub and drive bones match
+  stock zion2, so the tune is not the cause. **Measured in game 2026-12-21** (KNOWLEDGE, Handling, Reverse against forward): the stock
+  willard and zion2 reverse as hard as they go forward over 10-20 m, the BMW is as the stock willard, and the tune made the GT-R faster
+  forward (20 m in 2.60 s at 63 km/h, stock 3.10 s at 36). Nothing to fix; told the owner that reverse in this game is strong on every car.
+- [x] BMW dented and roof patches: thinning (KNOWLEDGE, Thinning dented the owner's BMW). The owner re-saves the car in Car Parts. In game
+  2026-12-21: roof whole, doors smooth.
+- [x] A white dot on the BMW's rear deck at all times: the table of lamps lacked willard's boot light (KNOWLEDGE, A lamp missing from the
+  table). vicerpf now keeps every lamp the donor had, with no points. In game 2026-12-21: no dot by day or night. Mods only need installing
+  again (the fix is in the install), with the new vicerpf.exe.
+- [ ] Owner to decide: zion2's brake lamps are on its trunk lid (rise with it, or don't light when braking); the bike rack spans lid and roof.
+- [x] Character Editor beards, Lucia's neck seam, skin shading (2026-12-21, KNOWLEDGE, Skin and stubble): Jason's stubble from the generic
+  stubble grooms, see-through; the face's and garments' normal maps from field d689b17f; skin toned to the face across seams; body skin
+  with no picture keeps the neck colour with its real normal map. Checked in the hidden app; Jason's stubble compared with the game.
+  Lucia not seen in the game (the scripts can't switch the player or spawn a person). Not fixed: Lucia's lashes draw as a brown fuzz
+  over her lids.
+- [x] Map Editor shadows (2026-12-21): the sun casts them in the view (a Shadows box beside the time of day). Seen in the hidden app,
+  evidence `agents/evidence-2026-12-21/map-editor-shadows-off-on.jpg`.
+- [ ] Still on the owner's list: editing navigation, collision and traffic nodes.
+- [ ] **Backfire editor** (owner, 2026-12-21): look, colour, size and sound of a car's backfire, Forza Horizon 6's backfire banks as
+  sounds to import. Researched, not built: `agents/BACKFIRE-EDITOR.md` (the game's `exhaust_vfxs.zmt`, 11 coloured exhaust flames
+  sold in slot `exhaust_vfx`; FH6's 11 `Backfire_*.bank` FSB5 banks). Next: recolour one and see it in the game.
+- [x] Map Editor (found by the owner 2026-12-21): the search boxes under Add object and Go to take typing (AllowFocusOnInteraction on
+  their buttons); Your own model takes an .obj (`obj-glb`, `backend/src/obj_glb.rs`); own models with pictures inside the .glb show
+  them in the editor (openvi `bake.rs` `embedded_texture`). The owner's "glb" was an .obj with an .mtl and DDS pictures. Checked in the
+  hidden app (keys as posted messages, not a real mouse click: the owner to confirm) and by tests; the stage saved into a mod.
+- [x] Own models in the game wear one picture (the first material's): a model of many materials, such as the owner's Forza stage
+  (13), looks wrong there. Done 2026-12-21: each material its own drawable and texture, cut-outs see-through, collision its own
+  piece (KNOWLEDGE, Own models, one drawable a material). Seen in the game, evidence `agents/evidence-2026-12-21/own-model-stage-*`.
+
+**Faster and easier (2026-12-21, overnight).** Done: the Map Editor's Add object search runs off the UI thread, the last key's
+answer shown (hidden app: "palm" gave 60 suggestions). Seen while testing, not changed:
+- [ ] The first install into a mods folder took 210 s (the GT-R into the owner's runner, rebuilding the archives); the next ones 22-25 s.
+  Say up front that the first one is slow (what the app shows meanwhile: not looked at).
+- [ ] Saving a converted car takes 18-31 s with no steps shown beyond "Saving"; converting 10 s.
+- [ ] A converted car on a donor with more than 255 bones (futo) loses door skins in the game without a word: warn in the Car Converter
+  until it is fixed (below).
+- [ ] The Character Editor's 3D view opens a few seconds after the page says the character is loaded; a test that frames the head
+  right away sees nothing.
+
+**Converted cars, fresh batch (2026-12-21, overnight).** The owner's four packs converted anew in the hidden app onto the same donors,
+checked in the Part Editor and in the game (own larp copy, rig `check.lua`: beside stock comet7 by day, cabin, 30 and 70 m, lamps at
+night, every door open). Evidence `agents/evidence-2026-12-21/car-*`. Saved into the owner's Mods folder and installed into their
+runner with the app's install (after REvivedMP). Results:
+- [x] GT-R on zion2: hood, trunk, both doors open; one steering wheel (the GT-R's); gauges and cabin whole; tail lamps lit at night.
+- [x] Golf R on sentinelclassic2: hood, four doors and tailgate open; VW cabin and wheel; lamps lit at night.
+- [x] Shadows: a converted car casts its shadow on the ground as the stock comet7 beside it does (`car-shadows-stock-left-gtr-right.jpg`).
+- [ ] BMW M4 GTS on willard: hood and doors open, **the trunk lid stays shut**. The pack is a body shell: its modder put the whole car
+  into `body_a.modelbin` (25 MB, was 1.2 MB), every one of its 874,140 triangles on the root bone, so the lid is not told apart from
+  the body (`forza.rs` takes a part's opening from its bones). A thin grey piece does swing up (which part it is UNVERIFIED). A fix would cut
+  the shell's triangles that lie on the stock `trunk_a`'s surface into the trunk.
+- [ ] Silvia on penumbraff: hood, doors, trunk open; but up close the paint shows rust patches and one door can be white, and from 30 m
+  the whole car is rust-brown. The white door is the game's random spawn look (the GLB RS3 on tailgater2 got one too). The rust is the
+  donor's wear masks (UV sets 30/31): stock penumbraff's paint is 58 to 80% worn on them, the converted one's similar, so a stock
+  penumbraff likely looks the same. UNVERIFIED: a stock penumbraff not seen beside it (the mod replaces it). Owner to decide: a
+  converted car without the donor's wear (all of 30/31 at (0, 1)) would always look clean.
+- [ ] E46 M3 on futo (a fresh Forza car, extra): door skins and trunk lid **not drawn in the game**, though the Part Editor shows them;
+  cabin, hood, lamps fine. futo has 296 bones, past what a 1-byte bone number holds (`mesh_store` `tie` refuses bones over 255;
+  KNOWLEDGE, futo). Not installed for the owner. Start at how parts on futo's door bones are bound (stream 33).
+- [x] A GLB car: the Audi RS3 pack written as a plain .glb by `forza-car`, then converted from the .glb onto tailgater2: hood, doors,
+  trunk open; Audi cabin; its Forza livery stickers on; lamps lit at night.
+- Not checked this time: brake lamps (no brake in the rig), indicators, engine sounds in the game, driving.
+
 **0.6.2, released 2026-12-20 on the owner's word, from the owner's list of that evening** (installer `packaging/out/20261220-232452`,
 SHA-256 b32a9a1651e3ca5390e2285ca8d3f7998d9ac7a0f8d145bf2aaa9aace49bebf4; evidence
 `agents/owner-fixes-2026-12-19/2026-12-20-round2`). Runner now larp-more-better 0.8.0 (`C:\Games\LarpMoreBetter-0.8.0`); the owner's
 mods were moved into its `mods` folder; VCS's custom mods folder must point there (the owner sets it).
 - [x] Crash 0x80000003 with larp-more-better: loader starts in DllMain. Seen working in the owner's game.
-- [ ] Two steering wheels on the converted GT-R: one wheel found in the built model; the owner's screenshot is needed.
+- [x] Two steering wheels on the converted GT-R: **found by the owner 2026-12-21 [game]**. The donor variant they used had a steering wheel upgrade fitted, which drew its own wheel beside the GT-R's; setting the steering wheel back to default left one. The built model has one wheel, as found here. Clearing a donor's fitted steering wheel on conversion: on hold until the owner says otherwise.
+- Owner's tip (2026-12-21): some donor cars have a variant with the upgrades unlocked; use one for a conversion that needs upgrade slots (side stickers: 22 cars' kits have the list already, `KNOWLEDGE.md` Window stickers).
 - [x] Silvia without working lights: in own runner copy with the owner's installed mods, headlights light the road, tail lights,
   marker and plate glow. Nothing changed; ask the owner what they saw if it still happens.
 - [x] Upgrades the donor lacks: window stickers, **Add to the shop** (kits' offers list). In-game UNVERIFIED.
-- [x] Character Editor like the game: own brows/lashes (face check, stand-ins), fading hairline. Beards still missing (Jason's
-  stubble: no groom of his passes the face check); Lucia's neck seam and skin shading not done.
+- [x] Character Editor like the game: own brows/lashes (face check, stand-ins), fading hairline. Beards, neck seam and skin shading
+  done 2026-12-21 (above).
 - [x] Map Editor time of day and look (sky, haze, filmic tone, night street lights). No shadows.
 - [x] Points of light of converted lamps (below). [ ] Forza's material patterns (below), not started.
 
@@ -56,9 +133,9 @@ Third build, 2026-12-20 (evidence `agents/owner-fixes-2026-12-19/0.6.1/third-bui
   on 10 lamps, seen in the game at night (evidence `agents/owner-fixes-2026-12-19/2026-12-20-round2`).
 - [ ] **Forza's material patterns** (owner's Discord, 2026-12-20; another modder bakes FH6 materials to image textures, a tail light's
   glass with its fine pattern): Forza's materials are tiled textures; a converted car gets the GTA finish of its material and loses
-  them. `forza.rs` reads only each material's template path (`template`), not its textures or their tiling. Needed: the material
-  instance's texture references and UV scale (MatI blobs), Forza's texture format, and a texture of the car's own to bake them
-  into (as the livery has, `Liveries.ConvertedPlanAsync`). Not started.
+  them. Research done 2026-12-21 (KNOWLEDGE, Forza's material pictures): the pictures each material names, nearly all in the shared
+  `media/Cars/_library/Textures.zip`, `swatch()` decodes them. Left: which parameter is which slot and its tiling (UV scale), and a
+  texture of the car's own to bake them into (as the livery has, `Liveries.ConvertedPlanAsync`).
 
 **The owner's list of 2026-12-20, done** (KNOWLEDGE.md, "What the game does with a converted car" and "Gauges"):
 - [x] Converted cars with the wheel on the right: the game has no such car, so the cabin is mirrored. Seen in the game (R32 on zion2).
@@ -68,7 +145,10 @@ Third build, 2026-12-20 (evidence `agents/owner-fixes-2026-12-19/0.6.1/third-bui
 
 **Left over from it:**
 - [x] The donor's small dots of light at its own lamps' places: found in the class lists and emptied for converted cars (KNOWLEDGE.md, Points of light). Seen in the game.
-- [ ] Writing in a mirrored cabin is mirrored too (radio, switches). Small islands could be moved instead of mirrored.
+- [x] Writing in a mirrored cabin: none can read backwards (checked 2026-12-21). Of the owner's Silvia (mirrored) 203 converted pieces only the
+  gauges have UVs and none a picture; gauges are made anew with their right always +x (`gauges.rs` `upright`). Forza's labels on the radio and
+  switches are decal meshes, which `forza.rs` `look` leaves out: they are missing, not mirrored. Bringing them over would be new work; mirrored,
+  each island's UVs would need turning along the axis that runs across the car.
 
 Earlier builds of 0.6.1:
 - [ ] Forza engine sounds come with a converted car, Forza's own locked packs included (key in `backend/src/forza_keys.bin`, the

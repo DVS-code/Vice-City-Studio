@@ -205,7 +205,12 @@ public sealed class MapEdits
                             App.Log($"own model {e.Name}: adding donor {donor.Name} using map dependencies from {donorTarget.File}");
                             map.Add(e.Mark, Vehicles.Joaat(donor.Name), GameMatrix(e.Now), e.Far, like);
                         }
-                        else map.AddOwn(e.Mark, e.Name, GameMatrix(e.Now), e.Far);
+                        else
+                        {
+                            // each material of the model is a piece of its own, all placed alike
+                            var pieces = await OwnModels.PieceNamesAsync(folder, e.Name, e.Own, true);
+                            for (int k = 0; k < pieces.Count; k++) map.AddOwn(MapFile.PieceMark(e.Mark, k), pieces[k], GameMatrix(e.Now), e.Far);
+                        }
                     }
                     else if (e.IsNew)
                     {
@@ -408,6 +413,8 @@ public sealed class MapFile
     public void Remove(string mark, MapFile stock)
     {
         TakeOut(mark);
+        // the further pieces of an own model
+        for (int k = 1; k < 64; k++) TakeOut(PieceMark(mark, k));
         foreach (var name in new[] { Needs, NeedIds })
             if (Root.Element(name) is { } have && stock.Root.Element(name) is { } theirs) have.ReplaceWith(new XElement(theirs));
         Shrink(stock);
@@ -448,6 +455,10 @@ public sealed class MapFile
         }
         GrowFor(m.Translation, far > 0 ? far : 150);
     }
+
+    /// <summary>The mark of piece <paramref name="k"/> of a new own model (the first has the object's own mark).</summary>
+    public static string PieceMark(string mark, int k) =>
+        k == 0 ? mark : (ulong.Parse(mark, NumberStyles.HexNumber, CultureInfo.InvariantCulture) ^ ((ulong)k << 56 | 0x00A5_0000_0000_0000UL)).ToString("x16", CultureInfo.InvariantCulture);
 
     /// <summary>Puts a model of the user's own at the end of the list. It needs no other map file: its type file is always loaded.</summary>
     public void AddOwn(string mark, string name, Matrix4x4 m, float far)

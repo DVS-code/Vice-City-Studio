@@ -1,0 +1,3 @@
+20s press A 100
+30s press A 100
+40s press A 100

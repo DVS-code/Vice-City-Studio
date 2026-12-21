@@ -995,8 +995,8 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         let (most, total) = (if up.list[*n].kind == "kit" { KIT } else { UPGRADE }, totals[n]);
         for s in shapes.values_mut().filter(|s| total > most && s.uv.is_empty()) {
             let want = (s.idx.len() / 3 * most / total).max(60);
-            let (keep, idx) = crate::parts::lighten_mesh(&s.pos, &s.idx, want, usize::MAX, usize::MAX);
-            (s.pos, s.nrm) = (keep.iter().map(|&v| s.pos[v]).collect(), keep.iter().map(|&v| s.nrm[v]).collect());
+            let (keep, idx) = crate::parts::lighten_shaded(&s.pos, &s.nrm, &s.idx, want, usize::MAX, usize::MAX);
+            (s.pos, s.nrm) = (keep.iter().map(|&v| s.pos[v]).collect(), crate::parts::thinned_normals(&s.pos, &s.nrm, &keep, &idx));
             s.idx = idx;
         }
     }
@@ -1631,5 +1631,43 @@ mod tests {
             println!("{:>16} {:<32} {:08b} {:?} {}", m.assembly, p.rsplit('/').next().unwrap(), m.detail, &n[..4], if p.contains("engine") || p.contains("interior") { format!("{used:?}") } else { String::new() });
         }
         println!("SUM {sum:?}");
+    }
+
+    /// Research (2026-12-21): the pictures each material of a car names (`VCS_ZIP`), by what it is made of, and
+    /// whether the car's zip or the shared `_library/Textures.zip` (`VCS_LIBRARY`) holds them.
+    #[test]
+    #[ignore]
+    fn pictures_of_the_materials() {
+        use std::collections::BTreeMap;
+        let mut car = Car::open(Path::new(&std::env::var("VCS_ZIP").unwrap())).unwrap();
+        let library: std::collections::HashSet<String> = std::env::var("VCS_LIBRARY").ok().map(|l| {
+            let mut z = zip::ZipArchive::new(std::fs::File::open(l).unwrap()).unwrap();
+            (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_lowercase().replace('\\', "/")).collect()
+        }).unwrap_or_default();
+        let names: Vec<String> = car.names().filter(|n| n.ends_with(".modelbin")).cloned().collect();
+        let mut by: BTreeMap<String, BTreeMap<String, (usize, &str)>> = BTreeMap::new();
+        for n in names {
+            let bytes = car.read(&n).unwrap();
+            let Ok(blobs) = bundle(&bytes) else { continue };
+            for b in blobs.iter().filter(|b| &b.tag == b"MatI") {
+                let t = template(b);
+                let Ok(inner) = bundle(b.data) else { continue };
+                let Some(data) = inner.iter().find(|x| &x.tag == b"MTPR").map(|x| x.data) else { continue };
+                let mut at = 0;
+                while let Some(i) = data[at..].windows(5).position(|w| w == b"Game:").map(|i| at + i) {
+                    let Some(k) = data[i..].windows(10).position(|w| w == b".swatchbin").filter(|k| *k < 400) else { break };
+                    let name = String::from_utf8_lossy(&data[i..i + k + 10]).to_lowercase().replace('\\', "/");
+                    at = i + k;
+                    let own = name.find("/textures/").map(|j| name[j + 1..].to_string()).filter(|r| car.has(r));
+                    let lib = name.find("/_library/textures/").map(|j| name[j + 19..].to_string()).filter(|r| library.contains(r));
+                    let place = if own.is_some() { "car" } else if lib.is_some() { "library" } else { "?" };
+                    let e = by.entry(t.clone()).or_default().entry(name.rsplit('/').next().unwrap().to_string()).or_insert((0, place));
+                    e.0 += 1;
+                }
+            }
+        }
+        for (t, m) in by {
+            println!("{t}: {}", m.iter().take(8).map(|(n, (c, p))| format!("{n} x{c} [{p}]")).collect::<Vec<_>>().join(", "));
+        }
     }
 }

@@ -125,6 +125,12 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 
 The donor's own spoilers, skirts, splitters and other add-ons are emptied, because they would stick out of the new body. Fitting one in a tuning shop therefore shows nothing, unless a Forza car's [upgrade](#its-upgrades) took its place. You can put parts of your own into them on the Part Editor's [Upgrades](06-parts.md#upgrades) tab.
 
+Also the donor's wear and spawn looks: a game car that the game sometimes spawns rusty, dirty or with one door in another colour (the '97 Penumbra FF, the Tailgater S) does so as the converted car too.
+
+Known problems:
+- A Forza car whose mod put the whole body into one model (a body shell, such as one BMW M4 GTS pack) keeps its trunk lid in the body: the hood and doors open, the trunk lid doesn't.
+- On the '85 Futo the converted car's door skins and trunk lid are not drawn in the game, though the Part Editor shows them. Choose another donor for now.
+
 The textures of the model aren't carried over. Its paint, glass and the rest are plain, in the donor's finishes. The one exception is a livery: a material whose name has "livery" in it and that has UVs and a picture (the base colour texture of a .glb) gets the finish **livery** and is printed with that picture. A car has one livery picture.
 
 ## Its UVs

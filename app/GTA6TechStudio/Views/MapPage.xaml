@@ -32,7 +32,8 @@
             </Grid.ColumnDefinitions>
             <local:PageTitle x:Name="Title" Text="Map Editor" Topic="map"/>
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
-                <AppBarButton x:Name="GoButton" Label="Go to" IsEnabled="False">
+                <!-- a command bar button takes no focus when clicked, nor would the box in its flyout: the box couldn't be typed in -->
+                <AppBarButton x:Name="GoButton" Label="Go to" IsEnabled="False" AllowFocusOnInteraction="True">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE707;"/></AppBarButton.Icon>
                     <AppBarButton.Flyout>
                         <Flyout x:Name="GoFlyout" Placement="BottomEdgeAlignedRight">
@@ -43,12 +44,12 @@
                         </Flyout>
                     </AppBarButton.Flyout>
                 </AppBarButton>
-                <AppBarButton x:Name="AddButton" Icon="Add" Label="Add object" IsEnabled="False">
+                <AppBarButton x:Name="AddButton" Icon="Add" Label="Add object" IsEnabled="False" AllowFocusOnInteraction="True">
                     <AppBarButton.Flyout>
                         <Flyout x:Name="AddFlyout" Placement="BottomEdgeAlignedRight">
                             <StackPanel Width="360" Spacing="8">
                                 <AutoSuggestBox x:Name="AddBox" Header="Model" PlaceholderText="Search, e.g. palm" QueryIcon="Find" MaxSuggestionListHeight="420" TextChanged="AddBox_TextChanged" QuerySubmitted="AddBox_QuerySubmitted"/>
-                                <Button x:Name="OwnButton" Content="Your own model (.glb)…" Click="Own_Click" HorizontalAlignment="Stretch"/>
+                                <Button x:Name="OwnButton" Content="Your own model (.glb or .obj)…" Click="Own_Click" HorizontalAlignment="Stretch"/>
                             </StackPanel>
                         </Flyout>
                     </AppBarButton.Flyout>
@@ -153,6 +154,8 @@
                                 <Slider x:Name="DetailSlider" Header="Detail distance" Minimum="0.5" Maximum="3" Value="1" StepFrequency="0.25" ValueChanged="DetailSlider_ValueChanged" Margin="0,4,0,0"/>
                                 <Slider x:Name="TimeSlider" Header="Time of day: 14:00" Minimum="0" Maximum="24" Value="14" StepFrequency="0.25" ValueChanged="TimeSlider_ValueChanged" Margin="0,4,0,0"
                                         IsThumbToolTipEnabled="False" ToolTipService.ToolTip="Where the sun is, and the light of the sky with it. At night the street lights glow."/>
+                                <CheckBox x:Name="ShadowsBox" Content="Shadows" IsChecked="True" Click="ShadowsBox_Click"
+                                          ToolTipService.ToolTip="Objects cast shadows in the sun, as in the game, out to about 300 metres around where you look. Turn them off for a faster view."/>
                             </StackPanel>
                         </Border>
 

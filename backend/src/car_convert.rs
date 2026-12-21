@@ -837,7 +837,9 @@ fn lens(finish: &str, front: bool) -> &'static str {
 
 /// The donor's lamp (the piece its glass is on) that a lamp of the model at `at` lights up with: of its kind, or of the
 /// kind that is next to it on most cars, at the same end of the car, the nearest. `mid`: where the car's halves meet.
-fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>, mid: f32) -> Option<&'a str> {
+/// Of a kind, one that opens with the same part as the model's lamp (`with`) comes first: a lamp on the body doesn't
+/// rise with the boot (the owner's GT-R, 2026-12-21). The kind comes before that: zion2's only brake lamps are on its boot.
+fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>, mid: f32, with: &dyn Fn(&str) -> bool) -> Option<&'a str> {
     let front = at[1] > mid;
     let kinds: &[&str] = match finish {
         "headlight" => &["headlight", "drlight", "indicator"],
@@ -855,11 +857,9 @@ fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>,
     // the high beams are a headlight's second choice
     [false, true].iter().find_map(|&high| {
         kinds.iter().find_map(|kind| {
-            lamps
-                .iter()
-                .filter(|(n, p)| n.starts_with(kind) && (high || !n.contains("_hi_")) && (p[1] > mid) == front)
-                .min_by(|a, b| far(a.1).total_cmp(&far(b.1)).then(a.0.cmp(b.0)))
-                .map(|x| x.0.as_str())
+            let of: Vec<(&String, &[f32; 3])> = lamps.iter().filter(|(n, p)| n.starts_with(kind) && (high || !n.contains("_hi_")) && (p[1] > mid) == front).collect();
+            let same: Vec<_> = of.iter().copied().filter(|(n, _)| with(n)).collect();
+            (if same.is_empty() { of } else { same }).into_iter().min_by(|a, b| far(a.1).total_cmp(&far(b.1)).then(a.0.cmp(b.0))).map(|x| x.0.as_str())
         })
     })
 }
@@ -1017,7 +1017,8 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
 /// with their middles; `lamps`: those with the glass of its lamps) and writes it to `out` as one glTF for each finish
 /// and opening part, and for each lamp of the donor that one of the model's lights up with. The report has the model's
 /// own lights too, where they shine from on the fitted car.
-pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, opt: &Options, out: &Path) -> Result<Value> {
+/// `hinges`: of those lamps, the door, bonnet or boot each opens with.
+pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, opt: &Options, out: &Path) -> Result<Value> {
     let donor = Donor { wheels: donor_wheels(&read_vicerpf_glb(&std::fs::read(donor_glb).with_context(|| format!("reading {}", donor_glb.display()))?)?), body };
     let mut f = load_and_fit(model, Some(&donor), opt)?;
     guess_paint(&mut f.parts, &mut f.fit.warnings);
@@ -1060,6 +1061,9 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         }
         if is_lamp(look) {
             let mid = (body.0[1] + body.1[1]) / 2.0;
+            // what the model's lamp opens with, named as the donor's bone it hangs on
+            let opens = opens_with(p, pieces).map(|h| h.trim_end_matches("_mesh").to_owned());
+            let with = |n: &str| hinges.get(n) == opens.as_ref();
             let mut put = |on: Option<&str>, look: &'static str, tris: &[usize], back: f32| {
                 let g = groups.entry((p.tag.clone(), on.map(str::to_owned), look)).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
                 let mut to: HashMap<u32, u32> = HashMap::new();
@@ -1088,7 +1092,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                     vec![(at[0], tris.clone())]
                 };
                 for (x, half) in halves.iter().filter(|h| !h.1.is_empty()) {
-                    put(lamp_of(look, [*x, at[1], at[2]], lamps, mid), lens(look, front), half, 0.0);
+                    put(lamp_of(look, [*x, at[1], at[2]], lamps, mid, &with), lens(look, front), half, 0.0);
                 }
                 // many models have a lamp as one closed shape with a picture on it: see-through, it would show the
                 // inside of the body, so it gets a reflector behind it
@@ -1385,7 +1389,7 @@ mod tests {
         ]
         .map(|(n, p)| (n.to_owned(), p))
         .into();
-        let of = |finish, at| lamp_of(finish, at, &lamps, 0.0);
+        let of = |finish, at| lamp_of(finish, at, &lamps, 0.0, &|_| true);
         assert_eq!(of("headlight", [-0.5, 2.1, 0.0]), Some("headlight_l_glass"));
         assert_eq!(of("headlight", [0.4, 2.1, 0.0]), Some("headlight_r_glass"));
         assert_eq!(of("marker", [-0.8, 1.6, 0.0]), Some("indicator_lf_glass"));
@@ -1393,6 +1397,17 @@ mod tests {
         assert_eq!(of("foglight", [0.5, 2.1, -0.3]), Some("headlight_r_glass"));
         assert_eq!(of("platelight", [0.0, -2.2, 0.0]).map(|n| n.starts_with("taillight")), Some(true));
         assert_eq!((lens("marker", true), lens("marker", false), lens("foglight", true)), ("lamp:amber", "lamp:red", "lamp:clear"));
+        // of a kind, the one on the same part: the body's brake lamp, though the boot's is nearer; but a kind the body has
+        // none of still is the boot's
+        let mut lamps = lamps;
+        lamps.insert("brakelight_m_glass".to_owned(), [0.4, -2.15, 0.1]);
+        lamps.insert("reversinglight_r_glass".to_owned(), [0.45, -2.15, 0.0]);
+        let on_boot = |n: &str| n == "brakelight_m_glass" || n == "reversinglight_r_glass";
+        let body = |n: &str| !on_boot(n);
+        assert_eq!(lamp_of("brakelight", [0.42, -2.15, 0.1], &lamps, 0.0, &|_| true), Some("brakelight_m_glass"));
+        assert_eq!(lamp_of("brakelight", [0.42, -2.15, 0.1], &lamps, 0.0, &body), Some("brakelight_r_glass"));
+        assert_eq!(lamp_of("brakelight", [0.42, -2.15, 0.1], &lamps, 0.0, &on_boot), Some("brakelight_m_glass"));
+        assert_eq!(lamp_of("reverselight", [0.45, -2.15, 0.0], &lamps, 0.0, &body), Some("reversinglight_r_glass"));
         let words = |w: &'static str| lamp_named(move |list: &[&str]| list.iter().any(|s| w.contains(s)));
         assert_eq!(["headlight_glass", "taillight", "rear_light_l", "interiorlight", "sidemarker", "turnsignal_lf", "reverselight", "chrome"].map(words), [Some("headlight"), Some("taillight"), Some("taillight"), None, Some("marker"), Some("indicator"), Some("reverselight"), None]);
     }

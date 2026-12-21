@@ -12,5 +12,5 @@ $env:LARP_CAPTURE="$w\$Shots"; $env:LARP_CAPTURE_WORLD='1'; $env:LARP_CAPTURE_WO
 New-Item -ItemType Directory -Force "$w\$Shots" | Out-Null
 $p=Start-Process -PassThru -FilePath "$w\bin\larp.exe" -WorkingDirectory $w -ArgumentList 'run',$Game,'--execute','--','-skipToIIS' -RedirectStandardOutput "$w\out.txt" -RedirectStandardError "$w\err.txt"
 Set-Content "$w\pid.txt" $p.Id; "pid $($p.Id)"; $t=Get-Date; $m=0
-while(((Get-Date)-$t).TotalSeconds -lt $Seconds -and -not $p.HasExited){ $r=[Low]::Set($p.Id,$true); if($r -ne $m){"muted $r"; $m=$r}; Start-Sleep -Milliseconds 400 }
+while(((Get-Date)-$t).TotalSeconds -lt $Seconds -and -not $p.HasExited){ $r=[Low]::Set($p.Id,$true); if($r -ne $m){"muted $r"; $m=$r}; Start-Sleep -Milliseconds 400; if((Test-Path "$w\mods\vicerpf_mods.log") -and (Select-String -Path "$w\mods\vicerpf_mods.log" -Pattern 'RIG DONE' -SimpleMatch -Quiet)){ 'done'; Start-Sleep 1; break } }
 "exited $($p.HasExited)"; if(-not $p.HasExited){ Stop-Process -Id $p.Id -Force }

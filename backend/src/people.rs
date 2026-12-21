@@ -38,9 +38,15 @@ const SCALP_FADE: f32 = 0.3;
 const ON_THE_FACE: f32 = 0.03;
 /// The hair of the face: the game gives every character theirs, whatever the outfit.
 pub const FACE_HAIR: [&str; 3] = ["brows", "lashes", "beard"];
+/// A beard's strands against the face under them (linear colour), and how much of the face they cover.
+const STUBBLE_SHADE: f32 = 0.6;
+const STUBBLE_ALPHA: f32 = 0.45;
+/// How far either side of where two parts of skin meet their tones are compared (metres), and how many points it takes.
+const SEAM_BAND: f32 = 0.02;
+const SEAM_POINTS: usize = 10;
 
 /// Changes whenever what is made here changes: an older copy isn't used then.
-const VERSION: u32 = 4 + 8;
+const VERSION: u32 = 4 + 13;
 
 /// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
 const STAND_IN: u32 = 0xa7c8_d8e0;
@@ -315,6 +321,7 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
     let folder = plain.parent().context("the look has no folder")?;
     model.dye(&dyes, &flat, folder);
     model.colour(&flat, folder);
+    model.tone_skin(folder);
     for g in new {
         model.join(g.read()?, &g.name, "garment", "SKEL_Spine3")?;
     }
@@ -347,6 +354,7 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
             }
         }
     }
+    model.stubble(folder);
     model.scalp()?;
     model.shine(folder);
     let aside = out.with_extension(format!("{}.tmp", std::process::id()));
@@ -362,8 +370,8 @@ fn on_face(slot: &str, at: (V3, V3), face: (V3, V3)) -> bool {
     let share = |y: f32| (y - bottom) / height.max(1e-6);
     let band = match slot {
         "brows" | "lashes" => (0.5..=0.85).contains(&share((at.0[1] + at.1[1]) / 2.0)) && share(at.1[1]) - share(at.0[1]) <= 0.25,
-        // down to the chin, and no higher than the sideburns
-        "beard" => share(at.0[1]) <= 0.2 && share(at.1[1]) <= 0.85,
+        // from the upper lip (a moustache: 0.28 to 0.48 of the generic stubble's) or lower, and no higher than the sideburns
+        "beard" => share(at.0[1]) <= 0.45 && share(at.1[1]) <= 0.85,
         _ => true,
     };
     band && within(at, face, ON_THE_FACE)
@@ -376,10 +384,10 @@ fn on_face(slot: &str, at: (V3, V3), face: (V3, V3)) -> bool {
 fn stand_ins(links: &hairlink::HairLinks, marker: &str) -> Vec<hairlink::Link> {
     let word = pedlook::item_word(marker);
     let Some(at) = marker.find(&format!("{word}_")) else { return Vec::new() };
-    if pedlook::slot_of(marker) == "beard" {
-        return Vec::new();
-    }
     let generic = &marker[at..];
+    if pedlook::slot_of(marker) == "beard" {
+        return links.by_placeholder(generic).into_iter().cloned().collect();
+    }
     let fit = generic.split('_').nth(1).unwrap_or("");
     let mut out: Vec<&hairlink::Link> = links.by_placeholder(generic).into_iter().collect();
     let mut kin: Vec<&hairlink::Link> =
@@ -785,6 +793,113 @@ impl Glb {
         }
     }
 
+    /// The pictures of the body's skin in the tone of what they meet. The game makes the body's picture as it runs, to go
+    /// with the face; where it isn't in the install the skin has the face's colour (`colour`), and a picture of the legs
+    /// that is stood out against it. Each part is toned to one it meets that already is: the face and skin of no picture,
+    /// then the parts they meet, and so on.
+    fn tone_skin(&mut self, folder: &Path) {
+        struct Piece {
+            uri: String,
+            points: Vec<V3>,
+            colours: Vec<V3>,
+            /// what the rest is toned to: the face, and skin with no picture (in the face's colour, `colour`)
+            fixed: bool,
+        }
+        let mut pieces: Vec<Piece> = Vec::new();
+        for prim in self.prims() {
+            let head = is_head(&prim.part) && !prim.part.ends_with("_eyes");
+            if !head && !is_skin(&prim.part) {
+                continue;
+            }
+            let Some(material) = prim.json["material"].as_u64().map(|m| m as usize) else { continue };
+            let a = &prim.json["attributes"];
+            let Some(points) = self.floats::<3>(&a["POSITION"]) else { continue };
+            let Some(uri) = self.picture(&self.json["materials"][material]) else {
+                let f = &self.json["materials"][material]["pbrMetallicRoughness"]["baseColorFactor"];
+                let Some(c) = [0, 1, 2].map(|k| f[k].as_f64()).into_iter().collect::<Option<Vec<f64>>>() else { continue };
+                let colours = vec![[c[0] as f32, c[1] as f32, c[2] as f32]; points.len()];
+                pieces.push(Piece { uri: format!("flat {material}"), points, colours, fixed: true });
+                continue;
+            };
+            let Ok(picture) = image::open(folder.join(&uri)) else { continue };
+            let picture = picture.to_rgb8();
+            let (w, h) = picture.dimensions();
+            let Some(uv) = self.floats::<2>(&a["TEXCOORD_0"]) else { continue };
+            let of = |v: f32, size: u32| ((v.rem_euclid(1.0) * size as f32) as u32).min(size - 1);
+            let colours = uv.iter().map(|t| picture.get_pixel(of(t[0], w), of(t[1], h)).0.map(linear)).collect();
+            pieces.push(Piece { uri, points, colours, fixed: head });
+        }
+        let cell = |p: V3| p.map(|v| (v / SEAM_BAND).floor() as i32);
+        let grid = |points: &[V3]| {
+            let mut g: HashMap<[i32; 3], Vec<V3>> = HashMap::new();
+            for p in points {
+                g.entry(cell(*p)).or_default().push(*p);
+            }
+            g
+        };
+        let within = |g: &HashMap<[i32; 3], Vec<V3>>, p: V3, r: f32| {
+            let [x, y, z] = cell(p);
+            (0..27).filter_map(|i| g.get(&[x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1])).flatten().any(|q| length(sub(*q, p)) < r)
+        };
+        let mean = |c: &mut dyn Iterator<Item = V3>| {
+            let (sum, n) = c.fold(([0.0f32; 3], 0.0f32), |(s, n), c| (add(s, c), n + 1.0));
+            (n >= SEAM_POINTS as f32).then(|| times(sum, 1.0 / n))
+        };
+        // the tone each picture is given: the face keeps its own
+        let mut toned: HashMap<String, V3> = pieces.iter().filter(|p| p.fixed).map(|p| (p.uri.clone(), [1.0; 3])).collect();
+        loop {
+            let mut found = None;
+            'parts: for p in pieces.iter().filter(|p| !toned.contains_key(&p.uri)) {
+                for q in pieces.iter().filter(|q| toned.contains_key(&q.uri) && q.uri != p.uri) {
+                    let theirs = grid(&q.points);
+                    let seam: Vec<V3> = p.points.iter().copied().filter(|x| within(&theirs, *x, 0.0005)).collect();
+                    if seam.len() < SEAM_POINTS {
+                        continue;
+                    }
+                    let seam = grid(&seam);
+                    let near = |points: &[V3], colours: &[V3], tone: V3| {
+                        mean(&mut points.iter().zip(colours).filter(|(x, _)| within(&seam, **x, SEAM_BAND)).map(|(_, c)| [0, 1, 2].map(|k| c[k] * tone[k])))
+                    };
+                    let (Some(mine), Some(goal)) = (near(&p.points, &p.colours, [1.0; 3]), near(&q.points, &q.colours, toned[&q.uri])) else { continue };
+                    found = Some((p.uri.clone(), [0, 1, 2].map(|k| (goal[k] / mine[k].max(1e-4)).clamp(0.5, 1.5))));
+                    break 'parts;
+                }
+            }
+            let Some((uri, tone)) = found else { break };
+            toned.insert(uri, tone);
+        }
+        for (uri, tone) in toned {
+            if uri.starts_with("flat ") || tone.iter().all(|k| (k - 1.0).abs() < 0.02) {
+                continue;
+            }
+            let [r, g, b] = tone.map(|k| (k * 100.0).round() as u32);
+            let name = format!("{}_toned_{r}_{g}_{b}.png", uri.trim_end_matches(".png"));
+            if !folder.join(&name).is_file() {
+                let Ok(picture) = image::open(folder.join(&uri)) else { continue };
+                let mut picture = picture.to_rgba8();
+                let encode = |v: f32| ((if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0).round().clamp(0.0, 255.0) as u8;
+                for px in picture.pixels_mut() {
+                    for k in 0..3 {
+                        px.0[k] = encode(linear(px.0[k]) * tone[k]);
+                    }
+                }
+                if picture.save(folder.join(&name)).is_err() {
+                    continue;
+                }
+            }
+            self.list("images").push(json!({ "uri": name }));
+            let image = self.list("images").len() - 1;
+            self.list("textures").push(json!({ "source": image }));
+            let texture = self.list("textures").len() - 1;
+            for at in 0..self.list("materials").len() {
+                let material = &self.json["materials"][at];
+                if is_skin(&part_of(material)) && self.picture(material).as_deref() == Some(uri.as_str()) {
+                    self.json["materials"][at]["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(texture);
+                }
+            }
+        }
+    }
+
     /// Gives the skin, and what else has no texture, its colour.
     fn colour(&mut self, flat: &HashMap<String, [u8; 3]>, folder: &Path) {
         let neck = self.neck(folder);
@@ -933,6 +1048,62 @@ impl Glb {
             self.json["scenes"][scene]["nodes"].as_array_mut().context("a GLB without a scene")?.push(json!(node));
         }
         Ok(())
+    }
+
+    /// The beard as fine fuzz over the face. The game paints a character's stubble into the face's texture and grows its
+    /// strands thin and short over it; drawn whole and solid here they would read as a thick black moustache (Jason's,
+    /// 2026-12-21). So each point of the beard takes the colour of the face under it, a shade darker, and lets the face
+    /// show through.
+    fn stubble(&mut self, folder: &Path) {
+        let cell = |p: V3| p.map(|v| (v / 0.005).floor() as i32);
+        let mut skin: HashMap<[i32; 3], Vec<(V3, V3)>> = HashMap::new();
+        let prims = self.prims();
+        for prim in prims.iter().filter(|p| is_head(&p.part) && !p.part.ends_with("_eyes")) {
+            let Some(uri) = prim.json["material"].as_u64().and_then(|m| self.picture(&self.json["materials"][m as usize])) else { continue };
+            let Ok(picture) = image::open(folder.join(uri)) else { continue };
+            let picture = picture.to_rgb8();
+            let (w, h) = picture.dimensions();
+            let a = &prim.json["attributes"];
+            let (Some(at), Some(uv)) = (self.floats::<3>(&a["POSITION"]), self.floats::<2>(&a["TEXCOORD_0"])) else { continue };
+            for (p, t) in at.iter().zip(&uv) {
+                let of = |v: f32, size: u32| ((v.rem_euclid(1.0) * size as f32) as u32).min(size - 1);
+                skin.entry(cell(*p)).or_default().push((*p, picture.get_pixel(of(t[0], w), of(t[1], h)).0.map(linear)));
+            }
+        }
+        if skin.is_empty() {
+            return;
+        }
+        let mut material = None;
+        for prim in &prims {
+            if self.json["meshes"][prim.mesh]["name"].as_str().is_none_or(|n| !n.ends_with("/strands")) || pedlook::slot_of(&prim.part) != "beard" {
+                continue;
+            }
+            let Some(points) = self.floats::<3>(&prim.json["attributes"]["POSITION"]) else { continue };
+            let shade: Vec<u8> = points
+                .iter()
+                .flat_map(|p| {
+                    let [x, y, z] = cell(*p);
+                    let near = (0..27)
+                        .filter_map(|i| skin.get(&[x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1]))
+                        .flatten()
+                        .min_by(|a, b| length(sub(a.0, *p)).total_cmp(&length(sub(b.0, *p))));
+                    let [r, g, b] = near.map_or([0.03, 0.02, 0.015], |n| times(n.1, STUBBLE_SHADE));
+                    [r, g, b, STUBBLE_ALPHA]
+                })
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            let shade = self.push(&shade, json!({ "componentType": 5126, "count": points.len(), "type": "VEC4" }));
+            let material = *material.get_or_insert_with(|| {
+                self.list("materials").push(json!({
+                    "name": format!("{}/stubble", prim.part), "alphaMode": "BLEND", "doubleSided": true,
+                    "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.8 }
+                }));
+                self.list("materials").len() - 1
+            });
+            let own = &mut self.json["meshes"][prim.mesh]["primitives"][prim.at];
+            own["attributes"]["COLOR_0"] = json!(shade);
+            own["material"] = json!(material);
+        }
     }
 
     /// Puts a cap in the hair's colour over the skin it grows on: far fewer hairs are drawn than the game has, and the
@@ -1349,7 +1520,9 @@ fn shine_of(part: &str) -> (f64, f64) {
     match slot.as_str() {
         "eyes" => return (0.08, 0.0),
         "teeth" => return (0.25, 0.0),
-        "head" | "body upper" | "body lower" => return (0.5, 0.0),
+        // skin: the game's has no map of it in the install (`SpecularTex` of the body is made as it runs, the face's
+        // presets name none); at 0.5 a nose shone like wet, where the game's shows a soft sheen
+        "head" | "body upper" | "body lower" => return (0.6, 0.0),
         _ => {}
     }
     if part.contains("_eyes") || starts(&["eyecaps"]) {

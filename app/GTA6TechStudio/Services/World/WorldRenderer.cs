@@ -46,12 +46,16 @@ public sealed unsafe class WorldRenderer : IDisposable
         public Vector3 Horizon; public float Spare1;
         public Vector3 SkyFill; public float Spare2;
         public Vector3 GroundFill; public float Spare3;
+        public Matrix4x4 Shadow; public Vector4 ShadowInfo;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DrawData { public Vector4 Tint; public float Cut, Lit; public Vector2 Spare; }
 
     private const int Samples = 4;
+    /// <summary>The sun's map: its side in texels, and how far around the eye it reaches (metres; it is twice this across).</summary>
+    private const int SunSize = 4096;
+    private const float SunReach = 320;
 
     public Device Device { get; }
     private readonly DeviceContext _gpu;
@@ -77,6 +81,12 @@ public sealed unsafe class WorldRenderer : IDisposable
     private readonly DepthStencilState _writes, _reads, _none;
     private readonly BlendState _off, _over, _add;
     private readonly ShaderResourceView _white;
+    private readonly Texture2D _sunTexture;
+    private readonly DepthStencilView _sunDepth;
+    private readonly ShaderResourceView _sunView;
+    private readonly SamplerState _compare;
+    private readonly RasterizerState _sunRaster;
+    private readonly DepthStencilState _sunWrites;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     public int Calls { get; private set; }
@@ -84,6 +94,8 @@ public sealed unsafe class WorldRenderer : IDisposable
     public float Fog { get; set; } = 0.00016f;
     /// <summary>The light of the time of day.</summary>
     public SkyLight Light { get; set; } = SkyLight.At(14);
+    /// <summary>Whether models cast shadows in the sun (or the moon).</summary>
+    public bool Shadows { get; set; } = true;
     /// <summary>The street lights are drawn at night whether or not their layer is on, once they have been read.</summary>
     public bool HasLights => _lamps != null;
 
@@ -103,6 +115,11 @@ public sealed unsafe class WorldRenderer : IDisposable
             new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("NORMAL", 0, Format.R8G8B8A8_SNorm, 12, 0),
             new InputElement("TEXCOORD", 0, Format.R32G32_Float, 16, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 24, 0)
         }.Concat(place).ToArray());
+        Vertex("ShadowV", new[]
+        {
+            new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("NORMAL", 0, Format.R8G8B8A8_SNorm, 12, 0),
+            new InputElement("TEXCOORD", 0, Format.R32G32_Float, 16, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 24, 0)
+        }.Concat(place).ToArray());
         Vertex("SeaV");
         Vertex("SkyV");
         InputElement One(string name, int index, Format format, int at) => new(name, index, format, at, 0, InputClassification.PerInstanceData, 1);
@@ -111,7 +128,7 @@ public sealed unsafe class WorldRenderer : IDisposable
         Vertex("LineV", One("POSITION", 0, Format.R32G32B32_Float, 0), One("WIDTH", 0, Format.R32_Float, 12), One("POSITION", 1, Format.R32G32B32_Float, 16), One("COLOR", 0, Format.R8G8B8A8_UNorm, 28));
         Vertex("PieceV", new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 12, 0));
         Vertex("SolidV", new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 12, 0));
-        foreach (var name in new[] { "ModelP", "PickedP", "SeaP", "FlatP", "LampP", "PieceP", "SkyP" })
+        foreach (var name in new[] { "ModelP", "PickedP", "SeaP", "FlatP", "LampP", "PieceP", "SkyP", "ShadowP" })
         {
             using var code = Compile(name, "ps_5_0");
             _ps[name] = new PixelShader(Device, code);
@@ -146,6 +163,43 @@ public sealed unsafe class WorldRenderer : IDisposable
             Width = 1, Height = 1, MipLevels = 1, ArraySize = 1, Format = Format.R8G8B8A8_UNorm, SampleDescription = new(1, 0), Usage = ResourceUsage.Immutable, BindFlags = BindFlags.ShaderResource
         }, new SharpDX.DataRectangle(Pin(0xFFB4B4B4), 4));
         _white = new ShaderResourceView(Device, dot);
+
+        _sunTexture = new Texture2D(Device, new Texture2DDescription
+        {
+            Width = SunSize, Height = SunSize, MipLevels = 1, ArraySize = 1, Format = Format.R32_Typeless, SampleDescription = new(1, 0), Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.DepthStencil | BindFlags.ShaderResource
+        });
+        _sunDepth = new DepthStencilView(Device, _sunTexture, new DepthStencilViewDescription { Format = Format.D32_Float, Dimension = DepthStencilViewDimension.Texture2D });
+        _sunView = new ShaderResourceView(Device, _sunTexture, new ShaderResourceViewDescription { Format = Format.R32_Float, Dimension = SharpDX.Direct3D.ShaderResourceViewDimension.Texture2D, Texture2D = { MipLevels = 1 } });
+        _compare = new SamplerState(Device, new SamplerStateDescription
+        {
+            Filter = Filter.ComparisonMinMagLinearMipPoint, AddressU = TextureAddressMode.Border, AddressV = TextureAddressMode.Border, AddressW = TextureAddressMode.Border,
+            BorderColor = new RawColor4(1, 1, 1, 1), ComparisonFunction = Comparison.LessEqual, MaximumLod = 0
+        });
+        _sunRaster = new RasterizerState(Device, new RasterizerStateDescription
+        {
+            FillMode = FillMode.Solid, CullMode = CullMode.None, IsDepthClipEnabled = false, DepthBias = 400, SlopeScaledDepthBias = 2.5f, DepthBiasClamp = 0.0001f
+        });
+        _sunWrites = new DepthStencilState(Device, new DepthStencilStateDescription { IsDepthEnabled = true, DepthWriteMask = DepthWriteMask.All, DepthComparison = Comparison.Less });
+    }
+
+    /// <summary>
+    /// The sun's map, relative to the eye: square, <see cref="SunReach"/> about a point ahead of the eye, looking along the
+    /// light. Its middle keeps to whole texels as the eye moves, so the shadows' edges don't crawl.
+    /// </summary>
+    private static Matrix4x4 SunMatrix(FlyCamera camera, Vector3 sun)
+    {
+        const float Depth = 4000;
+        var ahead = new Vector3(camera.Forward.X, 0, camera.Forward.Z);
+        ahead = ahead.LengthSquared() > 1e-6f ? Vector3.Normalize(ahead) * SunReach * 0.45f : Vector3.Zero;
+        var up = MathF.Abs(sun.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
+        var turn = Matrix4x4.CreateLookAt(Vector3.Zero, -sun, up);
+        var middle = Vector3.Transform(camera.Position + ahead, turn);
+        float texel = 2 * SunReach / SunSize;
+        middle = new Vector3(MathF.Round(middle.X / texel) * texel, MathF.Round(middle.Y / texel) * texel, middle.Z);
+        Matrix4x4.Invert(turn, out var back);
+        var centre = Vector3.Transform(middle, back) - camera.Position;
+        return Matrix4x4.CreateLookAt(centre + sun * (Depth / 2), centre, up) * Matrix4x4.CreateOrthographic(2 * SunReach, 2 * SunReach, 0, Depth);
     }
 
     private static readonly uint[] Pinned = GC.AllocateArray<uint>(1, true);
@@ -289,12 +343,15 @@ public sealed unsafe class WorldRenderer : IDisposable
         var view = camera.RelativeView * FlyCamera.Projection(aspect);
         Matrix4x4.Invert(view, out var toEye);
         var light = Light;
+        // shadows of the sun, or of the moon while it is up
+        bool shadows = Shadows && light.Sun.Y > 0.02f && models.Count > 0;
         var f = new FrameData
         {
             View = view, Eye = camera.Position, Fog = Fog, Pixel = new Vector2(2f / _width, 2f / _height),
             PerPixel = 2 * FlyCamera.TanHalf / _height, Time = (float)_clock.Elapsed.TotalSeconds, Back = toEye,
             Sun = light.Sun, Night = light.Night, SunLight = light.SunLight, Exposure = light.Exposure, Zenith = light.Zenith, Lamps = 1 + light.Night * 2,
             Horizon = light.Horizon, SkyFill = light.SkyFill, GroundFill = light.GroundFill,
+            Shadow = shadows ? SunMatrix(camera, light.Sun) : Matrix4x4.Identity, ShadowInfo = new Vector4(shadows ? 1 : 0, 1f / SunSize, 0.00002f, 0),
         };
         _gpu.UpdateSubresource(ref f, _frame);
         _gpu.OutputMerger.SetTargets(_depth, _colour);
@@ -306,6 +363,8 @@ public sealed unsafe class WorldRenderer : IDisposable
         _gpu.PixelShader.SetConstantBuffer(0, _frame);
         _gpu.PixelShader.SetConstantBuffer(1, _draw);
         _gpu.PixelShader.SetSampler(0, _sampler);
+        _gpu.PixelShader.SetSampler(1, _compare);
+        _gpu.PixelShader.SetShaderResource(1, null);
         _gpu.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
         Use("SkyV", "SkyP");
         States(_off, _none, _solid);
@@ -331,6 +390,22 @@ public sealed unsafe class WorldRenderer : IDisposable
             foreach (var (_, place) in picked) to[at++] = place;
             _gpu.UnmapSubresource(_places, 0);
 
+            if (shadows)
+            {
+                // the sun's map first: what the sun sees of the opaque and cut-out parts
+                _gpu.OutputMerger.SetTargets(_sunDepth, (RenderTargetView?)null);
+                _gpu.Rasterizer.SetViewport(0, 0, SunSize, SunSize);
+                _gpu.ClearDepthStencilView(_sunDepth, DepthStencilClearFlags.Depth, 1, 0);
+                Use("ShadowV", "ShadowP");
+                States(_off, _sunWrites, _sunRaster);
+                Tint(Vector4.One);
+                Models(models, PartKind.Opaque);
+                Tint(Vector4.One, 0.4f);
+                Models(models, PartKind.Cut);
+                _gpu.OutputMerger.SetTargets(_depth, _colour);
+                _gpu.Rasterizer.SetViewport(0, 0, _width, _height);
+                _gpu.PixelShader.SetShaderResource(1, _sunView);
+            }
             Use("ModelV", "ModelP");
             States(_off, _writes, _solid);
             Tint(Vector4.One);
@@ -493,7 +568,7 @@ public sealed unsafe class WorldRenderer : IDisposable
         Release(ref _colourTexture);
         Release(ref _depth);
         Release(ref _depthTexture);
-        foreach (var x in new IDisposable?[] { _chain, _places, _lines, _corners, _roads, _lamps, _frame, _draw, _sampler, _solid, _wire, _pushed, _writes, _reads, _none, _off, _over, _add, _white }) x?.Dispose();
+        foreach (var x in new IDisposable?[] { _chain, _places, _lines, _corners, _roads, _lamps, _frame, _draw, _sampler, _solid, _wire, _pushed, _writes, _reads, _none, _off, _over, _add, _white, _sunView, _sunDepth, _sunTexture, _compare, _sunRaster, _sunWrites }) x?.Dispose();
         foreach (var x in _vs.Values) x.Dispose();
         foreach (var x in _ps.Values) x.Dispose();
         foreach (var x in _layouts.Values) x.Dispose();

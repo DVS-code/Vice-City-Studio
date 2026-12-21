@@ -189,6 +189,16 @@ public sealed class StickerProject
 
     [JsonIgnore] public IEnumerable<uint> More => Offered.Select(o => uint.Parse(o, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
 
+    /// <summary>Whether the mod offers its lists where 0.6.2 put them, among the kit's single parts, where the shop does not show them: <see cref="SaveAsync"/> moves them.</summary>
+    public bool OfferedAsParts(string folder)
+    {
+        if (Offered.Count == 0 || !VehicleChanges.Any(folder)) return false;
+        var mine = More.ToHashSet();
+        var changes = VehicleChanges.Open(folder);
+        return new[] { changes.Shared, changes.Own }.SelectMany(d => d.Lists).Any(l => l.Key.EndsWith("/" + PartsOffered, StringComparison.Ordinal)
+            && l.Value.Now.Except(l.Value.Was).Any(h => mine.Contains(Convert.ToUInt32(h, 16))));
+    }
+
     /// <summary>Whether a file of a mod is the stickers' (they stay when another editor writes the mod anew).</summary>
     public static bool Owns(string file) => file.Equals(FileName, StringComparison.OrdinalIgnoreCase) || file.StartsWith(Sources, StringComparison.OrdinalIgnoreCase);
 
@@ -333,7 +343,10 @@ public sealed class StickerProject
         }
     }
 
-    private const string Offers = "381BAF1B";
+    /// <summary>A kit's list of the groups its shop offers, the game's lists of stickers among them (all 964 of them; vicerpf <c>pso/stickers.rs</c>).</summary>
+    private const string Offers = "AB8E6E7D";
+    /// <summary>The kit's list of single parts beside it, where 0.6.2 put the lists, which the shop then did not show (the owner's GT-R, 2026-12-21).</summary>
+    private const string PartsOffered = "381BAF1B";
 
     /// <summary>
     /// Puts the lists of <see cref="Offered"/> into the kits of the car's shop, in the place of those the mod put there before. A new car of a parts mod
@@ -346,10 +359,19 @@ public sealed class StickerProject
         var changes = parts ? new VehicleChanges(folder, car, addOn) : new VehicleChanges(folder, vehicle, null);
         var id = Vehicles.Joaat(parts ? car : vehicle);
         var to = changes.Of(id);
+        bool IsList(string h) => game.Groups.ContainsKey(Convert.ToUInt32(h, 16));
         var old = to.Lists.Keys.Where(k => k.EndsWith("/" + Offers, StringComparison.Ordinal)).ToList();
+        // where 0.6.2 put them, among the kit's single parts: only the lists come out of it
+        var misplaced = to.Lists.Where(l => l.Key.EndsWith("/" + PartsOffered, StringComparison.Ordinal) && l.Value.Now.Except(l.Value.Was).Any(IsList)).ToList();
         var more = More.Where(game.Groups.ContainsKey).ToList();
-        if (old.Count == 0 && more.Count == 0) return;
+        if (old.Count == 0 && misplaced.Count == 0 && more.Count == 0) return;
         foreach (var k in old) to.Lists.Remove(k);
+        foreach (var (k, (was, now)) in misplaced)
+        {
+            var kept = now.Where(h => was.Contains(h) || !IsList(h)).ToArray();
+            if (kept.SequenceEqual(was)) to.Lists.Remove(k);
+            else to.Lists[k] = (was, kept);
+        }
         foreach (var (kit, offers) in game.Kits.GetValueOrDefault(id) ?? Array.Empty<(uint, uint[])>())
         {
             var add = more.Where(g => !offers.Contains(g)).ToArray();

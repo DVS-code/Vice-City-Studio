@@ -520,7 +520,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
 /// With `instead` (a prop of the carrier's archive that no map places, see [`donors`]) the model is written in that
 /// prop's place, as `<instead>.zdr`, and the game finds it as it finds the prop: an added entry was never seen loaded
 /// in game (runs r20 to r23, g1 and g2), a replaced one always was.
-pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path, instead: Option<&str>, texture: Option<&Picture>) -> Result<Value> {
+pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path, instead: Option<&str>, texture: Option<&Picture>, piece: Option<&Piece>) -> Result<Value> {
     anyhow::ensure!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "a model's name is small letters, digits and _");
     if let Some(donor) = instead {
         anyhow::ensure!(!donor.is_empty() && !donor.contains(['/', '\\', '.']), "--as names a prop, without folder or extension");
@@ -529,22 +529,63 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     anyhow::ensure!(inner.ends_with(".zdr"), "the carrier is a drawable (.zdr)");
     let glb = std::fs::read(glb_path).with_context(|| format!("reading {}", glb_path.display()))?;
     let reader = toc::Reader::new(game, names)?;
-    let (stock, virt) = toc::read_resource(&reader, &game.join(LEVELS), inner)?;
+    // the whole model's box: its collision, whichever piece carries it
+    let (min, max) = crate::geometry_edit::glb_box(&glb)?;
+    let mut prims = crate::geometry_edit::read_glb(&glb)?;
+    let solid = piece.is_none_or(|p| p.collision);
+    match piece {
+        // the collision piece draws nothing: one triangle without area, from corner to corner of the model's box, so that
+        // the drawable's bounds (which only grow) hold the model as its collision does. With one a millimetre wide in
+        // the middle, the car let fall onto the model went through (run st12).
+        Some(p) if p.collision => {
+            let c: [f32; 3] = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
+            prims = vec![crate::geometry_edit::Prim::plain(vec![min, c, max], vec![0, 1, 2])];
+        }
+        Some(p) => {
+            prims.retain(|q| q.material_index == p.material);
+            anyhow::ensure!(!prims.is_empty(), "the model has no mesh of material {:?}", p.material);
+            prims.iter_mut().for_each(near_uvs);
+        }
+        None => {}
+    }
+    let cutout = piece.is_some_and(|p| p.cutout);
+    // the pieces that show are drawn with the sign's shader (bcf03fc1, in its cut-out bucket, which an opaque picture
+    // fills): the concrete's (512937b5) drew a piece's picture greyed and beige in the game, the sign's in its own
+    // colours (runs st9, st11, 2026-12-21); and the concrete's is never drawn as a cut-out (22,424 props of levels.rpf)
+    let shows = piece.is_some_and(|p| !p.collision);
+    let from = if shows { CUTOUT_CARRIER.strip_prefix("levels.rpf/").unwrap() } else { inner };
+    let (stock, virt) = toc::read_resource(&reader, &game.join(LEVELS), from)?;
     let before = stock.len();
     let mut d = stock;
-    let (min, max) = crate::geometry_edit::glb_box(&glb)?;
-    let collision = fit_collision(&mut d, virt, min, max);
+    let collision = if solid {
+        fit_collision(&mut d, virt, min, max)
+    } else {
+        // no collision: as 16,378 of the 22,424 props of levels.rpf have none (bound pointer 0)
+        d[0xC8..0xD0].fill(0);
+        Err(anyhow::anyhow!("none"))
+    };
+    if shows {
+        // the sign shader's other textures: the carrier's own of the same kind, which its entry streams (VCSLIKE)
+        let (c, cvirt) = toc::read_resource(&reader, &game.join(LEVELS), inner)?;
+        let r = Resource { sys: c[..cvirt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+        let theirs: HashMap<String, String> = sixng_core::drawable::find_shaders(&r).into_iter().flat_map(|s| s.textures).map(|t| (t.param_hash, t.hash64)).collect();
+        let r = Resource { sys: d[..virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+        for t in sixng_core::drawable::find_shaders(&r).into_iter().flat_map(|s| s.textures).filter(|t| t.param_hash != DIFFUSE) {
+            let to = theirs.get(&t.param_hash).map_or(NO_TEXTURE, String::as_str);
+            set_texture(&mut d, virt, &t.param_hash, u64::from_str_radix(to, 16)?)?;
+        }
+    }
     // its own look: the glb's picture (or colour) in the place of a texture no one sees, which the model then shows
-    let textured = match texture {
-        Some(t) if write_picture(glb_path, t)? => {
-            set_diffuse(&mut d, virt, t.hash)?;
+    let textured = match texture.filter(|_| !piece.is_some_and(|p| p.collision)) {
+        Some(t) if write_picture(glb_path, t, piece.map(|p| p.material), cutout)? => {
+            set_texture(&mut d, virt, DIFFUSE, t.hash)?;
             Some(format!("{:016x}", t.hash))
         }
         _ => None,
     };
     let mut levels = Vec::new();
     for lod in 0..4 {
-        match crate::geometry_edit::replace(&mut d, virt, &glb, lod, true) {
+        match crate::geometry_edit::replace_prims(&mut d, virt, &prims, lod, true) {
             Ok(r) => {
                 anyhow::ensure!(r.refused.is_empty(), "the model doesn't go in: {}", r.refused.join("; "));
                 levels.push(serde_json::to_value(r)?);
@@ -581,9 +622,112 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     let id = meta7a::asset_id(called).to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
     let collision = match collision {
         Ok(()) => json!("a box about the model"),
+        Err(_) if !solid => json!("none"),
         Err(e) => json!(format!("the carrier's own: {e:#}")),
     };
-    Ok(json!({ "entry": entry, "file": at, "min": min, "max": max, "modelId": id, "archetype": meta7a::joaat(called), "levels": levels, "collision": collision, "texture": textured }))
+    // the box of what this drawable holds (a piece: its own; the collision piece: the whole model's, as its collision)
+    let (lo, hi) = if piece.is_some_and(|p| p.collision) {
+        (min, max)
+    } else {
+        prims.iter().flat_map(|p| &p.positions).fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|a| lo[a].min(v[a])), std::array::from_fn(|a| hi[a].max(v[a]))))
+    };
+    Ok(json!({ "entry": entry, "file": at, "min": lo, "max": hi, "whole": { "min": min, "max": max }, "modelId": id, "archetype": meta7a::joaat(called), "levels": levels, "collision": collision, "texture": textured, "cutout": cutout, "shows": shows || piece.is_none() }))
+}
+
+/// The prop whose drawable a cut-out piece of an own model is made from: one geometry, one shader, bcf03fc1 in the
+/// cut-out bucket (record +0x3C = 8, +0x39 = 3, as all 896 such records of the props), drawn to 9998 m at one level.
+pub const CUTOUT_CARRIER: &str = "levels.rpf/levels/americas/props/signs/am_signs_general.rpf/prop_am_sign_no_smoking_01a.zdr";
+
+/// One piece of an own model, the meshes of one material (`material` None: those without one), built as a drawable
+/// of its own so that each material shows its own picture (a carrier has one shader).
+pub struct Piece {
+    pub material: Option<usize>,
+    /// its picture's alpha is kept: what it leaves out is not drawn
+    pub cutout: bool,
+    /// the piece that only carries the whole model's collision, a box about it, from the carrier, and draws nothing; the
+    /// pieces that show have none
+    pub collision: bool,
+}
+
+/// The UVs of each part of a mesh that hangs together (by its vertices) moved by whole repeats towards 0: the game
+/// keeps a UV in 16 bits of 1/8192 (-4 to 4), and a tiled picture repeats, so it looks the same.
+fn near_uvs(p: &mut crate::geometry_edit::Prim) {
+    let Some(uv) = p.uvs.as_mut() else { return };
+    if uv.iter().all(|t| t.iter().all(|v| (-3.9..3.9).contains(v))) {
+        return;
+    }
+    let n = uv.len();
+    let mut up: Vec<usize> = (0..n).collect();
+    fn top(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    for t in p.indices.chunks_exact(3) {
+        let a = top(&mut up, t[0] as usize);
+        for &v in &t[1..] {
+            let b = top(&mut up, v as usize);
+            up[b] = a;
+        }
+    }
+    let mut lo: HashMap<usize, [f32; 2]> = HashMap::new();
+    for i in 0..n {
+        let r = top(&mut up, i);
+        let e = lo.entry(r).or_insert([f32::MAX; 2]);
+        e[0] = e[0].min(uv[i][0]);
+        e[1] = e[1].min(uv[i][1]);
+    }
+    for i in 0..n {
+        let r = top(&mut up, i);
+        let m = lo[&r];
+        uv[i] = [uv[i][0] - m[0].floor(), uv[i][1] - m[1].floor()];
+    }
+}
+
+/// A glTF picture as 8-bit RGBA, its alpha kept (255 where it has none).
+fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
+    use gltf::image::Format::*;
+    let px = crate::garment_source::rgba(i)?;
+    let alpha: Box<dyn Fn(&[u8]) -> u8> = match i.format {
+        R8G8B8A8 => Box::new(|p| p[3]),
+        R16G16B16A16 => Box::new(|p| p[7]),
+        _ => return Some(px),
+    };
+    let n = if i.format == R8G8B8A8 { 4 } else { 8 };
+    Some(px.chunks_exact(4).zip(i.pixels.chunks_exact(n)).flat_map(|(c, p)| [c[0], c[1], c[2], alpha(p)]).collect())
+}
+
+/// The pieces of an own model: first the one that carries its collision and draws nothing, then each material its meshes
+/// use, whether it keeps its picture's alpha as a cut-out (that cuts away at least 0.5% of it, and the material isn't
+/// opaque), and how many triangles it has.
+pub fn own_pieces(glb_path: &Path) -> Result<Value> {
+    let (doc, _, images) = gltf::import(glb_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb_path.display()))?;
+    let mut count: std::collections::BTreeMap<Option<usize>, usize> = Default::default();
+    for m in doc.meshes() {
+        for p in m.primitives().filter(|p| p.mode() == gltf::mesh::Mode::Triangles) {
+            let n = p.indices().map_or(p.get(&gltf::Semantic::Positions).map_or(0, |a| a.count()), |a| a.count()) / 3;
+            *count.entry(p.material().index()).or_default() += n;
+        }
+    }
+    let mut pieces: Vec<Value> = count
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(material, triangles)| {
+            let m = material.and_then(|i| doc.materials().nth(i));
+            let pbr = m.as_ref().map(|m| m.pbr_metallic_roughness());
+            let picture = pbr.as_ref().and_then(|p| images.get(p.base_color_texture()?.texture().source().index())).and_then(rgba);
+            let open = picture.as_ref().map_or(0.0, |px| px.chunks_exact(4).filter(|c| c[3] < 128).count() as f32 / (px.len() / 4).max(1) as f32);
+            let opaque = m.as_ref().is_none_or(|m| m.alpha_mode() == gltf::material::AlphaMode::Opaque);
+            json!({ "material": material, "name": m.as_ref().and_then(|m| m.name()), "triangles": triangles, "picture": picture.is_some(), "cutout": !opaque && open >= 0.005 })
+        })
+        .collect();
+    // first the piece that carries the collision and draws nothing (`own_model`)
+    if !pieces.is_empty() {
+        pieces.insert(0, json!({ "material": null, "collision": true, "triangles": 0, "picture": false, "cutout": false }));
+    }
+    Ok(json!({ "pieces": pieces }))
 }
 
 /// joaat("DiffuseTex"): the shader parameter of the base colour map.
@@ -601,16 +745,16 @@ pub struct Picture {
 }
 
 /// Writes the glb's look as a picture of `t`'s size: the base colour map of its first material that has one, else
-/// that material's base colour, plain. False when it has neither (no material, or plain white): the model then
-/// keeps the carrier's look.
-fn write_picture(glb: &Path, t: &Picture) -> Result<bool> {
+/// that material's base colour, plain; of a piece, its own material's. False when it has neither (no material, or
+/// plain white): the model then keeps the carrier's look. Its alpha is kept for a cut-out, else made solid.
+fn write_picture(glb: &Path, t: &Picture, material: Option<Option<usize>>, alpha: bool) -> Result<bool> {
     let (doc, _, images) = gltf::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
-    let pbr = doc.materials().map(|m| m.pbr_metallic_roughness()).collect::<Vec<_>>();
+    let pbr = doc.materials().enumerate().filter(|(i, _)| material.is_none_or(|m| m == Some(*i))).map(|(_, m)| m.pbr_metallic_roughness()).collect::<Vec<_>>();
     let mapped = pbr.iter().find_map(|p| {
         let i = images.get(p.base_color_texture()?.texture().source().index())?;
-        let px = crate::garment_source::rgba(i)?;
+        let px = rgba(i)?;
         let tint = p.base_color_factor();
-        let px: Vec<u8> = px.chunks_exact(4).flat_map(|c| [0, 1, 2].map(|k| (c[k] as f32 * tint[k]).round().clamp(0.0, 255.0) as u8).into_iter().chain([255])).collect();
+        let px: Vec<u8> = px.chunks_exact(4).flat_map(|c| [0, 1, 2].map(|k| (c[k] as f32 * tint[k]).round().clamp(0.0, 255.0) as u8).into_iter().chain([if alpha { c[3] } else { 255 }])).collect();
         image::RgbaImage::from_raw(i.width, i.height, px)
     });
     let img = match mapped {
@@ -629,9 +773,10 @@ fn write_picture(glb: &Path, t: &Picture) -> Result<bool> {
     Ok(true)
 }
 
-/// Points every DiffuseTex of the drawable's shaders at the texture `hash`. A shader's texture entry: its parameter
-/// slots at +0x10, each to its texture at +0x30, which holds the hash at +8 (as garment.rs `flatten`).
-fn set_diffuse(d: &mut [u8], virt: usize, hash: u64) -> Result<()> {
+/// Points every texture of parameter `param` (DiffuseTex: [`DIFFUSE`]) of the drawable's shaders at the texture `hash`.
+/// A shader's texture entry: its parameter slots at +0x10, each to its texture at +0x30, which holds the hash at +8
+/// (as garment.rs `flatten`).
+fn set_texture(d: &mut [u8], virt: usize, param: &str, hash: u64) -> Result<()> {
     let r = Resource { sys: d[..virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
     let ptr = |o: usize| -> Option<usize> {
         let p = u64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
@@ -639,14 +784,14 @@ fn set_diffuse(d: &mut [u8], virt: usize, hash: u64) -> Result<()> {
     };
     let mut at = Vec::new();
     for s in sixng_core::drawable::find_shaders(&r) {
-        for t in s.textures.iter().filter(|t| t.param_hash == DIFFUSE && t.hash64 != NO_TEXTURE) {
+        for t in s.textures.iter().filter(|t| t.param_hash == param && (param != DIFFUSE || t.hash64 != NO_TEXTURE)) {
             let x = ptr(s.record_off as usize + 0x10).and_then(|a| ptr(a + 8 * t.param)).and_then(|t| ptr(t + 0x30));
             if let Some(x) = x.filter(|&x| format!("{:016x}", u64::from_le_bytes(d[x + 8..x + 16].try_into().unwrap())) == t.hash64) {
                 at.push(x);
             }
         }
     }
-    anyhow::ensure!(!at.is_empty(), "the carrier has no base colour map to point elsewhere");
+    anyhow::ensure!(!at.is_empty(), "the carrier has no texture {param} to point elsewhere");
     for x in at {
         d[x + 8..x + 16].copy_from_slice(&hash.to_le_bytes());
     }
@@ -693,7 +838,18 @@ pub fn texture_donors(game: &Path, work: &Path, names: Option<PathBuf>, under: &
         let mut seen = HashSet::new();
         Ok(Free(read.iter().filter(|r| r.0).flat_map(|r| r.2.iter().map(move |m| (m.clone(), r.1.clone()))).filter(|(m, _)| !used.contains(m) && seen.insert(m.clone())).collect()))
     })?;
-    let list: Vec<Value> = free.0.iter().map(|(m, p)| json!({ "texture": m, "prop": p })).collect();
+    // where each is, and its size and form: a cut-out's picture needs one that keeps alpha (BC2, BC3, BC7, RGBA)
+    let set = sixng_core::ttpf::global(game);
+    let list: Vec<Value> = free
+        .0
+        .iter()
+        .map(|(m, p)| {
+            let found = u64::from_str_radix(m, 16).ok().and_then(|h| set.get(h));
+            let store = found.and_then(|(s, _)| s.path.strip_prefix(game).ok()).map(|r| r.to_string_lossy().replace('\\', "/"));
+            let (w, h, f) = found.map_or((0, 0, 0), |(_, t)| (t.width, t.height, t.dxgi_format));
+            json!({ "texture": m, "prop": p, "store": store, "width": w, "height": h, "format": f, "alpha": matches!(f, 27..=32 | 73..=78 | 97..=99) })
+        })
+        .collect();
     Ok(json!({ "under": under, "textures": list }))
 }
 

@@ -13,8 +13,11 @@ const RECIPE: u32 = 0x5101_9114;
 const KIT: u32 = 0x7881_4510;
 /// What many kits have, under one name.
 const COLLECTION: u32 = 0x02EB_C22C;
-/// A kit's list of what its shop offers: groups of parts, and collections of them.
-const OFFERS: u32 = 0x381B_AF1B;
+/// A kit's list of the groups of parts its shop offers, the lists of stickers among them: all 964 of the game's are in these, none in
+/// `381BAF1B` beside it, which names single parts. A list put there is not in the shop (the owner's GT-R, 2026-12-21).
+const GROUPS: u32 = 0xAB8E_6E7D;
+/// A kit's sets of mods: collections, each with groups of its own.
+const SETS: u32 = 0xAEB6_536D;
 const GROUP: u32 = 0x6336_8D27;
 const PART: u32 = 0x0CAE_F606;
 const PLACE: u32 = 0x86CD_F3DF;
@@ -56,9 +59,10 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), layouts: (&[u8], u64)) -
                     }
                 }
                 KIT | COLLECTION => {
-                    holds.entry(n).or_insert_with(|| f.all_hashes(s));
+                    // only what the shop reads: a group named in another list of the kit is not in it
+                    holds.entry(n).or_insert_with(|| [GROUPS, SETS].into_iter().flat_map(|l| f.hashes_of(s, l)).collect());
                     if s.0 == KIT && k == 0 {
-                        offers.entry(n).or_insert_with(|| f.hashes_of(s, OFFERS));
+                        offers.entry(n).or_insert_with(|| f.hashes_of(s, GROUPS));
                     }
                 }
                 GROUP if k == 1 => {

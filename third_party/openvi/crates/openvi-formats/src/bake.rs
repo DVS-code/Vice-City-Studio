@@ -12,6 +12,9 @@ use sixng_core::ttpf;
 
 use crate::blocks::{self, Block};
 
+/// What [`parts`] calls a picture inside the GLB, before its image's index (VCS change).
+const EMBEDDED: &str = "glb-image:";
+
 /// Sides of the textures baked.
 pub const SIDES: [u32; 3] = [128, 256, 512];
 
@@ -77,16 +80,22 @@ pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, far: bool) -> Result
         .modified()?
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let key = hash(format!("{}|{modified}|{far}", glb.display()).as_bytes());
+    // "embedded": baked since pictures inside the GLB are drawn (VCS change)
+    let key = hash(format!("{}|{modified}|{far}|embedded", glb.display()).as_bytes());
     let file = folder(work_dir).join("models").join(format!("{key:016x}.mesh"));
     if let Ok(bytes) = std::fs::read(&file) {
         return Ok((!bytes.is_empty()).then_some(bytes));
     }
     let bytes = std::fs::read(glb)?;
+    let most = if far { 256 } else { 512 };
     let parts = parts(&bytes, |uri, alpha| {
-        let path = beside(glb, uri);
         // One that does not bake is drawn in its plain colour.
-        bake_texture(game_root, work_dir, &path, alpha, if far { 256 } else { 512 }).unwrap_or_default()
+        if let Some(image) = uri.strip_prefix(EMBEDDED).and_then(|at| at.parse().ok()) {
+            let seed = format!("{}|{modified}|image {image}", glb.display());
+            return embedded_texture(work_dir, &bytes, image, &seed, alpha, most).unwrap_or_default();
+        }
+        let path = beside(glb, uri);
+        bake_texture(game_root, work_dir, &path, alpha, most).unwrap_or_default()
     })?;
     let baked = if parts.is_empty() { Vec::new() } else { pack(&parts) };
     std::fs::create_dir_all(file.parent().context("no folder")?)?;
@@ -210,6 +219,13 @@ impl<'a> Glb<'a> {
             json: serde_json::from_slice(json)?,
             binary,
         })
+    }
+
+    /// The bytes of buffer view `index` (of the GLB's own buffer).
+    fn view(&self, index: usize) -> Option<&'a [u8]> {
+        let view = &self.json["bufferViews"][index];
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        self.binary.get(start..start + view["byteLength"].as_u64()? as usize)
     }
 
     /// The numbers of accessor `index`, `width` each, as floats (integers normalised when they say so).
@@ -351,12 +367,16 @@ fn parts(bytes: &[u8], texture: impl Fn(&str, bool) -> u64) -> Result<Vec<Part>>
             let image = look["baseColorTexture"]["index"]
                 .as_u64()
                 .and_then(|at| glb.json["textures"][at as usize]["source"].as_u64())
-                .and_then(|at| glb.json["images"][at as usize]["uri"].as_str());
+                .and_then(|at| {
+                    let image = &glb.json["images"][at as usize];
+                    // one inside the GLB, as Blender writes them (VCS change)
+                    image["uri"].as_str().map(str::to_owned).or_else(|| image["bufferView"].as_u64().map(|_| format!("{EMBEDDED}{at}")))
+                });
             let key = image.map_or(0, |uri| {
                 let alpha = kind != Kind::Opaque;
                 *keys
-                    .entry((uri.to_owned(), alpha))
-                    .or_insert_with(|| texture(uri, alpha))
+                    .entry((uri.clone(), alpha))
+                    .or_insert_with(|| texture(&uri, alpha))
             });
             let both_sides = material["doubleSided"].as_bool().unwrap_or(false);
             let part = parts.entry((kind, both_sides, key)).or_insert_with(|| Part {
@@ -474,15 +494,21 @@ fn bake_texture(game_root: &Path, work_dir: &Path, png: &Path, alpha: bool, most
             compressed(png, alpha, most)?
         }
     };
+    keep(&file, bytes)?;
+    Ok(key)
+}
+
+/// Writes a baked texture to `file`.
+fn keep(file: &Path, bytes: Vec<u8>) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("no folder")?)?;
     // Written aside and renamed: another thread may bake the same one.
     let aside = file.with_extension(format!("{:?}", std::thread::current().id()).replace(['(', ')'], ""));
     std::fs::write(&aside, bytes)?;
-    if std::fs::rename(&aside, &file).is_err() {
+    if std::fs::rename(&aside, file).is_err() {
         let _ = std::fs::remove_file(&aside);
     }
     ensure!(file.is_file(), "the texture could not be written");
-    Ok(key)
+    Ok(())
 }
 
 fn header(block: Block, side: u32) -> Vec<u8> {
@@ -533,6 +559,26 @@ fn compressed(png: &Path, alpha: bool, most: u32) -> Result<Vec<u8>> {
     let picture = image::open(png)
         .with_context(|| format!("reading {}", png.display()))?
         .to_rgba8();
+    Ok(squeeze(&picture, alpha, most))
+}
+
+/// A picture inside the GLB `glb` (its image `image`), baked; `seed` tells it from others (VCS change).
+fn embedded_texture(work_dir: &Path, glb: &[u8], image: usize, seed: &str, alpha: bool, most: u32) -> Result<u64> {
+    let key = hash(format!("{seed}|{alpha}|{most}").as_bytes()) | 1;
+    let file = texture_file(work_dir, key);
+    if file.is_file() {
+        return Ok(key);
+    }
+    let glb = Glb::read(glb)?;
+    let view = glb.json["images"][image]["bufferView"].as_u64().context("the picture has no buffer view")?;
+    let data = glb.view(view as usize).context("the picture is outside the GLB")?;
+    let picture = image::load_from_memory(data).context("reading a picture inside the GLB")?.to_rgba8();
+    keep(&file, squeeze(&picture, alpha, most))?;
+    Ok(key)
+}
+
+/// A picture compressed to the largest side of [`SIDES`] that is no more than `most` nor its own largest.
+fn squeeze(picture: &image::RgbaImage, alpha: bool, most: u32) -> Vec<u8> {
     let largest = picture.width().max(picture.height());
     let side = *SIDES
         .iter()
@@ -541,14 +587,14 @@ fn compressed(png: &Path, alpha: bool, most: u32) -> Result<Vec<u8>> {
         .unwrap_or(&SIDES[0]);
     let block = if alpha { Block::Bc3 } else { Block::Bc1 };
     let mut bytes = header(block, side);
-    let mut level = image::imageops::resize(&picture, side, side, image::imageops::FilterType::Triangle);
+    let mut level = image::imageops::resize(picture, side, side, image::imageops::FilterType::Triangle);
     for mip in 0..mips(side) {
         if mip > 0 {
             level = image::imageops::resize(&level, side >> mip, side >> mip, image::imageops::FilterType::Triangle);
         }
         bytes.extend(blocks::compress(level.as_raw(), side >> mip, block));
     }
-    Ok(bytes)
+    bytes
 }
 
 #[cfg(test)]
@@ -609,6 +655,45 @@ mod tests {
         let bytes = pack(&found);
         assert_eq!(bytes.len(), 20 + 20 + 3 * VERTEX_BYTES + 3 * 4);
         assert_eq!(f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 10.0);
+    }
+
+    #[test]
+    fn a_picture_inside_the_glb_is_baked() {
+        // the triangle's GLB with a red PNG after its numbers, the image in it instead of beside it
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 10, 10, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let material = serde_json::json!({ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } });
+        let mut glb = triangle(&material);
+        let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let mut json: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+        json["images"] = serde_json::json!([{ "bufferView": 2, "mimeType": "image/png" }]);
+        json["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({ "byteOffset": 44, "byteLength": png.len() }));
+        let mut binary = glb[20 + length + 8..].to_vec();
+        binary.resize(44, 0);
+        binary.extend_from_slice(&png);
+        let json = serde_json::to_vec(&json).unwrap();
+        glb.truncate(12);
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&binary);
+
+        let found = parts(&glb, |uri, _| {
+            assert_eq!(uri, "glb-image:0");
+            3
+        })
+        .unwrap();
+        assert_eq!(found[0].texture, 3);
+        let work = std::env::temp_dir().join(format!("openvi-bake-embedded-{}", std::process::id()));
+        let key = embedded_texture(&work, &glb, 0, "a", false, 512).unwrap();
+        let baked = std::fs::read(texture_file(&work, key)).unwrap();
+        std::fs::remove_dir_all(&work).unwrap();
+        // 64 pixels: below the smallest side baked, so 128
+        assert_eq!(baked[..2], [Block::Bc1 as u8, 0]);
     }
 
     #[test]

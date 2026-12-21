@@ -10,4 +10,8 @@ Every `ExportOptions { .. }` in the workspace (core, `sixng-cli`, `sixng-gui`) s
 
 `ExportOptions::part_remap`: texture replacements for one part only, by its name (`link_textures`). The ones in `tex_remap` count for a whole outfit, so when two parts bind the same stand-in, one got the other's: an upper body was given the skin of the legs.
 
+An item's normal map is the second texture of its colour parameter (field `d689b17f`), as in the head presets: no item has a field named "Normal", so faces from outfit items had no normal map and no garment's normal was swapped (`wardrobe::variations` and the `tex_remap` of `crates/sixng-core/src/wardrobe.rs`).
+
+`Part::sets` keeps an item's colour and normal textures by slot, and `wardrobe::remap_on` makes its texture overrides for another drawable of the same archive: `pedlook` puts the item's skin on the whole skin mesh in place of a cut, since a cut with two colour textures got no override and the body was left one flat colour (Lucia; `crates/sixng-core/src/pedlook.rs`).
+
 Its `.git` folder is left out.

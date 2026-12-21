@@ -78,6 +78,13 @@ public static class Backend
         return NormalizePath(node["glb"]!.GetValue<string>());
     }
 
+    /// <summary>Writes an OBJ, with its materials' pictures in it, as the .glb <paramref name="glb"/>. What is returned: the pictures it couldn't read.</summary>
+    public static async Task<List<string>> ObjGlbAsync(string obj, string glb)
+    {
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "obj-glb", obj, "--out", glb }), $"Reading {Path.GetFileName(obj)}");
+        return node["unread"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
+    }
+
     public static async Task<List<MaterialReport>> MaterialsAsync(string glb)
     {
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "materials", glb }), "Reading materials");
@@ -116,10 +123,16 @@ public static class Backend
     /// </summary>
     /// <summary>Builds a .glb into a copy of <paramref name="carrier"/>, written as <paramref name="instead"/>'s drawable (a prop no map places).</summary>
     /// <param name="look">a store's texture the .glb's picture goes into (<c>--texture</c>), its size, and that picture's file</param>
-    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder, string? instead, (string Texture, uint Width, uint Height, string Picture)? look = null)
+    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder, string? instead, (string Texture, uint Width, uint Height, string Picture)? look = null, OwnPiece? piece = null)
     {
         var args = new List<string> { "map-own", "--game", S.GameFolder, "--gltf", glb, "--name", name, "--carrier", carrier, "--out", folder };
         if (instead != null) args.AddRange(new[] { "--as", instead });
+        if (piece is { Collision: true }) args.Add("--collision");
+        else if (piece != null)
+        {
+            args.AddRange(new[] { "--material", piece.Material?.ToString(CultureInfo.InvariantCulture) ?? "none" });
+            if (piece.Cutout) args.Add("--cutout");
+        }
         if (look is { } l) args.AddRange(new[] { "--texture", l.Texture, "--size", $"{l.Width}x{l.Height}", "--picture", l.Picture });
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), $"Building {name}");
     }
@@ -137,13 +150,27 @@ public static class Backend
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), tyre ? "Building the tyre" : "Building the rim");
     }
 
+    /// <summary>One material of an own model, built as a drawable of its own (see <c>map-own-pieces</c>).</summary>
+    public sealed record OwnPiece(int? Material, bool Cutout, bool Collision);
+
+    /// <summary>The pieces an own model is built in: first the one that carries its collision and draws nothing, then one a material.</summary>
+    public static async Task<List<OwnPiece>> MapOwnPiecesAsync(string glb)
+    {
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-own-pieces", "--gltf", glb }), "Reading the model's materials");
+        return node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true)).ToList();
+    }
+
+    /// <summary>A store texture no one sees: its hash, store (under the game folder), size, and whether it keeps alpha.</summary>
+    public sealed record UnseenTexture(string Texture, string? Store, uint Width, uint Height, bool Alpha);
+
     /// <summary>Base colour maps only props no map places use (see <c>map-textures</c>): own models' pictures go there.</summary>
-    public static async Task<List<string>> MapTexturesAsync(string under)
+    public static async Task<List<UnseenTexture>> MapTexturesAsync(string under)
     {
         var args = Common("map-textures");
         args.AddRange(new[] { "--under", under });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Finding textures no one sees");
-        return node["textures"]!.AsArray().Select(t => t!["texture"]!.GetValue<string>()).ToList();
+        return node["textures"]!.AsArray().Select(t => new UnseenTexture(t!["texture"]!.GetValue<string>(), t["store"]?.GetValue<string>(),
+            t["width"]?.GetValue<uint>() ?? 0, t["height"]?.GetValue<uint>() ?? 0, t["alpha"]?.GetValue<bool>() ?? false)).ToList();
     }
 
     /// <summary>The props of an archive in levels.rpf placed a few times, with their placements (see <c>map-donors</c>).</summary>

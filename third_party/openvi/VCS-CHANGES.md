@@ -8,6 +8,8 @@ The other exports that share the models' folder write the PNGs a GLB names when 
 
 An outfit's texture replacements are kept apart by part (`finish_options` in `crates/openvi-formats/src/outfits.rs`, SixNG's `ExportOptions::part_remap`), and the number of a look (`look_key`) has a version, so looks made before are made again.
 
+A model's picture inside its GLB (an image with a `bufferView`, as Blender and Vice City Studio write them) is baked too (`embedded_texture` in `crates/openvi-formats/src/bake.rs`); before, only one beside the GLB was, and a model with its pictures inside was drawn in plain colours. The number of a baked model has a version for it, so models baked before are baked again.
+
 Vice City Studio's backend builds against this copy and against `third_party/sixng` (`[patch]` in `backend/Cargo.toml`).
 
 Its `.git` folder is left out.

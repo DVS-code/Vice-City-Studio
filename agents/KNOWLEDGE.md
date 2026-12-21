@@ -298,6 +298,41 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   use (`map-textures`), at that texture's size. A test cube wound clockwise drew dark on its sides: glTF wants
   counter-clockwise faces.
 
+### Map Editor search boxes and models from an .obj, 2026-12-21, **[offline]**
+
+- An AppBarButton has AllowFocusOnInteraction False, and what is in its Flyout takes that on: the FlyoutPresenter and the
+  AutoSuggestBox reported False, so a click into the box gave it no focus and keys went elsewhere. Opening the flyout or focusing
+  the box from code worked, which is why the hidden app's typing test (WM_KEYDOWN posted to the input window) typed fine before the
+  fix. With AllowFocusOnInteraction="True" on GoButton and AddButton all report True. Posted mouse messages don't reach WinUI's
+  pointer input, so a real click wasn't tested.
+- The suggestion list of a box in a flyout is a windowed popup (IsConstrainedToRootBounds False): PrintWindow pictures don't show it.
+- openvi `bake::model` (the editor's own-model view) read only pictures beside the GLB (`images[].uri`); a picture inside it
+  (`bufferView`) was drawn as plain colour. Now baked too (`embedded_texture`); the model's cache key has "|embedded" so old bakes
+  go.
+- **Own models, one drawable a material (2026-12-21, runs st9 to st16, own lmb copy) [game].** A carrier has one shader, so each
+  material is a drawable of its own (`<name>_m<k>`, `map-own --material k`), all placed at the same spot (map marks: `MapFile.PieceMark`),
+  each with its own store texture and `VCSDEP`. Piece 0 (`<name>`, `map-own --collision`) is the concrete carrier with the model's box
+  collision (`fit_collision`) and one triangle without area from corner to corner of the box, so the drawable's bounds (which
+  `replace_prims` only grows) hold the model; it draws nothing. The pieces that show are on `CUTOUT_CARRIER`
+  (`am_signs_general.rpf/prop_am_sign_no_smoking_01a`, shader bcf03fc1 in the cut-out bucket, 1 geometry, LOD0 9998 m), with no
+  collision (bound pointer 0, as 16,378 of the 22,424 props of levels.rpf), their other textures repointed to the concrete carrier's of
+  the same parameter (its entry streams those, `VCSLIKE`), else NO_TEXTURE.
+  - Shader records: flags byte 4 is the render bucket (0x01 opaque, 0x02 alpha, 0x04 decal, 0x08 cut-out); bucket 0x08 always comes with
+    byte 1 = 0x03. Across props: 512937b5 (the concrete) only in 0x01 (3,278); bcf03fc1 0x01 7,660 / 0x08 896; 15305bec 2,216 / 1,690.
+  - With the concrete shader a piece's picture came out greyed and beige (st9; its second colour map 0df47048 is a terrain-store concrete,
+    and pointing that at the picture too made it worse, st10). The sign shader draws the picture's own colours (st11, st16).
+  - Collision: a car dropped at the box's centre rests on its top (st15 at 10% scale: 32.39 m; st16 full size: 51.76 m); dropped at the
+    box's edge it slid off (st12, st13). Shadows: the pieces cast them on themselves and the ground.
+  - `own_pieces` counts a material a cut-out when it isn't Opaque and at least 0.5% of its picture has alpha < 128 (a picture's alpha is
+    kept for those, made solid for the others); `garment_source::rgba` drops alpha, so map.rs has its own `rgba`. UVs are stored as
+    i16/8192 (±4): `near_uvs` moves each island of a piece by whole repeats towards 0.
+  - Rig: `agents/test-kit/rigs/stage.lua` (`SX SY SZ SD`, `DROP`). The save's player is taken back to (-1117.6, 6772.9) ~10 s after
+    head.lua's teleport and the world streams around the player, not the camera: the rig holds the player's car near the model with
+    `entity.move`. Pressing A after the game is up reloads the save: `rigs/start.txt` presses it at 20, 30, 40 s only.
+- Forza GeoChunkViewer OBJ exports: `map_Kd` to DX10 DDS, R8G8B8A8_UNORM (format 28), no mips, beside in `<name>_textures`; their
+  alpha is a cut-out (truss and scaffolding cards). `map_Bump` and the "extra" maps (`map_Pr`/`Pm`/`Ps`/`Ka` with `-imfchan`) aren't
+  used.
+
 ## Characters and outfits
 
 - A character's outfits are in its `.zkit` (packs.rpf/packs/base/data/character_kits_streamed.rpf). The
@@ -340,7 +375,33 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   centre at 0.5-0.85 of the face's height (measured: 0.68 and 0.62-0.63 for the generic ones of fr1 and mr1), a beard reaches the chin.
   Failing that, the generic link of the same name, then others of the kind and fit (`stand_ins`), grown from all their grooms
   (the lashes links overlap and lose the contest of `uncontested`). Beards get no stand-in: none of Jason's own grooms passes
-  once grown, as the coat of 4606963728 is empty (its guides, uncut, reach the collar); his stubble is still missing.
+  once grown, as the coat of 4606963728 is empty (its guides, uncut, reach the collar). Beards now take the generic link of
+  their name (below).
+
+### Skin and stubble (people.rs, wardrobe.rs), 2026-12-21
+
+- **[game]** Jason in the own runner (rig `face.lua`, 13:00): his stubble is painted into the face texture (c85ee3b916769181: jaw,
+  cheeks, upper lip, chin) with short fine hairs over it. His own beard part `player_story000_01_beardstubble_mr1_000_straight_l02_m_full`
+  has no hairlink; the generic `beardstubble_mr1_000_straight_l02_m_full` has grooms 4061016080 (f20e3010: upper lip and chin, 3597
+  strands, 5.7-10.5 mm p10-p90) and 4061057040 (f20ed010: under the jaw, 3650 strands, 2.2-6.9 mm). Their root UVs fall on the
+  painted stubble of his face texture. The upper-lip piece starts at 0.28 of the face's height, so `on_face` lets a beard start at up to
+  0.45. Drawn as solid ribbons it read as a thick black moustache; `stubble()` gives each point the face colour under it x0.6 (linear)
+  and alpha 0.45 (BLEND).
+- **An item state's normal map is field d689b17f** of parameter e7cb9e1b (the second texture, as in the head presets). No item has a
+  field "Normal": `wardrobe::variations` (face skins) and `set_textures` (tex_remap) both read it now. Before, faces from outfit items
+  had no normal map, and no garment's normal was swapped. Lucia's look: 271 parts now swap a normal too.
+- **Lucia's upper body** (`hand_fr1_000_full`, 272 outfits): 259 remap diffuse a54d9f8b51ca6034 -> cb95198f8a74cb70 (not in the install,
+  made as the game runs) and bumptex 6fae97a26d5768ec -> 9d337dabca636906 (in ttdb_peds_2_3). The mesh's TEXCOORD_0 fits 9d337: her
+  nipples (0.418/0.577, 0.70) and navel (0.5, ~0.93) land on its breast outlines and navel. The drawable's own 6fae97 and a54d9f8b are
+  stand-ins shared with `feet_*` meshes. The generic female body (fb1, fc1, fo1, fr1 croptop) is 4d89f2311dbbb7a8 + 9d337: not in the
+  install either. 12 outfits (item 343c3d48) give 9138399ad1c3ee70 + 4fc8e56ac33affb4: the first-person arms' layout
+  (`hand_fb1_000_nude_cull_fp`, big hands), not usable on the whole mesh (tried: plausible skin, streaks from its normal). So her body
+  keeps the neck colour (`colour`) with 9d337.
+- **The neck seam was colour**: head and body normals agree along it (dot 1.0 at all 29 shared points). With the fp picture the face was
+  0.85, 0.79, 0.71 of the body in a 2 cm band (linear). `tone_skin` tones each skin picture to what it meets, from the face and the
+  untextured skin outward (Lucia's legs x1.03, 1.00, 0.95; Jason's body x1.05, 1.09, 1.07). Rendered after: the seam steps by 4 of 255
+  where it stepped by 12-15.
+- Skin roughness 0.6 (was 0.5: the nose shone as if wet). Neither the faces' presets nor the bodies have a SpecularTex in the install.
 - `grooms_packs.json` (index) has each groom's root box (z up, y front negative: GLB y = z, GLB z = -y) and bones;
   category `brows / lashes` is animals' facial fur, human brows and lashes are `face`. Generic lashes: 4604.0-4604.4M, brows 4064-4065M.
 - The scalp cap now fades (alpha by how many strand points are near, from 0.3 of `SCALP_HAIRS`); the viewer takes a BLEND material's
@@ -436,6 +497,23 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - `car_convert.rs` `FINISHES` (23) are these, with the words in material and part names that choose one. That each looks like
   its name in the game is UNVERIFIED.
 
+### Forza's material pictures (research 2026-12-21, **[offline]**, `forza.rs` test `pictures_of_the_materials`)
+
+- A material instance (`MatI` blob) holds an `MTPR` blob whose parameters name their pictures as `Game:\media\cars\...swatchbin`
+  paths; the template (`MATI`/`MATL`, e.g. `carbonfiber/carbonfiber`) says what it is made of. `forza.rs` reads only the template (and a
+  livery's or diffuse picture by name).
+- The owner's GT-R (NIS_GTR_17 pack): 170 picture uses, **158 in the shared `media\Cars\_library\Textures.zip`** (18,706 files; a path
+  `...\_library\textures\_fmnext\carbonfiber\...` is `_fmnext/carbonfiber/...` in it), 7 in the car's own zip (symbols, gauges,
+  interior LOD, radiosity mask), 5 elsewhere (not found). `swatch()` decodes them.
+- What they are: tiled patterns per finish, each `basecoloralpha` / `normal` (`nrml`) / `rmao` (roughness, metal, AO) / `alpha` / `mask`:
+  carbon fibre (`carbonfiber_001_mask` + normal), leather grain and perforation, fabric (headliner), plastic grains (corrugated, fine,
+  pyramid), rubber grain, metals (brushed, sandblasted, die-cast, mirror finish, oxidizing), detail decals (screws, rivets, stitches,
+  grille meshes, perforated patterns), lamp patterns (`lgt_bucket_016`, `light_023_mask`, gradients, glow `lite` maps), glass (tint,
+  defrost lines). Car paint has only flat masks (no pattern).
+- Not yet read: each parameter's name (which picture is which slot) and its tiling (UV scale) in `MTPR`. To bring them over, a converted
+  car needs textures of its own for those materials (the game's finishes are fixed shaders with their own maps), most simply a baked
+  base colour per material on the car's own UV0, as the livery does (`Liveries.ConvertedPlanAsync`). Work left: TODO, Forza's material patterns.
+
 ### What the game does with a converted car (0.6.1), 2026-12-20, **[game]** unless it says otherwise
 
 Filmed with the GT-R 17 mod (NIS_GTR_17) on zion2 in the own test runner, and on stock cars. Addresses are offsets from the image base
@@ -476,6 +554,15 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
     `addon::light` appends them after `unlit`. The owner's GT-R (R35 on zion2): 36 points on 10 lamps in place of zion2's 179 on 22.
     **[game]** (own runner copy, a mods folder of that mod alone): no crash; at night a dot on each headlight, the DRL LEDs and in
     each of the four tail light rings, none off the car. Its bonnet is on the `zion2_bonnet_01` upgrade, so a stock spawn has none.
+  - **A lamp missing from the table lights another's point (2026-12-21, [game], own runner copy).** The owner's BMW on the willard showed a
+    white dot at the foot of the rear window at all times, engine off too, day (best seen by day; at night not picked out). It was point 4,
+    our third brake light (`brakelight_m`, 1 point), the first slot of table group 0. willard's own table has 29 lamps; point 4 there is
+    `bootlight_m`'s (1 point, inside the boot), a lamp the game keeps on, and its home group is 0 too. Ours had 13 lamps, no `bootlight_m`.
+    Runs: without our `brakelight_m` point, no dot; with a `bootlight_m` of 2 points at the plate added (our third brake light then point 6),
+    no dot on the deck; with every lamp willard had kept in the table with no points (`unlight` and `light` now do so, `lamps_of`), no dot
+    by day or night, though the third brake light is point 4 again and first in group 0 again. Tail, plate and reflector lamps still light.
+    So a lamp the game lights that the table lacks got another lamp's points; which one it picks is UNVERIFIED (group 0's first slot fits).
+    The night GT-R picture's white bar at the top of its rear window (owner-fixes 2026-12-20 round2, gtr-points-rear.png) is likely the same.
 - **Plates.** `plate_r`/`plate_f` face their bone's +y, up is z. With a plate fitted and its bone missing or renamed the game crashes (a write to
   null at +0x2215c35), so an unwanted one is shrunk to a thousandth. 189 plate styles = 94 designs in two sizes (cars `6A26F0C2`, `E01C8C71`,
   motorcycles `AEA7F28E`) and "no plate" 6ACCED78. Style: type 0CAEF606, slot A239AC32, list `61E1E572` -> 27118382 (`A89914E5`) -> set AF8B78F0.
@@ -491,6 +578,35 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   68 have none: there is no right-hand-drive car, so no way of getting into one. `forza.rs` mirrors the cabin instead (positions, normals and
   winding; the gauges keep their UVs). An R32 on zion2: the driver sits on the left with both hands on its wheel. Forza's side is the x of `boneSteeringWheelSpindle` in the gauge or wheel model's skeleton: 517 cars left,
   175 right, 10 middle, 60 without. **[offline]**
+- **Hood and trunk of the owner's GT-R (2026-12-20/21).** The owner **[game]**: nothing opened but the game car's hood struts, the bike-rack
+  upgrade went down as the trunk opened, and brake lamp parts rose with it. Found **[offline]** in their mod:
+  - The GT-R's car parts had no `bonnet` or `bumper_f` unit: the mod had changed both ("changed", same size), so Forza's own (upgrades 1 and 2,
+    `original`) were all there was, and `Assign` put them into options (zion2_bonnet_01, zion2_bumf_offr_04). The hood seen was upgrade 6's
+    "Front bumper: body paint", which holds a hood-like surface (1.134 m2 facing up at the hood) on the bumper's bone: it can't open.
+    `Silhouette.Covered` did not tell, as engine-bay covers lie within 4 cm of the hood line. Fixed: an `original` upgrade of a kind the car has
+    none of goes on the car (`PartsPage.Upgrades.cs`).
+  - The donor's `strut_female_*`/`strut_male_*` (under `bonnet` and `boot`) were kept with the suspension (`PartNames.Group` matches "strut").
+    Now hidden with the body (`IsLidStrut`).
+  - zion2's `boot` carries `brakelight_m1/m2` (its only brake lamps), `reversinglight_l/r`, `platelight`, `plate_r`. The GT-R's tail-ring glass
+    is on `brakelight_m*_glass`: it rises with the boot, and lights when braking ([game], 0.6.1). Kept so; `lamp_of` now takes a lamp of the same
+    kind on the same part where the donor has one (`Model::opens`). Moving the lamp bones onto the body would need the skeleton reordered:
+    a bone record's i16s are +0x44 next sibling, +0x46 parent, +0x48 own number, +0x4E the end of its subtree (boot 17 -> 41); subtrees are
+    contiguous. Not done blind.
+  - Upgrade options are rigid on their attach bone: the bike rack (upgrade 4, on `mod_spoiler_attach` under `boot_mesh`) reaches 2.24 m
+    ahead of it, ahead of the hinge, so it goes down as the lid goes up. An option can't be split between lid and body.
+  - The GT-R's trunk lid begins at z 1.62 (glTF axes), the donor's hinge is at 1.79: 17 cm. Its hood's back edge is about 4 cm off. Moving `boot`
+    would need the physics joint checked in game (where the game takes the hinge from is not known).
+
+### Fresh conversions checked in the game (2026-12-21, rig `check.lua`, evidence `agents/evidence-2026-12-21/car-*`) **[game]**
+
+- GT-R on zion2, Golf R on sentinelclassic2, Silvia on penumbraff, an RS3 .glb on tailgater2: hood, doors and trunk open; one steering
+  wheel; lamps lit at night; a converted car's ground shadow like stock comet7's beside it. The rig's cabin camera takes its height
+  from player Z - 0.95 (taken as the ground): zion2's origin read 1.25 m above that, and `c.z + 0.75` put the camera over the roof.
+- BMW M4 GTS pack on willard: trunk lid stays shut. The pack is a shell: `body_a.modelbin` 24,971,784 bytes (stock 1,228,748), all
+  874,140 triangles (finest level) on bone `root`; the stock `trunk_a` (bone 46 `boneTrunk`) is left out as the shell covers it.
+- penumbraff and tailgater2 spawn with one door white, penumbraff rusty (wear UVs 30/31 over most of its paint: stock far model 1,632 of
+  2,798 points worn, converted 3,901 of 9,122); from 30 m the converted Silvia was all rust-brown (stock not seen beside it).
+- E46 M3 on futo (296 bones): door skins and trunk lid not drawn, cabin and hood fine; the Part Editor shows them.
 
 ### Gauges (0.6.1, `parts/dials.rs`, `forza/gauges.rs`), 2026-12-20
 
@@ -567,6 +683,39 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   puts the game's list with the most stickers of a window into the kit's offers through `VehicleChanges` (an add-on's own copy, else the shared
   file): on a copy of NIS-GTR-17-on-zion2, sides -> 40EE6953 added, `stickers --with` then lists it for zion2 and not for other cars. That the
   shop reads the kit's list so: UNVERIFIED in game. Lists are only offered for a window the car's own shop has none for.
+- **Thinning dented the owner's BMW (2026-12-21).** The owner **[game]**: the M4 GTS on the willard looked dented across the doors and round
+  the handles, with dark patches on the roof, in the Euroform shop. Found **[offline]**:
+  - The game likely drew willard_mid there (UNVERIFIED; futo below drew its middle model 4 m off). Its paint (Forza `body.paint`, 229,347 triangles) had 45,000 (`WHOLE / 2`), with
+    24.4% of its area shaded over 20 degrees off its faces (willard_hi: 92,000, 7.2%).
+  - The roof is in the trim (`body.plastic`, 201,387 triangles): an open panel of 2,336 with a bulge of about 10 cm. meshopt with a limit
+    of 1.0 merges every corner it can when the target is out of reach (the trim's hard edges stop it at 75,245 of 201,387 when 44,909 are
+    wanted), and flattened it to its edges: facing up within 6 cm of the top, 1.140 m2 before, 0.010 after. Seen from above, willard_mid
+    showed the headliner (`fabric`) through it. Weighting the normals alone did not keep it.
+  - Fixed: `lighten_shaded` (car pieces): limits in steps, plain 0.001 and 0.005, then Prune|Permissive 0.001, 0.003, 0.01, 0.03 and 1.0;
+    the first within an eighth of the target stands; normals weigh 0.5. The trim at 22%: 44,909 triangles, roof whole, 20.5% off (Forza's
+    own: 19.7%). Re-saved: willard_mid paint 45,304 triangles 4.0% off, trim 44,415 20.0% off; willard_hi paint 2.0%, trim 20.6%. Files:
+    willard_hi 36.7 MB as before, willard_mid 27.5 MB (was 36.4). Save time about the same (39 s).
+  - **[game] 2026-12-21** (own runner copy, the re-saved mod): carbon roof whole from above, no headliner; doors and paint smooth at 3.2 m and
+    6.5 m and from the rear quarter. Which model the game drew at 6.5 m: UNVERIFIED.
+  - Also: `thinned_normals` gives a kept corner the normal of the triangles left around it when its own is over 45 degrees off them.
+  - Not taken: a cap of 240,000 (`WHOLE`): willard_hi 46.5 MB, willard_mid 41.1 MB, paint 1.2% and 1.5% off; no difference in a side render.
+    The largest stock car model is about 11 MB (intruder_hi); 36.7 MB is the largest converted one that has loaded in game.
+  - Garments and wheels still thin with `lighten_mesh` (one pass, no limit).
+- **Skins on a whole body swapped in for a cut (2026-12-21, sixng).** pedlook draws `hand_fr1_000_full` (one colour texture, the placeholder
+  a54d9f8b51ca6034) in place of a cut such as `hand_fr1_000_croptop_a00` (two: 4d89f2311dbbb7a8 and a54d9f8b51ca6034). The item's `tex_remap`
+  was made for the cut, and a cut with two colour textures gets none, so the body kept the placeholder's flat colour. Now made again for the
+  whole mesh (`wardrobe::remap_on`). Lucia's upper body skin (cb95198f8a74cb70) is in no store (the game builds it), so she keeps the flat
+  colour; outfit 14's stored skin 9138399ad1c3ee70 was tried and is lighter than her head (chest 175 against 161), so not used.
+- **Wrong list in 0.6.2, fixed 2026-12-21.** A kit has two lists: `381BAF1B` names single parts (the upgrade options, `cars.rs`), `AB8E6E7D`
+  groups of them. All 964 sticker lists of the game's 367 kits are in `AB8E6E7D`, none in `381BAF1B`. 0.6.2 put the offered list into
+  `381BAF1B`, and the owner saw no side stickers in the GT-R's shop **[game]** (the owner: decals work otherwise; which windows they tried is not known). vicerpf's
+  check had counted every hash list of the kit, so it said the list was there. Now `stickers` reads only `AB8E6E7D` and the sets (`AEB6536D`): the stock
+  result is the same (339 cars, 45 lists, 343 parts), and with the owner's GT-R mod zion2 has no side list, as in game. The app writes `AB8E6E7D`,
+  clears the old `381BAF1B` entry, and the sticker page saves a 0.6.2 mod again when it opens it. In game after the fix: UNVERIFIED.
+- Other kit lists looked at: `B6BDF2C1` names shop categories (bonnet, livery, spoiler...; sides in 5 of the 20 kits with side lists, so not
+  needed); `1A93D716` (~300 entries) names `small` in 356 kits and `rear` in 25, zion2 among them, while those still offer rear lists: meaning unknown.
+- The owner's tip (2026-12-21): some donor cars have a variant with the upgrades unlocked; 22 cars' kits have the side list, so such a donor needs no
+  offering at all.
 - The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures go
   into the 112 of `data/free-sticker-pictures.txt`, BC7 pictures that nothing in the game names: any of those of the right shape with 512 pixels or
   more, so that mods made on two PCs seldom take the same one. Two mods that each add to
@@ -763,6 +912,13 @@ All of this is **[offline]**: read from the files, no game run (no-launch rule f
   - `_0x17C18A65` and `_0x3DD36F76` are equal in all 328 engine entries but often 0. Meaning unknown; probably not a rev limit (italirsx 21800).
 - Gearbox `_0x6FDD2F18`:
   - `_0x15ADD5EF` holds the ratios, reverse first (negative).
+  - **Reverse against forward, [game] 2026-12-21** (own runner copy, a parked car, full gas or full brake from rest, the car put back
+    between pulls; medians, time and km/h on reaching 5 / 10 / 20 m): stock willard forward 1.45 s 27 / 2.10 s 25 / 3.05 s 47, reverse
+    1.70 s 24 / 2.30 s 35 / 3.20 s 48; stock zion2 forward 1.30 s 33 / 1.90 s 26 / 3.10 s 36, reverse 1.45 s 26 / 2.05 s 37 / 2.90 s 52;
+    the owner's GT-R tune (zion2, torque 302 -> 604, final drive 4 -> 3.19) forward 1.30 s 34 / 1.80 s 37 / 2.60 s 63, reverse
+    1.30 s 29 / 1.85 s 42 / 2.60 s 56; the converted BMW (willard, no handling of its own) as stock willard. The game's own cars reverse as
+    hard as they go forward over 10-20 m, and forward speed dips between 5 and 10 m (the shift to 2nd, likely). Nothing is flipped; the tune
+    made forward faster. Pulls per figure 3 to 11.
   - `_0x50FEE6C4` is read as final drive.
   - `_0xB52D7A76` reads as m/s and looks like a top speed (bogan 54.43). It is not the limiter speed in top gear
     (70 m/s on bogan's 0.324 m tyres).

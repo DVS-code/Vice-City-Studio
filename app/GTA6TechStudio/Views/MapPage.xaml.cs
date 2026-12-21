@@ -199,7 +199,7 @@ public sealed partial class MapPage : Page
                 if (_scene != null) Say(t);
                 else BusyText.Text = t + (t.Contains("levels.rpf") ? "\n\nOnly the first time: 10 to 20 minutes" : "");
             });
-            _renderer = new WorldRenderer(Panel);
+            _renderer = new WorldRenderer(Panel) { Shadows = ShadowsBox.IsChecked == true };
             var scene = new WorldScene(client, _renderer) { Edits = _edits, LayerEdits = () => _layers.Request(_edits, EditMod.Folder) };
             _info = await scene.OpenAsync();
             if (_client != client) return;
@@ -481,6 +481,13 @@ public sealed partial class MapPage : Page
     }
 
     private void TimeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetTime((float)e.NewValue);
+
+    private void ShadowsBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (_renderer == null) return;
+        _renderer.Shadows = ShadowsBox.IsChecked == true;
+        _redraw = true;
+    }
 
     /// <summary>Lights the view as at <paramref name="hours"/>; at night with the street lights, read for it if they weren't.</summary>
     private void SetTime(float hours)
@@ -1013,13 +1020,27 @@ public sealed partial class MapPage : Page
 
     private static readonly string[] StandIns = { "_lod", "_slod", "_slod1", "_slod2", "_slod3", "_slod4", "_batchlod", "_l1", "_l2", "_l3" };
 
-    private void AddBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    /// <summary>The map's models that can be added (no stand-ins), for the map they were read of.</summary>
+    private (WorldInfo Info, string[] Names)? _addable;
+    private int _addAsk;
+
+    private async void AddBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
-        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info == null) return;
+        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info is not { } info) return;
         var words = sender.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        sender.ItemsSource = words.Length == 0 || words[0].Length < 2 ? null
-            : _info.Models.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase)) && !StandIns.Any(x => n.EndsWith(x, StringComparison.OrdinalIgnoreCase)))
-                .OrderBy(n => n.StartsWith(words[0], StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(n => n.Length).Take(60).ToList();
+        var ask = ++_addAsk;
+        if (words.Length == 0 || words[0].Length < 2) { sender.ItemsSource = null; return; }
+        // the map has some 318,000 models: they are looked through off the UI thread, and only the last key's answer shows
+        var known = _addable is { } a && a.Info == info ? a.Names : null;
+        var (names, found) = await Task.Run(() =>
+        {
+            var names = known ?? info.Models.Where(n => !StandIns.Any(x => n.EndsWith(x, StringComparison.OrdinalIgnoreCase))).ToArray();
+            return (names, names.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(n => n.StartsWith(words[0], StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(n => n.Length).Take(60).ToList());
+        });
+        if (_info != info) return;
+        _addable = (info, names);
+        if (ask == _addAsk) sender.ItemsSource = found;
     }
 
     private async void AddBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
@@ -1055,10 +1076,28 @@ public sealed partial class MapPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add(".glb");
+        picker.FileTypeFilter.Add(".obj");
         if (await picker.PickSingleFileAsync() is not { } file) return;
         AddFlyout.Hide();
         Say($"Adding {file.Name}…");
-        await Try(AddOwnAsync(file.Path));
+        await Try(AddFileAsync(file.Path));
+    }
+
+    /// <summary>Puts a model file of the user's own into the world: a .glb, or an OBJ made one first.</summary>
+    private async Task AddFileAsync(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".obj", StringComparison.OrdinalIgnoreCase))
+        {
+            await AddOwnAsync(path);
+            return;
+        }
+        // the map takes a .glb: the OBJ with its materials' pictures in it, made in the work folder
+        var glb = Path.Combine(App.Settings.WorkFolder, "own-models", Path.GetFileNameWithoutExtension(path) + ".glb");
+        Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
+        var unread = await Backend.ObjGlbAsync(path, glb);
+        foreach (var why in unread) App.Log($"map: {Path.GetFileName(path)}: {why}");
+        await AddOwnAsync(glb);
+        if (unread.Count > 0) Say($"Added {Path.GetFileName(path)}, but {unread.Count} of its pictures couldn't be read: those parts show a plain colour.");
     }
 
     /// <summary>Puts a .glb of the user's own where the middle of the view points (see <see cref="OwnModels"/>).</summary>
@@ -1389,6 +1428,9 @@ public sealed partial class MapPage : Page
     }
 
 #if DEBUG
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetFocus")] private static extern nint TestGetFocus();
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool TestPostMessage(nint window, uint message, nint w, nint l);
+
     /// <summary>Drives the page for tests on a desktop nobody sees.</summary>
     public async Task<string> TestAsync(string[] a, string folder)
     {
@@ -1426,6 +1468,7 @@ public sealed partial class MapPage : Page
                 ApplyLayers();
                 return "ok";
             case "level": LevelBox.SelectedIndex = int.Parse(a[2]); return LevelBox.SelectedIndex.ToString();
+            case "shadows": ShadowsBox.IsChecked = a[2] == "on"; ShadowsBox_Click(this, null!); await Task.Delay(300); return $"shadows {_renderer?.Shadows}";
             case "time": TimeSlider.Value = F(a[2]); await Task.Delay(1500); return $"{TimeSlider.Header}: sun {_renderer!.Light.Sun}, night {_renderer.Light.Night:0.00}, lights read {_renderer.HasLights}";
             case "click":
                 await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[2]), (float)Panel.ActualHeight * F(a[3])));
@@ -1454,7 +1497,32 @@ public sealed partial class MapPage : Page
             case "reset": Reset_Click(this, null!); return ChangesTitle.Text;
             case "undo": Undo_Click(this, null!); return ChangesTitle.Text;
             case "redo": Redo_Click(this, null!); return ChangesTitle.Text;
-            case "own": await AddOwnAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, own {_selected?.Own}";
+            case "type":   // type | add or go | <text> [| keep [| nofocus]]: keys into a flyout's search box, as messages to this window only
+            {
+                var (flyout, button, box) = a[2] == "go" ? (GoFlyout, GoButton, GoBox) : (AddFlyout, AddButton, AddBox);
+                flyout.ShowAt(button);
+                await Task.Delay(800);
+                var first = FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement;
+                if (a.Length < 6 || a[5] != "nofocus") box.Focus(FocusState.Keyboard);
+                await Task.Delay(400);
+                var trail = new List<string>();
+                foreach (var ch in a[3])
+                {
+                    // to the window that has the focus now, as a keyboard's keys go; a posted key-down is translated into its character
+                    var at = TestGetFocus();
+                    var key = (nint)char.ToUpperInvariant(ch);
+                    TestPostMessage(at, 0x0100, key, 1);
+                    TestPostMessage(at, 0x0101, key, unchecked((nint)0xC0000001));
+                    await Task.Delay(300);
+                    trail.Add($"{ch}>{at:x}/{(FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement)?.GetType().Name}");
+                }
+                await Task.Delay(1500);
+                var focused = FocusManager.GetFocusedElement(XamlRoot);
+                var said = $"focus on click: button {button.AllowFocusOnInteraction}, box {box.AllowFocusOnInteraction}; on opening {first?.GetType().Name}; text '{box.Text}'; focus {focused?.GetType().Name} ({string.Join(" ", trail)}); {(box.ItemsSource as System.Collections.ICollection)?.Count} suggested, list open {box.IsSuggestionListOpen}";
+                if (a.Length < 5 || a[4] != "keep") flyout.Hide();
+                return said;
+            }
+            case "own": await AddFileAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, own {_selected?.Own}";
             case "resave-own":
             {
                 var own = _edits.All.FirstOrDefault(e => e.Own != null)
@@ -1466,6 +1534,7 @@ public sealed partial class MapPage : Page
             case "add": await AddAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, like {_selected?.Like}";
             case "place": GoTo(F(a[2]), F(a[3]), a.Length > 4 ? F(a[4]) : null); return "ok";
             case "closer": Closer_Click(this, null!); return $"{FlyCamera.ToGame(_camera.Position)}";
+            case "deselect": Select(null, null); return "ok";
             case "save": EditMod.Name = a[2]; return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
             case "traffic":
                 switch (a[2])

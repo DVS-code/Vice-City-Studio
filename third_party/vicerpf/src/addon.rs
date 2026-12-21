@@ -364,6 +364,10 @@ fn add_model(p: &mut Psin, m: &Model) -> Result<()> {
 }
 
 /// The points of light of `models` taken out of a class manifest. Most add-on parts have none, and some have no record.
+/// Their lamps stay in the table, with none: the game looks up each lamp it lights, and one that isn't there can get
+/// another lamp's points. Seen in the game (2026-12-21): a converted willard whose table had no bootlight_m (a lamp the
+/// game keeps on) showed its third brake light's point at all times, engine off too; with bootlight_m kept, with no
+/// points, it didn't, though that point was still point 4 and still the first slot of bootlight_m's group.
 fn unlight(p: &mut Psin, models: &[String]) -> Result<()> {
     if models.is_empty() {
         return Ok(());
@@ -376,10 +380,46 @@ fn unlight(p: &mut Psin, models: &[String]) -> Result<()> {
         let (b, o) = deref(u64_at(&p.blocks[rb], ro + 8 * k)?)?;
         if p.types[b] == LOD_RECORD.0 && names.contains(&u64_at(&p.blocks[b], o + 8)?) {
             ensure!(o + LOD_RECORD.1 <= p.blocks[b].len(), "a record past its block");
+            let dark: Vec<(u32, u16, u16)> = lamps_of(p, b, o)?.into_iter().map(|l| (l.0, 0, 0)).collect();
             p.set_array(b, o + LIGHT_POINTS, 0, 0);
             p.set_array(b, o + LIGHT_LAMPS, 0, 0);
+            if !dark.is_empty() {
+                let tb = p.types.iter().position(|&t| t == LAMP_TABLE_BLOCK).context("a table of lamps outside its block")?;
+                put_lamps(p, b, o, tb, &dark)?;
+            }
         }
     }
+    Ok(())
+}
+
+/// The lamps of the table of a LOD set (`b`, `o`), by where their points start: (joaat of the bone, first, how many).
+fn lamps_of(p: &Psin, b: usize, o: usize) -> Result<Vec<(u32, u16, u16)>> {
+    let groups = u32_at(&p.blocks[b], o + LIGHT_LAMPS)? as usize;
+    if groups == 0 {
+        return Ok(Vec::new());
+    }
+    let (tb, to) = deref(u64_at(&p.blocks[b], o + LIGHT_LAMPS + 8)?)?;
+    let t = p.blocks[tb].get(to..to + groups * 272).context("a table of lamps past its block")?;
+    let mut out: Vec<(u32, u16, u16)> = (0..groups * 16)
+        .filter(|&k| t[k / 16 * 272 + k % 16] != 0x80)
+        .map(|k| {
+            let at = k / 16 * 272 + 16 + 16 * (k % 16);
+            (u32::from_le_bytes(t[at..at + 4].try_into().unwrap()), u16::from_le_bytes([t[at + 8], t[at + 9]]), u16::from_le_bytes([t[at + 10], t[at + 11]]))
+        })
+        .collect();
+    out.sort_by_key(|l| l.1);
+    Ok(out)
+}
+
+/// `lamps` (see `lamp_table`) the table of the LOD set (`b`, `o`), written at the end of block `tb`.
+fn put_lamps(p: &mut Psin, b: usize, o: usize, tb: usize, lamps: &[(u32, u16, u16)]) -> Result<()> {
+    let table = lamp_table(lamps)?;
+    let groups = (table.len() / 272) as u32;
+    let to = p.append(tb, &table, 16);
+    let d = &mut p.blocks[b];
+    d[o + LIGHT_LAMPS..o + LIGHT_LAMPS + 4].copy_from_slice(&groups.to_le_bytes());
+    d[o + LIGHT_LAMPS + 4..o + LIGHT_LAMPS + 8].copy_from_slice(&(lamps.len() as u32).to_le_bytes());
+    d[o + LIGHT_LAMPS + 8..o + LIGHT_LAMPS + 16].copy_from_slice(&mkref(tb, to).to_le_bytes());
     Ok(())
 }
 
@@ -423,6 +463,14 @@ fn light(p: &mut Psin, model: &str, lamps: &[(String, Vec<[f32; 3]>)]) -> Result
         }
     }
     ensure!(points.len() / 16 <= u16::MAX as usize, "{} points", points.len() / 16);
+    // the lamps it had stay, with none (see `unlight`)
+    for &(b, o) in &sets {
+        for (key, _, _) in lamps_of(p, b, o)? {
+            if !slots.iter().any(|s| s.0 == key) {
+                slots.push((key, (points.len() / 16) as u16, 0));
+            }
+        }
+    }
     let table = lamp_table(&slots)?;
     let groups = (table.len() / 272) as u32;
     let po = p.append(pb, &points, 16);
@@ -729,6 +777,11 @@ mod tests {
         d[at + 8..at + 16].copy_from_slice(&r.to_le_bytes());
     }
 
+    /// The lamps of every LOD set of `manifest`: a boot light with one point, a headlight with two.
+    fn donor_lamps() -> Vec<(u32, u16, u16)> {
+        vec![(joaat("bootlight_m"), 0, 1), (joaat("headlight_l"), 1, 2)]
+    }
+
     /// A small class manifest: a LOD set with points of light for each of `names`.
     fn manifest(names: &[&str]) -> Vec<u8> {
         let (mut fragments, mut holders, mut sets, mut records) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -747,7 +800,13 @@ mod tests {
         }
         let mut root = vec![0u8; 0x38];
         put_array(&mut root, RECORDS, names.len() as u32, mkref(3, 0));
-        psin(&[(0x13, fragments), (0xA735_68B2, holders), (LOD_RECORD.0, sets), (0x7, records), (0x34, vec![1; 48]), (0x101, vec![2; 64]), (MANIFEST_ROOT, root)])
+        psin(&[(0x13, fragments), (0xA735_68B2, holders), (LOD_RECORD.0, sets), (0x7, records), (0x34, vec![1; 48]), (0x101, lamp_table(&donor_lamps()).unwrap()), (MANIFEST_ROOT, root)])
+    }
+
+    /// The lamps of the first LOD set of `d` as `lamps_of` reads them.
+    fn lamps(d: &[u8]) -> Vec<(u32, u16, u16)> {
+        let p = Psin::read(d).unwrap();
+        lamps_of(&p, 2, 0).unwrap()
     }
 
     /// The LOD sets of a class manifest: the model's key, its points of light and the lamps that have them.
@@ -771,10 +830,13 @@ mod tests {
         let a = (r#"{"unlit":["donor","donor_hood","donor_none"]}"#.to_string(), PathBuf::from("a.vcsadd"));
         let b = (r#"{"models":[{"like":"donor","name":"new"}],"unlit":["new"]}"#.to_string(), PathBuf::from("b.vcsadd"));
         let c = (r#"{"models":[{"like":"donor","name":"same"}]}"#.to_string(), PathBuf::from("c.vcsadd"));
+        // no points, but the lamps (two groups of them) stay
         let on = |n: &str| (name64(n), 3, 2);
-        let off = |n: &str| (name64(n), 0, 0);
+        let off = |n: &str| (name64(n), 0, 2);
         assert_eq!(lit(&apply(&d, &[b.clone()]).unwrap()), [on("donor"), on("other"), on("donor_hood"), off("new")]);
-        assert_eq!(lit(&apply(&d, &[a, b, c]).unwrap()), [off("donor"), on("other"), off("donor_hood"), off("new"), on("same")]);
+        let out = apply(&d, &[a, b, c]).unwrap();
+        assert_eq!(lit(&out), [off("donor"), on("other"), off("donor_hood"), off("new"), on("same")]);
+        assert_eq!(lamps(&out), [(joaat("bootlight_m"), 0, 0), (joaat("headlight_l"), 0, 0)]);
         assert!(apply(&index(), &[(r#"{"unlit":["donor"]}"#.into(), "a".into())]).is_err());
     }
 
@@ -793,10 +855,12 @@ mod tests {
         assert_eq!((f(7), f(11)), (0.25, 0.75));
         let groups = u32_at(&p.blocks[b], o + LIGHT_LAMPS).unwrap();
         let (tb, to) = deref(u64_at(&p.blocks[b], o + LIGHT_LAMPS + 8).unwrap()).unwrap();
-        assert_eq!((groups, u32_at(&p.blocks[b], o + LIGHT_LAMPS + 4).unwrap()), (2, 2));
-        // headlight_l (8F403980) and taillight_r (367D8298) both have bit 7: the second group, in their order
+        assert_eq!((groups, u32_at(&p.blocks[b], o + LIGHT_LAMPS + 4).unwrap()), (2, 3));
+        // headlight_l (8F403980) and taillight_r (367D8298) both have bit 7: the second group, in their order; the boot
+        // light (5645A41E) it had stays in the first, with no points
         let t = &p.blocks[tb][to..to + 544];
-        assert_eq!((t[0], t[272], t[273], t[274]), (0x80, 0x00, 0x18, 0x80));
+        assert_eq!((t[0], t[1], t[272], t[273], t[274]), (0x1E, 0x80, 0x00, 0x18, 0x80));
+        assert_eq!((u32_at(t, 16).unwrap(), &t[24..28]), (0x5645_A41E, &[3u8, 0, 0, 0][..]));
         assert_eq!((u32_at(t, 272 + 16).unwrap(), &t[272 + 24..272 + 28]), (0x8F40_3980, &[0u8, 0, 1, 0][..]));
         assert_eq!((u32_at(t, 272 + 32).unwrap(), &t[272 + 40..272 + 44]), (0x367D_8298, &[1u8, 0, 2, 0][..]));
         assert!(apply(&d, &[(r#"{"lit":{"none":{"headlight_l":[[0,0,0]]}}}"#.into(), "b".into())]).is_err());

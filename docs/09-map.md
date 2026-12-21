@@ -17,7 +17,9 @@ The first time you look at a part of the map, its models are prepared, which tak
 
 ## Time of day
 
-**Time of day** below the layers moves the sun, and the sky, haze and light change with it: a low sun from the east in the morning, a golden one at about 19:30, and from about 20:00 to 6:00 the night, with the street lights on. The clock is that of a summer day in Vice City: the sun is highest at 13:00. There are no shadows.
+**Time of day** below the layers moves the sun, and the sky, haze and light change with it: a low sun from the east in the morning, a golden one at about 19:30, and from about 20:00 to 6:00 the night, with the street lights on. The clock is that of a summer day in Vice City: the sun is highest at 13:00.
+
+**Shadows** below it: objects cast shadows in the sun, and see-through parts such as leaves and fences let it through. They reach about 300 metres around where you look, farther objects are lit without them. Turn them off for a faster view on a slow graphics card.
 
 ## Level of detail
 
@@ -71,17 +73,19 @@ Keep a node on something a car can drive on. Cars follow a moved node even onto 
 
 ## Your own models
 
-Under **Add object**, **Your own model (.glb)…** puts in a model you made, for example in Blender. With enough of them, and the game's own objects around them, you can build a place of your own, such as a new island.
+Under **Add object**, **Your own model (.glb or .obj)…** puts in a model you made, for example in Blender. With enough of them, and the game's own objects around them, you can build a place of your own, such as a new island.
 
-1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on.
-2. Press **Add object**, then **Your own model (.glb)…**, and pick the file. It is put where the middle of the view points. Move, turn, resize and duplicate it like any other object.
+1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on. An **.obj** works too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS) where the .mtl says they are: it is made into a .glb with the pictures in it.
+2. Press **Add object**, then **Your own model (.glb or .obj)…**, and pick the file. It is put where the middle of the view points. Move, turn, resize and duplicate it like any other object.
 3. **Save** builds it into the mod, then **Install in game**.
 
-The .glb is copied into the mod's folder. When you export it again to that copy, the next save builds it again.
+The .glb is copied into the mod's folder (for an .obj, the .glb made of it). When you export it again to that copy, the next save builds it again.
 
 What to know:
 
-- Its look comes from the .glb's first material: its picture (base colour texture), or its plain colour. The picture is made square, at the size of the game texture it takes the place of (one that only objects no map places use), so keep the important detail large. A model with no picture or colour is drawn in the game's grey concrete. One picture per model: further materials share the first one.
+- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, at the size of the game texture it takes the place of (one that only objects no map places use), so keep the important detail large. A material with no picture or colour is drawn in the game's grey concrete. Up to 63 materials a model.
+- **Cut-outs**: where a picture's alpha is see-through (leaves, fences, a truss drawn on a flat card), the game leaves that part out, when its material isn't set to Opaque (in Blender: Alpha Clip or Alpha Blend). Half see-through parts are drawn either solid or not at all, not as glass.
+- Each material is built as a model of its own, all placed together: the game draws one picture per model.
 - Export with the faces pointing out (Blender's default). A face turned inward is drawn dark.
 - It is solid as a box: one block around the whole model, at the size you place it. You can stand on its top, and you bump into its sides. A model with holes or overhangs (an arch, a roof on posts) is solid there too.
 - The game draws it to 300 metres away.

@@ -1,0 +1,25 @@
+local s = place("STOCK", 3, -16)
+local function inside(c, name, fx, fs, fh, tx, ts, th, fov, ms)
+  local ux, uy = -math.sin(c.h), math.cos(c.h)
+  local function p(f, s, u) return c.x + ux * f - uy * s, c.y + uy * f + ux * s, c.z + u end
+  local a1, a2, a3 = p(fx, fs, fh)
+  local b1, b2, b3 = p(tx, ts, th)
+  pcall(camera.look, a1, a2, a3, b1, b2, b3, fov or 60)
+  log(at(), "inside", name)
+  wait(ms or 2500)
+end
+view(s, "stock side", 70, 4.6, 1.1, 0.4)
+inside(s, "stock dash", -0.45, 0.0, 0.75, 0.6, 0.15, 0.45, 70)
+inside(s, "stock seats", 0.35, 0.0, 0.75, -0.8, 0.0, 0.35, 70)
+try("night", game.time, 22, 0)
+try("enter", player.enter, s.car)
+wait(2000)
+view(s, "rear", 180, 5.5, 1.3, 0.5, 45, 1500)
+try("lights", vehicle.lights, s.car, true, false)
+log("STEP night " .. at())
+while true do
+  local x, y, z = entity.position(s.car)
+  s.x, s.y, s.z = x, y, z
+  s.h = math.rad(entity.heading(s.car))
+  view(s, "rear", 180, 5.5, 1.3, 0.5, 45, 250)
+end

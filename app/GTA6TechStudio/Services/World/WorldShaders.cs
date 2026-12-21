@@ -17,10 +17,29 @@ cbuffer Frame : register(b0)
     float3 horizon; float spare1;
     float3 skyFill; float spare2;      // the light from the sky above, and from the ground below
     float3 groundFill; float spare3;
+    row_major float4x4 shadow;         // from what is relative to the eye to the sun's map
+    float4 shadowInfo;                 // x: on; y: a texel of the map; z: how much nearer a surface may be and still lit
 };
 cbuffer Draw : register(b1) { float4 tint; float cut; float lit; float2 spare; };
 Texture2D picture : register(t0);
+Texture2D<float> sunMap : register(t1);
 SamplerState smooth : register(s0);
+SamplerComparisonState compare : register(s1);
+
+// how much of the sun reaches a point (1: all), from the sun's map: nine looks, softened, and faded out towards its edge
+float Sunlit(float3 rel, float3 n)
+{
+    if (shadowInfo.x <= 0) return 1;
+    float4 s = mul(float4(rel + n * (0.04 + length(rel) * 0.0004), 1), shadow);
+    float edge = max(abs(s.x), abs(s.y));
+    if (edge >= 1 || s.z >= 1) return 1;
+    float2 uv = s.xy * float2(0.5, -0.5) + 0.5;
+    float lit = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+        [unroll] for (int x = -1; x <= 1; x++)
+            lit += sunMap.SampleCmpLevelZero(compare, uv + float2(x, y) * shadowInfo.y, s.z - shadowInfo.z);
+    return lerp(lit / 9, 1, saturate((edge - 0.85) / 0.15));
+}
 
 // a film's response (ACES, fitted by K. Narkowicz): what is bright keeps its colour, highlights roll off
 float3 Film(float3 c) { c *= exposure; return saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14)); }
@@ -91,8 +110,25 @@ float4 ModelP(Out i, bool front : SV_IsFrontFace) : SV_Target
     float3 n = normalize(i.normal + 1e-6);
     if (dot(n, i.rel) > 0) n = -n;
     float3 around = lerp(groundFill, skyFill, n.y * 0.5 + 0.5);
-    float3 light = around + sunLight * saturate(dot(n, sun));
+    float direct = saturate(dot(n, sun));
+    float3 light = around + sunLight * direct * (direct > 0 ? Sunlit(i.rel, n) : 1);
     return float4(Film(Misty(c.rgb * light, i.rel)), cut < 0 ? saturate(c.a * 0.6 + 0.1) : 1);
+}
+
+// the sun's map: how far from the sun the nearest surface is; what a cut-out leaves out lets the light through
+struct ShadowOut { float4 at : SV_Position; float2 uv : TEXCOORD0; float alpha : TEXCOORD1; };
+ShadowOut ShadowV(Corner i)
+{
+    ShadowOut o;
+    float3 rel = i.at.x * i.a.xyz + i.at.y * i.b.xyz + i.at.z * i.c.xyz + (i.d.xyz - eye);
+    o.at = mul(float4(rel, 1), shadow);
+    o.uv = i.uv;
+    o.alpha = i.colour.a;
+    return o;
+}
+void ShadowP(ShadowOut i)
+{
+    if (cut > 0) clip(picture.Sample(smooth, i.uv).a * i.alpha - cut);
 }
 
 // what is selected, laid over itself

@@ -183,6 +183,20 @@ impl Model {
         let (d, virt, uses) = resource(reader, game, entry, from)?;
         Ok((Self::new(d, virt).with_context(|| from.map_or_else(|| entry.to_owned(), |f| f.display().to_string()))?, uses))
     }
+    /// The door, bonnet or boot `bone` opens with, if it hangs on one: zion2's brake, reversing and plate lamps are on its
+    /// boot (2026-12-21).
+    pub(crate) fn opens(&self, bone: &str) -> Option<String> {
+        let mut i = self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(bone));
+        while let Some(b) = i.map(|i| &self.bones[i]) {
+            let n = b.name.to_ascii_lowercase();
+            if n == "boot" || n == "bonnet" || (n.starts_with("door_") && !n.contains("droop")) {
+                return Some(n);
+            }
+            i = b.parent;
+        }
+        None
+    }
+
     /// Where each bone is once the lamps of `moves` are elsewhere; None for a bone that stays. What hangs on a lamp
     /// goes with it.
     fn moved(&self, moves: &[LightMove]) -> Result<Vec<Option<Mat4>>> {
@@ -614,7 +628,8 @@ pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_
     let middles = |boxes: HashMap<String, Vec<[f32; 3]>>| -> HashMap<String, [f32; 3]> {
         boxes.into_iter().filter_map(|(n, ps)| cc::bbox(ps.iter()).map(|b| (n, std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0)))).collect()
     };
-    cc::split(model, donor_glb, ge::drawable_box(&m.d, &m.l, 0), &middles(boxes), &middles(glass), opt, out)
+    let hinges: HashMap<String, String> = glass.keys().filter_map(|n| Some((n.clone(), m.opens(n)?))).collect();
+    cc::split(model, donor_glb, ge::drawable_box(&m.d, &m.l, 0), &middles(boxes), &middles(glass), &hinges, opt, out)
 }
 
 /// The cars a model can go onto, the ones shaped most like it first.
@@ -2041,11 +2056,13 @@ impl Level<'_> {
             // as light as its share of the budget asks for, then into as many meshes as it takes
             let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
             let (pos, mut left) = lighten(p, want, usize::MAX, usize::MAX);
+            // what was thinned keeps a shading that fits what is left of it
+            let nrm = kept_normals(p, &pos, &left);
             // laid out as the stock car is; its glass goes by its windows, each in one piece
             let dressed = self.geoms.iter().find(|g| g.0 == look.geometry).map(|g| g.1);
             let (pos, ways): (Vec<usize>, Vec<Laid>) = {
                 let at: Vec<_> = pos.iter().map(|&v| cc::apply(&t, p.pos[v])).collect();
-                let normals: Vec<_> = pos.iter().map(|&v| ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v])))).collect();
+                let normals: Vec<_> = pos.iter().map(|&v| ms::unit(std::array::from_fn(|r| ms::dot(nm[r], nrm[v])))).collect();
                 if dressed == Some(GLASS) {
                     let (of, _) = pieces(&at, &left);
                     let mut way: HashMap<usize, [f32; 3]> = HashMap::new();
@@ -2097,7 +2114,7 @@ impl Level<'_> {
                 // as it does on the stock surface it covers, so it is where the game draws it on this car; off it, none on paint
                 let worn_at = |i: u32, only: Option<u8>| {
                     let v = pos[i as usize];
-                    worn.and_then(|s| s.at(cc::apply(&t, p.pos[v]), ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v]))), only))
+                    worn.and_then(|s| s.at(cc::apply(&t, p.pos[v]), ms::unit(std::array::from_fn(|r| ms::dot(nm[r], nrm[v]))), only))
                 };
                 let mut wear: Vec<_> = if shader == Some(GLASS) { used.par_iter().map(|&i| worn_at(i, None)).collect() } else { vec![None; used.len()] };
                 // each window is one of the car's own, or it would show another's stickers, or none
@@ -2127,7 +2144,7 @@ impl Level<'_> {
                             s.data[4 * at..4 * at + 4].copy_from_slice(&bytes);
                         }
                     }
-                    let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v])));
+                    let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], nrm[v])));
                     m.set_normal(at, normal);
                     // a file's UVs are for its own pictures, which the car doesn't have: its part keeps the one place on the
                     // car's textures that the finish was taken from, so it is plain
@@ -2239,6 +2256,7 @@ impl Level<'_> {
             self.asked += need;
             let room = free(m).min(60_000);
             let (pos, idx) = lighten(p, want, room, ms::MAX_TRIANGLES.saturating_sub(m.idx.len() / 3));
+            let nrm = kept_normals(p, &pos, &idx);
             if idx.is_empty() {
                 self.short += need;
                 r.notes.push(format!("level {level}: no room left for {}", plain(&p.name)));
@@ -2246,7 +2264,7 @@ impl Level<'_> {
             }
             let from = m.pos.len();
             for &v in &pos {
-                let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], p.nrm[v])));
+                let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], nrm[v])));
                 let place: [f32; 3] = std::array::from_fn(|k| cc::apply(&t, p.pos[v])[k] + normal[k] * lift);
                 let at = m.push_copy(0, place) as usize;
                 m.set_normal(at, normal);
@@ -2436,18 +2454,62 @@ fn fill(idx: &[u32], vertices: usize, triangles: usize) -> (Vec<u32>, Vec<u32>, 
 /// The part with at most about `want` triangles, `vertices` vertices and `triangles` triangles: which of its vertices
 /// are left, and the triangles over them.
 fn lighten(p: &Piece, want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
-    lighten_mesh(&p.pos, &p.idx, want, vertices, triangles)
+    lighten_shaded(&p.pos, &p.nrm, &p.idx, want, vertices, triangles)
+}
+
+/// A part's normals with those of the vertices `keep` (and the triangles `idx` over them) as [`thinned_normals`] has them.
+fn kept_normals(p: &Piece, keep: &[usize], idx: &[u32]) -> Vec<[f32; 3]> {
+    let mut nrm = if p.nrm.len() == p.pos.len() { p.nrm.clone() } else { vec![[0.0; 3]; p.pos.len()] };
+    for (&v, n) in keep.iter().zip(thinned_normals(&p.pos, &p.nrm, keep, idx)) {
+        nrm[v] = n;
+    }
+    nrm
 }
 
 pub(crate) fn lighten_mesh(pos: &[[f32; 3]], idx: &[u32], want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
+    thin(pos, None, idx, want, vertices, triangles)
+}
+
+/// How much a turn of the normals counts against a change of shape when a mesh is thinned (meshopt's attribute weight).
+const NORMAL_WEIGHT: f32 = 0.5;
+
+/// [`lighten_mesh`] for a car's pieces: no further from their shape than it takes to come down to about `want`
+/// (meshopt's error limit, from a tenth of a percent of the piece's size up), and weighing how far the normals `nrm`
+/// (one a vertex, or none) turn. With no limit, a target out of reach has every corner merged that can be: thinned to
+/// a fifth, the curved roof of a Forza BMW's trim was flattened to its edges (1.14 m2 facing up to 0.01) and its
+/// headliner showed through it on the middle model; a limit of half a percent kept 1.06 m2 of it.
+pub(crate) fn lighten_shaded(pos: &[[f32; 3]], nrm: &[[f32; 3]], idx: &[u32], want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
+    thin(pos, Some(nrm), idx, want, vertices, triangles)
+}
+
+fn thin(pos: &[[f32; 3]], nrm: Option<&[[f32; 3]]>, idx: &[u32], want: usize, vertices: usize, triangles: usize) -> (Vec<usize>, Vec<u32>) {
+    use meshopt::SimplifyOptions as O;
+    let shade: Option<Vec<f32>> = nrm.filter(|n| !pos.is_empty() && n.len() == pos.len()).map(|n| n.iter().flat_map(|&n| ms::unit(n)).collect());
+    let open = vec![false; if shade.is_some() { pos.len() } else { 0 }];
+    let simplify = |idx: &[u32], target: usize, opt: O, limit: f32| match &shade {
+        Some(a) => meshopt::simplify_with_attributes_and_locks_decoder(idx, pos, a, &[NORMAL_WEIGHT; 3], 12, &open, target, limit, opt, None),
+        None => meshopt::simplify_decoder(idx, pos, target, limit, opt, None),
+    };
+    let free = O::Prune | O::Permissive;
+    let careful: &[(O, f32)] = &[(O::None, 0.001), (O::None, 0.005), (free, 0.001), (free, 0.003), (free, 0.01), (free, 0.03), (free, 1.0)];
     let mut idx: Vec<u32> = idx.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).flatten().copied().collect();
     // from what is there: a limit far above it would never come down far enough in the rounds below
     let mut target = want.min(triangles).min(idx.len() / 3);
     let mut gone = false;
     for round in 0..12 {
         if idx.len() / 3 > target {
-            let opt = if round < 2 { meshopt::SimplifyOptions::None } else { meshopt::SimplifyOptions::Prune | meshopt::SimplifyOptions::Permissive };
-            let mut less = meshopt::simplify_decoder(&idx, pos, target * 3, 1.0, opt, None);
+            let tries: &[(O, f32)] = match (nrm.is_some(), round < 2) {
+                (true, true) => careful,
+                (false, true) => &[(O::None, 1.0)],
+                _ => &[(free, 1.0)],
+            };
+            let mut less = Vec::new();
+            for &(opt, limit) in tries {
+                less = simplify(&idx, target * 3, opt, limit);
+                if less.len() / 3 <= target + target / 8 {
+                    break;
+                }
+            }
             if less.len() / 3 > target * 2 && round >= 2 {
                 less = meshopt::simplify_sloppy_decoder(&less, pos, target * 3, 1.0, None);
             }
@@ -2485,6 +2547,37 @@ pub(crate) fn lighten_mesh(pos: &[[f32; 3]], idx: &[u32], want: usize, vertices:
         })
         .collect();
     if keep.len() > vertices || idx.len() / 3 > triangles { (Vec::new(), Vec::new()) } else { (keep, idx) }
+}
+
+/// How far (radians) the triangles left around a vertex of a thinned mesh may face from its own normal before it takes theirs.
+const THINNED_TURN: f32 = 0.785;
+
+/// The normals of a thinned mesh (`keep` and `idx` as [`lighten_mesh`] gives them): each vertex keeps its own unless the
+/// triangles left around it face more than [`THINNED_TURN`] away from it. An edge collapsed across a crease or onto the
+/// inside of a panel leaves a vertex with the normal of a surface it is no longer on: the paint of a converted body was
+/// shaded as if it were dented (the owner's BMW on the willard, 2026-12-21). Such a vertex takes its triangles' normal.
+pub(crate) fn thinned_normals(pos: &[[f32; 3]], nrm: &[[f32; 3]], keep: &[usize], idx: &[u32]) -> Vec<[f32; 3]> {
+    let mut around = vec![[0f32; 3]; keep.len()];
+    for t in idx.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| pos[keep[i as usize]]);
+        // as big as the triangle: a sliver says little
+        let f = ms::cross(std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+        for &i in t {
+            (0..3).for_each(|k| around[i as usize][k] += f[k]);
+        }
+    }
+    let least = THINNED_TURN.cos();
+    keep.iter()
+        .zip(around)
+        .map(|(&v, around)| {
+            let own = nrm.get(v).copied().unwrap_or([0.0; 3]);
+            if ms::dot(around, around) == 0.0 {
+                return own;
+            }
+            let theirs = ms::unit(around);
+            if ms::dot(own, own) == 0.0 || ms::dot(ms::unit(own), theirs) < least { theirs } else { own }
+        })
+        .collect()
 }
 
 // ---- glTF out ----
@@ -2671,6 +2764,75 @@ mod tests {
         let side = |x: f32| [[x, 0.3, 0.0], [x, -0.3, 0.0], [x, -0.3, 0.4], [x, 0.3, 0.4]];
         close(&car.windows(&side(-0.8), &idx, &near(103)), [[0.5293, 0.491], [0.7707, 0.491], [0.7707, 0.33], [0.5293, 0.33]]);
         close(&car.windows(&side(0.8), &idx, &near(107)), [[0.5293, 0.507], [0.7707, 0.507], [0.7707, 0.668], [0.5293, 0.668]]);
+    }
+
+    /// A curved panel 1 m across, 10 cm high in the middle, among small loose pieces that keep a simplifier from coming
+    /// down far enough by merging corners alone: as a car's roof among its trim, it keeps its shape (with no limit it was
+    /// flattened to its edges).
+    #[test]
+    fn thinning_keeps_a_curved_panel() {
+        let (mut pos, mut nrm, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+        let n = 40usize;
+        for k in 0..n * n {
+            let (x, y) = ((k % n) as f32 / (n - 1) as f32 - 0.5, (k / n) as f32 / (n - 1) as f32 - 0.5);
+            pos.push([x, y, 0.1 * (1.0 - 2.0 * (x * x + y * y))]);
+            nrm.push(ms::unit([0.4 * x, 0.4 * y, 1.0]));
+        }
+        for r in 0..n - 1 {
+            for c in 0..n - 1 {
+                let v = (r * n + c) as u32;
+                idx.extend([v, v + 1, v + n as u32 + 1, v, v + n as u32 + 1, v + n as u32]);
+            }
+        }
+        // hard-edged: each face has corners of its own, so where three meet none can be merged away
+        for k in 0..500 {
+            let (x, y) = ((k % 25) as f32 * 0.048 - 0.6, (k / 25) as f32 * 0.05 - 0.5);
+            for axis in 0..3 {
+                for side in [0.0, 0.004] {
+                    let b = pos.len() as u32;
+                    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                    for (du, dv) in [(0.0, 0.0), (0.004, 0.0), (0.004, 0.004), (0.0, 0.004)] {
+                        let mut c = [x, y, -0.3];
+                        c[axis] += side;
+                        c[u] += du;
+                        c[v] += dv;
+                        pos.push(c);
+                        let mut n = [0.0; 3];
+                        n[axis] = if side > 0.0 { 1.0 } else { -1.0 };
+                        nrm.push(n);
+                    }
+                    let quad = if side > 0.0 { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
+                    idx.extend(quad.map(|i| i + b));
+                }
+            }
+        }
+        let p = Piece { pos, nrm, uv: None, idx, shader: None, colours: None, name: "roof".into(), picture: None };
+        let want = p.idx.len() / 3 / 5;
+        let (keep, idx) = lighten(&p, want, 60_000, 60_000);
+        assert!(idx.len() / 3 <= want * 2, "{} triangles for {want}", idx.len() / 3);
+        // the panel's upper part: what lies over 5 cm
+        let high = |pos: &dyn Fn(u32) -> [f32; 3], idx: &[u32]| -> f32 {
+            idx.chunks_exact(3).map(|t| t.iter().map(|&i| pos(i)).collect::<Vec<_>>()).filter(|c| c.iter().map(|v| v[2]).sum::<f32>() / 3.0 > 0.05).map(|c| {
+                let f = ms::cross(std::array::from_fn(|k| c[1][k] - c[0][k]), std::array::from_fn(|k| c[2][k] - c[0][k]));
+                ms::dot(f, f).sqrt() / 2.0
+            }).sum()
+        };
+        let (before, after) = (high(&|i| p.pos[i as usize], &p.idx), high(&|i| p.pos[keep[i as usize]], &idx));
+        assert!(after > 0.8 * before, "the panel's upper part is down from {before} m2 to {after}");
+    }
+
+    /// What thinning leaves keeps its own normals where they still fit, and takes its faces' where they no longer do.
+    #[test]
+    fn thinned_normals_follow_what_is_left() {
+        // a flat square in two triangles, its corners' normals as left by a thinned slope: one off by 60 degrees
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let tilt = |deg: f32| [deg.to_radians().sin(), 0.0, deg.to_radians().cos()];
+        let nrm = [tilt(60.0), tilt(20.0), [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]];
+        let got = thinned_normals(&pos, &nrm, &[0, 1, 2, 3], &[0, 1, 2, 0, 2, 3]);
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-4);
+        assert!(close(got[0], [0.0, 0.0, 1.0]), "{:?}", got[0]);
+        assert!(close(got[1], tilt(20.0)), "{:?}", got[1]);
+        assert!(close(got[2], [0.0, 0.0, 1.0]) && close(got[3], [0.0, 0.0, 1.0]), "{got:?}");
     }
 
     /// A grille or a set of bolts: loose pieces that each are less than what a simplifier may take away.
@@ -3178,6 +3340,37 @@ mod tests {
         println!("{} cars", all.len());
         for (id, x) in sum {
             println!("{id:02x} cars {} tris {} bones {:?} shaders {:x?} rest {:?}", x.0.len(), x.1, top(&x.2, 7), top(&x.3, 3), top(&x.4, 2));
+        }
+    }
+
+    /// Research (2026-12-21): where UV set 30 of the body paint lies at each detail level of a built model (`VCS_FILE`).
+    #[test]
+    #[ignore]
+    fn wear_of_the_levels() {
+        let x = match std::env::var("VCS_ENTRY") {
+            Ok(entry) => {
+                let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+                let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+                Model::open(&reader, &game, &entry).unwrap()
+            }
+            Err(_) => {
+                let (d, tag) = ms::open(std::fs::read(std::env::var("VCS_FILE").unwrap()).unwrap());
+                Model::new(d, tag.unwrap()).unwrap()
+            }
+        };
+        for level in 0..4 {
+            for (g, shader) in x.level(level) {
+                let m = x.mesh(g).unwrap();
+                if !BODY.contains(&shader) || m.stream(30).is_none() {
+                    continue;
+                }
+                let (mut unworn_n, mut zero, mut other) = (0, 0, 0);
+                for v in 0..m.pos.len() {
+                    let uv = m.uv_at(v, 30).unwrap();
+                    if unworn(uv) { unworn_n += 1 } else if uv[0].abs() < 0.004 && uv[1].abs() < 0.004 { zero += 1 } else { other += 1 }
+                }
+                println!("level {level} geometry {g} shader {shader:08x}: {} points, unworn {unworn_n}, at (0,0) {zero}, worn {other}", m.pos.len());
+            }
         }
     }
 }

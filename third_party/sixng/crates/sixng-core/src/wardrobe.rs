@@ -88,6 +88,10 @@ pub struct Part {
     /// shared (`pick` takes the best; `pedlook` prefers the model's own fit).
     #[serde(skip)]
     pub candidates: BTreeMap<String, usize>,
+    /// The item's colour and normal textures by slot, as [`Part::tex_remap`] was made from: for another drawable in
+    /// place of `drawable` ([`remap_on`]).
+    #[serde(skip)]
+    pub sets: Vec<(&'static str, u64)>,
 }
 
 /// A part's tint, for `outfit --tint <drawable>=<spec>`.
@@ -139,7 +143,8 @@ fn set_textures(chain: &[&Value]) -> Vec<(&'static str, u64)> {
     for c in chain {
         for s in c[f(0xebac_f18c)].as_array().into_iter().flatten() {
             let e = &s[f(0xe7cb_9e1b)];
-            let v: Vec<(&str, u64)> = [("diffusetex", e[f(0xead7_33fc)].as_str()), ("bumptex", e["Normal"].as_str())]
+            // the normal map is the parameter's second texture (as for the face, below): no item has a field "Normal"
+            let v: Vec<(&str, u64)> = [("diffusetex", e[f(0xead7_33fc)].as_str()), ("bumptex", e[f(0xd689_b17f)].as_str().or_else(|| e["Normal"].as_str()))]
                 .into_iter()
                 .filter_map(|(k, x)| Some((k, u64::from_str_radix(x?, 16).ok().filter(|&h| h != 0)?)))
                 .collect();
@@ -236,6 +241,36 @@ fn item_chain<'a>(it: &'a Value, items: &'a HashMap<u64, Value>) -> Vec<&'a Valu
         }
     }
     chain
+}
+
+/// The texture overrides of an item on a drawable with the materials `mats`: its own texture -> the item's, per slot
+/// of `sets` where the drawable has one texture.
+fn remap(tu: &TexUsers, mats: &[u32], sets: &[(&'static str, u64)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for &(slot, new) in sets {
+        let mut own: Vec<u64> = mats.iter().flat_map(|&m| tu.materials[m as usize].slots.iter().filter(|s| s.0 == slot).map(|s| s.1)).collect();
+        own.sort();
+        own.dedup();
+        if let [old] = own[..] {
+            if old != new {
+                out.push((format!("{old:016x}"), format!("{new:016x}")));
+            }
+        }
+    }
+    out
+}
+
+/// [`Part::tex_remap`] on another drawable of `archive` than the one the part was matched to: the whole skin mesh in
+/// place of a cut. A cut to a crop top has two colour textures, and so no override, where the whole mesh has one.
+pub fn remap_on(tu: &TexUsers, archive: &str, drawable: &str, sets: &[(&'static str, u64)]) -> Vec<(String, String)> {
+    let mats: Vec<u32> = tu
+        .material_models
+        .iter()
+        .enumerate()
+        .filter(|(_, ms)| ms.iter().any(|&m| tu.models.get(m as usize).is_some_and(|(id, name)| id.starts_with(archive) && name.eq_ignore_ascii_case(drawable))))
+        .map(|(mi, _)| mi as u32)
+        .collect();
+    remap(tu, &mats, sets)
 }
 
 fn hashes64(v: &Value, out: &mut Vec<u64>) {
@@ -345,30 +380,22 @@ pub fn variations(m: &Meta, pre: &HashMap<u32, (String, String)>, tu: &TexUsers,
                 .filter_map(|s| {
                     let e = &s[f(0xe7cb_9e1b)];
                     let alb = e[f(0xead7_33fc)].as_str().filter(|g| g.chars().any(|ch| ch != '0'))?;
-                    Some((alb.to_string(), e["Normal"].as_str().unwrap_or("0").to_string()))
+                    // the face's normal map is the second texture of the same parameter, as in the head presets
+                    // (`headskin`): not a field named "Normal" (joaat 4f485502), which none has
+                    let normal = e[f(0xd689_b17f)].as_str().or_else(|| e["Normal"].as_str()).unwrap_or("0");
+                    Some((alb.to_string(), normal.to_string()))
                 })
                 .collect();
             let colour_tag = chain.iter().find_map(|c| tags(c, 0xe606_17ae).into_iter().find_map(crate::pedtint::colour_word)).map(|x| x.0);
             let colour = chain.iter().filter_map(|c| state(c)).find_map(|s| s[f(0x46d2_6d93)].as_u64().filter(|&x| x != 0)).map(|x| (x as u32).to_be_bytes());
             let hair_preset = chain.iter().find_map(|c| tags(c, crate::hairtone::TAG).into_iter().next()).map(|x| format!("{x:08x}"));
-            let mut tex_remap = Vec::new();
-            if let Some(mats) = drawable.as_deref().and_then(|d| model_mats.get(d)) {
-                for (slot, new) in set_textures(&chain) {
-                    let mut own: Vec<u64> = mats.iter().flat_map(|&m| tu.materials[m as usize].slots.iter().filter(|s| s.0 == slot).map(|s| s.1)).collect();
-                    own.sort();
-                    own.dedup();
-                    if let [old] = own[..] {
-                        if old != new {
-                            tex_remap.push((format!("{old:016x}"), format!("{new:016x}")));
-                        }
-                    }
-                }
-            }
+            let sets = set_textures(&chain);
+            let tex_remap = drawable.as_deref().and_then(|d| model_mats.get(d)).map(|mats| remap(tu, mats, &sets)).unwrap_or_default();
             let mut tg = BTreeMap::new();
             chain.iter().rev().for_each(|c| tag_words(c, pre, &mut tg));
             let tint = chain_tint(&chain);
             let preset = chain.iter().find_map(|c| c[f(0xe13e_baf8)].as_u64().filter(|&x| x != 0)).map(|x| format!("{x:08x}"));
-            parts.push(Part { item: format!("{:08x}", it[f(0x6512_1749)].as_u64().unwrap_or(0)), category, name: name.map(|p| p.0.clone()), drawable, tex_remap, tags: tg, tint, named, guid, colour, colour_tag, hair_preset, preset, state: format!("{want_state:08x}"), skins, candidates: counts });
+            parts.push(Part { item: format!("{:08x}", it[f(0x6512_1749)].as_u64().unwrap_or(0)), category, name: name.map(|p| p.0.clone()), drawable, tex_remap, tags: tg, tint, named, guid, colour, colour_tag, hair_preset, preset, state: format!("{want_state:08x}"), skins, candidates: counts, sets });
         }
         let mut tags = BTreeMap::new();
         tag_words(&v, pre, &mut tags);

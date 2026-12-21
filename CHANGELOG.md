@@ -1,3 +1,32 @@
+## 0.6.3 - 2026-12-21
+
+**Converted cars**
+
+- **No more dents or holes**: the big pieces of a converted car were thinned for the models the game draws from further off (the middle one is drawn from a few metres away) until nothing more could be merged, so curved panels such as a carbon roof could be flattened until the inside showed through, and the paint looked crumpled. They are now thinned no further from their shape than they need to be, and their shading follows what is left. **Open the car in Car Parts and save it again**, then install it again.
+- **The hood opens**: when the mod a Forza car came from had changed its hood or front bumper, the converted car had none of its own and Forza's went into a tuning option, so the car drove without a hood and nothing opened. Forza's own is on the car now and opens with it. **Convert the car again** to get it.
+- The game car's gas struts for the hood and trunk are hidden with the rest of it: they popped up when the hood opened.
+- **No stray white dot**: a converted car could show a bright dot that never went out, such as one at the foot of the rear window of a car made on the Willard. It was a lamp of the game car's that is always on (its boot light) borrowing one of the converted car's points of light. **Install the car again** to get the fix; no need to save it again.
+- A lamp on the body takes a lamp of the game car's that is on the body too, where the game car has that kind of lamp on its body and on its trunk lid. Some cars have their only brake lamps on the trunk lid (the Zion Cabrio): there the converted car's brake lamps still rise with it, or they would not light up when you brake.
+
+**Character Editor**
+
+- **Stubble**: Jason has his stubble. It is drawn fine and see-through over his face, as the game paints most of it into the face and grows short hairs over it.
+- **No seam at the neck**: where a body has no skin picture in the game's files (the game paints it while it runs, as for Lucia), it now has the colour of the face right up to the neck, and the legs' picture is toned to match. Before, Lucia's neck showed where her face ended.
+- **Skin has its bumps**: faces an outfit puts on had no bump map, and Lucia's body had one made for another part of the body. Clothes whose outfit gives them their own bump map now use it too. Skin shines a little less.
+
+**Map Editor**
+
+- **Shadows**: objects cast shadows in the sun, as in the game, about 300 metres around where you look. **Shadows** below **Time of day** turns them off. See [Time of day](docs/09-map.md#time-of-day)
+- **The model search keeps up with your typing**: the search under **Add object** looked through the map's some 318,000 models at every key while the window waited. It now looks in the background and shows the answer to the last key.
+- **The search boxes take typing**: clicking into the model search under **Add object**, or the place box under **Go to**, didn't put the cursor in it, so nothing could be typed there.
+- **Every material its own picture in the game**: your own models wore one picture in the game, that of their first material. Now each material wears its own, as in the Map Editor, and see-through parts of a picture (leaves, fences, trusses drawn on flat cards) are cut out. Their colours are the picture's own: the game's concrete no longer greys them. Checked in the game with a Forza stage made of 13 materials. **Save the map mod again** and install it again to get it. See [Your own models](docs/09-map.md#your-own-models)
+- **Your own model from an .obj**: **Your own model (.glb or .obj)…** takes an .obj too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS). It is made into a .glb with the pictures in it.
+- **Your own models show their pictures** in the Map Editor: a .glb with its pictures inside it, as Blender exports them, was drawn in plain colours.
+
+**Livery Editor**
+
+- **Add to the shop** works: the side window stickers it offered were not in the game's shop, because they were put in the wrong list. Open the window stickers of a mod made with 0.6.2 once, and it is put right; then install the mod again.
+
 ## 0.6.2 - 2026-12-20
 
 Points of light on converted cars, the time of day in the Map Editor, eyebrows and eyelashes in the Character Editor, and a fix for larp-more-better.
