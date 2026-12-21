@@ -1,7 +1,8 @@
 # Releasing a version
 
 Release only when the user asks. The repo is `DVS-code/Vice-City-Studio` (public); `main` is the release branch.
-Releases so far: 0.2.0, 0.3.0, 0.4.0, 0.4.1 (hotfix), 0.5.0, 0.5.1 (hotfix), 0.6.0, 0.6.1, 0.6.2.
+Releases so far: 0.2.0, 0.3.0, 0.4.0, 0.4.1 (hotfix), 0.5.0, 0.5.1 (hotfix), 0.6.0, 0.6.1, 0.6.2 (a draft again, its tag
+kept), 0.6.3 (2026-12-21, with 0.6.2's changes).
 
 ## 1. Version and changelog
 

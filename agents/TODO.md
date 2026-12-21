@@ -4,6 +4,9 @@
 
 **2026-12-21, night: the owner's overnight list is [OVERNIGHT-BRIEF-2026-12-21.md](OVERNIGHT-BRIEF-2026-12-21.md)** (textures of own models in the game, shadows, flawless converted cars, review, faster and easier, release 0.6.3).
 
+**2026-12-21: 0.6.3 released** (overnight run: the owner's brief `agents/OVERNIGHT-BRIEF-2026-12-21.md`; installer SHA-256
+d0a292f50ff4bcf10057aa5413b408259ad067fd6a0c3e6aa86dadc1573e1928).
+
 **2026-12-21: 0.6.2 taken down by the owner** (turned back into a draft on GitHub; the tag `v0.6.2` stays). Side window stickers were not in the shop.
 Fixed since, not released (see CHANGELOG Unreleased). Game launches allowed again by the owner later on 2026-12-21 (own runner copy):
 - [x] Window stickers' Add to the shop: lists into the kit's `AB8E6E7D` (KNOWLEDGE, Window stickers). In game: UNVERIFIED.
