@@ -293,15 +293,24 @@ public static class Vehicles
     }
 
     /// <summary>Writes the models of a part plan (see <see cref="PartProject.Plan"/>) into a mod's folder. Returns what could not be done.</summary>
-    public static async Task<List<string>> BuildPartsAsync(JsonObject plan, string folder)
+    public static async Task<PartsBuilt> BuildPartsAsync(JsonObject plan, string folder)
     {
         var file = Path.Combine(S.WorkFolder, "parts", "plan.json");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, plan.ToJsonString());
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-build", "--game", S.GameFolder, "--plan", file, "--out", folder }), "Building the parts");
-        return (node["entries"] as JsonArray ?? new()).SelectMany(e => (e?["notes"] as JsonArray ?? new())
-            .Select(n => $"{Path.GetFileName((string?)e!["entry"])}: {(string?)n}")).ToList();
+        var entries = (node["entries"] as JsonArray ?? new()).OfType<JsonObject>().ToList();
+        var notes = entries.SelectMany(e => (e["notes"] as JsonArray ?? new()).Select(n => $"{Path.GetFileName((string?)e["entry"])}: {(string?)n}")).ToList();
+        // the points of light of the new lamps, by the model (its details have the same)
+        var points = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries)
+            if (e["points"] is JsonObject p && p.Count > 0) points[VehicleLamps.ModelOf((string)e["entry"]!)] = (JsonObject)p.DeepClone();
+        return new PartsBuilt(notes, points);
     }
+
+    /// <summary>What <see cref="BuildPartsAsync"/> tells of a build: its notes, and the points of light of the new lamps
+    /// of each model, by their bones (<c>{"headlight_l": [[x, y, z], ...]}</c>, in the model's space).</summary>
+    public sealed record PartsBuilt(List<string> Notes, Dictionary<string, JsonObject> Points);
 
     /// <summary>What is wrong with <paramref name="name"/> as the model name of an add-on car copied from
     /// <paramref name="donor"/> (vicerpf <c>mod addon</c> has the same rules), or null. The name is written over the

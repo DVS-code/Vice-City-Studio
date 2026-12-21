@@ -1,3 +1,24 @@
+## 0.6.2 - 2026-12-20
+
+Points of light on converted cars, the time of day in the Map Editor, eyebrows and eyelashes in the Character Editor, and a fix for larp-more-better.
+
+**Converted cars**
+
+- **Their own points of light**: the bright dots the game draws on the bulbs and LEDs of a lamp that is on are now on the converted car's own LEDs, rings and bulbs, one each. Before, a converted car had none. **Open a converted car in the Car Workshop and save it again** to get them. See [Cars from Forza Horizon 6](docs/07-cars.md#cars-from-forza-horizon-6)
+- **Add to the shop** in the Livery Editor's window stickers: a car whose shop has no stickers for a window (most have none for the side windows, and some none for the windscreen or sunstrip) can be offered the game's, so a converted car isn't limited to what the car it was made of had. Not tested in the game yet. See [Window stickers](docs/09-livery.md#window-stickers)
+
+**Map Editor**
+
+- **Time of day**: the sun, the sky, the haze and the light follow the time you pick, and at night the street lights glow. The view has a sky now, and its colours are toned as a camera would take them, so sunlit walls no longer turn flat white. See [Time of day](docs/09-map.md#time-of-day)
+
+**Character Editor**
+
+- Characters have their eyebrows and eyelashes, as the game gives every character whatever the outfit. Lucia and Jason had none before. The edge of short hair fades out instead of ending in a hard line. Beards are still missing.
+
+**Mods**
+
+- Fixed: with larp-more-better, the game stopped at startup (exit code 0x80000003) when mods were installed. The mod loader now starts before the game does, as that runner loads mods only just before the game runs. The app puts the new mod loader in your mods folder when it starts, while the game is closed.
+
 ## 0.6.1 - 2026-12-20
 
 Converted cars were looked at in the game: paint, cabin, gauges, lamps, license plates, and getting in. The rest has not been tested there yet, such as fitting upgrades in a tuning shop, window stickers, ride height and tunes.

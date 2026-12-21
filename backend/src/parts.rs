@@ -902,6 +902,9 @@ struct EntryDone {
     notes: Vec<String>,
     /// the triangles printed with the livery picture
     livery: usize,
+    /// the points of light of its new lamps, by their bones (glow.rs), for the vehicle's class list
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    points: BTreeMap<String, Vec<[f32; 3]>>,
 }
 
 /// Where a new part's streams come from: a geometry and the vertex of it to copy.
@@ -1643,7 +1646,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let mut x = Model::open(reader, game, entry)?;
             let before = x.d.len();
             let sets = ge::bone_sets(&x.d, x.virt, &x.l);
-            let mut r = EntryDone { entry: entry.clone(), ..Default::default() };
+            let mut r = EntryDone { entry: entry.clone(), points: glow.as_ref().map(|g| g.points.clone()).unwrap_or_default(), ..Default::default() };
             let emitter = if glow.is_some() { Some(glow::material(&mut x, reader, game).with_context(|| entry.to_owned())?) } else { None };
             let mut emitters: Vec<(usize, usize)> = Vec::new();
             let mut meshes: HashMap<usize, Mesh> = HashMap::new();

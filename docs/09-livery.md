@@ -34,6 +34,9 @@ it, the rear window and, on some cars, the side windows. The one you pick is sho
 - **Add sticker** adds one of your own to the list of the window that is open; the game's stickers stay. Choose its **Place**,
   which is how large it is and where on the window. **Delete** takes it out again.
 - **Stretch it over the whole place** fills the place with your picture. Without it, the picture keeps its shape.
+- **Add to the shop** is there when the car's shop has no stickers for a window, as most cars have none for the side windows.
+  Tick a window and its stickers are offered for this car too, so you can use and change them like the others. A converted car has the shop
+  of the car it was made of, so this is how it gets the stickers that car lacks. Untick it to take them away again, with the ones you added there.
 
 **Save**, then **Install in game** below. You put the stickers on a car at a tuning shop in the game.
 

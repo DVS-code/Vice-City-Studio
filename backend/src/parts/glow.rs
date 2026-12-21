@@ -184,6 +184,109 @@ pub(super) struct Glow {
     pub glass: HashMap<(usize, usize), Vec<Piece>>,
     /// what shines, on its lamp's bone, in the model's space
     pub lit: Vec<(Add, Vec<Piece>)>,
+    /// the points of light of each lamp (the game's bright dots of its bulbs and LEDs), in the model's space
+    pub points: BTreeMap<String, Vec<[f32; 3]>>,
+}
+
+/// The most points of light a lamp gets (the game's have up to 99; most 1 to 8), and the least light that is one (m²).
+const MOST_POINTS: usize = 24;
+const LEAST_LED: f32 = 2e-6;
+/// Lights nearer than that are one (m).
+const NEAR: f32 = 0.015;
+
+/// One point of light for each of `islands` (the middles of the LEDs, rings and bulbs behind a lamp's glass), as many as
+/// fit: those beside each other become one.
+fn points_of(islands: &[&[Tri]], s: &Sheet) -> Vec<[f32; 3]> {
+    let middles: Vec<([f32; 3], f32)> = islands
+        .iter()
+        .filter_map(|tris| {
+            let (mut sum, mut area) = ([0.0f32; 3], 0.0f32);
+            for (p, _) in tris.iter() {
+                let a = 0.5 * ms::dot(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])), ms::cross(sub(p[1], p[0]), sub(p[2], p[0]))).sqrt();
+                if !a.is_finite() {
+                    continue;
+                }
+                for k in 0..3 {
+                    sum[k] += a * (p[0][k] + p[1][k] + p[2][k]) / 3.0;
+                }
+                area += a;
+            }
+            (area >= LEAST_LED).then(|| (sum.map(|c| c / area), area))
+        })
+        .collect();
+    // the parts of one light (a ring's inner and outer edge, a bulb in its holder) are one
+    let mut kept: Vec<([f32; 3], f32)> = Vec::new();
+    for (m, a) in middles {
+        match kept.iter_mut().find(|k| dist(k.0, m) < NEAR) {
+            Some(k) => {
+                let all = k.1 + a;
+                k.0 = std::array::from_fn(|c| (k.0[c] * k.1 + m[c] * a) / all);
+                k.1 = all;
+            }
+            None => kept.push((m, a)),
+        }
+    }
+    let mut middles = kept;
+    // too many: those in one square of the lamp's face become one, the squares larger until they fit
+    let mut cell = 0.005;
+    while middles.len() > MOST_POINTS && cell < 1.0 {
+        let mut merged: BTreeMap<[i32; 2], ([f32; 3], f32)> = BTreeMap::new();
+        for (m, a) in &middles {
+            let key = [ms::dot(*m, s.across), ms::dot(*m, s.up)].map(|c| (c / cell).floor() as i32);
+            let e = merged.entry(key).or_insert(([0.0; 3], 0.0));
+            for k in 0..3 {
+                e.0[k] += m[k] * a;
+            }
+            e.1 += a;
+        }
+        middles = merged.into_values().map(|(m, a)| (m.map(|c| c / a), a)).collect();
+        cell *= 1.5;
+    }
+    order(middles.into_iter().map(|m| m.0).collect())
+}
+
+/// Points of light spread over what shines of a lamp with nothing behind its glass: one every 6 cm across it, at most
+/// `MOST_POINTS`.
+fn spread(p: &[Piece], s: Option<&Sheet>) -> Vec<[f32; 3]> {
+    // what shines, a point every centimetre or so
+    let mut all: Vec<[f32; 3]> = Vec::new();
+    for p in p {
+        for t in p.idx.chunks_exact(3) {
+            let c = [0, 1, 2].map(|k| p.pos[t[k] as usize]);
+            let long = [(0, 1), (1, 2), (2, 0)].iter().map(|&(a, b)| dist(c[a], c[b])).fold(0.0, f32::max);
+            let steps = ((long / 0.01).ceil() as usize).clamp(1, 100);
+            for a in 0..=steps {
+                for b in 0..=steps - a {
+                    let (u, v) = (a as f32 / steps as f32, b as f32 / steps as f32);
+                    all.push(std::array::from_fn(|k| c[0][k] * (1.0 - u - v) + c[1][k] * u + c[2][k] * v));
+                }
+            }
+        }
+    }
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let mid: [f32; 3] = std::array::from_fn(|k| all.iter().map(|v| v[k]).sum::<f32>() / all.len() as f32);
+    let Some(s) = s else { return vec![mid] };
+    let across = all.iter().map(|v| ms::dot(sub(*v, mid), s.across));
+    let (lo, hi) = across.fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c), b.max(c)));
+    let n = (((hi - lo) / 0.06).round() as usize).clamp(1, MOST_POINTS);
+    // each at the middle of what shines in its slice
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, b) = (lo + (hi - lo) * i as f32 / n as f32, lo + (hi - lo) * (i + 1) as f32 / n as f32);
+        let here: Vec<&[f32; 3]> = all.iter().filter(|v| (a..=b).contains(&ms::dot(sub(**v, mid), s.across))).collect();
+        if !here.is_empty() {
+            out.push(std::array::from_fn(|k| here.iter().map(|v| v[k]).sum::<f32>() / here.len() as f32));
+        }
+    }
+    order(out)
+}
+
+/// Points from the car's middle outwards, then from the bottom up (the game's run along a lamp).
+fn order(mut p: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
+    p.sort_by(|a, b| a[0].abs().total_cmp(&b[0].abs()).then(a[2].total_cmp(&b[2])));
+    p
 }
 
 /// A triangle of a new lamp, in the model's space: its corners and their normals.
@@ -415,16 +518,28 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     };
     let bare = |n: &str| !left.contains(n) && !lamps.iter().any(|l| l.name == n);
     let mut shine: Vec<(String, Piece, [f32; 3])> = Vec::new();
+    let mut points: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
+    let mut sheets: HashMap<String, Sheet> = HashMap::new();
     let mut out: HashMap<(usize, usize, usize), HashSet<usize>> = HashMap::new();
     for l in &lamps {
         let Some(at) = lamp(&l.name) else { continue };
         let shapes: Vec<&[Tri]> = l.islands.iter().map(|i| i.0.as_slice()).collect();
         let Some(s) = Sheet::of(&shapes) else { continue };
+        let (inner, filled) = s.behind(shapes.len());
+        // a point of light for each LED, ring or bulb behind the glass
+        let behind: Vec<&[Tri]> = shapes.iter().zip(&inner).filter(|i| *i.1).map(|i| *i.0).collect();
+        let own = points_of(&behind, &s);
+        if !own.is_empty() {
+            points.insert(l.name.clone(), own);
+        }
         if l.name.starts_with("headlight") || l.name.starts_with("foglight") {
-            shine.extend(s.bulb(at, 0.032).map(|p| (l.name.clone(), p, s.out)));
+            if let Some(p) = s.bulb(at, 0.032) {
+                points.entry(l.name.clone()).or_insert_with(|| vec![p.pos[0]]);
+                shine.push((l.name.clone(), p, s.out));
+            }
+            sheets.insert(l.name.clone(), s);
             continue;
         }
-        let (inner, filled) = s.behind(shapes.len());
         let mut p = piece(l.islands.iter().zip(&inner).filter(|i| *i.1).flat_map(|i| &i.0.0), 0.0);
         for (i, _) in l.islands.iter().zip(&inner).filter(|i| *i.1) {
             out.entry((i.1.0, i.1.1, i.1.2)).or_default().extend(&i.1.3);
@@ -441,6 +556,7 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         if !p.idx.is_empty() {
             shine.push((l.name.clone(), p, s.out));
         }
+        sheets.insert(l.name.clone(), s);
     }
     // an indicator without glass shines through the lamp beside it
     for (name, left_side, front) in [("indicator_lf", true, true), ("indicator_rf", false, true), ("indicator_lr", true, false), ("indicator_rr", false, false)] {
@@ -489,8 +605,21 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
             .collect()
         });
     }
+    // a lamp with nothing behind its glass, or that shines through another's, has points over what shines of it
+    let names: BTreeSet<&String> = shine.iter().map(|s| &s.0).collect();
+    for name in names {
+        if points.contains_key(name) {
+            continue;
+        }
+        let pieces: Vec<Piece> = shine.iter().filter(|s| &s.0 == name).map(|s| s.1.clone()).collect();
+        let own = spread(&pieces, sheets.get(name.as_str()));
+        if !own.is_empty() {
+            points.insert(name.clone(), own);
+        }
+    }
+    points.retain(|name, _| shine.iter().any(|s| &s.0 == name));
     let lit = shine.into_iter().map(|(bone, p, _)| (Add { bone: Some(bone), look: Some(LOOK.into()), whole: true, ..Default::default() }, vec![p])).collect();
-    Ok(Some(Glow { glass, lit }))
+    Ok(Some(Glow { glass, lit, points }))
 }
 
 #[cfg(test)]
@@ -533,6 +662,37 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| p.pos[t[k] as usize]);
             assert!(ms::cross(sub(b, a), sub(c, a))[1] <= 1e-9);
         }
+    }
+
+    #[test]
+    fn each_led_behind_the_glass_is_a_point_of_light() {
+        // a tail light's glass with three LEDs 2 cm behind it, and a screw too small to be one
+        let glass = plate(-0.6, 0.5, 0.3, 0.1, -2.2);
+        let leds: Vec<Vec<Tri>> = [-0.7, -0.6, -0.5].iter().map(|&x| plate(x, 0.5, 0.02, 0.02, -2.18)).collect();
+        let screw = plate(-0.62, 0.53, 0.001, 0.001, -2.18);
+        let mut all: Vec<&[Tri]> = vec![&glass];
+        all.extend(leds.iter().map(|l| l.as_slice()));
+        all.push(&screw);
+        let s = Sheet::of(&all).unwrap();
+        let p = points_of(&all[1..], &s);
+        assert_eq!(p.len(), 3, "{p:?}");
+        // from the middle of the car outwards
+        assert!((p[0][0] + 0.5).abs() < 1e-4 && (p[2][0] + 0.7).abs() < 1e-4, "{p:?}");
+        assert!(p.iter().all(|q| (q[1] + 2.18).abs() < 1e-4 && (q[2] - 0.5).abs() < 1e-4));
+        // a hundred LEDs become at most MOST_POINTS
+        let many: Vec<Vec<Tri>> = (0..100).map(|k| plate(-0.8 + 0.003 * k as f32, 0.5, 0.0015, 0.0015, -2.18)).collect();
+        let many: Vec<&[Tri]> = many.iter().map(|l| l.as_slice()).collect();
+        let p = points_of(&many, &s);
+        assert!((2..=MOST_POINTS).contains(&p.len()), "{}", p.len());
+    }
+
+    #[test]
+    fn a_strip_with_nothing_behind_it_has_points_along_it() {
+        let strip = plate(0.0, 0.6, 0.3, 0.02, -2.2);
+        let s = Sheet::of(&[&strip]).unwrap();
+        let p = spread(&[piece(strip.iter(), 0.0)], Some(&s));
+        assert_eq!(p.len(), 5, "{p:?}");
+        assert!(p.iter().all(|q| q[0].abs() <= 0.15 && (q[2] - 0.6).abs() < 0.011));
     }
 
     #[test]

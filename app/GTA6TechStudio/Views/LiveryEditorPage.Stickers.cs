@@ -61,10 +61,11 @@ public sealed partial class LiveryEditorPage
             _tilesFilling = true;
             WindowBar.Items.Clear();
             foreach (var (id, title, _) in WindowStickers.Windows)
-                if (_game.Of(vehicle.Name, id).Count > 0) WindowBar.Items.Add(new SelectorBarItem { Text = title, Tag = id });
+                if (_game.Of(vehicle.Name, id, _stickers.More).Count > 0) WindowBar.Items.Add(new SelectorBarItem { Text = title, Tag = id });
             WindowBar.SelectedItem = WindowBar.Items.FirstOrDefault(i => (string)i.Tag == was) ?? WindowBar.Items.FirstOrDefault();
             _tilesFilling = false;
             NoStickers.Visibility = WindowBar.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            FillOffers(vehicle.Name);
             await FillTilesAsync(null);
         }
         catch (Exception ex)
@@ -73,6 +74,48 @@ public sealed partial class LiveryEditorPage
             Mod.Show(InfoBarSeverity.Error, "Could not list the window stickers", ex.Message);
         }
         finally { _tilesFilling = false; }
+    }
+
+    /// <summary>
+    /// The menu of windows the car's shop has no stickers for, which the mod can offer the game's stickers for: a converted car keeps the shop of the
+    /// vehicle it is made of. Ticked: offered by this mod; unticking takes them away again, with the stickers the mod added to them.
+    /// </summary>
+    private void FillOffers(string vehicle)
+    {
+        OfferMenu.Items.Clear();
+        if (_game is not { } game || _stickers is not { } own) return;
+        foreach (var (id, title, _) in WindowStickers.Windows)
+        {
+            if (game.Of(vehicle, id).Count > 0) continue;
+            var mine = own.More.Where(g => game.Groups[g].Any(p => game.Parts.GetValueOrDefault(p)?.Window == id)).ToList();
+            if (mine.Count == 0 && game.OfferFor(vehicle, id) is null) continue;
+            var item = new ToggleMenuFlyoutItem { Text = title, IsChecked = mine.Count > 0, Tag = id };
+            item.Click += Offer_Click;
+            OfferMenu.Items.Add(item);
+        }
+        OfferButton.Visibility = OfferMenu.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void Offer_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleMenuFlyoutItem { Tag: string window } item) await OfferAsync(window, item.IsChecked);
+    }
+
+    /// <summary>Offers the game's stickers for a window in the car's shop, or takes them away again.</summary>
+    private async Task OfferAsync(string window, bool on)
+    {
+        if (_game is not { } game || _stickers is not { } own || _vehicle is not { } vehicle) return;
+        var of = own.More.Where(g => game.Groups[g].Any(p => game.Parts.GetValueOrDefault(p)?.Window == window)).Select(g => $"{g:X8}").ToHashSet();
+        // only for a window the car's own shop has none for
+        if (on && of.Count == 0 && game.Of(vehicle.Name, window).Count == 0 && game.OfferFor(vehicle.Name, window) is { } list) own.Offered.Add($"{list:X8}");
+        if (!on)
+        {
+            own.Offered.RemoveAll(of.Contains);
+            own.Stickers.RemoveAll(c => c.List != null && of.Contains(c.List));
+        }
+        _stickersDirty = true;
+        await ShowStickersAsync();
+        if (on && WindowBar.Items.FirstOrDefault(i => (string)i.Tag == window) is { } tab) WindowBar.SelectedItem = tab;
     }
 
     private async void WindowBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -88,10 +131,10 @@ public sealed partial class LiveryEditorPage
         var tiles = new List<StickerTile>();
         if (WindowBar.Items.Count > 0)
         {
-            var lists = game.GroupsOf(vehicle.Name).Select(g => $"{g:X8}").ToHashSet();
+            var lists = game.GroupsOf(vehicle.Name, own.More).Select(g => $"{g:X8}").ToHashSet();
             tiles.AddRange(own.Stickers.Where(c => c.Id != null && c.List != null && lists.Contains(c.List) && game.Parts.GetValueOrDefault(c.Of)?.Window == Window)
                 .Select(c => TileOf(game.Parts[c.Of], c)));
-            tiles.AddRange(game.Of(vehicle.Name, Window).Select(s => TileOf(s, own.Of(s))));
+            tiles.AddRange(game.Of(vehicle.Name, Window, own.More).Select(s => TileOf(s, own.Of(s))));
         }
         _tilesFilling = true;
         StickerList.ItemsSource = tiles;
@@ -248,7 +291,7 @@ public sealed partial class LiveryEditorPage
     }
 
     /// <summary>The places an added sticker of this window can have: one of the game's stickers for each.</summary>
-    private List<WindowSticker> Places(string window) => _game!.Of(_vehicle!.Name, window).GroupBy(s => s.Layout).Select(g => g.First()).OrderByDescending(Fits).ThenByDescending(s => _game.Spots[s.Layout].Size[0]).ToList();
+    private List<WindowSticker> Places(string window) => _game!.Of(_vehicle!.Name, window, _stickers?.More).GroupBy(s => s.Layout).Select(g => g.First()).OrderByDescending(Fits).ThenByDescending(s => _game.Spots[s.Layout].Size[0]).ToList();
 
     private async void FillStickerCard()
     {
@@ -357,9 +400,9 @@ public sealed partial class LiveryEditorPage
 
     private async Task AddStickerAsync(string file)
     {
-        if (_game is not { } game || _stickers is not { } own || _vehicle is not { } vehicle || game.ListFor(vehicle.Name, Window) is not { } list) return;
+        if (_game is not { } game || _stickers is not { } own || _vehicle is not { } vehicle || game.ListFor(vehicle.Name, Window, own.More) is not { } list) return;
         // the place most of them have, of those on the car
-        var of = Places(Window).OrderByDescending(Fits).ThenByDescending(p => game.Of(vehicle.Name, Window).Count(s => s.Layout == p.Layout)).First();
+        var of = Places(Window).OrderByDescending(Fits).ThenByDescending(p => game.Of(vehicle.Name, Window, own.More).Count(s => s.Layout == p.Layout)).First();
         var change = new StickerChange { Id = Guid.NewGuid().ToString("N")[..10], Part = $"{of.Part:X8}", List = $"{list:X8}", File = file, Title = Path.GetFileNameWithoutExtension(file) };
         if (Roomed(change, of) is not { } roomed) return;
         own.Set(roomed);
@@ -399,8 +442,8 @@ public sealed partial class LiveryEditorPage
 
     private async Task SaveStickersAsync()
     {
-        if (!_stickersDirty || _stickers == null || _game == null) return;
-        await _stickers.SaveAsync(EditMod.Folder, _game);
+        if (!_stickersDirty || _stickers == null || _game == null || _vehicle == null) return;
+        await _stickers.SaveAsync(EditMod.Folder, _game, _vehicle.Name);
         _stickersDirty = false;
         // the pictures are the mod's copies now
         foreach (var tile in StickerList.ItemsSource as List<StickerTile> ?? new())
@@ -429,6 +472,7 @@ public sealed partial class LiveryEditorPage
             case "restore": RestoreSticker_Click(this, null!); return await Now();
             case "delete": DeleteSticker_Click(this, null!); return await Now();
             case "save": await SaveAsync(); return await Now();
+            case "offer": await OfferAsync(a[3], a.Length < 5 || a[4] != "off"); return $"offered {string.Join(",", _stickers?.Offered ?? new())}, menu {string.Join(",", OfferMenu.Items.OfType<ToggleMenuFlyoutItem>().Select(i => $"{i.Tag}{(i.IsChecked ? "+" : "")}"))}; {await Now()}";
             case "state": return await Now();
         }
         return "?";

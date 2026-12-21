@@ -2,6 +2,20 @@
 
 ## RESUME HERE
 
+**0.6.2, released 2026-12-20 on the owner's word, from the owner's list of that evening** (installer `packaging/out/20261220-232452`,
+SHA-256 b32a9a1651e3ca5390e2285ca8d3f7998d9ac7a0f8d145bf2aaa9aace49bebf4; evidence
+`agents/owner-fixes-2026-12-19/2026-12-20-round2`). Runner now larp-more-better 0.8.0 (`C:\Games\LarpMoreBetter-0.8.0`); the owner's
+mods were moved into its `mods` folder; VCS's custom mods folder must point there (the owner sets it).
+- [x] Crash 0x80000003 with larp-more-better: loader starts in DllMain. Seen working in the owner's game.
+- [ ] Two steering wheels on the converted GT-R: one wheel found in the built model; the owner's screenshot is needed.
+- [x] Silvia without working lights: in own runner copy with the owner's installed mods, headlights light the road, tail lights,
+  marker and plate glow. Nothing changed; ask the owner what they saw if it still happens.
+- [x] Upgrades the donor lacks: window stickers, **Add to the shop** (kits' offers list). In-game UNVERIFIED.
+- [x] Character Editor like the game: own brows/lashes (face check, stand-ins), fading hairline. Beards still missing (Jason's
+  stubble: no groom of his passes the face check); Lucia's neck seam and skin shading not done.
+- [x] Map Editor time of day and look (sky, haze, filmic tone, night street lights). No shadows.
+- [x] Points of light of converted lamps (below). [ ] Forza's material patterns (below), not started.
+
 0.6.1 released 2026-12-20, on the owner's word once the donor's dots were fixed ("this is the only thing left todo and then you can push
 the update"). Items below that stay unticked were not seen working in the game. Cars have to be converted again.
 
@@ -37,6 +51,14 @@ Third build, 2026-12-20 (evidence `agents/owner-fixes-2026-12-19/0.6.1/third-bui
   pixels or more, or the largest of 24 tries, as the picture gets the texture's size; then the old order. Saved models keep theirs.
   Both methods passed a test of their own, word for word with stand-ins for the game. UNVERIFIED: how many of the game's textures fit,
   how long the first pick takes (one try is up to four vicerpf runs), and, in the game, a livery and a model on a texture other than the first.
+- [x] **Points of light of converted lamps** (owner's Discord picture of an RX-7, 2026-12-20): one dot per LED, as the game's cars have
+  (KNOWLEDGE.md, Points of light): the lamp table rebuilt byte for byte for all 426 of 15 class lists; the owner's GT-R gets 36 points
+  on 10 lamps, seen in the game at night (evidence `agents/owner-fixes-2026-12-19/2026-12-20-round2`).
+- [ ] **Forza's material patterns** (owner's Discord, 2026-12-20; another modder bakes FH6 materials to image textures, a tail light's
+  glass with its fine pattern): Forza's materials are tiled textures; a converted car gets the GTA finish of its material and loses
+  them. `forza.rs` reads only each material's template path (`template`), not its textures or their tiling. Needed: the material
+  instance's texture references and UV scale (MatI blobs), Forza's texture format, and a texture of the car's own to bake them
+  into (as the livery has, `Liveries.ConvertedPlanAsync`). Not started.
 
 **The owner's list of 2026-12-20, done** (KNOWLEDGE.md, "What the game does with a converted car" and "Gauges"):
 - [x] Converted cars with the wheel on the right: the game has no such car, so the cabin is mirrored. Seen in the game (R32 on zion2).

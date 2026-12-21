@@ -28,6 +28,12 @@ checked on the files or with the tools; **[assumed]** means not checked.
   seen here]**.
 - The loader finds the title image by its contents, not its name, so it works under any port that loads DLLs
   from a mods folder **[game, for Darner, VIctory and Larp]**.
+- **larp-more-better** (0.8.0, 2026-12-20) loads the DLLs of `<root>\mods`, `bin\mods` and `%LOCALAPPDATA%\larp\mods` only after the title
+  is mapped and its imports bound, just before its first thread (`apps/larp/src/run.rs`, `deferred_mods.load()`). The loader's search thread
+  was too late: the title mounted the rebuilt data.rpf with the signature check on and stopped at System Init (0x80000003, 7 s in).
+  Loader 3 looks once in DllMain and goes in there (`installed before the title runs`); its entry point hook still runs, so
+  scripts start **[game, own copy of 0.8.0, hidden: past init to the account picker, scripts: 1 mod(s), 1 action(s)]**. The
+  harness's `late` mode checks this order. Its launcher refuses a `mods` folder that is a link (`ensure_mods_dirs`).
 - The archive keys come from the user's own executable. vicerpf always needs `--exe`.
 
 ## Names and hashes
@@ -325,6 +331,21 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   - `parts::lighten_mesh` drops colour islands (split vertices at colour borders): a re-meshed tee kept 1627 of
     3034 triangles (pr3), hence holes. `car_convert::write_glb` turns game axes into glTF's itself.
 
+### The face's hair (people.rs), 2026-12-20, **[offline]**
+
+- Outfits never name brows or lashes (Lucia: brows in 270 of 272 outfits, lashes in none; Jason: none in 232). Each character's own are
+  `default` parts of groups `brows`, `lashes`, `beard`: the editor and `character-glb` without parts now wear them (`FACE_HAIR`).
+- The hairlink walk is off around the main characters: Jason's `browsflat` link is a chin/neck groom (4606963728), both lashes links
+  are whole-head pieces, Lucia's `browsangle` is a body coat. `on_face` checks a piece's box against the head's: brows and lashes
+  centre at 0.5-0.85 of the face's height (measured: 0.68 and 0.62-0.63 for the generic ones of fr1 and mr1), a beard reaches the chin.
+  Failing that, the generic link of the same name, then others of the kind and fit (`stand_ins`), grown from all their grooms
+  (the lashes links overlap and lose the contest of `uncontested`). Beards get no stand-in: none of Jason's own grooms passes
+  once grown, as the coat of 4606963728 is empty (its guides, uncut, reach the collar); his stubble is still missing.
+- `grooms_packs.json` (index) has each groom's root box (z up, y front negative: GLB y = z, GLB z = -y) and bones;
+  category `brows / lashes` is animals' facial fur, human brows and lashes are `face`. Generic lashes: 4604.0-4604.4M, brows 4064-4065M.
+- The scalp cap now fades (alpha by how many strand points are near, from 0.3 of `SCALP_HAIRS`); the viewer takes a BLEND material's
+  vertex alpha (`SceneBuilder`). Whether the hairline looks softer is not checked closely.
+
 ### Animations (anim.rs, motion.rs)
 - The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
   example 30, 15 and 10 frames a second; the window's rate makes uneven lengths fit (10 fps at rate 1.0102).
@@ -444,6 +465,17 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   12,451 option models 1,141 have points. They follow the lamp's state and stay put when its bone moves, so on a converted car they shone where the
   donor's bulbs were. `{"unlit": [models]}` in the class list's `.vcsadd` empties both (addon.rs `unlight`, after every mod's new cars), and
   `VehicleLamps.PutOutOldPoints` writes it for each model of a converted car. Seen in the game: dots before, none after, the car's own lamps still shine.
+  - The points (`D54FAEAC`, block type 0x34) are x, y, z in the model's space and w = (i + 0.5) / n along its lamp (all 4,361 lamps of
+    15 class lists). The map at 0xA0 is { u32 groups, u32 lamps, ref } to a hash table (block type 0x101): groups of 16 tag bytes
+    (key & 0x7F, 0x80 empty) and 16 slots { u32 joaat(bone), u32 pad, u16 first, u16 count, u32 pad }, in insertion (first-point)
+    order; home group (key >> 7) & (groups - 1), the next one when full; groups = the least power of two >= 2 with lamps < 14 x
+    groups. `lamp_table` rebuilds all 426 tables of those lists byte for byte (pads aside: the game leaves garbage there).
+  - Converted lamps get their own (2026-12-20): `glow::plan` puts one at the middle of each island behind a lamp's
+    glass (>= 2 mm2, those within 1.5 cm one, at most 24), the bulb's for a headlight with nothing behind, else spread every 6 cm
+    over what shines. `part-build` reports them per entry, `PutOutOldPoints` writes `{"lit": {model: {bone: [[x,y,z]]}}}` and
+    `addon::light` appends them after `unlit`. The owner's GT-R (R35 on zion2): 36 points on 10 lamps in place of zion2's 179 on 22.
+    **[game]** (own runner copy, a mods folder of that mod alone): no crash; at night a dot on each headlight, the DRL LEDs and in
+    each of the four tail light rings, none off the car. Its bonnet is on the `zion2_bonnet_01` upgrade, so a stock spawn has none.
 - **Plates.** `plate_r`/`plate_f` face their bone's +y, up is z. With a plate fitted and its bone missing or renamed the game crashes (a write to
   null at +0x2215c35), so an unwanted one is shrunk to a thousandth. 189 plate styles = 94 designs in two sizes (cars `6A26F0C2`, `E01C8C71`,
   motorcycles `AEA7F28E`) and "no plate" 6ACCED78. Style: type 0CAEF606, slot A239AC32, list `61E1E572` -> 27118382 (`A89914E5`) -> set AF8B78F0.
@@ -529,6 +561,12 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - Parts are named in four other places (test `who_names`, 799,574 entries searched): per-vehicle pieces, `_common/stickers_*.zmt`, `_common/
   modshop_styling_sticker_recipes.zmt` (what street cars get at random) and the older `data.rpf/data/vehicles/common_vehicle.zmt`. No shop
   list or price list was found. That the game reads the merged `common_vehicle.zmt`, which we change, is UNVERIFIED for stickers.
+- **Which lists a car's shop has** comes from its kit: `lights_and_vehicleinfo.zmt` (and each add-on's own `vehicleinfo.zmt`), list `B411FA7E`, kit
+  `_0x78814510`, offers `_0x381BAF1B` (groups and collections; a collection names more groups). `stickers` writes `kits`: vehicle -> [{kit, offers}],
+  339 vehicles, every one with a kit; zion2 1984931A (98 offers), penumbraff 05565162 (105). **Add to the shop** (2026-12-20,`StickerProject.Offered`)
+  puts the game's list with the most stickers of a window into the kit's offers through `VehicleChanges` (an add-on's own copy, else the shared
+  file): on a copy of NIS-GTR-17-on-zion2, sides -> 40EE6953 added, `stickers --with` then lists it for zion2 and not for other cars. That the
+  shop reads the kit's list so: UNVERIFIED in game. Lists are only offered for a window the car's own shop has none for.
 - The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures go
   into the 112 of `data/free-sticker-pictures.txt`, BC7 pictures that nothing in the game names: any of those of the right shape with 512 pixels or
   more, so that mods made on two PCs seldom take the same one. Two mods that each add to
@@ -578,6 +616,10 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - Texture swaps of an outfit are for one part, not the person. The alpha of an eye picture is the iris's mask.
 - Hair is drawn far thinner than the game's, so the skin under it gets a cap in its colour (`scalp`). The green of a
   head's `SpecularTex` is its roughness.
+- Map Editor time of day (`SkyLight.cs`, `WorldShaders.cs`, 2026-12-20): sun at 25.8 N, declination 18, noon at 13:00 (summer
+  time); key colours by the sun's height, ACES (Narkowicz) after exposure, a sky pass from the inverse view, haze towards the
+  horizon colour. Night (sun below -2 degrees, ~19:50 to ~6:10) draws the street lights layer, read on first need. Tuned by eye
+  on downtown pictures (13:00, 8:00, 19:30, 23:00), not against game pictures. No shadows.
 
 ### GTA V add-on cars (fivem.rs), 2026-12-19
 

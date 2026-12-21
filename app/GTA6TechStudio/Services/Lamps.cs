@@ -151,7 +151,10 @@ public sealed class VehicleLamps
     /// models look like now: on another body they would shine beside its lamps, or in mid-air.
     /// </summary>
     /// <param name="owner">the new car the mod makes of the vehicle, or the vehicle</param>
-    public static void PutOutOldPoints(string folder, string owner)
+    /// <param name="vehicle">the vehicle</param>
+    /// <param name="own">the points of light of the new lamps, by the vehicle's model (<see cref="Vehicles.PartsBuilt"/>):
+    /// the models get those in place of the old ones</param>
+    public static void PutOutOldPoints(string folder, string owner, string? vehicle = null, IReadOnlyDictionary<string, JsonObject>? own = null)
     {
         if (Directory.EnumerateFiles(folder, $"{owner}*.zft", SearchOption.AllDirectories)
             .FirstOrDefault(f => ModelOf(f).Equals(owner, StringComparison.OrdinalIgnoreCase)) is not { } main) return;
@@ -159,16 +162,28 @@ public sealed class VehicleLamps
         var file = Path.Combine(archive, Path.GetFileNameWithoutExtension(archive) + ".zmt.vcsadd");
         // a new car is in the list by the same file
         var list = File.Exists(file) ? JsonNode.Parse(File.ReadAllText(file))!.AsObject() : new JsonObject();
-        list["unlit"] = new JsonArray(Directory.EnumerateFiles(archive, "*.zft").Select(f => ModelOf(f).ToLowerInvariant()).Distinct().Order(StringComparer.Ordinal).Select(m => (JsonNode)m).ToArray());
-        File.WriteAllText(file, list.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-
-        static string ModelOf(string f)
+        var models = Directory.EnumerateFiles(archive, "*.zft").Select(f => ModelOf(f).ToLowerInvariant()).Distinct().Order(StringComparer.Ordinal).ToList();
+        list["unlit"] = new JsonArray(models.Select(m => (JsonNode)m).ToArray());
+        // a new car's models are named as the vehicle's were, with its name in front (vicerpf mod addon)
+        var lit = new JsonObject();
+        foreach (var (model, points) in own ?? new Dictionary<string, JsonObject>())
         {
-            var name = Path.GetFileNameWithoutExtension(f);
-            foreach (var end in new[] { "_hi", "_mid" })
-                if (name.EndsWith(end, StringComparison.OrdinalIgnoreCase)) return name[..^end.Length];
-            return name;
+            var named = vehicle != null && !owner.Equals(vehicle, StringComparison.OrdinalIgnoreCase) && model.StartsWith(vehicle, StringComparison.OrdinalIgnoreCase)
+                ? owner + model[vehicle.Length..] : model;
+            if (models.Contains(named.ToLowerInvariant())) lit[named.ToLowerInvariant()] = points.DeepClone();
         }
+        if (lit.Count > 0) list["lit"] = lit;
+        else list.Remove("lit");
+        File.WriteAllText(file, list.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    /// <summary>The model a file of it is: zion2 of zion2_hi.zft.</summary>
+    public static string ModelOf(string f)
+    {
+        var name = Path.GetFileNameWithoutExtension(f.Replace('\\', '/').Split('/')[^1]);
+        foreach (var end in new[] { "_hi", "_mid" })
+            if (name.EndsWith(end, StringComparison.OrdinalIgnoreCase)) return name[..^end.Length];
+        return name;
     }
 
     /// <summary>The name of a lamp's light as it was changed, made the first time.</summary>

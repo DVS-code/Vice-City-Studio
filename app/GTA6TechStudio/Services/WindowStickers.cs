@@ -35,6 +35,8 @@ public sealed class WindowStickers
     /// <summary>The lists of stickers each vehicle's shop has, and the parts in each list: not only stickers.</summary>
     public IReadOnlyDictionary<uint, uint[]> Cars { get; private init; } = new Dictionary<uint, uint[]>();
     public IReadOnlyDictionary<uint, uint[]> Groups { get; private init; } = new Dictionary<uint, uint[]>();
+    /// <summary>Each vehicle's kits (what its shop offers) and their lists as the game has them: a mod puts lists of stickers more into them.</summary>
+    public IReadOnlyDictionary<uint, (uint Kit, uint[] Offers)[]> Kits { get; private init; } = new Dictionary<uint, (uint, uint[])[]>();
     public IReadOnlyDictionary<uint, WindowSticker> Parts { get; private set; } = new Dictionary<uint, WindowSticker>();
     public IReadOnlyDictionary<string, StickerSpot> Spots { get; private init; } = new Dictionary<string, StickerSpot>();
     /// <summary>The pictures nothing in the game uses, which own ones go into: their store and size.</summary>
@@ -83,6 +85,8 @@ public sealed class WindowStickers
         {
             Cars = d["cars"]!.AsObject().ToDictionary(c => Key(c.Key), c => Hashes(c.Value)),
             Groups = d["groups"]!.AsObject().ToDictionary(c => Key(c.Key), c => Hashes(c.Value)),
+            Kits = d["kits"]?.AsObject().ToDictionary(c => Key(c.Key), c => c.Value!.AsArray().Select(k => (VehicleData.Hex(k!["kit"]), Hashes(k["offers"]))).ToArray())
+                ?? new Dictionary<uint, (uint, uint[])[]>(),
             Spots = d["layouts"]!.AsObject().ToDictionary(l => l.Key, l => new StickerSpot(Floats(l.Value!["at"]), Floats(l.Value["size"]))),
             Free = d["free"]!.AsArray().Select(f => f!.GetValue<string>()).Select(f => (f, p: pictures[f]!.AsArray())).Select(f => (f.f, f.p[0]!.GetValue<string>(), f.p[1]!.GetValue<int>(), f.p[2]!.GetValue<int>())).ToList(),
         };
@@ -106,15 +110,31 @@ public sealed class WindowStickers
     }
 
     /// <summary>What a vehicle's shop offers for a window.</summary>
-    public List<WindowSticker> Of(string vehicle, string window) =>
-        GroupsOf(vehicle).SelectMany(g => Groups[g]).Distinct().Select(p => Parts.GetValueOrDefault(p)).OfType<WindowSticker>().Where(s => s.Window == window).OrderBy(s => s.Number).ToList();
+    /// <param name="more">lists a mod puts into its shop as well (<see cref="StickerProject.Offered"/>)</param>
+    public List<WindowSticker> Of(string vehicle, string window, IEnumerable<uint>? more = null) =>
+        GroupsOf(vehicle, more).SelectMany(g => Groups[g]).Distinct().Select(p => Parts.GetValueOrDefault(p)).OfType<WindowSticker>().Where(s => s.Window == window).OrderBy(s => s.Number).ToList();
 
-    public IEnumerable<uint> GroupsOf(string vehicle) => (Cars.GetValueOrDefault(Vehicles.Joaat(vehicle)) ?? Array.Empty<uint>()).Where(Groups.ContainsKey);
+    public IEnumerable<uint> GroupsOf(string vehicle, IEnumerable<uint>? more = null) =>
+        (Cars.GetValueOrDefault(Vehicles.Joaat(vehicle)) ?? Array.Empty<uint>()).Concat(more ?? Array.Empty<uint>()).Distinct().Where(Groups.ContainsKey);
 
     /// <summary>The vehicle's list that own stickers for a window go into: the one with the most of them.</summary>
-    public uint? ListFor(string vehicle, string window)
+    public uint? ListFor(string vehicle, string window, IEnumerable<uint>? more = null)
     {
-        var best = GroupsOf(vehicle).Select(g => (Group: g, Count: Groups[g].Count(p => Parts.GetValueOrDefault(p)?.Window == window))).OrderByDescending(g => g.Count).FirstOrDefault();
+        var best = GroupsOf(vehicle, more).Select(g => (Group: g, Count: StickersIn(g, window))).OrderByDescending(g => g.Count).FirstOrDefault();
+        return best.Count > 0 ? best.Group : null;
+    }
+
+    private int StickersIn(uint group, string window) => Groups[group].Count(p => Parts.GetValueOrDefault(p)?.Window == window);
+
+    /// <summary>
+    /// The list of stickers for a window that a vehicle's shop can offer as well, when it has none for it: the game's with the most of them, and
+    /// of those the one most vehicles have. Null when the vehicle has no kit to put it into, or the game has none for the window.
+    /// </summary>
+    public uint? OfferFor(string vehicle, string window)
+    {
+        if (Kits.GetValueOrDefault(Vehicles.Joaat(vehicle)) is not { Length: > 0 }) return null;
+        var best = Groups.Keys.Select(g => (Group: g, Count: StickersIn(g, window))).Where(g => g.Count > 0)
+            .OrderByDescending(g => g.Count).ThenByDescending(g => VehiclesWith(new[] { g.Group })).ThenBy(g => g.Group).FirstOrDefault();
         return best.Count > 0 ? best.Group : null;
     }
 
@@ -164,6 +184,10 @@ public sealed class StickerProject
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     public List<StickerChange> Stickers { get; init; } = new();
+    /// <summary>The game's lists of stickers (8 hex digits) the mod's car is offered in the shops as well: for windows its own kit has none for.</summary>
+    public List<string> Offered { get; init; } = new();
+
+    [JsonIgnore] public IEnumerable<uint> More => Offered.Select(o => uint.Parse(o, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
 
     /// <summary>Whether a file of a mod is the stickers' (they stay when another editor writes the mod anew).</summary>
     public static bool Owns(string file) => file.Equals(FileName, StringComparison.OrdinalIgnoreCase) || file.StartsWith(Sources, StringComparison.OrdinalIgnoreCase);
@@ -220,10 +244,11 @@ public sealed class StickerProject
     }
 
     /// <summary>Writes the stickers into the mod: the project, the pictures and what is changed in the game's data.</summary>
-    public async Task SaveAsync(string folder, WindowStickers game)
+    /// <param name="vehicle">the vehicle they are on: its shop is offered the lists of <see cref="Offered"/></param>
+    public async Task SaveAsync(string folder, WindowStickers game, string vehicle)
     {
         var before = Load(folder);
-        if (Stickers.Count == 0 && before.Stickers.Count == 0) return;
+        if (Stickers.Count == 0 && before.Stickers.Count == 0 && Offered.Count == 0 && before.Offered.Count == 0) return;
         string InMod(StickerChange c) => Path.Combine(folder, c.Store!.Replace('/', Path.DirectorySeparatorChar), c.Texture + ".png");
         var own = Path.Combine(folder, "vcs-sources", "stickers");
         for (int i = 0; i < Stickers.Count; i++)
@@ -253,8 +278,9 @@ public sealed class StickerProject
         var common = DataChanges.Read(folder, VehicleData.Common);
         Put(common, game);
         common.Write(folder, VehicleData.Common);
+        await OfferAsync(folder, game, vehicle);
         var file = FileIn(folder);
-        if (Stickers.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
+        if (Stickers.Count == 0 && Offered.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Json));
     }
@@ -305,6 +331,31 @@ public sealed class StickerProject
             var now = common.Lists.TryGetValue(at, out var was) ? was.Now : DataChanges.Hashes(list);
             common.Lists[at] = (DataChanges.Hashes(list), now.Append(DataChanges.Hash(part)).ToArray());
         }
+    }
+
+    private const string Offers = "381BAF1B";
+
+    /// <summary>
+    /// Puts the lists of <see cref="Offered"/> into the kits of the car's shop, in the place of those the mod put there before. A new car of a parts mod
+    /// gets them in its own copy of the kit, the vehicle it is made of keeps its own; a kit two vehicles have offers them on both.
+    /// </summary>
+    private async Task OfferAsync(string folder, WindowStickers game, string vehicle)
+    {
+        var (car, addOn) = PartProject.CarOf(folder);
+        bool parts = car.Length > 0 && (vehicle.Equals(car, StringComparison.OrdinalIgnoreCase) || vehicle.Equals(addOn, StringComparison.OrdinalIgnoreCase));
+        var changes = parts ? new VehicleChanges(folder, car, addOn) : new VehicleChanges(folder, vehicle, null);
+        var id = Vehicles.Joaat(parts ? car : vehicle);
+        var to = changes.Of(id);
+        var old = to.Lists.Keys.Where(k => k.EndsWith("/" + Offers, StringComparison.Ordinal)).ToList();
+        var more = More.Where(game.Groups.ContainsKey).ToList();
+        if (old.Count == 0 && more.Count == 0) return;
+        foreach (var k in old) to.Lists.Remove(k);
+        foreach (var (kit, offers) in game.Kits.GetValueOrDefault(id) ?? Array.Empty<(uint, uint[])>())
+        {
+            var add = more.Where(g => !offers.Contains(g)).ToArray();
+            if (add.Length > 0) to.Lists[$"{Items}[{kit:X8}]/{Offers}"] = (DataChanges.Hashes(offers), DataChanges.Hashes(offers.Concat(add)));
+        }
+        await changes.SaveAsync();
     }
 
     /// <summary>RRGGBB as the game has it: the lowest byte is red.</summary>

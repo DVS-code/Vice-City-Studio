@@ -2,7 +2,7 @@
 // store rpf\data\ttdb\ui\x.ttpf, then the stand-in title image, whose CreateFileW of a path below its
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
-// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [name of the stand-in image [byhand]]
+// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [name of the stand-in image [byhand|late]]
 #include <windows.h>
 #include <cstdio>
 #include <string>
@@ -89,12 +89,15 @@ int wmain(int argc, wchar_t** argv) {
     put(dir + sep + L"game" + sep + L"gone.rpf", "GAMEGONE");
     // Vice City Studio: the game folder for the host's own opens (Darner opens DirectStorage files by their PC path)
     SetEnvironmentVariableW(L"DARNER_GAME_DIR", (dir + sep + L"game").c_str());
+    // byhand: the image is mapped as a port may, without the system's loader; late: so, and then the mods are loaded and the
+    // title runs at once, as under larp-more-better (the loader has to be in when LoadLibrary returns)
+    bool byHand = argc > 3, late = argc > 3 && wcscmp(argv[3], L"late") == 0;
+    std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
+    HMODULE game = late ? mapByHand(image) : nullptr;
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     // listed at load, removed before the game opens it (an uninstall while the game runs)
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
-    bool byHand = argc > 3;
-    std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
-    HMODULE game = byHand ? mapByHand(image) : LoadLibraryW(image.c_str());
+    if (!late) game = byHand ? mapByHand(image) : LoadLibraryW(image.c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
     auto open = reinterpret_cast<Open>(find(game, "openIt"));

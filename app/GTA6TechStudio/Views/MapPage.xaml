@@ -151,6 +151,8 @@
                                     <ComboBoxItem Content="SLOD 4"/>
                                 </ComboBox>
                                 <Slider x:Name="DetailSlider" Header="Detail distance" Minimum="0.5" Maximum="3" Value="1" StepFrequency="0.25" ValueChanged="DetailSlider_ValueChanged" Margin="0,4,0,0"/>
+                                <Slider x:Name="TimeSlider" Header="Time of day: 14:00" Minimum="0" Maximum="24" Value="14" StepFrequency="0.25" ValueChanged="TimeSlider_ValueChanged" Margin="0,4,0,0"
+                                        IsThumbToolTipEnabled="False" ToolTipService.ToolTip="Where the sun is, and the light of the sky with it. At night the street lights glow."/>
                             </StackPanel>
                         </Border>
 

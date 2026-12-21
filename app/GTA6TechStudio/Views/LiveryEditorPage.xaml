@@ -79,8 +79,20 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <SelectorBar x:Name="WindowBar" SelectionChanged="WindowBar_SelectionChanged"/>
-                        <TextBlock Grid.Row="1" x:Name="NoStickers" Text="The shops offer no window stickers for this car." Style="{StaticResource MutedTextStyle}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <SelectorBar x:Name="WindowBar" SelectionChanged="WindowBar_SelectionChanged"/>
+                            <DropDownButton Grid.Column="1" x:Name="OfferButton" Content="Add to the shop" VerticalAlignment="Center" Visibility="Collapsed"
+                                            ToolTipService.ToolTip="Offer the game's stickers for a window this car's shop has none for. A converted car has the shop of the car it was made of.">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout x:Name="OfferMenu" Placement="BottomEdgeAlignedRight"/>
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                        </Grid>
+                        <TextBlock Grid.Row="1" x:Name="NoStickers" Text="The shops offer no window stickers for this car. Add some with Add to the shop." Style="{StaticResource MutedTextStyle}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                         <GridView Grid.Row="1" x:Name="StickerList" SelectionMode="Single" SelectionChanged="Sticker_SelectionChanged" Padding="0,4,0,0">
                             <GridView.ItemTemplate>
                                 <DataTemplate x:DataType="local:StickerTile">

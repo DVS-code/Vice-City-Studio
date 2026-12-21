@@ -60,13 +60,14 @@ const DETAILS: [&str; 3] = ["", "_mid", "_hi"];
 const OWN_FILES: [&str; 4] = ["vehicleinfostr", "hullinfo", "handlinginfo", "lights"];
 
 /// What a `.vcsadd` file adds: `{"root_files": [...]}` to vehiclecontent.zmt (`<model>/vehicleinfo`), `{"models":
-/// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt; and `{"unlit": [model]}`, whose points of light it takes out
-/// of one.
+/// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt; `{"unlit": [model]}`, whose points of light it takes out
+/// of one; and `{"lit": {model: {lamp bone: [[x, y, z], ...]}}}`, the points of light a model has instead (in its space).
 #[derive(Default)]
 pub struct Add {
     pub root_files: Vec<String>,
     pub models: Vec<Model>,
     pub unlit: Vec<String>,
+    pub lit: Vec<(String, Vec<(String, Vec<[f32; 3]>)>)>,
 }
 
 impl Add {
@@ -75,6 +76,26 @@ impl Add {
         let o = v.as_object().context("not a JSON object")?;
         let mut add = Add::default();
         for (k, x) in o {
+            if k == "lit" {
+                for (model, lamps) in x.as_object().context("lit is not an object")? {
+                    let mut own = Vec::new();
+                    for (bone, points) in lamps.as_object().with_context(|| format!("the lamps of {model} are not an object"))? {
+                        let points = points.as_array().with_context(|| format!("{model} {bone}: not a list"))?;
+                        let points = points
+                            .iter()
+                            .map(|q| {
+                                let q = q.as_array().filter(|q| q.len() == 3).with_context(|| format!("{model} {bone}: a point is not [x, y, z]"))?;
+                                let c = q.iter().map(|c| c.as_f64().map(|c| c as f32).filter(|c| c.is_finite())).collect::<Option<Vec<f32>>>();
+                                c.map(|c| [c[0], c[1], c[2]]).with_context(|| format!("{model} {bone}: a point is not three numbers"))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        ensure!(!points.is_empty() && points.len() <= u16::MAX as usize, "{model} {bone}: {} points", points.len());
+                        own.push((bone.clone(), points));
+                    }
+                    add.lit.push((model.clone(), own));
+                }
+                continue;
+            }
             let list = x.as_array().with_context(|| format!("{k} is not a list"))?;
             match k.as_str() {
                 "root_files" => {
@@ -95,7 +116,7 @@ impl Add {
                         add.unlit.push(m.as_str().context("an unlit model is not a string")?.to_string());
                     }
                 }
-                _ => bail!("{k}: not root_files, models or unlit"),
+                _ => bail!("{k}: not root_files, models, unlit or lit"),
             }
         }
         Ok(add)
@@ -246,6 +267,12 @@ pub fn apply(data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     for (add, path) in &adds {
         unlight(&mut p, &add.unlit).with_context(|| path.display().to_string())?;
     }
+    // then their own
+    for (add, path) in &adds {
+        for (model, lamps) in &add.lit {
+            light(&mut p, model, lamps).with_context(|| format!("{}: the points of light of {model}", path.display()))?;
+        }
+    }
     Ok(p.write())
 }
 
@@ -354,6 +381,82 @@ fn unlight(p: &mut Psin, models: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The blocks (by type) of a class list's points of light and of its tables of lamps.
+const POINT_BLOCK: u32 = 0x34;
+const LAMP_TABLE_BLOCK: u32 = 0x101;
+
+/// `model`'s points of light those of `lamps`: each lamp's points, x, y, z in the model's space, with the share of the lamp
+/// they light ((i + 0.5) / n, as the game's), and a table of the lamps by the joaat of their bones, which says where each
+/// one's points start and how many. The table is a hash table of groups of 16: 16 bytes of tags (the key's low 7 bits,
+/// 0x80 for an empty slot), then 16 slots of { u32 key, u32 0, u16 first, u16 count, u32 0 }; a key's group is the next
+/// bits, `(key >> 7) & (groups - 1)`, or the one after when that is full (4,358 of the 4,361 lamps of 15 class lists are
+/// in theirs, the other three of a full one in the next). The table is never more than 7/8 full: 2 groups for up to 27
+/// lamps, then 4, then 8 (all 426 tables of those lists).
+fn light(p: &mut Psin, model: &str, lamps: &[(String, Vec<[f32; 3]>)]) -> Result<()> {
+    let name = name64(model);
+    let root = p.block_of(MANIFEST_ROOT).context("not a vehicle class manifest (vehicles_<class>.zmt)")?;
+    let (count, r) = p.array(root, RECORDS)?;
+    let (rb, ro) = deref(r)?;
+    let mut sets = Vec::new();
+    for k in 0..count {
+        let (b, o) = deref(u64_at(&p.blocks[rb], ro + 8 * k)?)?;
+        if p.types[b] == LOD_RECORD.0 && u64_at(&p.blocks[b], o + 8)? == name {
+            ensure!(o + LOD_RECORD.1 <= p.blocks[b].len(), "a record past its block");
+            sets.push((b, o));
+        }
+    }
+    ensure!(!sets.is_empty(), "no LOD set of {model} here");
+    let first_of = |ty: u32| p.types.iter().position(|&t| t == ty).with_context(|| format!("the class list has no block of type {ty:x}: no car in it has points of light"));
+    let (pb, tb) = (first_of(POINT_BLOCK)?, first_of(LAMP_TABLE_BLOCK)?);
+    let mut points = Vec::new();
+    let mut slots: Vec<(u32, u16, u16)> = Vec::new();
+    for (bone, own) in lamps {
+        let key = joaat(&bone.to_ascii_lowercase());
+        ensure!(!slots.iter().any(|s| s.0 == key), "the lamp {bone} twice");
+        slots.push((key, (points.len() / 16) as u16, own.len() as u16));
+        for (i, q) in own.iter().enumerate() {
+            for c in [q[0], q[1], q[2], (i as f32 + 0.5) / own.len() as f32] {
+                points.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+    ensure!(points.len() / 16 <= u16::MAX as usize, "{} points", points.len() / 16);
+    let table = lamp_table(&slots)?;
+    let groups = (table.len() / 272) as u32;
+    let po = p.append(pb, &points, 16);
+    let to = p.append(tb, &table, 16);
+    for (b, o) in sets {
+        p.set_array(b, o + LIGHT_POINTS, points.len() / 16, mkref(pb, po));
+        let d = &mut p.blocks[b];
+        d[o + LIGHT_LAMPS..o + LIGHT_LAMPS + 4].copy_from_slice(&groups.to_le_bytes());
+        d[o + LIGHT_LAMPS + 4..o + LIGHT_LAMPS + 8].copy_from_slice(&(slots.len() as u32).to_le_bytes());
+        d[o + LIGHT_LAMPS + 8..o + LIGHT_LAMPS + 16].copy_from_slice(&mkref(tb, to).to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The game's table of lamps (see `light`) of (joaat of the bone, first point, how many), in that order.
+fn lamp_table(slots: &[(u32, u16, u16)]) -> Result<Vec<u8>> {
+    let groups = (1..=12).map(|k| 1usize << k).find(|&g| slots.len() < 14 * g).context("too many lamps for a table")?;
+    let mut t = vec![0u8; groups * 272];
+    for g in 0..groups {
+        t[g * 272..g * 272 + 16].fill(0x80);
+    }
+    for &(key, first, count) in slots {
+        let home = (key >> 7) as usize & (groups - 1);
+        let (g, s) = (0..groups)
+            .map(|step| (home + step) & (groups - 1))
+            .find_map(|g| (0..16).find(|&s| t[g * 272 + s] == 0x80).map(|s| (g, s)))
+            .context("a full table")?;
+        t[g * 272 + s] = (key & 0x7F) as u8;
+        let at = g * 272 + 16 + 16 * s;
+        t[at..at + 4].copy_from_slice(&key.to_le_bytes());
+        t[at + 8..at + 10].copy_from_slice(&first.to_le_bytes());
+        t[at + 10..at + 12].copy_from_slice(&count.to_le_bytes());
+    }
+    Ok(t)
 }
 
 /// Every occurrence of `old` in `d` made `new`; how many. `aligned`: only at offsets that are multiples of
@@ -673,6 +776,80 @@ mod tests {
         assert_eq!(lit(&apply(&d, &[b.clone()]).unwrap()), [on("donor"), on("other"), on("donor_hood"), off("new")]);
         assert_eq!(lit(&apply(&d, &[a, b, c]).unwrap()), [off("donor"), on("other"), off("donor_hood"), off("new"), on("same")]);
         assert!(apply(&index(), &[(r#"{"unlit":["donor"]}"#.into(), "a".into())]).is_err());
+    }
+
+    #[test]
+    fn a_car_gets_its_own_points_of_light() {
+        let d = manifest(&["donor", "other"]);
+        let a = (r#"{"unlit":["donor"],"lit":{"donor":{"headlight_l":[[-0.6,2.0,0.1]],"taillight_r":[[0.6,-2.0,0.2],[0.5,-2.0,0.2]]}}}"#.to_string(), PathBuf::from("a.vcsadd"));
+        let out = apply(&d, &[a]).unwrap();
+        assert_eq!(lit(&out), [(name64("donor"), 3, 2), (name64("other"), 3, 2)]);
+        let p = Psin::read(&out).unwrap();
+        let (b, o) = (2, 0);
+        let (n, r) = p.array(b, o + LIGHT_POINTS).unwrap();
+        let (pb, po) = deref(r).unwrap();
+        let f = |k: usize| f32::from_le_bytes(p.blocks[pb][po + 4 * k..po + 4 * k + 4].try_into().unwrap());
+        assert_eq!((n, (0..4).map(f).collect::<Vec<_>>()), (3, vec![-0.6, 2.0, 0.1, 0.5]));
+        assert_eq!((f(7), f(11)), (0.25, 0.75));
+        let groups = u32_at(&p.blocks[b], o + LIGHT_LAMPS).unwrap();
+        let (tb, to) = deref(u64_at(&p.blocks[b], o + LIGHT_LAMPS + 8).unwrap()).unwrap();
+        assert_eq!((groups, u32_at(&p.blocks[b], o + LIGHT_LAMPS + 4).unwrap()), (2, 2));
+        // headlight_l (8F403980) and taillight_r (367D8298) both have bit 7: the second group, in their order
+        let t = &p.blocks[tb][to..to + 544];
+        assert_eq!((t[0], t[272], t[273], t[274]), (0x80, 0x00, 0x18, 0x80));
+        assert_eq!((u32_at(t, 272 + 16).unwrap(), &t[272 + 24..272 + 28]), (0x8F40_3980, &[0u8, 0, 1, 0][..]));
+        assert_eq!((u32_at(t, 272 + 32).unwrap(), &t[272 + 40..272 + 44]), (0x367D_8298, &[1u8, 0, 2, 0][..]));
+        assert!(apply(&d, &[(r#"{"lit":{"none":{"headlight_l":[[0,0,0]]}}}"#.into(), "b".into())]).is_err());
+    }
+
+    /// The tables of lamps of a class list of the game, made again from what they hold: the same bytes. Run with
+    /// VICERPF_CLASS_LIST set to an extracted `vehicles_<class>.zmt`.
+    #[test]
+    #[ignore]
+    fn lamp_tables_are_as_the_games() {
+        let Ok(path) = std::env::var("VICERPF_CLASS_LIST") else { return };
+        let p = Psin::read(&std::fs::read(path).unwrap()).unwrap();
+        let (mut same, mut other) = (0, 0);
+        for (b, &ty) in p.types.iter().enumerate().filter(|t| *t.1 == LOD_RECORD.0) {
+            for o in (0..p.blocks[b].len() / LOD_RECORD.1).map(|k| k * LOD_RECORD.1) {
+                let groups = u32_at(&p.blocks[b], o + LIGHT_LAMPS).unwrap() as usize;
+                if groups == 0 || ty != LOD_RECORD.0 {
+                    continue;
+                }
+                let (tb, to) = deref(u64_at(&p.blocks[b], o + LIGHT_LAMPS + 8).unwrap()).unwrap();
+                // with the bytes between the numbers clear: the game leaves what was in its memory there
+                let mut theirs = p.blocks[tb][to..to + groups * 272].to_vec();
+                for k in 0..groups * 16 {
+                    let at = k / 16 * 272 + 16 + 16 * (k % 16);
+                    theirs[at + 4..at + 8].fill(0);
+                    theirs[at + 12..at + 16].fill(0);
+                    if theirs[k / 16 * 272 + k % 16] == 0x80 {
+                        theirs[at..at + 16].fill(0);
+                    }
+                }
+                let theirs = theirs.as_slice();
+                let mut slots: Vec<(u32, u16, u16)> = (0..groups * 16)
+                    .filter(|&k| theirs[k / 16 * 272 + k % 16] != 0x80)
+                    .map(|k| {
+                        let at = k / 16 * 272 + 16 + 16 * (k % 16);
+                        (u32_at(theirs, at).unwrap(), u16::from_le_bytes([theirs[at + 8], theirs[at + 9]]), u16::from_le_bytes([theirs[at + 10], theirs[at + 11]]))
+                    })
+                    .collect();
+                slots.sort_by_key(|s| s.1);
+                if lamp_table(&slots).unwrap() == theirs { same += 1 } else { other += 1 }
+            }
+        }
+        eprintln!("{same} tables the same, {other} not");
+        assert!(same > 0);
+    }
+
+    /// A `.vcsadd` applied to a class list of the game (VICERPF_CLASS_LIST, VICERPF_VCSADD), written to VICERPF_OUT.
+    #[test]
+    #[ignore]
+    fn apply_a_vcsadd() {
+        let (Ok(list), Ok(add), Ok(out)) = (std::env::var("VICERPF_CLASS_LIST"), std::env::var("VICERPF_VCSADD"), std::env::var("VICERPF_OUT")) else { return };
+        let text = std::fs::read_to_string(&add).unwrap();
+        std::fs::write(out, apply(&std::fs::read(list).unwrap(), &[(text, add.into())]).unwrap()).unwrap();
     }
 
     /// A PSIN file of `blocks`, each of its type.

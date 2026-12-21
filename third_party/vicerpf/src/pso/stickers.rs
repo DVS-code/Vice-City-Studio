@@ -13,6 +13,8 @@ const RECIPE: u32 = 0x5101_9114;
 const KIT: u32 = 0x7881_4510;
 /// What many kits have, under one name.
 const COLLECTION: u32 = 0x02EB_C22C;
+/// A kit's list of what its shop offers: groups of parts, and collections of them.
+const OFFERS: u32 = 0x381B_AF1B;
 const GROUP: u32 = 0x6336_8D27;
 const PART: u32 = 0x0CAE_F606;
 const PLACE: u32 = 0x86CD_F3DF;
@@ -42,6 +44,8 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), layouts: (&[u8], u64)) -
     // what a kit or a collection names; a group's parts; of a part on glass, the slot and what it puts on
     let (mut holds, mut groups, mut parts) = (HashMap::<u32, Vec<u32>>::new(), HashMap::<u32, Vec<u32>>::new(), HashMap::<u32, (&str, Vec<u32>)>::new());
     let (mut places, mut stickers) = (HashMap::<u32, [u32; 3]>::new(), HashMap::<u32, (u32, usize)>::new());
+    // a kit's list as it stands, to add to (kits are all in the file of the vehicles)
+    let mut offers = HashMap::<u32, Vec<u32>>::new();
     for (k, f) in files.iter().enumerate() {
         for s in f.list(f.root, ALL) {
             let Some(n) = f.hash(s, name) else { continue };
@@ -53,6 +57,9 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), layouts: (&[u8], u64)) -
                 }
                 KIT | COLLECTION => {
                     holds.entry(n).or_insert_with(|| f.all_hashes(s));
+                    if s.0 == KIT && k == 0 {
+                        offers.entry(n).or_insert_with(|| f.hashes_of(s, OFFERS));
+                    }
                 }
                 GROUP if k == 1 => {
                     groups.entry(n).or_insert_with(|| f.hashes_of(s, 0xBF34_0AAB));
@@ -105,11 +112,15 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), layouts: (&[u8], u64)) -
         })
         .collect();
     let groups: BTreeMap<String, Vec<String>> = groups.into_iter().filter(|g| offered.contains(&g.0)).map(|(n, p)| (hex(n), hexes(p))).collect();
+    // each vehicle's kits and what their lists hold: a mod puts a list of stickers more into them
+    let kit_lists: Map<String, Value> = kits.iter()
+        .map(|(v, its)| (hex(*v), Value::from(its.iter().filter_map(|k| Some(json!({ "kit": hex(*k), "offers": hexes(offers.get(k)?.iter().copied()) }))).collect::<Vec<_>>())))
+        .collect();
     let shown: BTreeSet<&String> = groups.values().flatten().collect();
     out.retain(|n, _| shown.contains(n));
     let on: BTreeSet<String> = out.values().filter_map(|p| Some(p["sticker"].as_str()?.to_owned())).collect();
     used.retain(|n, _| on.contains(n));
-    Ok(json!({ "cars": cars, "groups": groups, "parts": out, "stickers": used, "layouts": on_glass(&File::open(&docs[2])?, &shapes) }))
+    Ok(json!({ "cars": cars, "kits": kit_lists, "groups": groups, "parts": out, "stickers": used, "layouts": on_glass(&File::open(&docs[2])?, &shapes) }))
 }
 
 /// Where on the glass a sticker of each layout and shape is: in the glass's last UV set (stream 31), `at` is its middle and `size`

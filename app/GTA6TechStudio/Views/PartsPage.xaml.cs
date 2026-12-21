@@ -1576,13 +1576,14 @@ public sealed partial class PartsPage : Page
                 plan["livery"] = await Liveries.ConvertedPlanAsync(folder, build);
             // what is only in the game's data, or a new car that is as the one it is made of, changes no model
             if (addOn != null || project.Parts.Any(p => p.Tune != null || p.Plate != null || p.Hides != null)) plan["data"] = true;
-            var notes = await Vehicles.BuildPartsAsync(plan, build);
+            var built = await Vehicles.BuildPartsAsync(plan, build);
+            var notes = built.Notes;
             if (addOn != null)
             {
                 Working($"Making it a new car, {addOn}…");
                 await Vehicles.MakeAddOnAsync(build, project.Vehicle, addOn);
             }
-            if (project.IsConverted) await Task.Run(() => VehicleLamps.PutOutOldPoints(build, addOn ?? project.Vehicle));
+            if (project.IsConverted) await Task.Run(() => VehicleLamps.PutOutOldPoints(build, addOn ?? project.Vehicle, project.Vehicle, built.Points));
             if (project.Plate?.Picture is { } platePicture) await Plates.PutPictureAsync(build, platePicture, again ? folder : null);
             await Task.Run(() => PartProject.OwnFiles(build));
             if (again && await Task.Run(() => PartProject.KeepOthers(folder, build)) > 0) await KeepLiveryAsync(project, build, addOn, notes);

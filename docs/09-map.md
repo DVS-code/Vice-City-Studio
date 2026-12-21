@@ -15,6 +15,10 @@ The first time you look at a part of the map, its models are prepared, which tak
 
 **Roads**, **Lights**, **Sea**, **Collision**, **Navigation** and **Traffic nodes** are drawn over the world. Collision is what the game lets you stand on and bump into. Navigation is where people walk. Traffic nodes are what cars drive along. The last three can be changed (see below).
 
+## Time of day
+
+**Time of day** below the layers moves the sun, and the sky, haze and light change with it: a low sun from the east in the morning, a golden one at about 19:30, and from about 20:00 to 6:00 the night, with the street lights on. The clock is that of a summer day in Vice City: the sun is highest at 13:00. There are no shadows.
+
 ## Level of detail
 
 - **As in the game** shows each object in the detail the game uses at that distance. **Detail distance** brings the full models in sooner or later.

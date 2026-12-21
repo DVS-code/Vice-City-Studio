@@ -9,15 +9,62 @@ cbuffer Frame : register(b0)
     row_major float4x4 view;   // of what is relative to the eye
     float3 eye; float fog;
     float2 pixel; float perPixel; float time;   // two pixels of the screen in its own units; metres a pixel covers one metre away
+    row_major float4x4 back;   // from the screen back to what is relative to the eye
+    // the light of the time of day (SkyLight.cs), linear
+    float3 sun; float night;           // the way to the sun (or the moon); 0 by day, 1 at night
+    float3 sunLight; float exposure;
+    float3 zenith; float lamps;        // how bright the street lights are
+    float3 horizon; float spare1;
+    float3 skyFill; float spare2;      // the light from the sky above, and from the ground below
+    float3 groundFill; float spare3;
 };
 cbuffer Draw : register(b1) { float4 tint; float cut; float lit; float2 spare; };
 Texture2D picture : register(t0);
 SamplerState smooth : register(s0);
 
-static const float3 Sky = float3(0.46, 0.60, 0.76);
-static const float3 Sun = normalize(float3(0.45, 0.8, 0.35));
+// a film's response (ACES, fitted by K. Narkowicz): what is bright keeps its colour, highlights roll off
+float3 Film(float3 c) { c *= exposure; return saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14)); }
 
-float3 Misty(float3 colour, float away) { return lerp(Sky, colour, exp(-pow(away * fog, 1.3))); }
+// the haze looked through towards d: the horizon's colour, lit up towards the sun
+float3 Haze(float3 d)
+{
+    float2 flat = d.xz / max(length(d.xz), 1e-4);
+    float toward = saturate(dot(flat, normalize(sun.xz + 1e-4)));
+    return horizon + sunLight * pow(toward, 6) * 0.12 * saturate(1 - abs(sun.y) * 2.5) + sunLight * pow(toward, 24) * 0.05;
+}
+
+float3 SkyOf(float3 d)
+{
+    float up = saturate(d.y);
+    float3 c = d.y >= 0 ? lerp(Haze(d), zenith, pow(up, 0.5)) : Haze(d) * (0.8 + 0.2 * saturate(1 + d.y * 5));
+    float s = saturate(dot(d, sun));
+    c += sunLight * (pow(s, 12) * 0.05 + pow(s, 200) * 0.6) * (1 - night * 0.8);
+    // the disc: the sun's half a degree, the moon's a little less bright
+    c += sunLight * smoothstep(0.99985, 0.99992, s) * (night > 0.5 ? 1.5 : 20);
+    return c;
+}
+
+float3 Misty(float3 colour, float3 rel)
+{
+    float away = length(rel);
+    return lerp(Haze(rel / max(away, 1e-4)), colour, exp(-pow(away * fog, 1.3)));
+}
+
+// ---------- the sky, behind everything ----------
+struct SkyOut { float4 at : SV_Position; float2 screen : TEXCOORD; };
+SkyOut SkyV(uint k : SV_VertexID)
+{
+    SkyOut o;
+    float2 q = float2((k << 1) & 2, k & 2) * 2 - 1;
+    o.at = float4(q, 0, 1);
+    o.screen = q;
+    return o;
+}
+float4 SkyP(SkyOut i) : SV_Target
+{
+    float4 p = mul(float4(i.screen, 1, 1), back);
+    return float4(Film(SkyOf(normalize(p.xyz / p.w))), 1);
+}
 
 // ---------- models ----------
 struct Corner { float3 at : POSITION; float4 normal : NORMAL; float2 uv : TEXCOORD; float4 colour : COLOR;
@@ -43,9 +90,9 @@ float4 ModelP(Out i, bool front : SV_IsFrontFace) : SV_Target
     if (cut > 0) clip(c.a - cut);
     float3 n = normalize(i.normal + 1e-6);
     if (dot(n, i.rel) > 0) n = -n;
-    float3 around = lerp(float3(0.36, 0.33, 0.29), float3(0.52, 0.60, 0.72), n.y * 0.5 + 0.5);
-    float3 light = around + float3(1.25, 1.15, 1.0) * saturate(dot(n, Sun));
-    return float4(Misty(c.rgb * light, length(i.rel)), cut < 0 ? saturate(c.a * 0.6 + 0.1) : 1);
+    float3 around = lerp(groundFill, skyFill, n.y * 0.5 + 0.5);
+    float3 light = around + sunLight * saturate(dot(n, sun));
+    return float4(Film(Misty(c.rgb * light, i.rel)), cut < 0 ? saturate(c.a * 0.6 + 0.1) : 1);
 }
 
 // what is selected, laid over itself
@@ -70,8 +117,9 @@ float4 SeaP(SeaOut i) : SV_Target
     float2 g = 0.05 * fade * (cos(dot(at, float2(0.18, 0.06))) * float2(1, 0.3) + cos(dot(at, float2(0.21, -0.35))) * float2(0.6, -1) + cos(dot(at, float2(-0.2, 0.7))) * float2(-0.4, 1));
     float3 n = normalize(float3(-g.x, 1, -g.y));
     float f = 0.03 + 0.97 * pow(1 - saturate(abs(dot(n, look))), 5);
-    float3 c = lerp(float3(0.02, 0.10, 0.13), Sky, f) + pow(saturate(dot(reflect(look, n), Sun)), 200) * 0.8;
-    return float4(Misty(c, away), 0.9);
+    float3 r = reflect(look, n);
+    float3 c = lerp(float3(0.02, 0.10, 0.13) * (skyFill + sunLight * saturate(sun.y)), SkyOf(float3(r.x, abs(r.y), r.z)), f) + sunLight * pow(saturate(dot(r, sun)), 200) * 0.8;
+    return float4(Film(Misty(c, i.rel)), 0.9);
 }
 
 // ---------- roads: one lane line each, as a band on the ground ----------
@@ -112,7 +160,7 @@ Flat LampV(Lamp i)
     o.across = Corners[i.k];
     o.at.xy += o.across * size / perPixel * pixel * 0.5;
     float3 c = float3(i.colour >> 16 & 255, i.colour >> 8 & 255, i.colour & 255) / 255;
-    o.colour = float4(pow(c, 2.2), 1) * (away > 3000 ? saturate(1.5 - away / 6000) : 1);
+    o.colour = float4(pow(c, 2.2), 1) * (away > 3000 ? saturate(1.5 - away / 6000) : 1) * lamps;
     return o;
 }
 float4 LampP(Flat i) : SV_Target
@@ -136,7 +184,7 @@ PieceOut PieceV(Piece i)
 float4 PieceP(PieceOut i) : SV_Target
 {
     float3 n = normalize(cross(ddx(i.rel), ddy(i.rel)));
-    return float4(i.colour.rgb * i.colour.rgb * (0.55 + 0.45 * abs(dot(n, Sun))), 1) * float4(tint.rgb, tint.a);
+    return float4(i.colour.rgb * i.colour.rgb * (0.55 + 0.45 * abs(dot(n, normalize(float3(0.45, 0.8, 0.35))))), 1) * float4(tint.rgb, tint.a);
 }
 
 // ---------- lines and solids of the tools, over everything ----------

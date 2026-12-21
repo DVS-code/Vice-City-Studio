@@ -169,11 +169,14 @@ public static class SceneBuilder
                 {
                     // the viewport puts these in place of the material's colour, so that goes in here
                     var by = material.Factor;
+                    // a see-through material's points say how see-through they are: a hairline fades out so
+                    bool fades = material.AlphaMode == "BLEND" && colourWidth >= 4;
                     var colourCol = new Color4Collection(vertexCount);
                     for (int v = 0; v < vertexCount; v++)
                     {
                         int at = v * colourWidth;
-                        colourCol.Add(new SDX.Color4(LinearToScreen(colours[at] * by.Red), LinearToScreen(colours[at + 1] * by.Green), LinearToScreen(colours[at + 2] * by.Blue), by.Alpha));
+                        colourCol.Add(new SDX.Color4(LinearToScreen(colours[at] * by.Red), LinearToScreen(colours[at + 1] * by.Green), LinearToScreen(colours[at + 2] * by.Blue),
+                            fades ? colours[at + 3] * by.Alpha : by.Alpha));
                     }
                     geometry.Colors = colourCol;
                 }

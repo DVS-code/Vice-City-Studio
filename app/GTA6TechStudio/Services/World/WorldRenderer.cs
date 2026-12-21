@@ -36,7 +36,17 @@ public sealed unsafe class WorldRenderer : IDisposable
     private interface ISwapChainPanelNative { [PreserveSig] int SetSwapChain(IntPtr swapChain); }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FrameData { public Matrix4x4 View; public Vector3 Eye; public float Fog; public Vector2 Pixel; public float PerPixel, Time; }
+    private struct FrameData
+    {
+        public Matrix4x4 View; public Vector3 Eye; public float Fog; public Vector2 Pixel; public float PerPixel, Time;
+        public Matrix4x4 Back;
+        public Vector3 Sun; public float Night;
+        public Vector3 SunLight; public float Exposure;
+        public Vector3 Zenith; public float Lamps;
+        public Vector3 Horizon; public float Spare1;
+        public Vector3 SkyFill; public float Spare2;
+        public Vector3 GroundFill; public float Spare3;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DrawData { public Vector4 Tint; public float Cut, Lit; public Vector2 Spare; }
@@ -72,6 +82,10 @@ public sealed unsafe class WorldRenderer : IDisposable
     public int Calls { get; private set; }
     public int Placed { get; private set; }
     public float Fog { get; set; } = 0.00016f;
+    /// <summary>The light of the time of day.</summary>
+    public SkyLight Light { get; set; } = SkyLight.At(14);
+    /// <summary>The street lights are drawn at night whether or not their layer is on, once they have been read.</summary>
+    public bool HasLights => _lamps != null;
 
     public WorldRenderer(SwapChainPanel panel)
     {
@@ -90,13 +104,14 @@ public sealed unsafe class WorldRenderer : IDisposable
             new InputElement("TEXCOORD", 0, Format.R32G32_Float, 16, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 24, 0)
         }.Concat(place).ToArray());
         Vertex("SeaV");
+        Vertex("SkyV");
         InputElement One(string name, int index, Format format, int at) => new(name, index, format, at, 0, InputClassification.PerInstanceData, 1);
         Vertex("RoadV", One("POSITION", 0, Format.R32G32B32_Float, 0), One("POSITION", 1, Format.R32G32B32_Float, 12), One("KIND", 0, Format.R32_UInt, 24));
         Vertex("LampV", One("POSITION", 0, Format.R32G32B32_Float, 0), One("KIND", 0, Format.R32_UInt, 12));
         Vertex("LineV", One("POSITION", 0, Format.R32G32B32_Float, 0), One("WIDTH", 0, Format.R32_Float, 12), One("POSITION", 1, Format.R32G32B32_Float, 16), One("COLOR", 0, Format.R8G8B8A8_UNorm, 28));
         Vertex("PieceV", new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 12, 0));
         Vertex("SolidV", new InputElement("POSITION", 0, Format.R32G32B32_Float, 0, 0), new InputElement("COLOR", 0, Format.R8G8B8A8_UNorm, 12, 0));
-        foreach (var name in new[] { "ModelP", "PickedP", "SeaP", "FlatP", "LampP", "PieceP" })
+        foreach (var name in new[] { "ModelP", "PickedP", "SeaP", "FlatP", "LampP", "PieceP", "SkyP" })
         {
             using var code = Compile(name, "ps_5_0");
             _ps[name] = new PixelShader(Device, code);
@@ -271,10 +286,15 @@ public sealed unsafe class WorldRenderer : IDisposable
         Calls = 0;
         float aspect = (float)_width / _height;
         camera.SetView((float)_panel.ActualWidth, (float)_panel.ActualHeight);
+        var view = camera.RelativeView * FlyCamera.Projection(aspect);
+        Matrix4x4.Invert(view, out var toEye);
+        var light = Light;
         var f = new FrameData
         {
-            View = camera.RelativeView * FlyCamera.Projection(aspect), Eye = camera.Position, Fog = Fog, Pixel = new Vector2(2f / _width, 2f / _height),
-            PerPixel = 2 * FlyCamera.TanHalf / _height, Time = (float)_clock.Elapsed.TotalSeconds
+            View = view, Eye = camera.Position, Fog = Fog, Pixel = new Vector2(2f / _width, 2f / _height),
+            PerPixel = 2 * FlyCamera.TanHalf / _height, Time = (float)_clock.Elapsed.TotalSeconds, Back = toEye,
+            Sun = light.Sun, Night = light.Night, SunLight = light.SunLight, Exposure = light.Exposure, Zenith = light.Zenith, Lamps = 1 + light.Night * 2,
+            Horizon = light.Horizon, SkyFill = light.SkyFill, GroundFill = light.GroundFill,
         };
         _gpu.UpdateSubresource(ref f, _frame);
         _gpu.OutputMerger.SetTargets(_depth, _colour);
@@ -287,6 +307,10 @@ public sealed unsafe class WorldRenderer : IDisposable
         _gpu.PixelShader.SetConstantBuffer(1, _draw);
         _gpu.PixelShader.SetSampler(0, _sampler);
         _gpu.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
+        Use("SkyV", "SkyP");
+        States(_off, _none, _solid);
+        _gpu.Draw(3, 0);
+        Calls++;
 
         // where everything stands, in one buffer
         int count = picked.Count;
@@ -359,7 +383,7 @@ public sealed unsafe class WorldRenderer : IDisposable
             }
         }
         if (layers.Roads && _roads != null) Instanced("RoadV", "FlatP", _roads, 28, _roadCount, _over, _reads);
-        if (layers.Lights && _lamps != null) Instanced("LampV", "LampP", _lamps, 16, _lampCount, _add, _reads);
+        if ((layers.Lights || light.Night > 0.5f) && _lamps != null) Instanced("LampV", "LampP", _lamps, 16, _lampCount, _add, _reads);
 
         Fill(ref _lines, ref _linesRoom, tools.Lines, Marshal.SizeOf<ToolLine>());
         Fill(ref _corners, ref _cornersRoom, tools.Corners, Marshal.SizeOf<ToolCorner>());

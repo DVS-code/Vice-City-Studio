@@ -207,6 +207,7 @@ public sealed partial class MapPage : Page
             _roadsRead = _lightsRead = false;
             scene.Detail = (float)DetailSlider.Value;
             scene.OnlyLevel = LevelBox.SelectedIndex - 1;
+            SetTime((float)TimeSlider.Value);
             ShowOwn();
             scene.EditsChanged();
             _open = true;
@@ -477,6 +478,18 @@ public sealed partial class MapPage : Page
     private void DetailSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_scene != null) { _scene.Detail = (float)e.NewValue; _redraw = true; }
+    }
+
+    private void TimeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetTime((float)e.NewValue);
+
+    /// <summary>Lights the view as at <paramref name="hours"/>; at night with the street lights, read for it if they weren't.</summary>
+    private void SetTime(float hours)
+    {
+        TimeSlider.Header = $"Time of day: {SkyLight.Clock(hours)}";
+        if (_renderer == null || _scene == null) return;
+        _renderer.Light = SkyLight.At(hours);
+        if (_renderer.Light.Night > 0.5f && !_lightsRead) { _lightsRead = true; _ = Try(_scene.LoadLightsAsync()); }
+        _redraw = true;
     }
 
     // ---------- mouse and keys ----------
@@ -1413,6 +1426,7 @@ public sealed partial class MapPage : Page
                 ApplyLayers();
                 return "ok";
             case "level": LevelBox.SelectedIndex = int.Parse(a[2]); return LevelBox.SelectedIndex.ToString();
+            case "time": TimeSlider.Value = F(a[2]); await Task.Delay(1500); return $"{TimeSlider.Header}: sun {_renderer!.Light.Sun}, night {_renderer.Light.Night:0.00}, lights read {_renderer.HasLights}";
             case "click":
                 await PickAsync(new Vector2((float)Panel.ActualWidth * F(a[2]), (float)Panel.ActualHeight * F(a[3])));
                 return $"{ThingName.Text}: {ThingDetail.Text}; {(_editable ? "can be edited" : "not editable")}; {string.Join(" + ", _selected?.Targets.Select(t => $"{t.Kind} {t.Archetype:x8} {Path.GetFileName(t.File)}") ?? Array.Empty<string>())}";

@@ -23,7 +23,7 @@
 | **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
 | **Car Tuning Shop** | Simulates a dyno pull from the car's handling data; changes torque and gearing |
 | **Animation Editor** | Plays the game's animations, changes them, or puts your own from Blender or Mixamo in their place |
-| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation; moves, copies, removes and adds objects; changes where people walk and what is solid |
+| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation, at any time of day; moves, copies, removes and adds objects; changes where people walk and what is solid |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |

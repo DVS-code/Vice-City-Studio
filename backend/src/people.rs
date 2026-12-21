@@ -32,9 +32,15 @@ pub const COLOURS: [&str; 2] = [outfits::PALETTE_ARCHIVE, hair::COLOUR_ARCHIVE];
 
 /// Points of drawn hair within about 7 mm of a spot of skin that count as fully grown over.
 const SCALP_HAIRS: u32 = 60;
+/// Under a share of that the cap fades out: a hairline isn't a cut edge.
+const SCALP_FADE: f32 = 0.3;
+/// How far out of the head a brow, lash or beard may reach (metres); one linked to the wrong strands lies elsewhere.
+const ON_THE_FACE: f32 = 0.03;
+/// The hair of the face: the game gives every character theirs, whatever the outfit.
+pub const FACE_HAIR: [&str; 3] = ["brows", "lashes", "beard"];
 
 /// Changes whenever what is made here changes: an older copy isn't used then.
-const VERSION: u32 = 4 + 6;
+const VERSION: u32 = 4 + 8;
 
 /// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
 const STAND_IN: u32 = 0xa7c8_d8e0;
@@ -190,10 +196,14 @@ pub fn glb(game: &Path, work: &Path, name: &str, chosen: Option<&[u64]>, number:
         Some(list) => list.to_vec(),
         None => {
             let all = parts(game, work, &name)?;
-            match all.outfits.into_iter().next() {
-                Some(first) => first.parts,
-                None => all.parts.into_iter().filter(|p| p.default).map(|p| p.offset).collect(),
-            }
+            let mut worn = match all.outfits.first() {
+                Some(first) => first.parts.clone(),
+                None => all.parts.iter().filter(|p| p.default).map(|p| p.offset).collect(),
+            };
+            // no outfit names the brows, lashes or beard a character has of its own
+            let slots: Vec<String> = all.parts.iter().filter(|p| worn.contains(&p.offset)).map(|p| p.group.clone()).collect();
+            worn.extend(all.parts.iter().filter(|p| p.default && FACE_HAIR.contains(&p.group.as_str()) && !slots.contains(&p.group)).map(|p| p.offset));
+            worn
         }
     };
     let fit = look.as_ref().and_then(|l| l.fit.clone());
@@ -260,22 +270,28 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
     let mut grown = Vec::new();
     if with_hair && !strands.is_empty() {
         let links = people.hair()?;
-        // brows and lashes are often linked to a coat of body hair, which then stands on the legs; the face's picture has them
-        for marker in strands.iter().filter(|m| !["brows", "lashes", "body hair"].contains(&pedlook::slot_of(m).as_str())) {
-            // the links know it by the name as it is written there
-            let Some(link) = links.by_placeholder(marker) else { continue };
+        // brows and lashes are often linked to a coat of body hair, which then stands on the legs: what of the face's hair
+        // isn't on the face is left out below
+        for marker in strands.iter().filter(|m| pedlook::slot_of(m) != "body hair") {
+            // the links know it by the name as it is written there; the face's hair has stand-ins
+            let own = links.by_placeholder(marker);
+            let mut tries: Vec<hairlink::Link> = own.into_iter().cloned().collect();
+            if FACE_HAIR.contains(&pedlook::slot_of(marker).as_str()) {
+                tries.extend(stand_ins(links, marker).into_iter().filter(|l| own.is_none_or(|o| o.placeholder != l.placeholder)));
+            }
+            let Some(link) = tries.first() else { continue };
             let preset = worn
                 .iter()
                 .find(|p| p.hair_preset.is_some() && style(links, p, fit).is_some_and(|l| l.placeholder == link.placeholder))
                 .and_then(|p| p.hair_preset.clone());
-            grown.push((link, preset));
+            grown.push((tries, preset));
         }
     }
 
     let mut key = DefaultHasher::new();
     let mut sorted: Vec<_> = flat.iter().collect();
     sorted.sort();
-    let styles: Vec<_> = grown.iter().map(|(link, preset)| (&link.placeholder, preset)).collect();
+    let styles: Vec<_> = grown.iter().map(|(tries, preset)| (tries.iter().map(|l| &l.placeholder).collect::<Vec<_>>(), preset)).collect();
     let mut dyed: Vec<_> = dyes.iter().map(|(part, rows)| (part, rows.1)).collect();
     dyed.sort();
     (VERSION, plain.file_name(), styles, sorted, dyed).hash(&mut key);
@@ -308,14 +324,27 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
     }
     // the skin of a body made for other clothes may stand out of these, where the game leaves it away
     model.hide_skin(if new.is_empty() { 0.015 } else { 0.04 });
-    for (link, preset) in &grown {
-        match grow(people, game, link, preset.as_deref()) {
-            Ok(pieces) => {
-                for piece in pieces {
-                    model.join(Glb::read(&piece)?, &link.placeholder, "strands", "SKEL_Head")?;
+    let face = model.bounds(|part| is_head(part) && !part.ends_with("_eyes"));
+    'styles: for (tries, preset) in &grown {
+        for link in tries {
+            let of_face = FACE_HAIR.contains(&pedlook::slot_of(&link.placeholder).as_str());
+            match grow(people, game, link, preset.as_deref(), of_face).and_then(|pieces| pieces.iter().map(|p| Glb::read(p)).collect::<Result<Vec<_>>>()) {
+                Ok(pieces) => {
+                    // a piece of no strands draws nothing
+                    let pieces: Vec<Glb> = pieces.into_iter().filter(|p| p.bounds(|_| true).is_some()).collect();
+                    let slot = pedlook::slot_of(&link.placeholder);
+                    let off = pieces.iter().filter_map(|p| p.bounds(|_| true)).find(|at| !face.is_some_and(|f| on_face(&slot, *at, f)));
+                    if of_face && (pieces.is_empty() || off.is_some()) {
+                        eprintln!("{}: not on the face (it is at {off:?}, the face at {face:?}), left out", link.placeholder);
+                        continue;
+                    }
+                    for piece in pieces {
+                        model.join(piece, &link.placeholder, "strands", "SKEL_Head")?;
+                    }
+                    continue 'styles;
                 }
+                Err(e) => eprintln!("{}: {e:#}", link.placeholder),
             }
-            Err(e) => eprintln!("{}: {e:#}", link.placeholder),
         }
     }
     model.scalp()?;
@@ -326,8 +355,50 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
     Ok(out)
 }
 
+/// Whether a piece of the face's hair of `slot` lies where that grows on the face `face` (lowest and highest corner; y up).
+/// Measured on the generic brows and lashes of women and men: they are at two thirds of the face's height.
+fn on_face(slot: &str, at: (V3, V3), face: (V3, V3)) -> bool {
+    let (bottom, height) = (face.0[1], face.1[1] - face.0[1]);
+    let share = |y: f32| (y - bottom) / height.max(1e-6);
+    let band = match slot {
+        "brows" | "lashes" => (0.5..=0.85).contains(&share((at.0[1] + at.1[1]) / 2.0)) && share(at.1[1]) - share(at.0[1]) <= 0.25,
+        // down to the chin, and no higher than the sideburns
+        "beard" => share(at.0[1]) <= 0.2 && share(at.1[1]) <= 0.85,
+        _ => true,
+    };
+    band && within(at, face, ON_THE_FACE)
+}
+
+/// Other brows or lashes for `marker`, likeliest first. A character's own often has its strands wrongly linked (the walk
+/// of hairlink.rs is off by an asset there), so: the one any character can have of the same name, then others of its
+/// kind and body fit. Not for a beard, which has a style of its own: of the main characters' own strands none lies where
+/// a beard does once grown (their guides are drawn uncut, as long as the stubble's guides are).
+fn stand_ins(links: &hairlink::HairLinks, marker: &str) -> Vec<hairlink::Link> {
+    let word = pedlook::item_word(marker);
+    let Some(at) = marker.find(&format!("{word}_")) else { return Vec::new() };
+    if pedlook::slot_of(marker) == "beard" {
+        return Vec::new();
+    }
+    let generic = &marker[at..];
+    let fit = generic.split('_').nth(1).unwrap_or("");
+    let mut out: Vec<&hairlink::Link> = links.by_placeholder(generic).into_iter().collect();
+    let mut kin: Vec<&hairlink::Link> =
+        links.links.values().flatten().filter(|l| !l.grooms.is_empty() && l.placeholder.starts_with(&format!("{word}_{fit}_"))).collect();
+    kin.sort_by(|a, b| b.confidence.total_cmp(&a.confidence).then_with(|| a.placeholder.cmp(&b.placeholder)));
+    for l in kin {
+        if out.len() >= 4 {
+            break;
+        }
+        if !out.iter().any(|o| o.placeholder == l.placeholder) {
+            out.push(l);
+        }
+    }
+    out.into_iter().cloned().collect()
+}
+
 /// The strands of a style, grown into ribbons: one GLB a piece. Far fewer than the game grows, and wider for it.
-fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str>) -> Result<Vec<Vec<u8>>> {
+/// `face_hair`: with its pieces that another style claims more likely too (the face's hair, whose place on the face is checked).
+fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str>, face_hair: bool) -> Result<Vec<Vec<u8>>> {
     let space = Workspace::new(game, &people.work);
     let preset = preset
         .and_then(|hash| u32::from_str_radix(hash, 16).ok())
@@ -335,9 +406,8 @@ fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str
         .filter(|p| !p.flag);
     let noise = preset.as_ref().filter(|p| p.texture != 0).and_then(|p| hairtone::Noise::load(game, p.texture));
     let tiling = preset.as_ref().and_then(|p| p.values.get(hairtone::TILING).copied()).filter(|t| *t > 0.0).unwrap_or(1.0);
-    let pieces = people
-        .hair()?
-        .uncontested(link)
+    let pieces = if face_hair { link.grooms.clone() } else { people.hair()?.uncontested(link) };
+    let pieces = pieces
         .into_iter()
         .map(|at| groom::load(&people.archive, &people.index.entries, at))
         .collect::<Result<Vec<_>, _>>()
@@ -356,11 +426,15 @@ fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str
                 hairtone::strand(p, mix)
             };
             let colours: Vec<[u8; 3]> = (0..g.strands).map(|i| shade(i).map(|c| (linear(c) * 255.0).round() as u8)).collect();
-            if g.stored_strands() == 0 {
-                return g.ribbon_glb_coloured(&link.placeholder, 0.0008, &colours, json!({}));
+            // a coat grows from the guides where the groom says how densely; without that, the guides are drawn
+            let coat = g.coat(share);
+            // the face's hair is fine: as wide as the hair on the head it looks drawn on
+            if g.stored_strands() == 0 || coat.guides.is_empty() {
+                return g.ribbon_glb_coloured(&link.placeholder, if face_hair { 0.00012 } else { 0.0008 }, &colours, json!({}));
             }
             let width = if g.width > 0.0 { g.width } else { 0.0003 };
-            g.coat_glb(&link.placeholder, &g.coat(share), width * (1.0 / share).powf(0.75).min(7.0), &colours, json!({}))
+            let width = if face_hair { width.min(0.0002) } else { width };
+            g.coat_glb(&link.placeholder, &coat, width * (1.0 / share).powf(0.75).min(7.0), &colours, json!({}))
         })
         .collect())
 }
@@ -404,6 +478,11 @@ fn coat(game: &Path, plain: &Path) -> Result<PathBuf> {
 }
 
 type V3 = [f32; 3];
+
+/// Whether box `a` lies in box `b`, give or take `by`.
+fn within(a: (V3, V3), b: (V3, V3), by: f32) -> bool {
+    (0..3).all(|k| a.0[k] >= b.0[k] - by && a.1[k] <= b.1[k] + by)
+}
 
 fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -883,15 +962,23 @@ impl Glb {
         for prim in prims.iter().filter(|p| is_head(&p.part) && !p.part.ends_with("_eyes")) {
             let a = &prim.json["attributes"];
             let (Some(p), Some(n), Some(t)) = (self.floats::<3>(&a["POSITION"]), self.floats::<3>(&a["NORMAL"]), self.whole::<1>(&prim.json["indices"])) else { continue };
-            let grown: Vec<bool> = p
+            // how fully each point is grown over: a cap under the hair, which fades out where the strands thin
+            let grown: Vec<f32> = p
                 .iter()
                 .map(|p| {
                     let [x, y, z] = cell(*p);
-                    (0..27).filter_map(|i| near.get(&[x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1])).sum::<u32>() >= SCALP_HAIRS
+                    let hairs = (0..27).filter_map(|i| near.get(&[x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1])).sum::<u32>() as f32 / SCALP_HAIRS as f32;
+                    let k = ((hairs - SCALP_FADE) / (1.0 - SCALP_FADE)).clamp(0.0, 1.0);
+                    k * k * (3.0 - 2.0 * k)
                 })
                 .collect();
             let t: Vec<u32> = t.into_iter().flatten().collect();
-            let cap: Vec<u8> = t.chunks_exact(3).filter(|t| t.iter().all(|v| grown.get(*v as usize) == Some(&true))).flatten().flat_map(|v| v.to_le_bytes()).collect();
+            let cap: Vec<u8> = t
+                .chunks_exact(3)
+                .filter(|t| t.iter().all(|v| (*v as usize) < grown.len()) && t.iter().any(|v| grown[*v as usize] > 0.0))
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
             if cap.is_empty() {
                 continue;
             }
@@ -900,11 +987,14 @@ impl Glb {
             let edge = |f: fn(f32, f32) -> f32, from: f32| p.iter().fold([from; 3], |m, p| [0, 1, 2].map(|k| f(m[k], p[k])));
             let at = self.push(&out, json!({ "componentType": 5126, "count": p.len(), "type": "VEC3", "min": edge(f32::min, f32::MAX), "max": edge(f32::max, f32::MIN) }));
             let indices = self.push(&cap, json!({ "componentType": 5125, "count": count, "type": "SCALAR" }));
+            let shade: Vec<u8> = grown.iter().flat_map(|g| [1.0, 1.0, 1.0, *g]).flat_map(f32::to_le_bytes).collect();
+            let shade = self.push(&shade, json!({ "componentType": 5126, "count": grown.len(), "type": "VEC4" }));
             let material = *material.get_or_insert_with(|| {
-                self.list("materials").push(json!({ "name": format!("{style}/scalp"), "pbrMetallicRoughness": { "baseColorFactor": [r, g, b, 1.0] } }));
+                self.list("materials")
+                    .push(json!({ "name": format!("{style}/scalp"), "alphaMode": "BLEND", "pbrMetallicRoughness": { "baseColorFactor": [r, g, b, 1.0] } }));
                 self.list("materials").len() - 1
             });
-            let mut own = json!({ "attributes": { "POSITION": at, "NORMAL": a["NORMAL"] }, "indices": indices, "material": material });
+            let mut own = json!({ "attributes": { "POSITION": at, "NORMAL": a["NORMAL"], "COLOR_0": shade }, "indices": indices, "material": material });
             for held in ["JOINTS_0", "WEIGHTS_0", "JOINTS_1", "WEIGHTS_1"].iter().filter(|k| !a[**k].is_null()) {
                 own["attributes"][*held] = a[*held].clone();
             }
@@ -937,6 +1027,19 @@ impl Glb {
             picture.save(folder.join(&name)).ok()?;
         }
         Some(name)
+    }
+
+    /// The box of the parts `of` names: lowest and highest corner.
+    fn bounds(&self, of: impl Fn(&str) -> bool) -> Option<(V3, V3)> {
+        let mut out: Option<(V3, V3)> = None;
+        for prim in self.prims().iter().filter(|p| of(&p.part)) {
+            for p in self.floats::<3>(&prim.json["attributes"]["POSITION"]).unwrap_or_default() {
+                let (lo, hi) = out.get_or_insert((p, p));
+                *lo = [0, 1, 2].map(|k| lo[k].min(p[k]));
+                *hi = [0, 1, 2].map(|k| hi[k].max(p[k]));
+            }
+        }
+        out
     }
 
     fn joints(&self) -> Vec<Joint> {
@@ -1346,6 +1449,17 @@ mod tests {
             g.scalp().unwrap();
             assert_eq!(g.prims().len(), meshes, "{style}");
         }
+    }
+
+    #[test]
+    fn the_face_hair_lies_where_it_grows() {
+        // Jason's face, and where his generic brows lie and his own "brows" did (chest hair)
+        let face = ([-0.097, 0.507, -0.096], [0.097, 0.816, 0.134]);
+        assert!(on_face("brows", ([-0.074, 0.697, 0.066], [0.074, 0.739, 0.125]), face));
+        assert!(!on_face("brows", ([-0.16, 0.401, -0.001], [0.151, 0.581, 0.149]), face));
+        // brows are no beard, a chin is
+        assert!(!on_face("beard", ([-0.074, 0.697, 0.066], [0.074, 0.739, 0.125]), face));
+        assert!(on_face("beard", ([-0.09, 0.52, 0.0], [0.09, 0.66, 0.13]), face));
     }
 
     #[test]

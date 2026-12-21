@@ -6,7 +6,8 @@
 // and, with no .exe on the command line, reads game_scarlett_master.exe beside the host program (readLayout),
 // and also hooks the host's own file opens (kernelbase CreateFileW/CreateFile2, and ntdll NtReadFile for the read
 // log): Darner opens the title's DirectStorage files itself, by their path on the PC (hookHost),
-// and starts what the buttons of an edited menu do, and Lua scripts (scripts.cpp).
+// and starts what the buttons of an edited menu do, and Lua scripts (scripts.cpp). A port that loads mods only once the
+// title is mapped and bound (larp-more-better) gets the loader installed before DllMain returns.
 //
 // Drop vicerpf_mods.dll into VIctory's mods folder (%LOCALAPPDATA%\victory\mods) and the rebuilt archives
 // into rpf\ beside it, at their paths in the package: rpf\common.rpf, rpf\pack\story000\story000.rpf.
@@ -36,7 +37,7 @@
 #include <vector>
 #include "scripts.h"
 
-#define VCS_LOADER_VERSION L"2"  // of this loader, for its log: 2 finds the title by its contents and runs scripts
+#define VCS_LOADER_VERSION L"3"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped
 
 namespace {
 
@@ -480,6 +481,7 @@ void hookHost() {
 
 // The title's entry point: its imports are bound by now.
 void* hkEntry(void* a, void* b, void* c, void* d) {
+    logf(L"the title's entry point runs");
     hookFiles();
     if (!g_titleExe.empty()) vcs::start(g_base, g_titleExe, g_dir);
     return g_entry(a, b, c, d);
@@ -554,43 +556,55 @@ bool bound(const uint8_t* image) {
     return false;
 }
 
+// One look through memory: the copies of the executable (`titles`) and the other large images (`others`) not seen before.
+void lookThroughMemory(std::vector<const uint8_t*>& titles, std::vector<const uint8_t*>& others) {
+    MEMORY_BASIC_INFORMATION m;
+    const uint8_t* start = nullptr;
+    size_t size = 0;
+    auto weigh = [&] {
+        if (!start || size < kTitleSize || start == reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))) return;
+        for (auto& list : {titles, others})
+            if (std::find(list.begin(), list.end(), start) != list.end()) return;
+        MEMORY_BASIC_INFORMATION h;
+        if (!VirtualQuery(start, &h, sizeof h) || h.State != MEM_COMMIT || (h.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return;
+        if (*reinterpret_cast<const uint16_t*>(start) != IMAGE_DOS_SIGNATURE) return;  // may become one later
+        if (!isTitle(start, size)) { others.push_back(start); return; }
+        if (g_done) return;
+        if (!g_slotW && !g_slot2) readLayout(start);
+        titles.push_back(start);
+    };
+    for (const uint8_t* at = nullptr; !g_done && VirtualQuery(at, &m, sizeof m) == sizeof m; at = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {
+        auto belongs = m.State == MEM_FREE ? nullptr : static_cast<const uint8_t*>(m.AllocationBase);
+        if (belongs != start) {
+            weigh();
+            start = belongs;
+            size = 0;
+        }
+        size += m.RegionSize;
+    }
+    weigh();
+}
+
+// The first of `titles` whose imports are bound is the title: the loader goes in there. Whether it did.
+bool installInBound(const std::vector<const uint8_t*>& titles) {
+    for (auto t : titles) {
+        if (!bound(t) || g_done.exchange(true)) continue;
+        logf(L"title image at %p, mapped by the port itself", t);
+        install(const_cast<uint8_t*>(t));
+        hookFiles();
+        return true;
+    }
+    return false;
+}
+
 DWORD WINAPI lookForTitle(void*) {
     std::vector<const uint8_t*> titles;  // copies of the executable found
     std::vector<const uint8_t*> others;
     for (int turn = 0; turn < 12000 && !g_done; turn++) {  // some ten minutes
         Sleep(turn < 2000 ? 5 : 100);
-        for (auto t : titles) {
-            if (!bound(t) || g_done.exchange(true)) continue;
-            logf(L"title image at %p, mapped by the port itself", t);
-            install(const_cast<uint8_t*>(t));
-            hookFiles();
-            return 0;
-        }
+        if (installInBound(titles)) return 0;
         if (turn % 10) continue;
-        MEMORY_BASIC_INFORMATION m;
-        const uint8_t* start = nullptr;
-        size_t size = 0;
-        auto weigh = [&] {
-            if (!start || size < kTitleSize || start == reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))) return;
-            for (auto& list : {titles, others})
-                if (std::find(list.begin(), list.end(), start) != list.end()) return;
-            MEMORY_BASIC_INFORMATION h;
-            if (!VirtualQuery(start, &h, sizeof h) || h.State != MEM_COMMIT || (h.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return;
-            if (*reinterpret_cast<const uint16_t*>(start) != IMAGE_DOS_SIGNATURE) return;  // may become one later
-            if (!isTitle(start, size)) { others.push_back(start); return; }
-            if (g_done) return;
-            if (!g_slotW && !g_slot2) readLayout(start);
-            titles.push_back(start);
-        };
-        for (const uint8_t* at = nullptr; !g_done && VirtualQuery(at, &m, sizeof m) == sizeof m; at = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {
-            auto belongs = m.State == MEM_FREE ? nullptr : static_cast<const uint8_t*>(m.AllocationBase);
-            if (belongs != start) {
-                weigh();
-                start = belongs;
-                size = 0;
-            }
-            size += m.RegionSize;
-        }
+        lookThroughMemory(titles, others);
     }
     if (!g_done) logf(L"the title image was not found: this port maps it in a way this loader doesn't know");
     return 0;
@@ -632,6 +646,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     PVOID cookie = nullptr;
     LONG s = reg ? reg(0, onDll, nullptr, &cookie) : -1;
     logf(L"loader notification: %s", s == 0 ? L"registered" : L"FAILED");
+    // larp-more-better loads mods once the title is mapped and its imports bound, just before its first thread starts: the
+    // loader has to be in by the time this returns, or the title mounts the rebuilt archives with their signature check on
+    std::vector<const uint8_t*> titles, others;
+    lookThroughMemory(titles, others);
+    if (installInBound(titles)) {
+        logf(L"installed before the title runs");
+        return TRUE;
+    }
     CloseHandle(CreateThread(nullptr, 0, lookForTitle, nullptr, 0, nullptr));
     return TRUE;
 }

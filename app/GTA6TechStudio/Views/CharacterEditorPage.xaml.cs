@@ -149,8 +149,22 @@ public sealed partial class CharacterEditorPage : Page
         }).OrderBy(g => g.Title).ToList();
         // what was changed before, or the first outfit, or the parts that are its own
         var worn = _drafts.GetValueOrDefault(_current!.Name) ?? parts.Outfits.FirstOrDefault()?.Parts ?? parts.Parts.Where(p => p.Default).Select(p => p.Offset).ToList();
+        if (!_drafts.ContainsKey(_current.Name)) worn = WithOwnFaceHair(parts, worn);
         Wear(worn);
     }
+
+    /// <summary>The hair of the face the game gives every character, whatever the outfit: no outfit names it.</summary>
+    private static readonly string[] FaceHair = { "brows", "lashes", "beard" };
+
+    /// <summary><paramref name="worn"/> with the character's own brows, lashes and beard, where it has none of those.</summary>
+    private static List<ulong> WithOwnFaceHair(CharacterParts parts, List<ulong> worn)
+    {
+        var slots = parts.Parts.Where(p => worn.Contains(p.Offset)).Select(p => p.Group).ToHashSet();
+        return worn.Concat(parts.Parts.Where(p => p.Default && FaceHair.Contains(p.Group) && !slots.Contains(p.Group)).Select(p => p.Offset)).ToList();
+    }
+
+    /// <summary>A character's own brows, lashes or beard: they stay theirs, not an outfit's.</summary>
+    private static bool IsOwnFaceHair(CharacterPart p) => p.Default && FaceHair.Contains(p.Group);
 
     private void Wear(List<ulong> parts)
     {
@@ -326,7 +340,7 @@ public sealed partial class CharacterEditorPage : Page
     {
         if (_current == null || _parts == null) throw new InvalidOperationException("Choose a character first.");
         var selected = CurrentParts().ToHashSet();
-        var chosen = _parts.Parts.Where(p => selected.Contains(p.Offset)).ToList();
+        var chosen = _parts.Parts.Where(p => selected.Contains(p.Offset) && !IsOwnFaceHair(p)).ToList();
         var catalog = wardrobe.Outfits.SelectMany(o => o.Pieces).ToList();
         var resolved = chosen.Select(part => (Part: part, Piece: catalog.FirstOrDefault(p =>
             p.Model.Equals(part.Name, StringComparison.OrdinalIgnoreCase) ||
@@ -777,6 +791,16 @@ public sealed partial class CharacterEditorPage : Page
             case "delete": DeleteLook_Click(this, null!); break;
             case "view": View_Click(this, null!); await Task.Delay(1500); return "opened";
             case "frame": _orbit.TestLook(_bounds, float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture), float.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture)); await Task.Delay(400); return "looked";
+            case "head":
+            {
+                // the top of the model, about the middle: the face
+                var (lo, hi) = (_bounds.Minimum, _bounds.Maximum);
+                var mid = (lo + hi) / 2;
+                var head = new SharpDX.BoundingBox(new SharpDX.Vector3(mid.X - 0.12f, hi.Y - 0.3f, mid.Z - 0.12f), new SharpDX.Vector3(mid.X + 0.12f, hi.Y, mid.Z + 0.12f));
+                _orbit.TestLook(head, float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture), float.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture));
+                await Task.Delay(600);
+                return "looked at the head";
+            }
         }
         await Task.Delay(300);
         for (int i = 0; i < 1200 && PreviewBusy.IsActive; i++) await Task.Delay(100);
