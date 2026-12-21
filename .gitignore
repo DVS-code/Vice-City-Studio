@@ -16,3 +16,7 @@ __pycache__/
 .vscode/
 *.user
 *.log
+
+# Internal notes stay on disk: only agents/KNOWLEDGE.md is in the repo
+agents/*
+!agents/KNOWLEDGE.md
