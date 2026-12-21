@@ -335,7 +335,42 @@ impl Model {
         let res = sixng_core::resource::Resource { sys: self.d[..self.virt.min(self.d.len())].to_vec(), gfx: Vec::new(), gfx_base: 0 };
         let shaders = sixng_core::drawable::find_shaders(&res);
         let named = |s: usize, what: &str| shaders.get(s).and_then(|s| s.textures.iter().find(|t| t.param_hash == what)).and_then(|t| u64::from_str_radix(&t.hash64, 16).ok()).unwrap_or(0);
-        self.l.models.iter().filter(|(_, m)| m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders)).map(|(&g, &s)| (g, (named(s, "c8e8c282"), named(s, "4d56d7fe")))).collect()
+        self.l.models.iter().filter(|(_, m)| m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders)).map(|(&g, &s)| (g, (named(s, "c8e8c282"), named(s, "4d56d7fe"), named(s, "346394ea")))).collect()
+    }
+    /// For each body geometry the place on its material's sheets (UV set 28) where the stock paint points (in all the game's cars a
+    /// corner, about (0, 1)), or where it does in another geometry with the same pictures. The plain place of the sheets
+    /// (`plain_places`) is their most common colour, which on a shade sheet isn't the paint's: a converted Silvia's panels came out
+    /// white or rust-brown.
+    fn paint_places(&self, skins: &HashMap<usize, Skin>) -> HashMap<usize, [f32; 2]> {
+        let mut own: HashMap<usize, [f32; 2]> = HashMap::new();
+        for level in 0..4 {
+            for (g, shader) in self.level(level) {
+                if !BODY.contains(&shader) || own.contains_key(&g) {
+                    continue;
+                }
+                let Ok(m) = self.mesh(g) else { continue };
+                let mut count: HashMap<[i32; 2], usize> = HashMap::new();
+                for v in 0..m.pos.len() {
+                    if let (Some(c), Some(uv)) = (colours_of(&m, v), m.uv_at(v, 28)) {
+                        if c[3] <= 5 || is_panel(c[3]) {
+                            *count.entry([(uv[0] * 512.0).round() as i32, (uv[1] * 512.0).round() as i32]).or_default() += 1;
+                        }
+                    }
+                }
+                if let Some((at, _)) = count.into_iter().max_by_key(|x| (x.1, std::cmp::Reverse(x.0))) {
+                    own.insert(g, [at[0] as f32 / 512.0, at[1] as f32 / 512.0]);
+                }
+            }
+        }
+        let mut places = own.clone();
+        for (&g, skin) in skins {
+            if !places.contains_key(&g) {
+                if let Some(at) = own.iter().filter(|(o, _)| skins.get(o) == Some(skin)).min_by_key(|(o, _)| **o).map(|x| *x.1) {
+                    places.insert(g, at);
+                }
+            }
+        }
+        places
     }
     /// For each geometry the place on its material's sheets (UV set 28) where they show nothing, where they have one.
     fn plain_places(&self, game: &Path) -> HashMap<usize, [f32; 2]> {
@@ -755,6 +790,10 @@ pub struct Plan {
     /// the mod changes something else of the vehicle (its lamps' light, its plates): no model has to be changed
     #[serde(default)]
     pub data: bool,
+    /// the new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car wears them, and the
+    /// panels (bonnet, bumpers, boot, doors, wings) on the body's paint, so no recipe paints one of them another colour
+    #[serde(default)]
+    pub clean: bool,
 }
 
 /// A store texture that nothing in the world shows, which a converted car's livery picture takes the place of.
@@ -932,6 +971,12 @@ struct Look {
 }
 
 /// What nearly all of the game's cars have beside a surface's number on the body's shader (streams 24 and 25).
+/// A panel of the paint that a recipe can paint apart from the body (00): bonnet 01, bumpers 02/03, 04, boot 05, doors and
+/// wings 3b-40, door edges 4a-4d.
+fn is_panel(id: u8) -> bool {
+    matches!(id, 1..=5 | 0x3b..=0x40 | 0x4a..=0x4d)
+}
+
 fn surface_bytes(id: u8) -> [(usize, [u8; 4]); 2] {
     [(24, [0, 0, 0, id]), (25, [0, 128, 128, 63])]
 }
@@ -940,8 +985,10 @@ fn surface_bytes(id: u8) -> [(usize, [u8; 4]); 2] {
 /// mud masks; paint without wear is at (0, 1) in all of the game's cars.
 pub(crate) const BODY: [u32; 2] = [0x4aa3_8282, 0x476a_c73a];
 
-/// The colour and bump pictures of a material (shader parameters 0xC8E8C282, 0x4D56D7FE; 0: names none).
-type Skin = (u64, u64);
+/// The colour and bump pictures of a material (shader parameters 0xC8E8C282, 0x4D56D7FE; 0: names none), and its shade sheet
+/// (0x346394EA), which colours what UV 28 points at: penumbraff's driver door went into a mesh with the body's colour and bump
+/// pictures but another shade sheet, and came out white.
+type Skin = (u64, u64, u64);
 
 /// The colour picture of nearly every body material: white, so that the surface's number alone says what it looks like.
 /// 84 of the 327 vehicles have body meshes with another, 23 of them the paint's: a stripe, a pattern, a shade.
@@ -1608,7 +1655,7 @@ impl Near {
         let (mut changed, mut stickers, wear) = (HashSet::new(), HashMap::new(), Wear::default());
         let used = used_bones(x, &geoms, &meshes);
         let all = geoms.iter().map(|g| meshes[&g.0].idx.len() / 3).sum::<usize>().max(1);
-        let work = Level { skins: &x.skins(), plain: &HashMap::new(), idle: HashSet::new(), only: HashSet::new(), left: 1.0, x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, stickers: &mut stickers, level: 0, nearest: true, wear: &wear, dials: None, fit: 1.0, ease: 1.0, asked: 0, short: 0 };
+        let work = Level { skins: &x.skins(), plain: &HashMap::new(), paint: &HashMap::new(), idle: HashSet::new(), only: HashSet::new(), left: 1.0, x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, stickers: &mut stickers, level: 0, nearest: true, wear: &wear, dials: None, fit: 1.0, ease: 1.0, asked: 0, short: 0, clean: false };
         let counts = edits.iter().map(|e| work.known(e).count).collect();
         Ok(Near { all, used, counts })
     }
@@ -1668,6 +1715,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let mut changed: HashSet<usize> = HashSet::new();
             let mut stickers: HashMap<usize, (usize, usize)> = HashMap::new();
             let (skins, plain) = (x.skins(), x.plain_places(game));
+            let paint = x.paint_places(&skins);
             let has_gauges = m.edits.iter().flat_map(|e| &e.add).any(|a| a.look.as_deref() == Some(dials::GAUGES));
             for level in 0..4 {
                 let geoms = x.level(level);
@@ -1680,7 +1728,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 let used = used_bones(&x, &geoms, &meshes);
                 let wear = Wear::of(&geoms, &meshes);
                 let dials = if level == 0 && has_gauges { dials::of(&geoms, &meshes, &skins) } else { None };
-                let mut work = Level { skins: &skins, plain: &plain, idle: near.used.difference(&used).cloned().collect(), only: used.difference(&near.used).cloned().collect(), left: (all as f32 / near.all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, stickers: &mut stickers, level, nearest: ei == 0 && level == 0, wear: &wear, dials: dials.as_ref(), fit: 1.0, ease: 1.0, asked: 0, short: 0 };
+                let mut work = Level { skins: &skins, plain: &plain, paint: &paint, idle: near.used.difference(&used).cloned().collect(), only: used.difference(&near.used).cloned().collect(), left: (all as f32 / near.all as f32).min(1.0), x: &x, geoms: &geoms, meshes: &mut meshes, changed: &mut changed, stickers: &mut stickers, level, nearest: ei == 0 && level == 0, wear: &wear, dials: dials.as_ref(), fit: 1.0, ease: 1.0, asked: 0, short: 0, clean: plan.clean };
                 // the finishes and the pieces' sizes, read before any edit takes a piece away
                 let mut known: Vec<Known> = m.edits.iter().map(|e| work.known(e)).collect();
                 // what goes or moves first: its room is the new parts'
@@ -1829,6 +1877,8 @@ struct Level<'a> {
     skins: &'a HashMap<usize, Skin>,
     /// where their sheets are plain (`Model::plain_places`)
     plain: &'a HashMap<usize, [f32; 2]>,
+    /// where the stock paint's UV set 28 points (`Model::paint_places`)
+    paint: &'a HashMap<usize, [f32; 2]>,
     geoms: &'a [(usize, u32)],
     meshes: &'a mut HashMap<usize, Mesh>,
     changed: &'a mut HashSet<usize>,
@@ -1854,6 +1904,8 @@ struct Level<'a> {
     short: usize,
     /// the geometries a livery is printed into: their level and how many vertices they had before
     stickers: &'a mut HashMap<usize, (usize, usize)>,
+    /// the new parts take no wear, and their paint panels the body's paint (`Plan::clean`)
+    clean: bool,
 }
 
 impl Level<'_> {
@@ -1981,18 +2033,22 @@ impl Level<'_> {
         }
         let shader = self.geoms.iter().find(|g| g.0 == look.geometry).map(|g| g.1);
         let roomy = |g: usize| free(g).0.min(3 * free(g).1);
-        // a material with a picture of its own would colour what comes: the same pictures first, then none
+        // a material with a picture of its own would colour what comes: the same pictures first (shade sheet too, as the
+        // UVs are copied), then none
+        let own = self.skins.get(&look.geometry);
+        let painted = look.surface.or_else(|| colours_of(&self.meshes[&look.geometry], look.vertex).map(|c| c[3])).is_some_and(|id| id <= 5 || is_panel(id));
         let skin = |g: usize| match self.skins.get(&g) {
             _ if !fits(g) && roomy(g) < 3000 => 0,
-            s if s == self.skins.get(&look.geometry) => 2,
+            s if s == own => 3,
+            Some(s) if own.is_some_and(|o| (o.0, o.1) == (s.0, s.1)) => 2,
             _ => self.bare(g) as u8,
         };
         let g = self
             .geoms
             .iter()
             .filter(|g| (!lamp || g.1 == LAMP_GLASS) && holds(&self.meshes[&g.0], bone) && !self.meshes[&g.0].pos.is_empty())
-            // a mesh of another shader only for a bone that none of the finish's can follow
-            .max_by_key(|g| (Some(g.1) == shader, BODY.contains(&g.1), skin(g.0), fits(g.0), fits(g.0) && g.0 == look.geometry, roomy(g.0)))?;
+            // a mesh of another shader only for a bone that none of the finish's can follow; paint where the stock paint has a place
+            .max_by_key(|g| (Some(g.1) == shader, BODY.contains(&g.1), !painted || self.paint.contains_key(&g.0), skin(g.0), fits(g.0), fits(g.0) && g.0 == look.geometry, roomy(g.0)))?;
         if g.0 == look.geometry {
             return Some((look, Vec::new(), !fits(g.0)));
         }
@@ -2110,6 +2166,8 @@ impl Level<'_> {
                 // paint (00 to 05) is the outside's, on the insides of its panels too
                 let paint = to.surface.or_else(|| colours_of(m, to.vertex).map(|c| c[3])).is_some_and(|id| id <= 5);
                 let plain = self.plain.get(&to.geometry).filter(|_| body);
+                // paint and its panels where the stock paint points
+                let painted = self.paint.get(&to.geometry).filter(|_| body);
                 // the wear (UV sets 30 and 31: mud and dirt on paint, rain spots and the wipers' sweep on glass) lies on the part
                 // as it does on the stock surface it covers, so it is where the game draws it on this car; off it, none on paint
                 let worn_at = |i: u32, only: Option<u8>| {
@@ -2144,14 +2202,21 @@ impl Level<'_> {
                             s.data[4 * at..4 * at + 4].copy_from_slice(&bytes);
                         }
                     }
+                    if self.clean && lens.is_none() && !shines {
+                        if let Some(s) = m.streams.iter_mut().find(|s| s.slot == 24 && s.size == 4) {
+                            if is_panel(s.data[4 * at + 3]) {
+                                s.data[4 * at + 3] = 0;
+                            }
+                        }
+                    }
                     let normal = ms::unit(std::array::from_fn(|r| ms::dot(nm[r], nrm[v])));
                     m.set_normal(at, normal);
                     // a file's UVs are for its own pictures, which the car doesn't have: its part keeps the one place on the
                     // car's textures that the finish was taken from, so it is plain
                     if let (Some(uv), Some(_)) = (&p.uv, &p.colours) {
                         m.set_uv(at, uv[v], 28..=28);
-                    } else if let Some(&plain) = plain {
-                        m.set_uv(at, plain, 28..=28);
+                    } else if let Some(&place) = painted.filter(|_| colours_of(m, at).is_some_and(|c| c[3] <= 5 || is_panel(c[3]))).or(plain) {
+                        m.set_uv(at, place, 28..=28);
                     }
                     m.set_uv(at, grain(place, way.0, cabin || way.2 && !paint), 29..=29);
                     if let Some((tint, kind, shade)) = lens {
@@ -2178,7 +2243,7 @@ impl Level<'_> {
                         m.set_uv(at, u31, 31..=31);
                     } else if shader != Some(GLASS) && (body || flats.is_some()) {
                         for set in 0..2 {
-                            let flat = flats.and_then(|f| f[set].get((way.1[set] as usize).wrapping_sub(1)));
+                            let flat = flats.filter(|_| !self.clean).and_then(|f| f[set].get((way.1[set] as usize).wrapping_sub(1)));
                             m.set_uv(at, flat.map_or(NO_PATTERN, |f| f.map(|g| ms::dot([g[0], g[1], g[2]], place) + g[3])), 30 + set..=30 + set);
                         }
                     }
@@ -3029,15 +3094,17 @@ mod tests {
         std::fs::write(std::env::var("VCS_OUT").unwrap(), serde_json::to_string(&done).unwrap()).unwrap();
     }
 
-    /// The body shader's geometries of the cars in VCS_CARS up close: their materials' textures and their surfaces (VCS_GAME, VCS_NAMES). Only looks.
+    /// The body shader's geometries of the cars in VCS_CARS up close (or of the model file VCS_FILE): their materials' textures and their
+    /// surfaces (VCS_GAME, VCS_NAMES). Only looks.
     #[test]
     #[ignore = "needs the game"]
     fn materials_of_the_body() {
         let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
         let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
         let cars = std::env::var("VCS_CARS").unwrap();
+        let own = std::env::var("VCS_FILE").ok().map(PathBuf::from);
         for v in vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| cars.split(',').any(|c| c == v.name)) {
-            let m = Model::open(&reader, &game, v.high.as_ref().unwrap()).unwrap();
+            let (m, _) = Model::open_from(&reader, &game, v.high.as_ref().unwrap(), own.as_deref()).unwrap();
             println!("{}", v.name);
             let res = sixng_core::resource::Resource { sys: m.d[..m.virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
             let shaders = sixng_core::drawable::find_shaders(&res);
@@ -3370,6 +3437,44 @@ mod tests {
                     if unworn(uv) { unworn_n += 1 } else if uv[0].abs() < 0.004 && uv[1].abs() < 0.004 { zero += 1 } else { other += 1 }
                 }
                 println!("level {level} geometry {g} shader {shader:08x}: {} points, unworn {unworn_n}, at (0,0) {zero}, worn {other}", m.pos.len());
+                let mut ids: std::collections::BTreeMap<u8, usize> = Default::default();
+                if let Some(c) = m.stream(24).filter(|c| c.size == 4) {
+                    for v in 0..m.pos.len() {
+                        *ids.entry(c.data[4 * v + 3]).or_default() += 1;
+                    }
+                }
+                println!("  surfaces {ids:02x?}");
+                let mut full: std::collections::BTreeMap<(String, [u8; 4]), usize> = Default::default();
+                if let Some(c) = m.stream(24).filter(|c| c.size == 4) {
+                    for t in m.idx.chunks_exact(3) {
+                        let v = t[0] as usize;
+                        let b: [u8; 4] = c.data[4 * v..4 * v + 4].try_into().unwrap();
+                        if b[3] <= 5 || (0x3b..=0x4d).contains(&b[3]) {
+                            *full.entry((x.bone_name(m.triangle_bone(t)).to_string(), b)).or_default() += 1;
+                        }
+                    }
+                }
+                for ((bone, b), n) in full.iter().filter(|(_, n)| **n > 20) {
+                    println!("    {bone} {b:02x?} x{n}");
+                }
+                if level == 0 && std::env::var_os("VCS_UV28").is_some() {
+                    // where the paint's UV 28 and 29 point, by bone: the most common places
+                    let mut at: std::collections::BTreeMap<(String, [i32; 2]), usize> = Default::default();
+                    if let Some(c) = m.stream(24).filter(|c| c.size == 4) {
+                        for t in m.idx.chunks_exact(3) {
+                            let v = t[0] as usize;
+                            if c.data[4 * v + 3] <= 5 || (0x3b..=0x4d).contains(&c.data[4 * v + 3]) {
+                                let uv = m.uv_at(v, 28).unwrap_or_default();
+                                *at.entry((x.bone_name(m.triangle_bone(t)), [(uv[0] * 100.0).round() as i32, (uv[1] * 100.0).round() as i32])).or_default() += 1;
+                            }
+                        }
+                    }
+                    let mut v: Vec<_> = at.into_iter().collect();
+                    v.sort_by_key(|x| std::cmp::Reverse(x.1));
+                    for ((bone, uv), n) in v.iter().take(12) {
+                        println!("    uv28 {bone} {:.2},{:.2} x{n}", uv[0] as f32 / 100.0, uv[1] as f32 / 100.0);
+                    }
+                }
             }
         }
     }

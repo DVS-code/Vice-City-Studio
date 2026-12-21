@@ -125,6 +125,18 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Fires an effect on an entity without asking whether a script effect list has it: the effects of the lists the game
+    /// itself loads (veh_core, the backfire) are in none of those. Whether anything plays is up to the game.
+    pub fn play_any_particle_effect_on(&self, effect: ParticleEffect, entity: &Entity<'_>, offset: Vec3, options: EffectOptions) -> Result<()> {
+        validate_options(offset, options)?;
+        let ptr = entity.live()?;
+        // SAFETY: `entity.live()` verified the entity; `trigger_particle_effect` checks attachment readiness.
+        if !unsafe { engine::trigger_particle_effect(effect.0, ptr, -1, offset, options.rotation, options.scale, options.colour) } {
+            return Err(Error::Refused("entity is not ready for particle effects"));
+        }
+        Ok(())
+    }
+
     /// Starts a looping particle effect at `at`. Stop it later with [`Game::stop_looped_effect`]
     /// or [`Game::remove_looped_effect`].
     pub fn start_looped_effect(&self, effect: ParticleEffect, at: Vec3, options: EffectOptions) -> Result<LoopedEffect> {

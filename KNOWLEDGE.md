@@ -407,6 +407,14 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - The scalp cap now fades (alpha by how many strand points are near, from 0.3 of `SCALP_HAIRS`); the viewer takes a BLEND material's
   vertex alpha (`SceneBuilder`). Whether the hairline looks softer is not checked closely.
 
+### Eyelashes seated on the lids (people.rs `Glb::seat`), 2026-12-21, **[app]**
+
+- Brows and lashes (stand-ins most of all) are made for a face of their own: the generic lashes stood up to 9 mm before Lucia's lids.
+  Each strand (`vertices_per_strand` in the scene's extras) that stands off the face is moved along the face's normal until its root
+  touches it; an upper lash is tilted 20 degrees forward (`LASH_TILT`), as one made for eyes that stand further out ran up the lid.
+  Lucia's now stand off the lid edge, Jason's are unchanged (`agents/evidence-2026-12-21/lashes`). Compared with the game's close-ups
+  of Lucia (run f1), not seen in the game with ours (the Character Editor's look is the app's).
+
 ### Animations (anim.rs, motion.rs)
 - The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
   example 30, 15 and 10 frames a second; the window's rate makes uneven lengths fit (10 fps at rate 1.0102).
@@ -607,6 +615,21 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - penumbraff and tailgater2 spawn with one door white, penumbraff rusty (wear UVs 30/31 over most of its paint: stock far model 1,632 of
   2,798 points worn, converted 3,901 of 9,122); from 30 m the converted Silvia was all rust-brown (stock not seen beside it).
 - E46 M3 on futo (296 bones): door skins and trunk lid not drawn, cabin and hood fine; the Part Editor shows them.
+
+### Clean paint and opening doors in the Part Editor (0.6.3), 2026-12-21
+
+- **Clean paint** (`Plan::clean`, on for a converted car): the new parts take no wear, and their paint panels go on the body's paint
+  (panels a recipe can paint apart: bonnet 01, bumpers 02/03/04, boot 05, doors and wings 3b-40, door edges 4a-4d, `is_panel`).
+  UV set 28 points into a shade sheet (shader parameter 0x346394EA) that colours the paint: in all the game's cars the stock paint
+  points at a corner, about (0, 1) (`paint_places`); the most common colour of a sheet (`plain_places`) is not the paint's on a
+  shade sheet, which made a converted Silvia's panels white or rust-brown. A material is matched by its colour and bump pictures
+  and its shade sheet together: penumbraff's driver door went into a mesh with the body's pictures but another shade sheet and
+  came out white. Silvia on penumbraff, before and after: rust patches and a white door, then clean
+  (`agents/evidence-2026-12-21/clean-paint`) **[game]**. The game's own penumbraff spawns with a white door too: that is its recipe.
+- **Animations tab** (`PartsPage.Animations.cs`): the hinges are the scene pieces' `origin` and `parent` (`Vehicles.cs` ScenePiece),
+  not `_view.Bones` (skin joints only). Doors `door_dside_f` and the rest turn about Y (65 degrees), the hood `bonnet_mesh` (50) and
+  trunk `boot_mesh` (55) about X, each the way that moves the middle of its parts out or up. Open all moved 32 parts on zion2, 53
+  on a converted GT-R, 19 on penumbraff **[app]**. Not looked at on a car with rear doors.
 
 ### Gauges (0.6.1, `parts/dials.rs`, `forza/gauges.rs`), 2026-12-20
 
@@ -1006,3 +1029,39 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
 - Which car sounds how is now written as `<entry>.vcsadd` (`{"words": [[offset, was, now]]}`), not as the whole 20 MB table, so
   that several mods merge. It is refused when the game's table has changed.
 - UNVERIFIED: that the game plays any of it, and whether idling at another speed than the donor's sounds right.
+
+### The backfire (backfire.rs, fsb5.rs, Backfire Editor), 2026-12-21
+
+- **The flame** is `veh_exhaust_backfire` (joaat 0x2EF70754) in `data.rpf/data/effects/ptfx/fxlists.rpf/veh_core.zpt`, the only
+  `veh_core.zpt` in the game (8,953,776 bytes decoded, system page 6,906,368). Its events pair emitters with the particles `_top`,
+  `_side` and `_side_blue` (the purple core), `_sparks_gpu` and `_linger_flame`; `veh_exhaust_backfire_tint` pairs the same
+  emitters with `_tint` particles. SixNG's `ptfx::rules` reads them (`backfire-info` lists them). In play the flame shows the
+  purple `_side_blue` core, so it is `veh_exhaust_backfire` **[game, u3]**. The `exhaust_vfx` items of the mod shop (12 on
+  penumbraff) were not looked at further.
+- A mod changes it by carrying that file with floats changed in place (same size): `ptxu_Size` whd min/max keys scaled; the two
+  RGBA curves of `ptxu_Colour` (ids e7851995, c1444d14) set to the colour times each key's own strongest channel (alpha kept);
+  `ptxu_Light` rgb set. The plain particles draw an orange flame texture (`c409498b4c09288b` in the slot at +0x328 of the rule,
+  64-bit texture-store hashes from +0x300); the `_tint` ones a white one (`7f3fe5446125fd58`). With only the curves changed the
+  flame stayed orange with a blue core (x4); with the white texture it is the colour asked (x5) **[game]**. The sparks keep their
+  orange: GPU particles, not changed. vicerpf installs it as a nested `data.rpf` entry like any other.
+- When cars backfire **[game]**: with engine, transmission, turbo, exhaust and intakes at their top option (u3 to u7), not on every
+  lift-off. Lift-offs at speed (pad `bo4.txt`, full throttle 2.5 s then off) gave three flames in u6; 32 burnout lift-offs with
+  the brake held (u4, u5) gave none; u3 had two in its six. The truck behind in u6 blew blue from its stack too: every vehicle shares it.
+- **The pops**: recordings of `core.resident/vehicles.extras.awc` that the engine objects lead to. Of 260 cars, 88 lead to a set of
+  13 single bangs (0.29 to 0.8 s), 99 to a set of 11 runs of crackles (5 of them about 1.1 s), 73 to neither, none to both. Found by
+  which engines share them and by their waveforms (`backfire.rs` `BANGS`, `CRACKLES`), not by name. Not listened to (the test game
+  is muted): UNVERIFIED that they are what plays at a backfire.
+- **Forza's backfire banks**: `mediapc/audio/FMODBanks/Backfire_{F6,I3,I4,I6,Rally,Rotary,Scallop,V12,V6,V8,W16}.assets.bank`, a RIFF
+  with an FSB5 bank of Vorbis sounds (9 to 14 each, 0.04 to 0.73 s, 44.1 or 48 kHz). FSB5 Vorbis leaves out the setup header; FMOD
+  keeps its headers in a table in `forzahorizon6.exe` of `{u64 pointer, u32 size, u32 CRC-32}`, the CRC a plain CRC-32 of the
+  header, which the sound's chunk 11 names. All 122 sounds need only 2 headers. `fsb5.rs` reads them from the owner's exe at run
+  time (nothing of Forza's is in the repo) and decodes with symphonia's Vorbis decoder: ident header made up with blocks of 256 and
+  2,048, then the packets (u16 size each). They came out as clean bangs. `backfire-pops` maps them onto the game's pops by length;
+  a built bank held the Forza V8 pop (likeness 0.978, test `a_built_bank_has_the_forza_pop`, ignored); the game ran 130 s with it
+  (u7) **[game]**, not listened to.
+- **Scripts**: zrox had `ADD_VEHICLE_CUSTOM_ITEM` and `REMOVE_` swapped (VITrainer's layout, same game timestamp 0x6AF783D4, has
+  ADD 0xF8D9720AB9633C40 @0x04A7E390); `vehicle.item` fits now **[game, u2]**. `vehicle.shop` (VITrainer's shop slots, options and
+  equipped at 0x03816DB0, 0x03817190, 0x01244DC0) lists 384 categories on penumbraff; fitting the last option of all of them took
+  the car's body away (u1), so the rigs fit only the performance ones (Transmission 03bc4fb4, Engine 1324c9da, Turbo da2aa669,
+  Exhaust 80116e55, Intakes ba5dedee). zrox's `particle_effects()` lists only effects of lists scripts asked for, so veh_core's
+  were "not loaded"; `fx.fire` plays them anyway (`play_any_particle_effect_on`).

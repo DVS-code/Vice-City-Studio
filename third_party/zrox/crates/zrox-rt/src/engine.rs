@@ -1072,6 +1072,71 @@ pub unsafe fn vehicle_custom_items(veh: usize) -> Vec<(u32, u32)> {
     out
 }
 
+// From VITrainer's later Z-ROX (the same game build): the mod shop's lists.
+
+#[repr(C)]
+#[derive(Default)]
+struct ShopArray {
+    capacity: u32,
+    count: u32,
+    data: usize,
+}
+
+impl ShopArray {
+    unsafe fn take(self) -> Vec<u32> {
+        if !plausible(self.data) {
+            return Vec::new();
+        }
+        let count = self.count.min(self.capacity).min(2048) as usize;
+        let values = core::slice::from_raw_parts(self.data as *const u32, count).to_vec();
+        game_fn!(g::GAME_FREE, fn(usize))(self.data);
+        values
+    }
+}
+
+/// The mod shop's categories of a vehicle with their options: (item, category, fitted now).
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`, on the game thread.
+pub unsafe fn vehicle_shop_items(veh: usize) -> Vec<(u32, u32, bool)> {
+    let id = entity_id(veh);
+    let mut categories = ShopArray::default();
+    game_fn!(g::VEHICLE_SHOP_SLOTS, fn(u32, *mut ShopArray))(id, &mut categories);
+    let mut categories = categories.take();
+    categories.sort_unstable();
+    categories.dedup();
+    let mut items = Vec::new();
+    for slot in categories.into_iter().filter(|&slot| slot != 0) {
+        let equipped = vehicle_shop_equipped(veh, slot);
+        for hash in vehicle_shop_options(veh, slot) {
+            items.push((hash, slot, hash == equipped));
+        }
+    }
+    items
+}
+
+/// The options of one mod shop category.
+///
+/// # Safety
+/// As [`vehicle_shop_items`].
+pub unsafe fn vehicle_shop_options(veh: usize, slot: u32) -> Vec<u32> {
+    let mut choices = ShopArray::default();
+    game_fn!(g::VEHICLE_SHOP_OPTIONS, fn(u32, u32, *mut ShopArray))(entity_id(veh), slot, &mut choices);
+    let mut options = choices.take();
+    options.retain(|&hash| hash != 0);
+    options
+}
+
+/// The item of a mod shop category the vehicle has now.
+///
+/// # Safety
+/// As [`vehicle_shop_items`].
+pub unsafe fn vehicle_shop_equipped(veh: usize, slot: u32) -> u32 {
+    let mut item = 0;
+    game_fn!(g::VEHICLE_SHOP_EQUIPPED, fn(*mut u32, u32, u32) -> usize)(&mut item, entity_id(veh), slot);
+    item
+}
+
 /// The hashes of customisation items currently installed on the vehicle's appearance component
 /// (empty if it has none).
 ///

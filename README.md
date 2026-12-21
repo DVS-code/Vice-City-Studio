@@ -27,6 +27,7 @@
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
+| **Backfire Editor** | Changes the colour and size of every car's backfire flame, and gives the pops Forza Horizon 6's backfire sounds |
 | **Sound Editor** (beta) | Changes what vehicles sound like: another vehicle's sounds or recordings of your own |
 | **Livery Editor** | Puts your own pictures on a car's paint, and changes or adds window stickers |
 | **Wheel Editor** | The Part Editor's Wheels tab: other rims, tyres, rim colours, sizes, camber, stance and ride height |
@@ -58,6 +59,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - [Cars in Blender](docs/07-editing-cars.md): how the game's cars are put together, and how to reshape one or its interior
 - [Car Converter](docs/07-cars.md): preparing a car model of your own
 - [Car Tuning Shop](docs/09-tuning.md): change a car's handling and compare dyno runs
+- [Backfire Editor](docs/09-backfire.md): the flame's colour and size, and Forza's backfire sounds
 - [Animation Editor](docs/11-animations.md): play and change clips, or import an animation
 - [Map Editor](docs/09-map.md): edit pedestrian navigation and collision
 - [Outfit Editor](docs/11-outfits.md): put your own pictures on clothes

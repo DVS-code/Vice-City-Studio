@@ -41,7 +41,9 @@ public sealed partial class PartsPage
     private async Task ShowTabAsync()
     {
         bool on = OnLights;
-        _selection.RemoveAll(id => _project?[id] is not { } p || (p.Light, p.Option != null) != (on, OnUpgrades) || OnPlates);
+        if (!OnAnims) ShutAll();
+        else FillAnims();
+        _selection.RemoveAll(id => _project?[id] is not { } p || (p.Light, p.Option != null) != (on, OnUpgrades) || OnPlates || OnAnims);
         SearchBox.PlaceholderText = on ? "Search lamps and places" : OnPlates ? "Search license plates" : OnUpgrades ? "Search upgrades" : "Search parts";
         UpgradeList.Visibility = OnUpgrades ? Visibility.Visible : Visibility.Collapsed;
         PlateList.Visibility = OnPlates ? Visibility.Visible : Visibility.Collapsed;

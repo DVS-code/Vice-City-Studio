@@ -3,7 +3,7 @@
 Moves, turns, resizes, hides and replaces the parts of a vehicle. Its **Wheels** tab is the
 [Wheel Editor](09-wheel-editor.md): rims, tyres, rim colours, sizes and stance of the vehicle open here. They are saved
 in a mod of their own, with the Mod name at the bottom right of that tab. Its other tabs are [Upgrades](#upgrades),
-[Lights and places](#lights) and [License plates](#license-plates).
+[Lights and places](#lights), [License plates](#license-plates) and [Animations](#animations).
 
 ## Choosing and moving
 
@@ -77,9 +77,21 @@ The **License plates** tab chooses what is on the car's plates.
 - The pictures of the plates in the app are drawn after the game's. In the game they look a little different.
 - Every car of this model in the game gets the plate, those in traffic too. A car [added as a new one](18-add-on-vehicles.md) has it for itself.
 
+## Animations
+
+The **Animations** tab opens the car's doors, hood and trunk in the view, to see the parts that move with them.
+
+- Each door, the hood and the trunk the car has gets a switch. A switch swings it open or shut.
+- **Open all** and **Shut all** do them all at once.
+- What you put on a door or the hood moves with it, so you can see if it fits when open.
+- Leaving the tab shuts them again. Nothing of this goes into the mod: the game opens them by itself.
+
 ## Saving
 
 Give the mod a name, press **Save mod**, then **Install in game**. **Open saved** at the top brings a saved mod or a converted car back later, the newest first. All levels of detail are changed, so the part is also there from far away.
+
+**Clean paint** keeps the game car's rust, dirt and mud off the parts you put on, and stops the game painting one door or
+the hood in another colour. It is on for a converted car.
 
 Saving builds the car new. Changes made to it since in the [UV Editor](09-uv-editor.md) are taken out, so change UVs last.
 

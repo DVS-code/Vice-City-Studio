@@ -45,8 +45,11 @@ const STUBBLE_ALPHA: f32 = 0.45;
 const SEAM_BAND: f32 = 0.02;
 const SEAM_POINTS: usize = 10;
 
+/// How far (degrees) an upper lash that had to be seated on the face is tilted forward (`Glb::seat`).
+const LASH_TILT: f32 = 20.0;
+
 /// Changes whenever what is made here changes: an older copy isn't used then.
-const VERSION: u32 = 4 + 13;
+const VERSION: u32 = 4 + 16;
 
 /// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
 const STAND_IN: u32 = 0xa7c8_d8e0;
@@ -345,7 +348,9 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
                         eprintln!("{}: not on the face (it is at {off:?}, the face at {face:?}), left out", link.placeholder);
                         continue;
                     }
-                    for piece in pieces {
+                    let skin = if of_face { model.surface(|part| is_head(part) && !part.ends_with("_eyes")) } else { Vec::new() };
+                    for mut piece in pieces {
+                        piece.seat(&skin, slot == "lashes");
                         model.join(piece, &link.placeholder, "strands", "SKEL_Head")?;
                     }
                     continue 'styles;
@@ -438,7 +443,7 @@ fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str
             let coat = g.coat(share);
             // the face's hair is fine: as wide as the hair on the head it looks drawn on
             if g.stored_strands() == 0 || coat.guides.is_empty() {
-                return g.ribbon_glb_coloured(&link.placeholder, if face_hair { 0.00012 } else { 0.0008 }, &colours, json!({}));
+                return g.ribbon_glb_coloured(&link.placeholder, if face_hair { 0.00012 } else { 0.0008 }, &colours, json!({ "vertices_per_strand": g.points_per_strand * 4 }));
             }
             let width = if g.width > 0.0 { g.width } else { 0.0003 };
             let width = if face_hair { width.min(0.0002) } else { width };
@@ -1200,6 +1205,104 @@ impl Glb {
         Some(name)
     }
 
+    /// The points of the parts `of` names, with their normals.
+    fn surface(&self, of: impl Fn(&str) -> bool) -> Vec<(V3, V3)> {
+        let mut out = Vec::new();
+        for prim in self.prims().iter().filter(|p| of(&p.part)) {
+            let a = &prim.json["attributes"];
+            if let (Some(p), Some(n)) = (self.floats::<3>(&a["POSITION"]), self.floats::<3>(&a["NORMAL"])) {
+                out.extend(p.into_iter().zip(n));
+            }
+        }
+        out
+    }
+
+    /// Brows and lashes (stand-ins most of all) are made for a face of their own: the generic lashes stood up to 9 mm before Lucia's
+    /// lids (her eyes lie deeper), a sheet over them. Each strand (`vertices_per_strand` in the scene's extras, as the ribbons are
+    /// written) that stands off the face `skin` is moved along the face's normal until its root touches it; without strands each
+    /// bit (a side; of lashes, the upper and the lower) is moved by what its nearest points stand off.
+    fn seat(&mut self, skin: &[(V3, V3)], lashes: bool) {
+        if skin.is_empty() {
+            return;
+        }
+        let per = self.json["scenes"][0]["extras"]["vertices_per_strand"].as_u64().unwrap_or(0) as usize;
+        for prim in self.prims() {
+            let a = &prim.json["attributes"];
+            let Some(mut p) = self.floats::<3>(&a["POSITION"]) else { continue };
+            let Some((lo, hi)) = p.iter().fold(None, |b: Option<(V3, V3)>, q| Some(b.map_or((*q, *q), |(l, h)| ([0, 1, 2].map(|k| l[k].min(q[k])), [0, 1, 2].map(|k| h[k].max(q[k])))))) else { continue };
+            // the face near the piece
+            let near: Vec<&(V3, V3)> = skin.iter().filter(|(q, _)| (0..3).all(|k| q[k] >= lo[k] - 0.02 && q[k] <= hi[k] + 0.02)).collect();
+            if near.is_empty() {
+                continue;
+            }
+            // how far a point stands off the face, and which way that is
+            let off = |q: &V3| -> Option<(f32, V3)> {
+                let (at, n) = near.iter().min_by(|a, b| dist2(&a.0, q).total_cmp(&dist2(&b.0, q)))?;
+                Some(((0..3).map(|k| (q[k] - at[k]) * n[k]).sum::<f32>(), *n))
+            };
+            let mut moved = false;
+            if per > 0 && p.len() % per == 0 {
+                for strand in p.chunks_mut(per) {
+                    // the root: the strand's first point (its ribbon's first four corners)
+                    let root: V3 = std::array::from_fn(|k| strand[..4.min(strand.len())].iter().map(|q| q[k]).sum::<f32>() / 4.0);
+                    let Some((gap, n)) = off(&root) else { continue };
+                    if gap > 0.0005 {
+                        let step = gap - 0.0002;
+                        for q in strand.iter_mut() {
+                            for k in 0..3 {
+                                q[k] -= n[k] * step;
+                            }
+                        }
+                        // an upper lash made for eyes that stand further out rises too steeply for these: up the lid, not off it
+                        let root: V3 = std::array::from_fn(|k| root[k] - n[k] * step);
+                        if lashes && strand.last().is_some_and(|tip| tip[1] > root[1]) {
+                            let (sin, cos) = LASH_TILT.to_radians().sin_cos();
+                            for q in strand.iter_mut() {
+                                let (y, z) = (q[1] - root[1], q[2] - root[2]);
+                                (q[1], q[2]) = (root[1] + y * cos - z * sin, root[2] + y * sin + z * cos);
+                            }
+                        }
+                        moved = true;
+                    }
+                }
+            } else {
+                let side = |q: &V3| q[0] >= 0.0;
+                let groups: Vec<(bool, bool)> = [(false, false), (false, true), (true, false), (true, true)].into_iter().filter(|g| lashes || !g.1).collect();
+                for (right, top) in groups {
+                    let mid = {
+                        let ys: Vec<f32> = p.iter().filter(|q| side(q) == right).map(|q| q[1]).collect();
+                        ys.iter().sum::<f32>() / ys.len().max(1) as f32
+                    };
+                    let of = |q: &V3| side(q) == right && (!lashes || (q[1] >= mid) == top);
+                    let mut gaps: Vec<(f32, V3)> = p.iter().filter(|q| of(q)).filter_map(off).collect();
+                    if gaps.len() < 8 {
+                        continue;
+                    }
+                    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let (gap, _) = gaps[gaps.len() / 10];
+                    if gap <= 0.001 {
+                        continue;
+                    }
+                    let n = gaps.iter().fold([0.0f32; 3], |s, (_, n)| [s[0] + n[0], s[1] + n[1], s[2] + n[2]]);
+                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+                    let step = (gap - 0.0003) / len;
+                    for q in p.iter_mut().filter(|q| of(q)) {
+                        for k in 0..3 {
+                            q[k] -= n[k] * step;
+                        }
+                    }
+                    moved = true;
+                }
+            }
+            if moved {
+                self.put(&a["POSITION"], &p);
+                let edge = |pick: fn(f32, f32) -> f32| -> V3 { std::array::from_fn(|k| p.iter().map(|q| q[k]).reduce(pick).unwrap_or(0.0)) };
+                let accessor = &mut self.json["accessors"][a["POSITION"].as_u64().unwrap_or(0) as usize];
+                (accessor["min"], accessor["max"]) = (json!(edge(f32::min)), json!(edge(f32::max)));
+            }
+        }
+    }
+
     /// The box of the parts `of` names: lowest and highest corner.
     fn bounds(&self, of: impl Fn(&str) -> bool) -> Option<(V3, V3)> {
         let mut out: Option<(V3, V3)> = None;
@@ -1654,4 +1757,8 @@ mod tests {
         assert_eq!(m.inverse().place(m.place([1.0, 2.0, 3.0])), [1.0, 2.0, 3.0]);
         assert_eq!(m.after(&m.inverse()).place([7.0, 8.0, 9.0]), [7.0, 8.0, 9.0]);
     }
+}
+
+fn dist2(a: &V3, b: &V3) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
 }

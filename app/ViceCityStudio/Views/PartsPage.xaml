@@ -41,6 +41,7 @@
                     <SelectorBarItem x:Name="UpgradesItem" Text="Upgrades" ToolTipService.ToolTip="The parts the game's tuning shops can fit to it: spoilers, bumpers, hoods"/>
                     <SelectorBarItem x:Name="LightsItem" Text="Lights and places" ToolTipService.ToolTip="Where the lamps shine from and how, where exhaust fumes and backfire come out, and where the license plates sit"/>
                     <SelectorBarItem x:Name="PlatesItem" Text="License plates" ToolTipService.ToolTip="Which of the game's plates it has, and what is on them"/>
+                    <SelectorBarItem x:Name="AnimItem" Text="Animations" ToolTipService.ToolTip="Open and shut the doors, the hood and the trunk, to see how the parts on them swing and what is behind them"/>
                 </SelectorBar>
             </StackPanel>
             <TextBlock x:Name="CarText" Grid.Column="1" Margin="14,10,0,0" VerticalAlignment="Center" FontSize="16" Opacity="0.7"/>
@@ -220,6 +221,23 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock x:Name="NothingText" Text="Click a part to edit it" Opacity="0.6" HorizontalAlignment="Center" Margin="12,60,12,0" TextWrapping="Wrap" TextAlignment="Center"/>
+                <ScrollViewer x:Name="AnimPanel" Visibility="Collapsed" Padding="0,0,12,0">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Animations" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
+                                   Text="Open the doors, the hood and the trunk to see how the parts on them swing. Only shown here: nothing of it is saved. How far the game opens them may differ."/>
+                        <StackPanel x:Name="AnimList" Spacing="6"/>
+                        <TextBlock x:Name="AnimNone" Text="This vehicle has no doors, hood or trunk that open" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="AnimAll" Content="Open all" HorizontalAlignment="Stretch" Click="AnimAll_Click"/>
+                            <Button x:Name="AnimNoneButton" Grid.Column="1" Content="Shut all" HorizontalAlignment="Stretch" Click="AnimShut_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
                 <ScrollViewer x:Name="PlatePanel" Visibility="Collapsed" Padding="0,0,12,0">
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="PlateTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
@@ -388,6 +406,8 @@
                                   ToolTipService.ToolTip="Spawned by a name of its own"/>
                         <TextBox x:Name="AddOnBox" Header="New car's model name" PlaceholderText="You spawn it by this name" Visibility="Collapsed" TextChanged="AddOn_Changed"/>
                         <TextBlock x:Name="AddOnText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        <CheckBox x:Name="CleanCheck" Content="Clean paint" Click="Clean_Click"
+                                  ToolTipService.ToolTip="The parts you put on get no rust, dirt or mud from the game car, and the game can't paint one door or the hood another colour. Takes effect when you save."/>
                         <TextBox x:Name="NameBox" Header="Mod name" TextChanged="NameBox_TextChanged"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>

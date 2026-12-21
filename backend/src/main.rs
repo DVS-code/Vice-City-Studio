@@ -78,6 +78,7 @@ use serde_json::json;
 use openvi_formats as ovf;
 
 mod anim;
+mod backfire;
 mod audio_file;
 mod bank;
 mod car_convert;
@@ -89,6 +90,7 @@ mod forza;
 mod forza_lock;
 mod forza_parts;
 mod forza_sound;
+mod fsb5;
 mod garment;
 mod garment_source;
 mod geometry_edit;
@@ -840,6 +842,37 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let (done, report) = parts::source_glb(&reader, &game, args.word(0, "file or entry")?, &args.list("bones"))?;
             write_out(&args.path("out")?, &done)?;
             report
+        }
+
+        // The backfire (backfire.rs): its rules in the game's vehicle effects, and a mod's own.
+        "backfire-info" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            backfire::info(&reader, &game)?
+        }
+        "backfire-build" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            let look: backfire::Look = match args.opts.get("look") {
+                Some(text) => serde_json::from_str(text).context("--look: {\"colour\": [r, g, b] or null, \"size\": factor}")?,
+                None => backfire::Look::default(),
+            };
+            backfire::build(&reader, &game, &look, &args.path("out")?)?
+        }
+        "backfire-forza" => backfire::forza_sounds(&args.path("forza")?, args.opts.get("bank").map(String::as_str), &args.path("out")?)?,
+        "backfire-pops" => {
+            // the WAV files of a folder (as backfire-forza writes a bank's)
+            let from = args.path("from")?;
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&from)
+                .with_context(|| format!("reading {}", from.display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
+                .collect();
+            files.sort();
+            let kind = args.opts.get("kind").map_or("both", String::as_str);
+            let gain = args.opts.get("gain").map(|g| g.parse::<f32>()).transpose().context("--gain: decibels")?.unwrap_or(0.0);
+            backfire::pops_plan(&files, kind != "crackles", kind != "bangs", gain)?
         }
 
         // Liveries (livery.rs): the car's paint in the five views, and a livery printed on the car.

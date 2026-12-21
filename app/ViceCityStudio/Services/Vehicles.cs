@@ -15,6 +15,10 @@ public sealed class ScenePiece
     public float[] Max { get; set; } = new float[3];
     /// <summary>The piece it hangs on (a window on its door).</summary>
     public string? On { get; set; }
+    /// <summary>Where its bone is: the hinge of a door, hood or trunk.</summary>
+    public float[]? Origin { get; set; }
+    /// <summary>Its bone's parent, a piece or not.</summary>
+    public string? Parent { get; set; }
 }
 
 /// <summary>Where an add-on model (by name64) goes on its vehicle.</summary>

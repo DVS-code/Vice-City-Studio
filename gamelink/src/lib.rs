@@ -434,6 +434,46 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
             car.door(door, v.on(at + 1), false).map_err(e)?;
             return none;
         }
+        // the customisation items the vehicle may have (what its shops offer), a line each: "hash slot 1" (1: fitted)
+        "vehicle_items" => {
+            let items = vehicle(g, v, 0)?.custom_items().map_err(e)?;
+            let lines: Vec<String> = items.iter().map(|i| format!("{:08x} {:08x} {}", i.hash, i.slot, u8::from(i.installed))).collect();
+            alloc::vec![Out::Text(lines.join("\n"))]
+        }
+        // fits (true) or takes off (false) a customisation item, by its hash
+        "vehicle_item" => {
+            let car = vehicle(g, v, 0)?;
+            let hash = v.int(1)? as u32;
+            if v.on(2) { car.add_custom_item(hash) } else { car.remove_custom_item(hash) }.map_err(e)?;
+            return none;
+        }
+        // a particle effect once on an entity: name or hash, entity, offset x y z, size, colour r g b (0 to 1; none: its own); true if it played
+        "fx_play" | "fx_fire" => {
+            let target = g.entity_from_handle(v.entity(1)?).map_err(e)?;
+            let colour = if v.has(8) { Some([v.num(6)?, v.num(7)?, v.num(8)?, 1.0]) } else { None };
+            let options = zrox::EffectOptions { scale: if v.has(5) { v.num(5)? } else { 1.0 }, colour, ..Default::default() };
+            // by its name ("veh_exhaust_backfire") or its hash
+            let effect = zrox::ParticleEffect::from_hash(if v.at(0).kind == INT { v.int(0)? as u32 } else { zrox::hash::joaat(&v.text(0)?.to_ascii_lowercase()) });
+            // "fx_fire": the same, for an effect of the game's own lists (veh_core) that no script list has
+            let played = if name == "fx_fire" { g.play_any_particle_effect_on(effect, &target, v.vec(2)?, options) } else { g.play_particle_effect_on(effect, &target, v.vec(2)?, options) };
+            alloc::vec![Out::Bool(played.is_ok())]
+        }
+        // a person of a model (name or hash) at x y z, heading: the entity, or false while the model loads (ask again)
+        "ped_spawn" => match g.spawn_ped(any_model(v, 0)?, v.vec(1)?, if v.has(4) { v.num(4)?.to_radians() } else { 0.0 }) {
+            Ok(p) => alloc::vec![Out::Entity(p.entity().handle().map_err(e)?)],
+            Err(zrox::Error::ModelStreaming) => alloc::vec![Out::Bool(false)],
+            Err(error) => return Err(e(error)),
+        },
+        // the mod shop's categories and options (engine, exhaust, turbo too): lines "item category fitted"; From VITrainer
+        "vehicle_shop" => {
+            let lines: Vec<String> = vehicle(g, v, 0)?.shop_items().map_err(e)?.iter().map(|i| format!("{:08x} {:08x} {}", i.hash, i.slot, i.installed as u8)).collect();
+            alloc::vec![Out::Text(lines.join("\n"))]
+        }
+        // the particle effects that can play now, by hash, a line each
+        "fx_list" => {
+            let all: Vec<String> = g.particle_effects().iter().map(|f| format!("{:08x}", f.hash())).collect();
+            alloc::vec![Out::Text(all.join("\n"))]
+        }
         "vehicle_names" => {
             let names: Vec<String> = g.vehicle_models().iter().map(|m| m.label()).collect();
             alloc::vec![Out::Text(names.join("\n"))]

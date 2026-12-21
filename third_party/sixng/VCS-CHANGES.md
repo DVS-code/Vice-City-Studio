@@ -14,4 +14,6 @@ An item's normal map is the second texture of its colour parameter (field `d689b
 
 `Part::sets` keeps an item's colour and normal textures by slot, and `wardrobe::remap_on` makes its texture overrides for another drawable of the same archive: `pedlook` puts the item's skin on the whole skin mesh in place of a cut, since a cut with two colour textures got no override and the body was left one flat colour (Lucia; `crates/sixng-core/src/pedlook.rs`).
 
+`KfProp::values_at` and `PtfxParticle::offset`: where each key's value and each particle rule start in the system page (not serialized), so Vice City Studio's backfire editor can write new colours, sizes and flame textures into the game's `veh_core` effect list (`crates/sixng-core/src/ptfx.rs`).
+
 Its `.git` folder is left out.

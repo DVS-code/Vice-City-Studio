@@ -423,7 +423,8 @@ public sealed class PartProject
                     return (JsonNode)l;
                 }).ToArray())
             }).ToArray()),
-            ["empty"] = new JsonArray(empty.Select(x => (JsonNode)x).ToArray())
+            ["empty"] = new JsonArray(empty.Select(x => (JsonNode)x).ToArray()),
+            ["clean"] = Clean
         };
     }
 
@@ -484,7 +485,16 @@ public sealed class PartProject
 
     /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
     /// <param name="Forza">what the Forza car it was converted from had changed, and the upgrades it came with (backend/src/forza_parts.rs)</param>
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null);
+    /// <param name="Clean">the new parts' paint takes no wear and is of one colour (<see cref="Clean"/>)</param>
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false);
+
+    /// <summary>The new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car has them, and no
+    /// panel (bonnet, door, bumper) that the game paints another colour. Mods saved before it was there have it off.</summary>
+    public bool Clean { get; set; }
+
+    /// <summary>Whether a saved mod's paint is <see cref="Clean"/>.</summary>
+    public static bool CleanOf(string path) =>
+        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).Clean;
 
     /// <summary>The converter's report of a Forza car; saved with the option each upgrade is in.</summary>
     public JsonNode? Forza
@@ -518,7 +528,7 @@ public sealed class PartProject
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;
-        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza);
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean);
         File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
     }
 

@@ -56,7 +56,7 @@ With a Forza car, **Configure** has a card **Engine sound**. It picks the sound 
 - A few cars have no engine sound of their own in Forza. Give those another one from the list.
 - The **Car Tuning Shop** plays the converted car's own sound on the dyno.
 - You can also give the car any other engine in the list. Those most like its own come first.
-- The engine pulling, coasting and idling come along. The horn, turbo, gear changes, backfires and the sound of the air intake stay the game car's.
+- The engine pulling, coasting and idling come along. The horn, turbo, gear changes, backfires and the sound of the air intake stay the game car's. The [Backfire Editor](09-backfire.md) can give every car Forza's backfire pops.
 - Most engines in the game are shared by several cars. So that those don't change, the sound takes the place of an engine only one car has, and that car gets your game car's old sound instead. Saving tells you which car it is.
 - A car [added as a new car](18-add-on-vehicles.md) uses the sound of the game car it is built on, so that one sounds the same.
 - Afterwards the recordings are in the mod like any others: open it in the [Sound Editor](07-sounds.md) to make them louder or replace one.
@@ -125,7 +125,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 
 The donor's own spoilers, skirts, splitters and other add-ons are emptied, because they would stick out of the new body. Fitting one in a tuning shop therefore shows nothing, unless a Forza car's [upgrade](#its-upgrades) took its place. You can put parts of your own into them on the Part Editor's [Upgrades](06-parts.md#upgrades) tab.
 
-Also the donor's wear and spawn looks: a game car that the game sometimes spawns rusty, dirty or with one door in another colour (the '97 Penumbra FF, the Tailgater S) does so as the converted car too.
+A converted car comes out with **Clean paint** on (beside the mod's name in the Part Editor): the game car's rust, dirt and mud stay off the new body, and the game can't paint one door or the hood in another colour, as it sometimes spawns the '97 Penumbra FF and the Tailgater S. Turn it off to keep the donor's wear and spawn looks.
 
 Known problems:
 - A Forza car whose mod put the whole body into one model (a body shell, such as one BMW M4 GTS pack) keeps its trunk lid in the body: the hood and doors open, the trunk lid doesn't.

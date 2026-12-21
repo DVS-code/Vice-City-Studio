@@ -204,6 +204,9 @@ pub struct KfProp {
     pub role: Option<&'static str>,
     /// (time 0..1, value vec4). Two-value properties use x/y as min/max.
     pub keys: Vec<(f32, [f32; 4])>,
+    /// Where each key's value vec4 starts in the system page, so that it can be changed in place.
+    #[serde(skip)]
+    pub values_at: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,6 +257,9 @@ pub struct PtfxParticle {
     /// id (+0x4c, after its one keyframe property) plus one. The atlas grid
     /// (columns x rows) is not stored here; see `flipbook_grid`.
     pub frames: Option<u32>,
+    /// Where the rule starts in the system page (not serialized).
+    #[serde(skip)]
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -282,16 +288,16 @@ fn kf_prop(r: &Resource, q: usize, at: usize) -> Option<KfProp> {
     if n != cap || n > 256 {
         return None;
     }
-    let keys = if n == 0 {
-        Vec::new()
+    let (keys, values_at) = if n == 0 {
+        (Vec::new(), Vec::new())
     } else {
         let kp = r.sys_off(r.u64(q + 0x10))?;
         (0..n).map(|k| {
             let e = kp + 0x20 * k;
-            (r.f32(e), [r.f32(e + 0x10), r.f32(e + 0x14), r.f32(e + 0x18), r.f32(e + 0x1c)])
-        }).collect()
+            ((r.f32(e), [r.f32(e + 0x10), r.f32(e + 0x14), r.f32(e + 0x18), r.f32(e + 0x1c)]), e + 0x10)
+        }).unzip()
     };
-    Some(KfProp { at: at as u32, id: format!("{id:08x}"), name: kfp_name(id), role: kfp_role(id), keys })
+    Some(KfProp { at: at as u32, id: format!("{id:08x}"), name: kfp_name(id), role: kfp_role(id), keys, values_at })
 }
 
 /// (hash, object offset) entries of a hash/pointer table: hash array at
@@ -369,7 +375,7 @@ pub fn rules(r: &Resource, info: &DrawableInfo) -> Option<PtfxRules> {
                 .map(|b| r.u32(b + 0x4c))
                 .filter(|&l| l < 4096)
                 .map(|l| l + 1);
-            PtfxParticle { name: name(h), keyframe_texture, behaviours, texture_refs, frames }
+            PtfxParticle { name: name(h), keyframe_texture, behaviours, texture_refs, frames, offset: o }
         })
         .collect();
     Some(PtfxRules { effects, emitters, particles })

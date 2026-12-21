@@ -1,4 +1,5 @@
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls;
 #if DEBUG
 // Drives the page without a mouse, for tests on a desktop nobody sees: VCS_TEST names a file of commands, one a line.
 using System.Globalization;
@@ -159,6 +160,10 @@ public sealed partial class PartsPage
                 return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(_savedAs == null ? "-" : Path.GetFileName(_savedAs))}, " +
                     $"{_project?.Parts.Count(p => !p.IsStock)} added parts, {_project?.Parts.Count(p => p.IsStock && p.Hidden)} hidden, add-on {AddOnName ?? "-"}";
             case "plan": return _project!.Plan(Pivot, _vehicle!.Parts, _options).ToJsonString();
+            // clean|on or clean|off: the Clean paint box; clean alone says how it is
+            case "clean":
+                if (a.Length > 1) { CleanCheck.IsChecked = a[1] == "on"; _savedAs = null; }
+                return $"clean {CleanCheck.IsChecked}";
             case "car":
             {
                 var v = (await Vehicles.AllAsync()).First(x => x.Name == a[2]);
@@ -238,6 +243,7 @@ public sealed partial class PartsPage
             case "wheels-tab": await ((PartsPage)ShellPage.Current.TestPage).ShowTestTabAsync(a[1] == "on"); await Task.Delay(1500); return ((PartsPage)ShellPage.Current.TestPage).WheelState();
             case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "light": return await ((LightingPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "backfire": return await ((BackfirePage)ShellPage.Current.TestPage).TestAsync(a);
             case "plug":
             {
                 if (a[1] == "open") { PluginPage.Open(a[2], a.Length > 3 ? a[3] : null, a.Length > 4 ? a[4] : null); await Task.Delay(800); return "ok"; }
@@ -284,6 +290,18 @@ public sealed partial class PartsPage
             }
             case "sounds": return await ((SoundsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "map": return await ((MapPage)ShellPage.Current.TestPage).TestAsync(a, folder);
+            case "opens":   // opens: the Animations tab and its openings; opens | <bone>|<0..1>: opens one; opens | all|<0..1>
+            {
+                if (!OnAnims) { await ShowViewAsync(AnimItem); await Task.Delay(300); }
+                if (a.Length > 2)
+                {
+                    // as the user does: by the switches
+                    foreach (var t in AnimList.Children.OfType<ToggleSwitch>().Where(t => a[1] == "all" || (string)t.Tag == a[1])) t.IsOn = F(a[2]) > 0.5f;
+                    await Task.Delay(1200);
+                }
+                var moved = _project!.Parts.Count(p => OpenOf(p) != Matrix4x4.Identity);
+                return $"openings: {string.Join(", ", OpeningsHere.Select(o => $"{o.Bone} {(_open.TryGetValue(o.Bone, out var f) ? f.Now : 0):0.00}"))}; {moved} parts moved; switches on {string.Join(",", AnimList.Children.OfType<ToggleSwitch>().Select(t => t.IsOn ? 1 : 0))}";
+            }
             case "shot":
                 File.WriteAllText(Path.Combine(folder, a[1] + ".req"), "");
                 for (int i = 0; i < 100 && File.Exists(Path.Combine(folder, a[1] + ".req")); i++) await Task.Delay(100);

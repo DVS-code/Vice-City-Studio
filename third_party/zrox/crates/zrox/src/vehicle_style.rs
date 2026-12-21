@@ -137,6 +137,14 @@ impl Vehicle<'_> {
             .collect())
     }
 
+    /// The mod shop's categories of this vehicle and their options (performance parts too, which
+    /// [`Self::custom_items`] doesn't have), the slot being the category's hash. From VITrainer's later Z-ROX.
+    pub fn shop_items(&self) -> Result<Vec<VehicleCustomItem>> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        Ok(unsafe { engine::vehicle_shop_items(v) }.into_iter().map(|(hash, slot, installed)| VehicleCustomItem { hash, slot, installed }).collect())
+    }
+
     /// Whether the vehicle currently has the customisation item `hash` installed.
     pub fn has_custom_item(&self, hash: u32) -> Result<bool> {
         let v = self.live()?;

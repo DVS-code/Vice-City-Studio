@@ -208,6 +208,8 @@ public sealed partial class PartsPage : Page
         ConvertedCars.Unsaved = vehicle.Name;
         NameBox.Text = car.Value.Name;
         SetAddOn(addOn);
+        // a converted car comes out clean: the game car's rust and odd panels are its own, not the new body's
+        CleanCheck.IsChecked = true;
         _engine = _pendingEngine;
         _pendingEngine = null;
         if (OnWheels) await ShowViewAsync(); else await ShowWheelsAsync();
@@ -394,7 +396,7 @@ public sealed partial class PartsPage : Page
         foreach (var b in new FrameworkElement[] { AddButton, UndoButton, RedoButton, PartsSeparator, ResetAllButton }) b.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (!on)
         {
-            if (OnLights || OnPlates) AddButton.Visibility = Visibility.Collapsed;
+            if (OnLights || OnPlates || OnAnims) AddButton.Visibility = Visibility.Collapsed;
             await Task.WhenAll(ShowTabAsync(), ShowWheelsAsync());
             return;
         }
@@ -489,6 +491,7 @@ public sealed partial class PartsPage : Page
             _vehicle = vehicle;
             _scene = scene;
             _view = view;
+            ShutAll();
             _paint = paint;
             (_options, _boneNames) = (options, null);
             foreach (var p in scene.Pieces)
@@ -503,6 +506,7 @@ public sealed partial class PartsPage : Page
             FillGroups();
             NameBox.Text = $"{vehicle.Name}-parts";
             SetAddOn(null);
+            CleanCheck.IsChecked = false;
             _engine = null;
             ResultBar.IsOpen = false;
             FillBones();
@@ -670,13 +674,13 @@ public sealed partial class PartsPage : Page
             _drawn.Remove(id);
         }
         Dress();
-        _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option));
+        _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option) || OnAnims);
 
         foreach (var p in _project.Parts)
         {
             if (ShapeOf(p) is not { } shape) continue;
             if (!_drawn.TryGetValue(p.Id, out var d)) d = Draw(p.Id, shape);
-            var place = Place(p);
+            var place = Place(p) * OpenOf(p);
             bool selected = _selection.Contains(p.Id);
             var colour = p.Light ? ColourOf(p) : Plain(p);
             var skin = $"{selected} {colour}";
@@ -708,6 +712,7 @@ public sealed partial class PartsPage : Page
         SyncRowSelection();
         ShowSelected();
         ShowPlatePanel();
+        ShowAnimPanel();
         UpdateGizmo();
         UpdateButtons();
         if (_fitted.Count > 0) ReadFitted();
@@ -717,7 +722,7 @@ public sealed partial class PartsPage : Page
     private void UpdateGizmo()
     {
         var p = Primary;
-        _gizmo.Update(p == null || p.Hidden || p.Light && _gizmo.Mode == GizmoMode.Size ? null : Pivot(p) + p.Pose.Move, _orbit);
+        _gizmo.Update(p == null || p.Hidden || OnAnims || p.Light && _gizmo.Mode == GizmoMode.Size ? null : Pivot(p) + p.Pose.Move, _orbit);
     }
 
     private void UpdateButtons()
@@ -730,7 +735,7 @@ public sealed partial class PartsPage : Page
             : OnUpgrades ? !_project!.IsConverted && _project.Parts.Any(p => p.Option != null && p.IsChanged) : _project!.IsChanged);
         SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
             && (AddOnName is not { } addOn || Vehicles.AddOnProblem(addOn, _project.Vehicle) == null);
-        ModeBar.Visibility = _project != null && !OnPlates ? Visibility.Visible : Visibility.Collapsed;
+        ModeBar.Visibility = _project != null && !OnPlates && !OnAnims ? Visibility.Visible : Visibility.Collapsed;
         HintText.Text = _project == null ? "" : OnPlates ? "Drag: look around  ·  Shift+drag: pan" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
     }
 
@@ -1423,6 +1428,8 @@ public sealed partial class PartsPage : Page
         ShowAddOn();
     }
 
+    private void Clean_Click(object sender, RoutedEventArgs e) => _savedAs = null;
+
     private void AddOn_Changed(object sender, RoutedEventArgs e)
     {
         _savedAs = null;
@@ -1576,6 +1583,7 @@ public sealed partial class PartsPage : Page
             if (again && open) await EditMod.RunAsync(EditMod.SaveEditorsAsync);
             // a part that was moved turns about its middle
             foreach (var p in project.Parts.Where(p => p.Option != null && !p.Hidden && !p.IsSpare && !p.Pose.IsNone)) await ReadShapeAsync(p);
+            project.Clean = CleanCheck.IsChecked == true;
             var plan = project.Plan(Pivot, _vehicle!.Parts, _options);
             // a converted car's livery (its own pictures, from Forza) goes into a texture of its own
             if (project.Parts.Any(p => !p.IsStock && p.OnCar && !p.Hidden && p.Finish == LiveryFinish))
@@ -1725,6 +1733,7 @@ public sealed partial class PartsPage : Page
             if (missing > 0) lost.Add($"{missing} of the vehicle's parts were not found.");
             NameBox.Text = Path.GetFileName(folder);
             SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)));
+            CleanCheck.IsChecked = PartProject.CleanOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);
             FillBones();
             Sync();

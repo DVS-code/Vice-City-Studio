@@ -1,3 +1,25 @@
+## 0.6.3 - 2026-12-21
+
+A Backfire Editor for the flame and the pops, an Animations tab that opens a car's doors in the Part Editor, clean paint for converted cars, and Lucia's eyelashes.
+
+**Backfire Editor** (new, under Vehicle Tools)
+
+- **The flame**: any colour, and bigger or smaller. A blue flame 2.5 times the game's size was seen in the game, both from a burnout with performance parts and at speed. The game has one backfire for every car, so it changes for all of them, trucks too. See [Backfire Editor](docs/09-backfire.md)
+- **The pops**: Forza Horizon 6's backfire sounds (V8, I4, Rotary and eight more) from your copy of Forza take the place of the game's pops. **Play one** plays them in the app. Choose all pops, or only the bangs or the crackles (each car has one kind, or none).
+
+**Part Editor**
+
+- **Animations** tab: a switch for each door, the hood and the trunk swings it open in the view, with what you put on it. **Open all** and **Shut all** too. See [Animations](docs/06-parts.md#animations)
+- **Clean paint**, beside the mod's name: the parts you put on get none of the game car's rust, dirt or mud, and the game can't paint one door or the hood another colour. It is on for converted cars: a Silvia on the '97 Penumbra FF had rust patches and a white door in the game, and is clean now. For a car you converted before, open it, tick **Clean paint** and save it again.
+
+**Character Editor**
+
+- Lucia's upper eyelashes stand out from the edge of her lids, as in the game. They lay flat along the lid before. Jason's are as they were.
+
+**Scripts**
+
+- New: `vehicle.shop(car)` lists what the car's mod shop offers (engine, exhaust, turbo too), and `vehicle.item(car, item, true)` fits one. `fx.fire("veh_exhaust_backfire", car, ...)` plays one of the game's effects, `ped.spawn(...)` puts a person in the world. See [Scripts](docs/09-scripts.md)
+
 ## 0.6.2 - 2026-12-21
 
 Your own models with all their pictures in the game, shadows and the time of day in the Map Editor, converted cars whose hood opens and whose lamps have their points of light, eyebrows, eyelashes and stubble in the Character Editor, and a fix for larp-more-better.

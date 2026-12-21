@@ -73,6 +73,14 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 - `vehicle.engine(car, true)`: starts or stops the engine
 - `vehicle.lights(car, true, false)`: headlights, then high beams, on or off
 - `vehicle.door(car, 0, true)`, `vehicle.dirt(car, 0)`: opens a door, or sets how dirty the car is
+- `vehicle.shop(car)`: what the car's mod shop offers, engine, exhaust and turbo too: one line each, the item, its
+  category and whether it is fitted
+- `vehicle.item(car, item, true)`: fits an item of the shop (a number from `vehicle.shop`, such as `0x83fd8e1a`);
+  `false` takes it off. It takes a few seconds before the car has it
+- `fx.fire("veh_exhaust_backfire", car, x, y, z, size)`: plays a particle effect of the game once, at `x, y, z` from the
+  middle of a thing (metres to the side, forward, up). `r, g, b` after the size (0 to 1) colour it, if the effect takes
+  a colour. `fx.play` does the same for effects that scripts have loaded, and `fx.list()` lists those
+- `ped.spawn("player_story000_00", x, y, z, heading)`: puts a person there. It gives back `false` while the model loads: ask again
 - `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.heading(car)`, `entity.delete(car)`: where a thing is
 - `model.info("prop_am_utilitypole_02a")`: whether the game has that model, whether it is loaded, and its kind
 - `object.spawn("prop_am_utilitypole_02a", x, y, z, heading)`: puts a prop there. It works only while a prop of that
@@ -91,6 +99,6 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 ## What to know
 
 - The functions of the game work with version 1.0.2.1 of the Xbox build. With another, scripts run without them, and the log says so.
-- `camera.look`, `camera.off` and `vehicle.speed` have been checked in the game.
+- `camera.look`, `camera.off`, `vehicle.speed`, `vehicle.shop`, `vehicle.item`, `fx.fire` and `ped.spawn` have been checked in the game.
 - Scripts can't read or write files of the PC, or start programs.
 - Story mode only.
