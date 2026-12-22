@@ -198,6 +198,18 @@
                         <ToggleButton x:Name="BeamsMode" Content="All beams" Style="{StaticResource ModeStyle}" Click="Beams_Click" Visibility="Collapsed"/>
                         <AppBarSeparator/>
                         <Button Content="Frame" Style="{StaticResource GhostAccentButtonStyle}" Click="Frame_Click" ToolTipService.ToolTip="F"/>
+                        <ToggleButton x:Name="LightsButton" Content="Generate lights" Style="{StaticResource ModeStyle}" Click="Lights_Click" Visibility="Collapsed"
+                                      ToolTipService.ToolTip="The car at night with its lamps on, as the game lights them"/>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="NightBar" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,58,0,0" Padding="4" CornerRadius="8"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <ToggleButton x:Name="NightHigh" Content="High beams" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
+                        <ToggleButton x:Name="NightFog" Content="Fog lights" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
+                        <ToggleButton x:Name="NightBrake" Content="Brakes" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
+                        <ToggleButton x:Name="NightTurn" Content="Indicators" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
+                        <ToggleButton x:Name="NightReverse" Content="Reversing" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
                     </StackPanel>
                 </Border>
                 <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">

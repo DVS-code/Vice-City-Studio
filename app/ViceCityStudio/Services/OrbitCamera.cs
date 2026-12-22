@@ -106,10 +106,10 @@ public sealed class OrbitCamera : IViewCamera
 
 #if DEBUG
     /// <summary>Tests: looks at a box from a given side (radians around y, 0 towards +z) and nearly level.</summary>
-    internal void TestLook(SharpDX.BoundingBox bounds, float yaw, float room)
+    internal void TestLook(SharpDX.BoundingBox bounds, float yaw, float room, float pitch = 0.05f)
     {
         _yaw = yaw;
-        _pitch = 0.05f;
+        _pitch = pitch;
         GoTo(bounds, room);
     }
 #endif

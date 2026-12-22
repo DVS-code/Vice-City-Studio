@@ -22,6 +22,11 @@ use crate::{opus, xma};
 pub const PLAIN: u8 = 0;
 pub const XMA2: u8 = 5;
 pub const OPUS: u8 = 11;
+
+/// The bits an XMA2 frame of ours gets: 150 kbit/s at 32 kHz. The game's own engine recordings have about 900 (55 to 65
+/// kbit/s); at 1,600 Forza's Integra came 31 dB clean of coding noise and only 7 to 9 dB in its quiet top bands (a hiss), at
+/// 2,400 39 and 15 to 16 dB. The game's engine banks go up to 15 MB; ours are 1 to 3 MB.
+pub const XMA_BITS: usize = 2400;
 const PAGE: usize = 2048;
 const NO_LOOP: u32 = u32::MAX;
 
@@ -119,6 +124,32 @@ impl Bank {
         self.tags.iter().find(|t| t.0 == name)?.1.iter().find(|t| t.0 == ty).copied()
     }
 
+    /// How large the bank was, before any change.
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
+    /// A recording as it was in the game's bank, before any change.
+    pub fn decode_original(&self, name: u32) -> Result<(Head, Vec<f32>)> {
+        Bank::new(self.data.clone())?.decode(name)
+    }
+
+    /// How many bytes of the sound a recording had in the game's bank, before any change.
+    pub fn room(&self, name: u32) -> Option<usize> {
+        Some(self.tag(name, 0x55)?.1)
+    }
+
+    /// How many bytes of the sound a recording has now.
+    pub fn sound_bytes(&self, name: u32) -> Option<usize> {
+        Some(self.bytes(name, 0x55)?.len())
+    }
+
+    /// The bytes of a recording's sound, as coded.
+    #[cfg(test)]
+    pub fn sound(&self, name: u32) -> Option<&[u8]> {
+        self.bytes(name, 0x55)
+    }
+
     fn bytes(&self, name: u32, ty: u8) -> Option<&[u8]> {
         let t = self.tag(name, ty)?;
         Some(self.new.get(&t.3).map_or(&self.data[t.2..t.2 + t.1], Vec::as_slice))
@@ -181,6 +212,18 @@ impl Bank {
     /// Puts another sound in place of a recording: `samples` at its rate and with its channels, and for an engine that goes
     /// through its speeds the turns in them.
     pub fn replace(&mut self, name: u32, samples: &[f32], grains: Option<&Grains>) -> Result<()> {
+        self.replace_sized(name, samples, grains, None)
+    }
+
+    /// The largest Opus packet of a recording in the game's bank (its packets are of varying size; this is the most).
+    pub fn opus_packet(&self, name: u32) -> Option<usize> {
+        let t = self.tag(name, 0x55)?;
+        packets(&self.data[t.2..t.2 + t.1]).iter().map(Vec::len).max()
+    }
+
+    /// `replace`, with Opus packets of `size` bytes (a lower bit rate) in place of the size they had in the game's bank, or
+    /// XMA2 frames of about `size` bits in place of `XMA_BITS`.
+    pub fn replace_sized(&mut self, name: u32, samples: &[f32], grains: Option<&Grains>, size: Option<usize>) -> Result<()> {
         let head = self.head(name).context("there is no such recording in the bank")?;
         let channels = usize::from(head.channels);
         ensure!(samples.len() >= channels, "there is no sound in it");
@@ -195,7 +238,7 @@ impl Bank {
                 ensure!(channels == 1, "a recording in a form that can't be written (XMA2 in stereo)");
                 // a loop is gone round in whole blocks
                 let heard = if head.looped { (frames / 128).max(1) * 128 } else { frames };
-                let e = xma::encode(&samples[..heard.min(samples.len())], 1600)?;
+                let e = xma::encode(&samples[..heard.min(samples.len())], size.unwrap_or(XMA_BITS))?;
                 let blocks = heard.div_ceil(128) as u32;
                 set(&mut h, 8, &(xma::RATE as u16).to_le_bytes());
                 set(&mut h, 16, &blocks.to_le_bytes());
@@ -216,8 +259,9 @@ impl Bank {
                 (e.samples, heard)
             }
             OPUS => {
-                // packets of the size it had
-                let size = packets(self.bytes(name, 0x55).unwrap()).iter().map(Vec::len).max().unwrap_or(160).clamp(80, 1275);
+                // packets of the size it had in the game's bank (not of an earlier change)
+                let t = self.tag(name, 0x55).unwrap();
+                let size = size.unwrap_or_else(|| packets(&self.data[t.2..t.2 + t.1]).iter().map(Vec::len).max().unwrap_or(160).clamp(80, 1275));
                 let packets = opus::encode(samples, head.channels, size)?;
                 let (data, starts) = paged(&packets)?;
                 put.insert(0x55, data);
@@ -257,6 +301,28 @@ impl Bank {
             }
         }
         Ok(())
+    }
+
+    /// The file as it was, each changed part written where it was (it may not be larger), so that the file keeps its size
+    /// and every part its place. The game's audio metadata keeps a resident bank's size and the part of it held in memory
+    /// (core.metadata `85428c98e5b4a8a6`: vehicles.extras 2,948,832 bytes, header 26,624, 2,314,368 in memory): a bank laid
+    /// out again, larger or smaller, stopped its sounds.
+    pub fn write_in_place(&self) -> Result<Vec<u8>> {
+        let mut out = self.data.clone();
+        for t in self.tags.iter().flat_map(|(_, l)| l.iter()) {
+            let Some(bytes) = self.new.get(&t.3) else { continue };
+            ensure!(bytes.len() <= t.1, "a changed part is larger than the room it had ({} bytes, room {})", bytes.len(), t.1);
+            out[t.2..t.2 + t.1].fill(0);
+            out[t.2..t.2 + bytes.len()].copy_from_slice(bytes);
+            let v = u64::from(t.0) << 56 | (bytes.len() as u64) << 28 | t.2 as u64;
+            out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    /// Whether every changed part fits the room it had.
+    pub fn fits(&self) -> bool {
+        self.tags.iter().flat_map(|(_, l)| l.iter()).all(|t| self.new.get(&t.3).is_none_or(|b| b.len() <= t.1))
     }
 
     /// The file: the header, then each tag's bytes in the order they had, with the space between them that they had.

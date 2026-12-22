@@ -82,6 +82,17 @@ public static class ModInstaller
             log?.Invoke($"Mod loader: {Vicerpf.InstallLoader()}");
         }
         if (NoRoom(folder) is { } wrong) return wrong;
+        // the first mod of an archive has the archive copied out of the game first: minutes for the large ones (a 0.5 GB one took
+        // 2 s), where later installs take seconds
+        var fresh = Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName).OfType<string>()
+            .Where(n => !File.Exists(Path.Combine(App.Settings.ModsFolder, "rpf", n)))
+            .Where(n => new FileInfo(Path.Combine(App.Settings.GameFolder, n)) is { Exists: true, Length: > 1L << 30 }).ToList();
+        if (fresh.Count > 0 && log is { } said)
+        {
+            var first = $"The first install of {string.Join(", ", fresh)} copies {(fresh.Count == 1 ? "it" : "them")} from the game, which takes a few minutes.";
+            log = line => said($"{first}\n{line}");
+            said(first);
+        }
         if (await Task.Run(() => Unlisted(folder)) is { } missed)
         {
             App.Log($"install: {folder}: {missed} is not in the mod's list of files; the list is made again");

@@ -180,6 +180,137 @@ pub fn forza_sounds(forza: &Path, name: Option<&str>, out: &Path) -> Result<Valu
     Ok(json!({ "banks": list }))
 }
 
+/// Decibels a pop of Forza's is made louder than the game's own it replaces, by loudness (its peaks rounded off).
+pub const POPS_GAIN: f32 = 6.0;
+
+/// The pictures the game draws the backfire's flame with (in its loose texture stores): grey masks, which the game
+/// colours through a ramp (`FLAME` black to red, orange, yellow and white; `WHITE_FLAME` black to white, for a flame of
+/// another colour). `side`: four flame tongues side by side; `top`: four puffs, two by two; `linger`: 32 frames of
+/// flicker, eight by four.
+pub const FLAME_PICTURES: [(&str, u64); 5] = [
+    ("side", 0x7bae_5919_0d73_3de4),
+    ("top", 0x867a_407a_9bb1_d47b),
+    ("linger", 0x6006_e579_d6aa_3347),
+    ("ramp", 0xc409_498b_4c09_288b),
+    ("white", WHITE_FLAME),
+];
+
+/// Writes the flame's pictures into `out` as `<name>.rgba`: width and height (u32 each), then the pixels (RGBA, 8 bits); and the effect's
+/// recipe (`info`) as `recipe.json`: how the pictures grow, move, colour and fade.
+pub fn flame_pictures(reader: &Reader, game: &Path, out: &Path) -> Result<Value> {
+    let stores = sixng_core::ttpf::global(game);
+    std::fs::create_dir_all(out)?;
+    std::fs::write(out.join("recipe.json"), serde_json::to_vec(&info(reader, game)?)?)?;
+    let mut made = Vec::new();
+    for (name, hash) in FLAME_PICTURES {
+        let (store, t) = stores.get(hash).with_context(|| format!("the flame's picture {hash:016x} isn't in the game's texture stores"))?;
+        let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t)?, 0)?;
+        let mut file = Vec::with_capacity(8 + rgba.len());
+        file.extend_from_slice(&w.to_le_bytes());
+        file.extend_from_slice(&h.to_le_bytes());
+        file.extend_from_slice(&rgba);
+        let to = out.join(format!("{name}.rgba"));
+        std::fs::write(&to, file).with_context(|| format!("writing {}", to.display()))?;
+        made.push(json!({ "name": name, "file": to, "width": w, "height": h }));
+    }
+    Ok(json!({ "pictures": made }))
+}
+
+/// Writes the patterns that lamps shine into `out` as `<name>.beam`: width and height (u32 each), then red, green and blue of each pixel (f32), in the
+/// largest size of at most `most` pixels across. Their brightest places are far over 1 (BC6H). One that isn't there is left out.
+pub fn beams(game: &Path, list: &[(String, u64)], most: u32, out: &Path) -> Result<Value> {
+    let stores = sixng_core::ttpf::global(game);
+    std::fs::create_dir_all(out)?;
+    let mut made = Vec::new();
+    for (name, hash) in list {
+        let Some((store, t)) = stores.get(*hash) else { continue };
+        let data = store.data(t)?;
+        // the size asked for, or, of one kept in one size, that one
+        let smaller = (0..8).find(|m| (t.width >> m).max(t.height >> m) <= most).unwrap_or(0);
+        let read = |mip: u32| -> Result<(Vec<f32>, u32, u32)> {
+            if let Ok((v, channels, w, h)) = sixng_core::ttpf::decode_float_slice(t, &data, mip, 0) {
+                return Ok((v.chunks(channels as usize).flat_map(|p| [0, 1, 2].map(|k| p.get(k).copied().unwrap_or(p[0]))).collect(), w, h));
+            }
+            let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &data, mip)?;
+            Ok((rgba.chunks(4).flat_map(|p| [0, 1, 2].map(|k| f32::from(p[k]) / 255.0)).collect(), w, h))
+        };
+        let (mut rgb, mut w, mut h) = read(smaller).or_else(|_| read(0))?;
+        while w.max(h) > most && w > 1 && h > 1 {
+            let (nw, nh) = (w / 2, h / 2);
+            rgb = (0..nh).flat_map(|y| (0..nw).flat_map(move |x| (0..3u32).map(move |k| (x, y, k)))).map(|(x, y, k)| {
+                [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(a, b)| rgb[(((2 * y + b) * w + 2 * x + a) * 3 + k) as usize]).sum::<f32>() / 4.0
+            }).collect();
+            (w, h) = (nw, nh);
+        }
+        let file: Vec<u8> = w.to_le_bytes().into_iter().chain(h.to_le_bytes()).chain(rgb.iter().take((w * h * 3) as usize).flat_map(|v| v.max(0.0).to_le_bytes())).collect();
+        let to = out.join(format!("{name}.beam"));
+        std::fs::write(&to, file).with_context(|| format!("writing {}", to.display()))?;
+        made.push(json!({ "name": name, "width": w, "height": h, "most": rgb.iter().copied().fold(0.0, f32::max) }));
+    }
+    Ok(json!({ "pictures": made }))
+}
+
+/// The WAV files of a folder (as `forza_sounds` writes a bank's), in order.
+pub fn wavs(from: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(from)
+        .with_context(|| format!("reading {}", from.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Which pops an engine object of the sound index leads to: `bangs`, `crackles` or `none` (no car has both).
+pub fn kind_of(index: &Value, object: &str) -> &'static str {
+    let ids: Vec<&str> = index["objects"][object]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_u64())
+        .map(|n| &index["recordings"][n as usize])
+        .filter(|r| r["bank"] == POPS_BANK)
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    if ids.iter().any(|id| BANGS.contains(id)) {
+        "bangs"
+    } else if ids.iter().any(|id| CRACKLES.contains(id)) {
+        "crackles"
+    } else {
+        "none"
+    }
+}
+
+/// The pops as the game will play them, as WAV files in `out`: Forza's sounds in `from` put in as a mod puts them
+/// (`backfire-pops`), or the game's own; `kind` both, bangs or crackles. With `car`: which pops it has.
+pub fn try_pops(ctx: (&Path, Option<std::path::PathBuf>, &Path), from: Option<&Path>, kind: &str, gain: f32, car: Option<(&str, Option<&Path>)>, out: &Path) -> Result<Value> {
+    let (game, names, index_dir) = ctx;
+    let (bangs, crackles) = (kind != "crackles", kind != "bangs");
+    let changes: Vec<crate::sounds::Change> = match from {
+        Some(dir) => serde_json::from_value(pops_plan(&wavs(dir)?, bangs, crackles, gain)?["sounds"].take())?,
+        None => Vec::new(),
+    };
+    let own: Vec<&str> = if from.is_some() {
+        Vec::new()
+    } else {
+        BANGS.iter().filter(|_| bangs).chain(CRACKLES.iter().filter(|_| crackles)).copied().collect()
+    };
+    let mut pops = crate::sounds::try_all(game, names.clone(), POPS_BANK, &changes, &own, out)?;
+    for p in &mut pops {
+        let bang = p["id"].as_str().is_some_and(|id| BANGS.contains(&id));
+        p["kind"] = json!(if bang { "bang" } else { "crackle" });
+    }
+    let car = match car {
+        Some((name, folder)) => {
+            let index = crate::sounds::index(game, names, index_dir)?;
+            crate::sounds::heard_engine(&index, name, folder)?.0.map(|o| kind_of(&index, &o))
+        }
+        None => None,
+    };
+    Ok(json!({ "pops": pops, "car": car }))
+}
+
 /// A Sound Editor plan that puts the WAV files `files` in the place of the game's pops (`bangs`, `crackles` or both),
 /// each recording given the file nearest it in its place among them by length.
 pub fn pops_plan(files: &[std::path::PathBuf], bangs: bool, crackles: bool, gain: f32) -> Result<Value> {

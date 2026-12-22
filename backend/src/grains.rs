@@ -137,6 +137,16 @@ fn cut(x: &[f32], speeds: &[f32]) -> Vec<Grain> {
     out
 }
 
+/// Each turn's peak measured again from `x`, as after its loudest moments were brought down.
+pub fn remeasure(grains: &mut Grains, x: &[f32]) {
+    let ends: Vec<usize> = grains.grains.iter().skip(1).map(|g| g.at as usize).chain([x.len()]).collect();
+    for (g, end) in grains.grains.iter_mut().zip(ends) {
+        let (from, to) = ((g.at as usize).min(x.len()), end.min(x.len()));
+        g.peak = x[from..to.max(from)].iter().fold(0f32, |a, b| a.max(b.abs()));
+    }
+    around(&mut grains.grains);
+}
+
 fn around(all: &mut [Grain]) {
     let peaks: Vec<f32> = all.iter().map(|g| g.peak).collect();
     for (i, g) in all.iter_mut().enumerate() {

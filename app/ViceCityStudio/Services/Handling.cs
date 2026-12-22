@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Globalization;
 using System.Text;
 using System.Xml;
@@ -21,7 +23,8 @@ public sealed record HandlingValues(TorquePoint[] Curve, float PeakTorque, float
 /// <summary>A vehicle's handling: its numbers, and where each block of them comes from.</summary>
 /// <param name="EngineFrom">null when the vehicle's own entry has its engine; else the entry it takes it from (other vehicles share it)</param>
 /// <param name="GearsFrom">the same for its gearbox</param>
-public sealed record VehicleHandling(string Vehicle, HandlingValues Values, HandlingValues Game, uint? EngineFrom, uint? GearsFrom)
+/// <param name="NewCar">the new car the open mod makes of the vehicle, when these are that car's own numbers and not the vehicle's</param>
+public sealed record VehicleHandling(string Vehicle, HandlingValues Values, HandlingValues Game, uint? EngineFrom, uint? GearsFrom, string? NewCar = null)
 {
     public bool OwnEngine => EngineFrom == null;
     public bool OwnGears => GearsFrom == null;
@@ -169,15 +172,97 @@ public static class Handling
             gears.TopSpeed, mass);
     }
 
-    /// <summary>A vehicle's handling, with the mod's changes; null when the game has none for it (trailers, trains, …).</summary>
+    /// <summary>A vehicle's handling, with the mod's changes; null when the game has none for it (trailers, trains, …). For a vehicle the mod
+    /// makes a new car of, the new car's.</summary>
     public static async Task<VehicleHandling?> OfAsync(string vehicle)
     {
         var (game, mine, _) = await OpenAsync();
         uint key = Vehicles.Joaat(vehicle);
         if (ValuesOf(game, key) is not { } stock) return null;
-        var now = mine != null && ValuesOf(mine, key) is { } m ? m : stock;
+        var own = OwnOf(EditMod.Folder, vehicle);
+        var now = own is { } car ? Changed(game, key, stock, car.Entry) : mine != null && ValuesOf(mine, key) is { } m ? m : stock;
         uint? From(Func<Raw, bool> has) => Owner(game, key, has) is { } o && o != key ? o : null;
-        return new(vehicle, now, stock, From(r => r.Engine != null), From(r => r.Gears != null));
+        return new(vehicle, now, stock, From(r => r.Engine != null), From(r => r.Gears != null), own?.Name);
+    }
+
+    // ---- a new car's own ----
+
+    // vicerpf (`mod addon`, src/pso/handling.rs) gives a new car a copy of its donor's entry; the file beside the handling says so and holds
+    // what is changed in the copy, by path
+    private const string PeakPath = "88D3A1A3/81B322E1", FinalPath = "6FDD2F18/50FEE6C4", RatioPath = "6FDD2F18/15ADD5EF";
+
+    private static string OwnFile(string folder) => Path.Combine(folder, Entry.Replace('/', Path.DirectorySeparatorChar)) + ".vcsadd";
+
+    /// <summary>The new car the mod makes of <paramref name="vehicle"/> and its entry in the file; null when it makes none, or was saved before
+    /// new cars had handling of their own.</summary>
+    private static (string Name, JsonObject Entry, JsonNode File)? OwnOf(string folder, string vehicle)
+    {
+        var (car, addOn) = PartProject.CarOf(folder);
+        return addOn != null && vehicle.Equals(car, StringComparison.OrdinalIgnoreCase) ? OwnNamed(folder, addOn) : null;
+    }
+
+    private static (string Name, JsonObject Entry, JsonNode File)? OwnNamed(string folder, string? addOn)
+    {
+        var file = OwnFile(folder);
+        if (!File.Exists(file) || JsonNode.Parse(File.ReadAllText(file)) is not { } node) return null;
+        var entry = node["handling"]?.AsArray().OfType<JsonObject>().FirstOrDefault(e => addOn == null || addOn.Equals((string?)e["name"], StringComparison.OrdinalIgnoreCase));
+        return entry == null ? null : ((string)entry["name"]!, entry, node);
+    }
+
+    private static void WriteOwn(string folder, JsonNode node) => File.WriteAllText(OwnFile(folder), node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+    /// <summary><paramref name="stock"/> with the changes of a new car's entry.</summary>
+    private static HandlingValues Changed(Dictionary<uint, Raw> game, uint key, HandlingValues stock, JsonObject entry)
+    {
+        var at = (entry["values"]?.AsArray() ?? new()).ToDictionary(v => (string)v!["at"]!, v => (float)v!["now"]!.GetValue<double>());
+        var ratios = stock.Ratios.ToArray();
+        var places = Forward(game, key);
+        for (int i = 0; i < ratios.Length && i < places.Count; i++) if (at.TryGetValue($"{RatioPath}[{places[i]}]", out var r)) ratios[i] = r;
+        return stock with
+        {
+            PeakTorque = at.TryGetValue(PeakPath, out var peak) ? peak : stock.PeakTorque,
+            FinalDrive = at.TryGetValue(FinalPath, out var final) ? final : stock.FinalDrive,
+            Ratios = ratios
+        };
+    }
+
+    /// <summary>Where the forward gears are in the entry's list of ratios (the reverse gear is in it too).</summary>
+    private static List<int> Forward(Dictionary<uint, Raw> game, uint key) =>
+        game.TryGetValue(key, out var raw) && raw.Gears is { } g ? Enumerable.Range(0, g.All.Length).Where(i => g.All[i] > 0).ToList() : new();
+
+    /// <summary>What differs from the game's in <paramref name="values"/>, of the blocks the entry has itself, as the new car's file has it.</summary>
+    private static JsonArray Changes(Dictionary<uint, Raw> game, uint key, HandlingValues stock, HandlingValues values)
+    {
+        var list = new JsonArray();
+        void Set(string at, float was, float now) { if (was != now) list.Add(new JsonObject { ["at"] = at, ["now"] = double.Parse(Text(now), CultureInfo.InvariantCulture) }); }
+        if (game[key].Engine != null) Set(PeakPath, stock.PeakTorque, values.PeakTorque);
+        if (game[key].Gears == null) return list;
+        Set(FinalPath, stock.FinalDrive, values.FinalDrive);
+        var places = Forward(game, key);
+        for (int i = 0; i < places.Count && i < values.Ratios.Length; i++) Set($"{RatioPath}[{places[i]}]", stock.Ratios[i], values.Ratios[i]);
+        return list;
+    }
+
+    /// <summary>Keeps a new car's tune when its mod <paramref name="from"/> is built anew in <paramref name="to"/>. A mod saved before new cars
+    /// had handling of their own tuned the donor in their place: that tune goes to the new car, and the donor gets the game's numbers back.</summary>
+    public static async Task KeepOwnAsync(string from, string to, string vehicle, string addOn)
+    {
+        if (OwnNamed(to, addOn) is not { } made) return;
+        if (OwnNamed(from, null) is { } was)
+        {
+            if (was.Entry["values"] is not { } values) return;
+            made.Entry["values"] = values.DeepClone();
+            WriteOwn(to, made.File);
+            return;
+        }
+        var (game, _, file) = await OpenAsync();
+        uint key = Vehicles.Joaat(vehicle);
+        var tuned = file.In(to);
+        if (!File.Exists(tuned) || ValuesOf(game, key) is not { } stock) return;
+        if (ValuesOf(await Task.Run(() => Read(XDocument.Load(tuned))), key) is not { } mine || Changes(game, key, stock, mine) is not { Count: > 0 } changes) return;
+        made.Entry["values"] = changes;
+        WriteOwn(to, made.File);
+        await PutAsync(tuned, file.Stock, game, new[] { (vehicle, (HandlingValues?)null) });
     }
 
     /// <summary>The vehicles of <paramref name="names"/> whose block comes from the same entry as <paramref name="vehicle"/>'s.</summary>
@@ -201,10 +286,24 @@ public static class Handling
     {
         if (changes.Count == 0) return;
         var (game, _, file) = await OpenAsync();
-        var mine = file.In(EditMod.Folder);
-        await Task.Run(() =>
+        var others = new List<(string Vehicle, HandlingValues? Values)>();
+        foreach (var change in changes)
         {
-            var doc = XDocument.Load(File.Exists(mine) ? mine : file.Stock, LoadOptions.PreserveWhitespace);
+            uint key = Vehicles.Joaat(change.Vehicle);
+            if (OwnOf(EditMod.Folder, change.Vehicle) is not { } own || ValuesOf(game, key) is not { } stock) { others.Add(change); continue; }
+            var values = Changes(game, key, stock, change.Values ?? stock);
+            if (values.Count > 0) own.Entry["values"] = values; else own.Entry.Remove("values");
+            WriteOwn(EditMod.Folder, own.File);
+        }
+        if (others.Count > 0) await PutAsync(file.In(EditMod.Folder), file.Stock, game, others);
+        _mineFile = null;
+    }
+
+    /// <summary>Writes vehicles' numbers into the copy <paramref name="mine"/> of the game's handling <paramref name="stock"/>.</summary>
+    private static Task PutAsync(string mine, string stock, Dictionary<uint, Raw> game, IReadOnlyCollection<(string Vehicle, HandlingValues? Values)> changes) =>
+        Task.Run(() =>
+        {
+            var doc = XDocument.Load(File.Exists(mine) ? mine : stock, LoadOptions.PreserveWhitespace);
             // one name (0xA851F143, no vehicle's) has two entries: the first is taken, as when reading
             var items = new Dictionary<uint, XElement>();
             foreach (var i in doc.Root!.Element(List)?.Elements("Item") ?? Enumerable.Empty<XElement>()) items.TryAdd(WheelCatalog.Hash(i.Element(Name)!.Value), i);
@@ -215,7 +314,7 @@ public static class Handling
                 Put(items.GetValueOrDefault(key) ?? throw new ToolException($"The game has no handling entry for {vehicle}."), values);
             }
             Directory.CreateDirectory(Path.GetDirectoryName(mine)!);
-            if (SameAsGame(doc, file.Stock))
+            if (SameAsGame(doc, stock))
             {
                 if (File.Exists(mine)) File.Delete(mine);
             }
@@ -226,8 +325,6 @@ public static class Handling
                 doc.Save(writer);
             }
         });
-        _mineFile = null;
-    }
 
     /// <summary>Writes <paramref name="values"/> into the blocks the entry <paramref name="item"/> has itself.</summary>
     private static void Put(XElement item, HandlingValues values)

@@ -41,6 +41,8 @@ public sealed partial class PartsPage
     private async Task ShowTabAsync()
     {
         bool on = OnLights;
+        if (!on) await SetNightAsync(false);
+        LightsButton.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         if (!OnAnims) ShutAll();
         else FillAnims();
         _selection.RemoveAll(id => _project?[id] is not { } p || (p.Light, p.Option != null) != (on, OnUpgrades) || OnPlates || OnAnims);
@@ -181,7 +183,7 @@ public sealed partial class PartsPage
     private void SyncBeams()
     {
         if (_viewport is not { } viewport) return;
-        var now = !OnLights || _project == null ? new List<PartState>()
+        var now = _night || !OnLights || _project == null ? new List<PartState>()
             : _project.Parts.Where(p => p is { Light: true, Hidden: false } && (BeamsMode.IsChecked == true || _selection.Contains(p.Id)) && _lamps?.Of(p.Bone) != null).ToList();
         foreach (var id in _beams.Keys.Except(now.Select(p => p.Id)).ToList())
         {
@@ -453,6 +455,23 @@ public sealed partial class PartsPage
             case "both": BothSides.IsChecked = a[2] == "on"; break;
             case "beams": BeamsMode.IsChecked = a[2] == "on"; SyncBeams(); break;
             case "look": _look!.Test(a[2], a[3]); break;
+            // night | on or off; press | high, fog, brake, turn or reverse
+            case "night": await SetNightAsync(a[2] == "on"); for (int i = 0; i < 200 && _night && (_nightBusy || _nightOf.Length == 0); i++) await Task.Delay(50); break;
+            case "press":
+            {
+                var button = a[2] switch { "high" => NightHigh, "fog" => NightFog, "brake" => NightBrake, "turn" => NightTurn, _ => NightReverse };
+                button.IsChecked = button.IsChecked != true;
+                Night_Click(button, null!);
+                for (int i = 0; i < 100 && (i < 4 || _nightBusy); i++) await Task.Delay(50);
+                break;
+            }
+            // from | yaw|pitch|half the width of what is looked at|metres ahead of the car's middle
+            case "from":
+            {
+                float N(int i) => float.Parse(a[i], System.Globalization.CultureInfo.InvariantCulture);
+                _orbit.TestLook(new SDX.BoundingBox(new SDX.Vector3(-N(4), -0.5f, -N(4) - N(5)), new SDX.Vector3(N(4), 0.5f, N(4) - N(5))), N(2), 1, N(3));
+                break;
+            }
             case "switch": RemoveSelected(); break;
             case "reset": Reset_Click(this, null!); break;
             case "reset-all": ResetAll_Click(this, null!); break;

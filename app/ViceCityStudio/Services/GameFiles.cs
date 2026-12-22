@@ -221,6 +221,15 @@ public static class EditMod
 {
     public static event Action? Changed;
 
+    /// <summary>Where a long step of a save tells what it is doing (the Mod bar shows it while it saves); any thread.</summary>
+    public static Action<string>? Said { get; set; }
+
+    /// <summary>What the busy texts of saving and installing said, for the tests (`said` takes them); Debug builds only.</summary>
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<string> Trail = new();
+
+    [System.Diagnostics.Conditional("DEBUG")]
+    internal static void Leave(string text) => Trail.Enqueue(text);
+
     public static string Name
     {
         get => ModInstaller.IsValidName(App.Settings.EditMod) ? App.Settings.EditMod : "my-mod";

@@ -112,6 +112,7 @@ mod presets;
 mod shine;
 mod skin;
 mod sounds;
+mod strands;
 mod toc;
 mod vehicle;
 mod wear;
@@ -139,7 +140,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -740,7 +741,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let names = args.opts.get("names").map(PathBuf::from);
             let taken = args.opts.get("taken").map(|t| t.split(',').map(str::to_owned).collect()).unwrap_or_default();
             let pack = |n: &str| args.opts.get(n).map(Path::new);
-            forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &taken, &args.path("out")?)?
+            // the exhaust at Forza's Stock, Street, Sport and Race, `|` between them (an empty one: none)
+            let levels: Vec<Option<&Path>> = args.opts.get("exhaust-levels").map(|l| l.split('|').map(|p| (!p.is_empty()).then(|| Path::new(p))).collect()).unwrap_or_default();
+            forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &levels, &taken, args.flag("new-car"), &args.path("out")?)?
         }
         "forza-wheel" => forza::wheel(Path::new(args.word(0, "wheel.zip")?), &args.path("out")?)?,
 
@@ -859,19 +862,34 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             };
             backfire::build(&reader, &game, &look, &args.path("out")?)?
         }
+        // the pictures the game shines through lamps (hex, comma between), as <name>.beam
+        "light-pictures" => backfire::beams(&args.path("game")?, &args.opt("pictures")?.split(',').map(|h| Ok((h.to_owned(), u64::from_str_radix(h, 16).context("--pictures")?))).collect::<Result<Vec<_>>>()?, 512, &args.path("out")?)?,
+        "backfire-flame" => {
+            let game = args.path("game")?;
+            let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
+            backfire::flame_pictures(&reader, &game, &args.path("out")?)?
+        }
+        "backfire-try" => {
+            let ctx = Ctx::from(&args)?;
+            let names = args.opts.get("names").map(PathBuf::from);
+            let gain = args.opts.get("gain").map(|g| g.parse::<f32>()).transpose().context("--gain: decibels")?.unwrap_or(backfire::POPS_GAIN);
+            let car = args.opts.get("car").map(|c| (c.as_str(), args.opts.get("mod").map(Path::new)));
+            backfire::try_pops(
+                (&ctx.game, names, &ctx.index_dir()),
+                args.opts.get("from").map(Path::new),
+                args.opts.get("kind").map_or("both", String::as_str),
+                gain,
+                car,
+                &args.path("out")?,
+            )?
+        }
         "backfire-forza" => backfire::forza_sounds(&args.path("forza")?, args.opts.get("bank").map(String::as_str), &args.path("out")?)?,
         "backfire-pops" => {
             // the WAV files of a folder (as backfire-forza writes a bank's)
-            let from = args.path("from")?;
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&from)
-                .with_context(|| format!("reading {}", from.display()))?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")))
-                .collect();
-            files.sort();
+            let files = backfire::wavs(&args.path("from")?)?;
             let kind = args.opts.get("kind").map_or("both", String::as_str);
-            let gain = args.opts.get("gain").map(|g| g.parse::<f32>()).transpose().context("--gain: decibels")?.unwrap_or(0.0);
+            // louder than the game's by loudness: Forza's sharp pops sound quieter than the game's deep ones at the same
+            let gain = args.opts.get("gain").map(|g| g.parse::<f32>()).transpose().context("--gain: decibels")?.unwrap_or(backfire::POPS_GAIN);
             backfire::pops_plan(&files, kind != "crackles", kind != "bangs", gain)?
         }
 

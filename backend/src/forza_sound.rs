@@ -48,10 +48,29 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     tag[at..].split('"').next()
 }
 
-/// What a car is heard with: (Engine, Exhaust, Intake ...) → the pack's name.
-fn channels(xml: &str) -> BTreeMap<String, String> {
+/// Forza's upgrades of a part, from none to the most.
+pub const LEVELS: [&str; 4] = ["Stock", "Street", "Sport", "Race"];
+
+/// What a car is heard with at each upgrade: (Engine, Exhaust, Intake ...) → the pack's name at Stock, Street, Sport and
+/// Race (none where the list leaves it empty). Of Forza's 725 cars 515 sound otherwise with each exhaust upgrade (and 558
+/// with each intake); the engine doesn't change.
+fn upgrades(xml: &str) -> BTreeMap<String, [Option<String>; 4]> {
     let tags = xml.split('<').filter(|t| t.starts_with("Channel "));
-    tags.filter_map(|t| Some((attribute(t, "Name")?.to_owned(), attribute(t, "Stock").filter(|v| !v.is_empty())?.to_owned()))).collect()
+    tags.filter_map(|t| Some((attribute(t, "Name")?.to_owned(), LEVELS.map(|l| attribute(t, l).filter(|v| !v.is_empty()).map(str::to_owned)))))
+        .filter(|(_, l)| l.iter().any(Option::is_some))
+        .collect()
+}
+
+/// What a car is heard with: (Engine, Exhaust, Intake ...) → the pack's name. The exhaust is the one of its most upgrade
+/// (the owner's choice: a converted car sounds as tuned as Forza lets it), the rest stock.
+fn channels(xml: &str) -> BTreeMap<String, String> {
+    upgrades(xml)
+        .into_iter()
+        .filter_map(|(name, levels)| {
+            let pick = if name == "Exhaust" { levels.iter().rev().flatten().next() } else { levels[0].as_ref() };
+            Some((name, pick?.clone()))
+        })
+        .collect()
 }
 
 /// One of a pack's recordings of an engine going through its speeds.
@@ -225,10 +244,11 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>) -> Result<Va
     let of = |name: &str| media.iter().find_map(|m| inside(m, &format!("Audio/ModularCars/{name}-Engine.xml")));
     // a mod's zip can have any name; its scene has the car's
     let list = of(&car.file_stem().context("--car")?.to_string_lossy()).or_else(|| of(&crate::forza_parts::Car::open(car).ok()?.name));
-    let named = match &list {
-        Some(f) => channels(&String::from_utf8_lossy(&std::fs::read(f)?)),
-        None => BTreeMap::new(),
+    let xml = match &list {
+        Some(f) => String::from_utf8_lossy(&std::fs::read(f)?).into_owned(),
+        None => String::new(),
     };
+    let named = channels(&xml);
     // of those with one name, the first folder's: a sound mod's goes before the game's
     let mut packs: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
     for folder in folders(&media, chosen) {
@@ -247,8 +267,21 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>) -> Result<Va
         named.get(channel).map(|n| json!({ "name": n, "file": packs.get(&n.to_ascii_lowercase()).map(|f| &f.1) }))
     };
     let (engine, exhaust) = (part("Engine"), part("Exhaust"));
+    // the exhaust at each of Forza's upgrades, for the game's (when it changes at all): a level Forza leaves empty sounds
+    // as the one below it
+    let levels = upgrades(&xml).remove("Exhaust").unwrap_or_default();
+    let mut last: Option<String> = None;
+    let levels: Vec<Value> = LEVELS
+        .iter()
+        .zip(levels)
+        .map(|(level, n)| {
+            last = n.or(last.take());
+            json!({ "level": level, "name": last, "file": last.as_ref().and_then(|n| packs.get(&n.to_ascii_lowercase()).map(|f| &f.1)) })
+        })
+        .collect();
+    let differ = levels.iter().map(|l| &l["name"]).collect::<HashSet<_>>().len() > 1;
     let packs: Vec<Value> = packs.values().map(|(n, f)| json!({ "name": n, "file": f })).collect();
-    Ok(json!({ "engine": engine, "exhaust": exhaust, "packs": packs }))
+    Ok(json!({ "engine": engine, "exhaust": exhaust, "exhaustLevels": differ.then_some(levels), "packs": packs }))
 }
 
 fn number(v: &Value) -> usize {
@@ -261,9 +294,33 @@ pub fn ramps<'a>(index: &'a Value, object: &str) -> Vec<(u8, &'a Value)> {
     rows.filter(|r| !r["rpmFrom"].is_null()).filter_map(|r| Some((r["role"].as_u64()? as u8, r))).filter(|r| usize::from(r.0) < ROLES.len()).collect()
 }
 
-/// Whose engine takes the recordings: the donor's own when no other car has any of it, or one that a single car has.
-/// Returns that car's hash and its engine's.
-fn host(index: &Value, donor: &str, taken: &HashSet<String>) -> Result<(String, String)> {
+/// Whether an engine has the game's three exhaust upgrades (`level` 1 to 3 in the index) for accel, decel and idle.
+fn upgradable(index: &Value, object: &str) -> bool {
+    let has: HashSet<(u8, u64)> = ramps(index, object).iter().filter_map(|(role, r)| Some((*role, r["level"].as_u64()?))).collect();
+    [1u8, 3, 5].iter().all(|role| (1..=3).all(|l| has.contains(&(*role, l))))
+}
+
+/// Whose engine takes the recordings.
+enum Host {
+    /// The donor's own.
+    Own,
+    /// Another car's, which gets the donor's in turn.
+    Car(String),
+    /// An engine no car has (`sounds::spare_engines`): its group, as other mods name it in `taken`.
+    Spare(String),
+}
+
+/// Car sounds that no vehicle of the game names (0x120E5836 of its vehicleinfo; five of the 260 cars' sounds, these three with an
+/// engine and what else a car has). A new car takes one, so that its donor keeps its own. Seen in the game (2026-12-22): 632797ff.
+const VOICES: [&str; 3] = ["632797ff", "fb7576cb", "5deaa6b8"];
+/// How `taken` names one that another mod uses.
+const VOICE: &str = "voice:";
+
+/// Whose engine takes the recordings: the donor's own when no other car has any of it, else a spare one that no car has,
+/// else one that a single car has. `levels`: one with the exhaust's upgrades first (16 of the 19 engines a single car has,
+/// those of the fewest recordings have none, as have all spares but one group). `taken`: cars and spare groups other mods use.
+/// `apart`: the donor is to stay as it is. Returns that and the engine's hash.
+fn host(index: &Value, donor: &str, taken: &HashSet<String>, levels: bool, apart: bool) -> Result<(Host, String)> {
     let cars = index["cars"].as_array().context("the list of sounds")?;
     let engine = |c: &Value| c["slots"]["engine"].as_str().map(str::to_owned);
     let mut users: BTreeMap<usize, HashSet<&str>> = BTreeMap::new();
@@ -287,26 +344,46 @@ fn host(index: &Value, donor: &str, taken: &HashSet<String>) -> Result<(String, 
             && roles.len() == ROLES.len()
             && rows.iter().filter(|r| ramp(r)).all(|r| users[r].len() == 1 && index["recordings"][*r]["canReplace"] == true)
     };
-    if alone(&own) {
-        return Ok((donor.to_owned(), own));
+    if !apart && alone(&own) && (!levels || upgradable(index, &own)) {
+        return Ok((Host::Own, own));
     }
     let not: HashSet<String> = NO_HOSTS.iter().map(|n| format!("{:08x}", joaat(n))).collect();
-    owners
+    let cars = owners
         .iter()
-        .filter(|(object, cars)| alone(object) && !not.contains(&cars[0]) && !taken.contains(&cars[0]))
-        .min_by_key(|(object, cars)| (ramps(index, object).len(), cars[0].clone()))
-        .map(|(object, cars)| (cars[0].clone(), object.clone()))
+        .filter(|(object, cars)| alone(object) && !not.contains(&cars[0]) && !taken.contains(&cars[0]) && !(apart && cars[0] == donor))
+        .map(|(object, cars)| (Host::Car(cars[0].clone()), object.clone()));
+    let spare = |object: &str| {
+        let roles: HashSet<u8> = ramps(index, object).iter().map(|r| r.0).collect();
+        roles.len() == ROLES.len() && ramps(index, object).iter().all(|r| r.1["canReplace"] == true)
+    };
+    let spares = index["spares"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| Some((format!("{}{}", sounds::SPARE, s["group"].as_str()?), s["object"].as_str()?.to_owned())))
+        .filter(|(group, object)| !taken.contains(group) && spare(object))
+        .map(|(group, object)| (Host::Spare(group), object));
+    spares
+        .chain(cars)
+        .min_by_key(|(host, object)| (levels && !upgradable(index, object), matches!(host, Host::Car(_)), ramps(index, object).len(), object.clone()))
         .context("every engine that only one car has is taken by other mods. Remove one of them, or keep the game car's own sound")
 }
 
 /// The changes to the game's sounds (as the Sound Editor has them) that give `donor` the engine of a car of Forza. `out`
-/// gets the sound files. `taken`: cars whose engines other mods use.
-pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engine: Option<&Path>, exhaust: Option<&Path>, taken: &HashSet<String>, out: &Path) -> Result<Value> {
+/// gets the sound files. `taken`: cars whose engines other mods use. `levels`: the exhaust at Forza's Stock, Street, Sport
+/// and Race, for the game's stock exhaust and its three upgrades (then `exhaust` is only what a level without one gets).
+/// `new_car`: for a car made of `donor`, which gets a car's sound of its own while there is one (`voice`).
+#[allow(clippy::too_many_arguments)]
+pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engine: Option<&Path>, exhaust: Option<&Path>, levels: &[Option<&Path>], taken: &HashSet<String>, new_car: bool, out: &Path) -> Result<Value> {
+    let exhaust = levels.first().copied().flatten().or(exhaust);
     ensure!(engine.is_some() || exhaust.is_some(), "no engine sound was chosen");
+    let upgrades: Vec<&Path> = levels.iter().skip(1).take(3).map(|l| l.or(exhaust)).collect::<Option<Vec<_>>>().unwrap_or_default();
+    let upgrades = if upgrades.len() == 3 && upgrades.iter().any(|u| Some(*u) != exhaust) { upgrades } else { Vec::new() };
     let index = sounds::index(game, names.clone(), index)?;
     let donor = format!("{:08x}", joaat(&donor.to_ascii_lowercase()));
-    let (host, object) = host(&index, &donor, taken)?;
-    let moved = host != donor;
+    let voice = if new_car { voice(&index, taken) } else { None };
+    let (host, object) = host(&index, &donor, taken, !upgrades.is_empty(), voice.is_some())?;
+    let moved = !matches!(host, Host::Own);
     std::fs::create_dir_all(out)?;
     let mut list: Vec<Value> = Vec::new();
     let put = |name: &str, data: &[u8]| -> Result<PathBuf> {
@@ -314,21 +391,32 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
         std::fs::write(&to, data).with_context(|| format!("writing {}", to.display()))?;
         Ok(to)
     };
-    // the sound for each part that an engine's recordings play, with the speed of one that stays at it
-    let mut new: BTreeMap<u8, (PathBuf, String, Option<f32>)> = BTreeMap::new();
-    for (first, pack) in [(0u8, engine), (1, exhaust)] {
+    // the sound for each part that an engine's recordings play (and level of the exhaust's upgrades, 0: stock), with the
+    // speed of one that stays at it
+    let mut new: BTreeMap<(u8, u64), (PathBuf, String, Option<f32>)> = BTreeMap::new();
+    let parts = [(0u8, 0u64, engine), (1, 0, exhaust)].into_iter().chain(upgrades.iter().enumerate().map(|(i, p)| (1u8, i as u64 + 1, Some(*p))));
+    let mut read: BTreeMap<PathBuf, BTreeMap<u8, (PathBuf, String, Option<f32>)>> = BTreeMap::new();
+    for (first, level, pack) in parts {
         let Some(path) = pack else { continue };
-        let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        eprintln!("{}", json!({ "status": format!("Reading {title}...") }));
-        let mut p = Pack::open(path)?;
-        for (role, throttle) in [(first, "acc"), (first + 2, "dec")] {
-            if let Some(d) = p.sweep(throttle).with_context(|| title.clone())? {
-                new.insert(role, (put(&format!("{}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} {throttle}"), None));
+        if !read.contains_key(path) {
+            let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            eprintln!("{}", json!({ "status": format!("Reading {title}...") }));
+            let mut p = Pack::open(path)?;
+            let mut got = BTreeMap::new();
+            let n = read.len();
+            for (role, throttle) in [(first, "acc"), (first + 2, "dec")] {
+                if let Some(d) = p.sweep(throttle).with_context(|| title.clone())? {
+                    got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} {throttle}"), None));
+                }
             }
+            if let Some((d, rpm)) = p.idle().with_context(|| title.clone())? {
+                let role = first + 4;
+                got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} idle"), Some(rpm)));
+            }
+            read.insert(path.to_path_buf(), got);
         }
-        if let Some((d, rpm)) = p.idle().with_context(|| title.clone())? {
-            let role = first + 4;
-            new.insert(role, (put(&format!("{}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} idle"), Some(rpm)));
+        for (role, made) in &read[path] {
+            new.insert((*role, level), made.clone());
         }
     }
     ensure!(!new.is_empty(), "there is no engine in the pack");
@@ -351,7 +439,8 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
     let mut nth = [0usize; ROLES.len()];
     for (role, r) in ramps(&index, &object) {
         let change = |file: &Path, title: &str, rpm: Option<f32>| json!({ "bank": r["bank"], "id": r["id"], "file": file, "title": title, "rpmFrom": rpm, "rpmTo": rpm });
-        if let Some((file, title, rpm)) = new.get(&role) {
+        let level = r["level"].as_u64().unwrap_or(0);
+        if let Some((file, title, rpm)) = new.get(&(role, level)).or_else(|| new.get(&(role, 0))) {
             list.push(change(file, title, *rpm));
         } else if moved {
             let of: Vec<&Value> = mine.iter().filter(|m| m.0 == role).map(|m| m.1).collect();
@@ -372,9 +461,35 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
             }
         }
     }
-    let swaps = if moved { json!([{ "car": donor, "slot": "engine", "from": host }, { "car": host, "slot": "engine", "from": donor }]) } else { json!([]) };
+    let who = voice.as_deref().unwrap_or(&donor);
+    let mut swaps = match &host {
+        Host::Own => vec![],
+        Host::Car(host) => vec![json!({ "car": who, "slot": "engine", "from": host }), json!({ "car": host, "slot": "engine", "from": donor })],
+        Host::Spare(_) => vec![json!({ "car": who, "slot": "engine", "from": format!("{}{object}", sounds::SPARE) })],
+    };
+    // the rest of a new car's sound is its donor's
+    if let Some(v) = &voice {
+        let slots = |hash: &str| index["cars"].as_array().into_iter().flatten().find(|c| c["hash"] == hash).and_then(|c| c["slots"].as_object().cloned()).unwrap_or_default();
+        let have = slots(v);
+        swaps.extend(slots(&donor).keys().filter(|s| *s != "engine" && have.contains_key(*s)).map(|s| json!({ "car": v, "slot": s, "from": donor })));
+    }
     let shared: Vec<&str> = index["cars"].as_array().into_iter().flatten().filter(|c| c["hash"] != donor.as_str() && c["slots"]["engine"] == own).filter_map(|c| c["hash"].as_str()).collect();
-    Ok(json!({ "swaps": swaps, "sounds": list, "host": moved.then_some(host), "shared": shared, "parts": new.keys().map(|r| ROLES[usize::from(*r)]).collect::<Vec<_>>() }))
+    let parts: std::collections::BTreeSet<&str> = new.keys().map(|r| ROLES[usize::from(r.0)]).collect();
+    let (spare, host) = match host {
+        Host::Spare(group) => (Some(group), None),
+        Host::Car(car) => (None, Some(car)),
+        Host::Own => (None, None),
+    };
+    Ok(json!({ "swaps": swaps, "sounds": list, "host": host, "spare": spare, "voice": voice, "shared": shared, "parts": parts, "levels": !upgrades.is_empty() && upgradable(&index, &object) }))
+}
+
+/// The car's sound that a new car takes: one no vehicle names and no other mod uses.
+fn voice(index: &Value, taken: &HashSet<String>) -> Option<String> {
+    let cars = index["cars"].as_array()?;
+    VOICES
+        .iter()
+        .find(|v| !taken.contains(&format!("{VOICE}{v}")) && cars.iter().any(|c| c["hash"] == **v && c["slots"]["engine"].is_string()))
+        .map(|v| (*v).to_owned())
 }
 
 /// Where the middle of a recording's loudness is, 0 to 1.
@@ -416,6 +531,16 @@ mod tests {
         let c = channels(xml);
         assert_eq!(c.len(), 2);
         assert_eq!((c["Engine"].as_str(), c["Exhaust"].as_str()), ("G_A_Eng", "G_A_Exh"));
+    }
+
+    #[test]
+    fn the_exhaust_is_its_most_upgraded() {
+        let xml = r#"<Channel Name="Engine" Stock="E" Street="E" Sport="E" Race="E"/><Channel Name="Exhaust" Stock="S" Street="S" Sport="P" Race="R"/><Channel Name="Intake" Stock="I" Race=""/>"#;
+        let c = channels(xml);
+        assert_eq!((c["Engine"].as_str(), c["Exhaust"].as_str(), c["Intake"].as_str()), ("E", "R", "I"));
+        let u = upgrades(xml);
+        assert_eq!(u["Exhaust"], [Some("S".to_owned()), Some("S".to_owned()), Some("P".to_owned()), Some("R".to_owned())]);
+        assert_eq!(channels(r#"<Channel Name="Exhaust" Stock="S" Street="" Sport="P" Race=""/>"#)["Exhaust"], "P");
     }
 
     /// Turns that get shorter, each with its number as its loudness.
@@ -535,10 +660,34 @@ mod tests {
         // a and b share theirs
         let objects = json!({ "A": [0, 1, 2, 3, 4, 5], "B": [0, 1, 2, 3, 4, 5], "C": [6, 7, 8, 9, 10, 11], "D": [12, 13, 14, 15, 16, 17] });
         let index = json!({ "cars": cars, "objects": objects, "recordings": recordings });
-        let none = HashSet::new();
-        assert_eq!(host(&index, "a", &none).unwrap(), ("c".to_owned(), "C".to_owned()));
-        assert_eq!(host(&index, "a", &HashSet::from(["c".to_owned()])).unwrap().0, "d");
-        assert_eq!(host(&index, "d", &none).unwrap().0, "d");
-        assert!(host(&index, "a", &HashSet::from(["c".to_owned(), "d".to_owned()])).is_err());
+        let who = |index: &Value, donor: &str, taken: &[&str]| {
+            host(index, donor, &taken.iter().map(|t| (*t).to_owned()).collect(), false, false).map(|(h, o)| {
+                let h = match h {
+                    Host::Own => "own".to_owned(),
+                    Host::Car(c) => c,
+                    Host::Spare(g) => g,
+                };
+                (h, o)
+            })
+        };
+        assert_eq!(who(&index, "a", &[]).unwrap(), ("c".to_owned(), "C".to_owned()));
+        assert_eq!(who(&index, "a", &["c"]).unwrap().0, "d");
+        assert_eq!(who(&index, "d", &[]).unwrap().0, "own");
+        assert!(who(&index, "a", &["c", "d"]).is_err());
+        // a spare engine comes before any car's; one of a group another mod has is taken
+        let mut with = index.clone();
+        with["objects"]["S"] = json!([12, 13, 14, 15, 16, 17]);
+        with["spares"] = json!([{ "object": "S", "group": "S", "word": 7 }]);
+        assert_eq!(who(&with, "a", &[]).unwrap(), (format!("{}S", sounds::SPARE), "S".to_owned()));
+        assert_eq!(who(&with, "a", &[&format!("{}S", sounds::SPARE)]).unwrap().0, "c");
+        // a new car leaves its donor's engine alone, own or not
+        let (h, o) = host(&index, "d", &HashSet::new(), false, true).unwrap();
+        assert!(matches!(h, Host::Car(c) if c == "c") && o == "C");
+        // and has a car's sound that no other mod's new car has
+        let voices = json!({ "cars": [{ "hash": VOICES[0], "slots": { "engine": "A" } }, { "hash": VOICES[2], "slots": { "engine": "A" } }] });
+        let taken = |t: &[&str]| t.iter().map(|v| format!("{VOICE}{v}")).collect::<HashSet<_>>();
+        assert_eq!(voice(&voices, &taken(&[])).as_deref(), Some(VOICES[0]));
+        assert_eq!(voice(&voices, &taken(&[VOICES[0]])).as_deref(), Some(VOICES[2]));
+        assert_eq!(voice(&voices, &taken(&[VOICES[0], VOICES[2]])), None);
     }
 }

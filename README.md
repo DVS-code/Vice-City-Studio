@@ -59,7 +59,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - [Cars in Blender](docs/07-editing-cars.md): how the game's cars are put together, and how to reshape one or its interior
 - [Car Converter](docs/07-cars.md): preparing a car model of your own
 - [Car Tuning Shop](docs/09-tuning.md): change a car's handling and compare dyno runs
-- [Backfire Editor](docs/09-backfire.md): the flame's colour and size, and Forza's backfire sounds
+- [Backfire](docs/09-tuning.md#backfire), in the Car Tuning Shop: the flame's colour and size, and Forza's backfire sounds, seen and heard on the dyno
 - [Animation Editor](docs/11-animations.md): play and change clips, or import an animation
 - [Map Editor](docs/09-map.md): edit pedestrian navigation and collision
 - [Outfit Editor](docs/11-outfits.md): put your own pictures on clothes

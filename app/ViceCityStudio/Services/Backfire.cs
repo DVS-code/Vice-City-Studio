@@ -105,6 +105,7 @@ public static class Backfire
                     var c = new SoundChange(s["bank"]!.GetValue<string>(), s["id"]!.GetValue<string>())
                     {
                         Source = await Sounds.TakeAsync(file),
+                        Gain = s["gain"]?.GetValue<double>() ?? 0,
                         Title = $"Backfire pop: Forza {look.Pops}, {Path.GetFileNameWithoutExtension(file)}"
                     };
                     changes.RemoveAll(o => o.Key == c.Key);

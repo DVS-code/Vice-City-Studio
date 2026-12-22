@@ -1,10 +1,58 @@
+## 0.6.4 - 2026-12-22
+
+Backfires that work again, louder pops, a more detailed dyno with the game's own flame, Forza's exhaust upgrades on the game's, lights as they look at night, and better hair.
+
+**All vehicle tools**
+
+- **Cars in one colour**: some cars were shown in two colours, such as a grey hood and bumpers with red doors on a car converted onto the Dominator GT, or a green body with a red roof on the Comet. A stripe pattern in the game's files was taken for the paint. They now have the paint they have in the game.
+
+**Part Editor**
+
+- **Generate lights**: a button on the Lights and places tab shows the car at night with its lamps on, as the game lights them: each lamp shines the game's own beam pattern on the road in its colour, brightness, reach and width. Switch on the high beams, fog lights, brakes, indicators and reversing lights, and move or tune a lamp to see the light follow. See [Lights and places](docs/06-parts.md#generate-lights)
+
+**Car Tuning Shop**
+
+- **A new car has a sound of its own**: a Forza engine on a car added as a new car also changed the game car it was made from. Now only your car gets it, for up to three new cars at a time. Save a car you made earlier again in the Part Editor to give it one.
+- **A new car has a tune of its own**: tuning a car added as a new car also tuned the game car it was made from, and it drove with that car's engine. It has its own handling now, which starts as a copy. Save a car you made earlier again in the Part Editor to give it one. See [Adding cars](docs/18-add-on-vehicles.md)
+- **The backfire is here now**: the Backfire Editor is a card of the Car Tuning Shop. The car on the rollers backfires when the throttle shuts at high revs: the flame at each of its exhausts, drawn from the game's own effect (its pictures, sizes, timing and colours, checked beside the game's flame in slow motion) at the colour and size you set, and the pops it has in the game (bangs or crackles), as loud as the mod makes them beside the engine. **Backfire now** gives one at once, **See the exhaust** turns the view to it. See [Backfire](docs/09-tuning.md#backfire)
+- **The car on the dyno looks as it should**: its plastic, seats, engine and metal no longer have the body's paint, wheels with camber turn without wobbling, and the backfire comes out at the exhausts you placed in the Part Editor, the way they point, also out of a hood. See [On the dyno](docs/09-tuning.md#on-the-dyno)
+- **A better dyno cell**: a VCS flag on the front wall that the fan's wind stirs, a VCS banner, tyres, a tool chest, oil drums, cones and a fire extinguisher.
+
+**Backfire**
+
+- **The backfire works again**: with Forza's pops in, no car backfired, with neither flame nor bang. The game keeps the file the pops are in loaded all the time and knows its size and layout, and Forza's pops made it larger. They now go into the same file at the game's size, each where the game's own was. **Save your backfire mod again** (pick another sound and back) to get this.
+- **Louder pops, at their full length**: Forza's pops were cut short to fit and sounded quiet next to the game's own deep ones. They keep their length now and are made louder, with their loudest moments rounded off.
+
+**Livery Editor**
+
+- **Side window stickers in the shop**: the game has 21 stickers for the side windows but never showed them in a shop, not even on the 22 cars that list them, as they had no menu. **Add to the shop** now gives them one, and is there for the side windows of every car. In the game, the zion2 listed all 21 and showed them on its side window. See [Window stickers](docs/09-livery.md)
+
+**Car Converter**
+
+- **Clearer engine sounds**: a converted car's engine and exhaust are stored at a higher quality, with less hiss in the high notes (about 8 dB less noise on Forza's Integra), and as loud as the game's own engines, without clipping. A car's sound files are about half again as large.
+- **Forza's exhaust upgrades**: a converted car's exhaust sounds like Forza's at each upgrade. Its stock exhaust has Forza's Stock sound, and the game's three exhaust upgrades have Forza's Street, Sport and Race. When you choose another exhaust from the list, it is the same at every upgrade. See [The engine's sound](docs/07-cars.md#the-engines-sound)
+- **No car loses its engine sound**: a converted car's engine now goes on one of six spare engines in the game that no car uses, so no other car has to give up its sound for it. A car with Forza's exhaust upgrades still takes the place of another car's engine that has upgrades too, while there is one free. See [The engine's sound](docs/07-cars.md#the-engines-sound)
+- **The exhaust at its most upgraded**: where only one exhaust sound is used, it is Forza's Race exhaust, not its stock one.
+
+**Installing**
+
+- **Saving says what it is doing**: saving a car shows each model as it is built, where before it said only "Building…" for up to half a minute.
+- **Slow first installs are announced**: the first mod that changes one of the game's archives has the archive copied out of the game, which takes a few minutes. The install now says so while it works, where before it looked stuck.
+
+**Character Editor**
+
+- **Hair that looks like hair**: hair was a flat, nearly black mass, and loose strands broke up into dots. Strands are now as wide from every side, take the light as a head of hair does with a soft sheen, and have smooth edges. The Outfit Editor shows it too.
+- **Far fewer bald people**: about one person in five was bald, because which strands their hairstyle is made of isn't known. They now wear the closest style that is known, in their own hair colour. See [Character Editor](docs/11-characters.md)
+- **Hair stays under hats**: it no longer pokes out through them.
+- **Eyelashes that fit the eyes**: where a character's own lashes can't be used, the stand-in ones were made for wider eyes and reached past the corners of Lucia's, a brown smudge towards her temples. They are now fitted to the width of each eye.
+
 ## 0.6.3 - 2026-12-21
 
 A Backfire Editor for the flame and the pops, an Animations tab that opens a car's doors in the Part Editor, clean paint for converted cars, and Lucia's eyelashes.
 
 **Backfire Editor** (new, under Vehicle Tools)
 
-- **The flame**: any colour, and bigger or smaller. A blue flame 2.5 times the game's size was seen in the game, both from a burnout with performance parts and at speed. The game has one backfire for every car, so it changes for all of them, trucks too. See [Backfire Editor](docs/09-backfire.md)
+- **The flame**: any colour, and bigger or smaller. A blue flame 2.5 times the game's size was seen in the game, both from a burnout with performance parts and at speed. The game has one backfire for every car, so it changes for all of them, trucks too. See [Backfire](docs/09-tuning.md#backfire)
 - **The pops**: Forza Horizon 6's backfire sounds (V8, I4, Rotary and eight more) from your copy of Forza take the place of the game's pops. **Play one** plays them in the app. Choose all pops, or only the bangs or the crackles (each car has one kind, or none).
 
 **Part Editor**

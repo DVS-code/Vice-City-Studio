@@ -34,10 +34,15 @@ const BANKS: [&str; 3] = ["core.vehicles.engines", "core.vehicles", "core.reside
 /// The object that lists every car.
 const CARS: u32 = 0xfe43_d92c;
 const ENGINE_GROUP: u8 = 68;
+/// What an engine group of the exhaust's upgrades has at +6, where the others have a hash of their own. Every car's engine
+/// has two sets of exhaust recordings: one for each of accel, decel and idle, and a group of three for each (this hash),
+/// three exhausts of the one engine over the same speeds: read as the three levels of the shop's exhaust upgrade
+/// (`power_mod_exhaust_1` to `_3`), in the group's order. Not seen in the game.
+const UPGRADES: u32 = 0x5654_b6fa;
 /// What a slot has that makes no sound.
 const NOTHING: u32 = 0x04d1_d670;
 /// Grows when the index holds something else.
-const VERSION: u32 = 2;
+const VERSION: u32 = 4;
 
 /// What a car's slots are for, as far as their names are known.
 const SLOTS: [&str; 33] = [
@@ -189,6 +194,34 @@ impl Tables {
         }
         out
     }
+
+    /// The recordings of an object's exhaust upgrades (`UPGRADES`): (bank, recording) to level, 1 to 3.
+    fn levels(&self, object: u32) -> BTreeMap<(u32, u32), u8> {
+        let mut out = BTreeMap::new();
+        let mut seen = HashSet::new();
+        let mut todo: Vec<u32> = self.objects.named(object).filter(|n| n.2 & 2 != 0).map(|n| n.1).collect();
+        while let Some(sound) = todo.pop() {
+            if !seen.insert(sound) {
+                continue;
+            }
+            let group = self.sounds.at.get(&sound).filter(|r| self.sounds.d[r.0] == ENGINE_GROUP);
+            if group.is_some_and(|r| u32_at(&self.sounds.d, r.0 + 6).ok() == Some(UPGRADES)) {
+                for (i, (_, child, _)) in self.sounds.named(sound).enumerate() {
+                    let mut under = vec![child];
+                    let mut been = HashSet::new();
+                    while let Some(s) = under.pop() {
+                        if been.insert(s) {
+                            out.extend(self.sounds.plays(s).map(|r| (r, (i + 1).min(255) as u8)));
+                            under.extend(self.sounds.named(s).map(|n| n.1));
+                        }
+                    }
+                }
+                continue;
+            }
+            todo.extend(self.sounds.named(sound).filter(|n| n.2 & 2 != 0).map(|n| n.1));
+        }
+        out
+    }
 }
 
 /// The archives of `audio.rpf` this needs.
@@ -228,7 +261,8 @@ impl Audio {
     }
 }
 
-fn status(text: &str) {
+/// Says on stderr what is being done, as `{"status": ...}` (the app shows it).
+pub(crate) fn status(text: &str) {
     eprintln!("{}", json!({ "status": text }));
 }
 
@@ -253,6 +287,46 @@ fn rpm(g: Option<&Grain>) -> Option<f32> {
 }
 
 /// Every car's slots, what is heard in each, and the recordings. Made once for each version of the game's archive.
+/// An engine that no car names, and whose recordings no car plays: a converted car can be heard with it and take no car's
+/// (2026-12-21, KNOWLEDGE: a car's slot pointed at 0b8fc706 played its recordings in the game).
+struct Spare {
+    object: u32,
+    /// The first of the spares it shares recordings with: two mods can't each have one of the same group.
+    group: u32,
+    /// Its row in the table of references, which a car's slot names it by.
+    word: u32,
+}
+
+/// The spare engines: of the type and size cars' engines are, with recordings of every part an engine plays, those in banks
+/// that are known (`bank` gives a bank's place). Each needs a row in the table of references as cars' engines have.
+fn spare_engines(
+    objects: &Objects, engines: &HashSet<u32>, of_cars: &HashSet<u32>, heard: impl Fn(u32) -> BTreeMap<(u32, u32), Option<u8>>, bank: impl Fn(u32) -> Option<usize>,
+) -> Vec<Spare> {
+    let shape: HashSet<(u8, usize)> = engines.iter().filter_map(|o| objects.at.get(o)).map(|r| (objects.d[r.0], r.1 - r.0)).collect();
+    let kinds: HashSet<u32> = objects.references.iter().filter(|r| engines.contains(&r.0)).map(|r| r.1).collect();
+    let played: HashSet<(u32, u32)> = of_cars.iter().flat_map(|o| heard(*o).into_keys()).collect();
+    let mut found: Vec<(u32, BTreeSet<(u32, u32)>, u32)> = objects
+        .at
+        .iter()
+        .filter(|(h, r)| !engines.contains(h) && shape.contains(&(objects.d[r.0], r.1 - r.0)))
+        .filter_map(|(h, _)| {
+            let all = heard(*h);
+            let roles: BTreeSet<u8> = all.values().flatten().copied().collect();
+            let mine: BTreeSet<(u32, u32)> = all.iter().filter(|r| r.1.is_some()).map(|r| *r.0).collect();
+            let fine = roles.len() == ROLES.len() && mine.iter().all(|r| !played.contains(r) && bank(r.0).is_some());
+            let word = objects.references.iter().position(|r| r.0 == *h && kinds.contains(&r.1))?;
+            fine.then(|| (*h, mine, word as u32))
+        })
+        .collect();
+    found.sort_by_key(|f| f.0);
+    let mut out: Vec<Spare> = Vec::new();
+    for (i, (object, mine, word)) in found.iter().enumerate() {
+        let group = found[..i].iter().zip(&out).find(|(f, _)| !f.1.is_disjoint(mine)).map_or(*object, |(_, s)| s.group);
+        out.push(Spare { object: *object, group, word: *word });
+    }
+    out
+}
+
 pub fn index(game: &Path, names: Option<PathBuf>, folder: &Path) -> Result<Value> {
     let meta = std::fs::metadata(game.join(ARCHIVE)).with_context(|| format!("{ARCHIVE} isn't in the game's folder"))?;
     let changed = meta.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -291,24 +365,35 @@ pub fn index(game: &Path, names: Option<PathBuf>, folder: &Path) -> Result<Value
     }
     let has: Vec<HashSet<u32>> = banks.iter().map(|b| b.1.names().collect()).collect();
     let known: HashSet<usize> = by_hash.values().copied().collect();
-    let guesses: Vec<(u32, usize)> = wanted
+    let guesses: Vec<(u32, usize, bool)> = wanted
         .par_iter()
         .filter(|(c, _)| !by_hash.contains_key(c))
         .filter_map(|(c, list)| {
             let shared = |i: usize| list.iter().filter(|w| has[i].contains(w)).count();
-            let (best, n) = (0..banks.len()).filter(|i| !known.contains(i)).map(|i| (i, shared(i))).max_by_key(|b| b.1)?;
-            (n > 0 && n * 10 >= list.len() * 8).then_some((*c, best))
+            let all: Vec<(usize, usize)> = (0..banks.len()).filter(|i| !known.contains(i)).map(|i| (i, shared(i))).collect();
+            let (best, n) = *all.iter().max_by_key(|b| b.1)?;
+            let tied = all.iter().filter(|b| b.1 == n).count() > 1;
+            (n > 0 && n * 10 >= list.len() * 8).then_some((*c, best, tied))
         })
         .collect();
-    by_hash.extend(guesses);
+    // a bank that another holds the same recordings as: which one the game plays isn't known
+    let unsure: HashSet<u32> = guesses.iter().filter(|g| g.2).map(|g| g.0).collect();
+    by_hash.extend(guesses.into_iter().map(|g| (g.0, g.1)));
 
     let mut cars = Vec::new();
     let mut objects: BTreeMap<u32, BTreeMap<(usize, u32), Option<u8>>> = BTreeMap::new();
+    let mut levels: HashMap<(usize, u32), u8> = HashMap::new();
+    let (mut engines, mut of_cars) = (HashSet::new(), HashSet::new());
     for hash in tables.objects.cars()? {
         let Ok(car) = tables.objects.car(hash) else { continue };
+        of_cars.extend(car.slots.values().map(|s| s.1));
+        engines.extend(car.slots.get(&joaat("engine")).map(|s| s.1));
         let mut slots = serde_json::Map::new();
         for name in SLOTS {
             let Some((_, object)) = car.slots.get(&joaat(name)).filter(|s| s.1 != NOTHING) else { continue };
+            if name == "engine" && !objects.contains_key(object) {
+                levels.extend(tables.levels(*object).into_iter().filter_map(|((bank, id), l)| Some(((*by_hash.get(&bank)?, id), l))));
+            }
             let heard = objects.entry(*object).or_insert_with(|| {
                 let all = tables.heard(*object).into_iter().filter_map(|((bank, id), role)| Some(((*by_hash.get(&bank)?, id), role)));
                 all.filter(|((bank, id), _)| banks[*bank].1.head(*id).is_some()).collect()
@@ -320,6 +405,12 @@ pub fn index(game: &Path, names: Option<PathBuf>, folder: &Path) -> Result<Value
         cars.push(json!({ "hash": hex(hash), "collection": hex(car.collection), "slots": slots }));
     }
     objects.retain(|_, v| !v.is_empty());
+    let spares = spare_engines(&tables.objects, &engines, &of_cars, |o| tables.heard(o), |bank| by_hash.get(&bank).filter(|_| !unsure.contains(&bank)).copied());
+    for spare in &spares {
+        levels.extend(tables.levels(spare.object).into_iter().filter_map(|((bank, id), l)| Some(((*by_hash.get(&bank)?, id), l))));
+        let all = tables.heard(spare.object).into_iter().filter_map(|((bank, id), role)| Some(((*by_hash.get(&bank)?, id), role)));
+        objects.insert(spare.object, all.filter(|((bank, id), _)| banks[*bank].1.head(*id).is_some()).collect());
+    }
 
     let mut roles: BTreeMap<(usize, u32), Option<u8>> = BTreeMap::new();
     for (r, role) in objects.values().flatten() {
@@ -340,6 +431,7 @@ pub fn index(game: &Path, names: Option<PathBuf>, folder: &Path) -> Result<Value
                 "id": hex(*id),
                 "name": words.get(id).cloned().or(part),
                 "role": role,
+                "level": levels.get(&(*bank, *id)),
                 "seconds": (head.seconds() * 1000.0).round() / 1000.0,
                 "channels": head.channels,
                 "looped": head.looped,
@@ -350,7 +442,8 @@ pub fn index(game: &Path, names: Option<PathBuf>, folder: &Path) -> Result<Value
         })
         .collect::<Result<Vec<_>>>()?;
     let objects: serde_json::Map<String, Value> = objects.iter().map(|(h, l)| (hex(*h), json!(l.keys().map(|r| place[r]).collect::<Vec<_>>()))).collect();
-    let v = json!({ "key": key, "cars": cars, "objects": objects, "recordings": recordings });
+    let spares: Vec<Value> = spares.iter().map(|s| json!({ "object": hex(s.object), "group": hex(s.group), "word": s.word })).collect();
+    let v = json!({ "key": key, "cars": cars, "objects": objects, "recordings": recordings, "spares": spares });
     std::fs::create_dir_all(folder)?;
     std::fs::write(&cache, serde_json::to_vec(&v)?)?;
     Ok(v)
@@ -379,11 +472,14 @@ pub struct Change {
     steady: Option<f32>,
 }
 
+/// What a swap's `from` starts with when it names an object rather than a car.
+pub const SPARE: &str = "engine:";
+
 #[derive(Deserialize)]
 struct Swap {
     car: String,
     slot: String,
-    /// The car whose sound it gets.
+    /// The car whose sound it gets, or `SPARE` and an object's hash.
     from: String,
 }
 
@@ -463,8 +559,160 @@ impl Change {
             by *= had / has;
         }
         let room = TOP / peak(&x);
-        Ok(scaled(x, turns, by.min(room), by > room * 1.06))
+        // a pop (core.resident) as loud as asked for, its loudest moments rounded off: Forza's pops are sharp cracks whose
+        // peaks are as high as the game's deep thumps', so matched by loudness and kept under their peaks they could not
+        // be made louder, and the owner heard them quiet in the game
+        if self.bank.starts_with("core.resident/") && by > room && turns.is_none() {
+            x.iter_mut().for_each(|v| *v = TOP * (*v * by / TOP).tanh());
+            return Ok(Made { samples: x, grains: None, limited: false });
+        }
+        // louder than its peaks allow: its loudest moments are brought down, by up to LIMIT, so that it is as loud as the game's
+        // (Forza's recordings are peakier than the game's: 11 to 13 dB from loudness to peak against 7 to 9, so matched by
+        // peak the Integra came 1.4 to 4.4 dB quieter than the car it replaced)
+        if by > room * 1.06 {
+            let rate = rate as f32;
+            let want = by;
+            let by = by.min(room * LIMIT);
+            let mut y: Vec<f32> = x.iter().map(|v| v * by).collect();
+            limit(&mut y, channels, rate);
+            // what the limiting took off the loudness, given back once
+            let short = (has * want) / loudness(&y).max(1e-9);
+            if short > 1.01 && by * short <= room * LIMIT {
+                y = x.iter().map(|v| v * by * short).collect();
+                limit(&mut y, channels, rate);
+            }
+            let mut turns = turns;
+            if let Some(g) = turns.as_mut() {
+                grains::remeasure(g, &y);
+            }
+            let limited = loudness(&y) < has * want / 1.06;
+            return Ok(Made { samples: y, grains: turns, limited });
+        }
+        Ok(scaled(x, turns, by.min(room), false))
     }
+}
+
+/// How far the loudest moments of a sound may be brought down: 8 dB.
+const LIMIT: f32 = 2.5;
+
+/// Brings the moments of `x` that would go past `TOP` down, and only those: the gain falls 1.5 ms ahead of each and
+/// comes back over 60 ms, so that it is heard as no more than the sound a little less sharp.
+fn limit(x: &mut [f32], channels: usize, rate: f32) {
+    let frames = x.len() / channels.max(1);
+    if frames == 0 {
+        return;
+    }
+    let ahead = ((rate * 0.0015) as usize).max(1);
+    // the gain each frame needs, the least of those around it, and that smoothed over as long again
+    let need: Vec<f32> = (0..frames).map(|i| x[i * channels..][..channels].iter().fold(1f32, |g, v| g.min(TOP / v.abs().max(1e-9)))).collect();
+    let mut least = vec![1f32; frames];
+    let mut queue = std::collections::VecDeque::<usize>::new();
+    for i in 0..frames + ahead {
+        if i < frames {
+            while queue.back().is_some_and(|&j| need[j] >= need[i]) {
+                queue.pop_back();
+            }
+            queue.push_back(i);
+        }
+        if i >= ahead {
+            let c = i - ahead;
+            while queue.front().is_some_and(|&j| j + ahead < c) {
+                queue.pop_front();
+            }
+            least[c] = need[*queue.front().unwrap()];
+        }
+    }
+    let width = 2 * ahead + 1;
+    let mut sum: f64 = 0.0;
+    let mut smooth = vec![1f32; frames];
+    for i in 0..frames + ahead {
+        sum += f64::from(least.get(i).copied().unwrap_or(1.0));
+        if i >= width {
+            sum -= f64::from(least.get(i - width).copied().unwrap_or(1.0));
+        }
+        if i >= ahead {
+            // ones before the start count as no change
+            let n = (i + 1).min(width);
+            smooth[i - ahead] = ((sum + (width - n) as f64) / width as f64) as f32;
+        }
+    }
+    let back = 1.0 - (-1.0 / (rate * 0.06)).exp();
+    let mut g = 1f32;
+    for (i, s) in smooth.iter().enumerate() {
+        g = (g + (1.0 - g) * back).min(*s);
+        for v in &mut x[i * channels..][..channels] {
+            *v *= g;
+            // what the smoothing still lets through
+            *v = v.clamp(-TOP, TOP);
+        }
+    }
+}
+
+/// A bank the game keeps in memory all along (core.resident): the game's audio metadata has its size and layout, and one
+/// laid out again stopped its sounds (Forza's pops in vehicles.extras: no pops, so no backfire flames either). What goes
+/// in there gets no more room than what it replaces, and is written where that was (`Bank::write_in_place`).
+fn fits_only(path: &str) -> bool {
+    path.starts_with("core.resident/")
+}
+
+/// Fits a new recording in the room of the one it replaces: no longer than it, and its sound in no more bytes. The game's
+/// pops are Opus at a varying bit rate (vehicles.extras: 35 to 76 bytes a packet on average, at most 80 to 160, one 2 KiB
+/// page each); written at their largest packet size all along, Forza's pops lost up to half their ring-out. So the bit
+/// rate comes down first (to 24 kbit/s at the least), and only then is the sound shortened, with a fade at its end.
+fn fit(bank: &mut Bank, id: u32, made: &mut Made) -> Result<()> {
+    let (head, old) = bank.decode_original(id)?;
+    let channels = usize::from(head.channels);
+    let room = bank.room(id).context("the recording has no sound")?;
+    let mut frames = (made.samples.len() / channels).min(old.len() / channels);
+    if head.codec == crate::bank::XMA2 {
+        // fewer bits first, as the game's own have, and only then a shorter sound
+        for bits in [crate::bank::XMA_BITS, 1600, 1000] {
+            bank.replace_sized(id, &made.samples[..frames * channels], made.grains.as_ref(), Some(bits))?;
+            if bank.sound_bytes(id).unwrap_or(usize::MAX) <= room && bank.fits() {
+                made.samples.truncate(frames * channels);
+                return Ok(());
+            }
+        }
+    }
+    if head.codec == crate::bank::OPUS && made.grains.is_none() {
+        let least = 60 * channels;
+        let mut size = bank.opus_packet(id).unwrap_or(160).clamp(least, 1275);
+        let x = &made.samples[..frames * channels];
+        loop {
+            bank.replace_sized(id, x, None, Some(size))?;
+            if bank.sound_bytes(id).unwrap_or(usize::MAX) <= room && bank.fits() {
+                made.samples = x.to_vec();
+                return Ok(());
+            }
+            if size == least {
+                break;
+            }
+            size = (size * 9 / 10).max(least);
+        }
+    }
+    for _ in 0..40 {
+        let mut x = made.samples[..frames * channels].to_vec();
+        let fade = (head.rate as usize / 50).min(frames / 4);
+        for i in 0..fade {
+            let k = 1.0 - (i + 1) as f32 / fade as f32;
+            for c in 0..channels {
+                x[(frames - fade + i) * channels + c] *= k;
+            }
+        }
+        let size = match head.codec {
+            crate::bank::OPUS if made.grains.is_none() => Some(60 * channels),
+            crate::bank::XMA2 => Some(1000),
+            _ => None,
+        };
+        bank.replace_sized(id, &x, made.grains.as_ref(), size)?;
+        if bank.sound_bytes(id).unwrap_or(usize::MAX) <= room && bank.fits() {
+            made.samples = x;
+            return Ok(());
+        }
+        frames = frames * 9 / 10;
+        ensure!(frames >= 480, "it doesn't fit in the room of the recording it replaces");
+    }
+    bail!("it doesn't fit in the room of the recording it replaces")
 }
 
 fn scaled(mut samples: Vec<f32>, mut grains: Option<Grains>, by: f32, limited: bool) -> Made {
@@ -536,20 +784,9 @@ pub fn wav(game: &Path, names: Option<PathBuf>, bank: &str, id: &str, out: &Path
 /// The recordings a car's engine is heard with, as sound files with their turns in `out`: one for each part it plays.
 /// `folder`: the mod the car is in, whose sounds go before the game's.
 pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, folder: Option<&Path>, out: &Path) -> Result<Value> {
-    #[derive(Deserialize)]
-    struct Kept {
-        #[serde(default)]
-        swaps: Vec<Swap>,
-    }
     let index = index(game, names.clone(), index_dir)?;
-    let own = hex(joaat(&car.to_ascii_lowercase()));
-    let kept = folder.map(|f| f.join("sounds.json")).filter(|f| f.is_file());
-    let swaps = match &kept {
-        Some(f) => serde_json::from_slice::<Kept>(&std::fs::read(f)?).with_context(|| f.display().to_string())?.swaps,
-        None => Vec::new(),
-    };
-    let heard = swaps.iter().find(|s| s.car == own && s.slot == "engine").map_or(own.as_str(), |s| s.from.as_str());
-    let object = index["cars"].as_array().into_iter().flatten().find(|c| c["hash"] == heard).and_then(|c| c["slots"]["engine"].as_str());
+    let (object, swapped) = heard_engine(&index, car, folder)?;
+    let object = object.as_deref();
     let mut best: BTreeMap<u8, &Value> = BTreeMap::new();
     let width = |r: &Value| (r["rpmTo"].as_f64().unwrap_or(0.0) - r["rpmFrom"].as_f64().unwrap_or(0.0)).abs();
     for (role, r) in object.map(|o| crate::forza_sound::ramps(&index, o)).unwrap_or_default() {
@@ -576,15 +813,74 @@ pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, 
         put(bank, unhex(id)?, &to)?;
         parts.push(json!({ "role": ROLES[usize::from(role)], "file": to, "changed": changed }));
     }
-    Ok(json!({ "parts": parts, "swapped": heard != own }))
+    Ok(json!({ "parts": parts, "swapped": swapped }))
+}
+
+/// The engine object a car is heard with (in `index`), and whether the mod in `folder` gave it another car's.
+pub fn heard_engine(index: &Value, car: &str, folder: Option<&Path>) -> Result<(Option<String>, bool)> {
+    #[derive(Deserialize)]
+    struct Kept {
+        #[serde(default)]
+        swaps: Vec<Swap>,
+    }
+    // a new car made of `car` has a car's sound of its own (forza_sound.rs)
+    #[derive(Deserialize)]
+    struct Made {
+        car: Option<String>,
+        voice: Option<String>,
+    }
+    let made = folder.and_then(|f| serde_json::from_slice::<Made>(&std::fs::read(f.join("vcs-sources/engine-sound.json")).ok()?).ok());
+    let voice = made.filter(|m| m.car.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(car))).and_then(|m| m.voice);
+    let own = voice.unwrap_or_else(|| hex(joaat(&car.to_ascii_lowercase())));
+    let kept = folder.map(|f| f.join("sounds.json")).filter(|f| f.is_file());
+    let swaps = match &kept {
+        Some(f) => serde_json::from_slice::<Kept>(&std::fs::read(f)?).with_context(|| f.display().to_string())?.swaps,
+        None => Vec::new(),
+    };
+    let heard = swaps.iter().find(|s| s.car == own && s.slot == "engine").map_or(own.as_str(), |s| s.from.as_str());
+    let object = match heard.strip_prefix(SPARE) {
+        Some(spare) => Some(spare),
+        None => index["cars"].as_array().into_iter().flatten().find(|c| c["hash"] == heard).and_then(|c| c["slots"]["engine"].as_str()),
+    };
+    Ok((object.map(str::to_owned), heard != own))
+}
+
+/// Recordings of one bank as the game will have them, each written to `out/<id>.wav`: those `changes` take the place
+/// of, made as a mod makes them (as loud, and fitted to the room of a bank kept in memory), and the game's own `own`.
+pub fn try_all(game: &Path, names: Option<PathBuf>, path: &str, changes: &[Change], own: &[&str], out: &Path) -> Result<Vec<Value>> {
+    let mut bank = Audio::open(game, names)?.bank(path)?;
+    let mut ids: Vec<String> = Vec::new();
+    for c in changes {
+        ensure!(c.bank == path, "{} isn't in {path}", c.bank);
+        let id = unhex(&c.id)?;
+        let mut made = c.make(&bank)?;
+        bank.replace(id, &made.samples, made.grains.as_ref())?;
+        if fits_only(path) {
+            fit(&mut bank, id, &mut made)?;
+        }
+        ids.push(c.id.clone());
+    }
+    ids.extend(own.iter().map(|s| (*s).to_owned()));
+    ids.iter()
+        .map(|id| {
+            let file = out.join(format!("{id}.wav"));
+            let mut v = put(&bank, unhex(id)?, &file)?;
+            v["id"] = json!(id);
+            v["file"] = json!(file);
+            Ok(v)
+        })
+        .collect()
 }
 
 /// What takes the place of a recording, as the game will have it: through the game's own form and back.
 pub fn attempt(game: &Path, names: Option<PathBuf>, change: &Change, out: &Path) -> Result<Value> {
     let mut bank = Audio::open(game, names)?.bank(&change.bank)?;
     let id = unhex(&change.id)?;
-    let made = change.make(&bank)?;
+    let mut made = change.make(&bank)?;
     bank.replace(id, &made.samples, made.grains.as_ref())?;
+    if fits_only(&change.bank) {
+        fit(&mut bank, id, &mut made)?;
+    }
     let mut v = put(&bank, id, out)?;
     v["limited"] = json!(made.limited);
     Ok(v)
@@ -616,6 +912,19 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         for s in &plan.swaps {
             ensure!(SLOTS.contains(&s.slot.as_str()), "{} isn't a sound of cars", s.slot);
             let slot = joaat(&s.slot);
+            // an object of its own (a spare engine, `spare_engines`): named by its row of the kind the slot names now
+            if let Some(object) = s.from.strip_prefix(SPARE) {
+                let (object, car) = (unhex(object)?, objects.car(unhex(&s.car)?)?);
+                let Some(&(at, _)) = car.slots.get(&slot) else {
+                    missing.push(json!({ "car": s.car, "slot": s.slot }));
+                    continue;
+                };
+                let was = u32_at(&objects.d, at)?;
+                let kinds = objects.references.get(was as usize).context("the car's slot names no row")?.1;
+                let row = objects.references.iter().position(|r| r.0 == object && r.1 == kinds).with_context(|| format!("{object:08x} can't be named by a car"))?;
+                words.insert(at, (was, row as u32));
+                continue;
+            }
             let (car, from) = (objects.car(unhex(&s.car)?)?, objects.car(unhex(&s.from)?)?);
             match (car.slots.get(&slot), from.slots.get(&slot)) {
                 // from the game's own table, not from what a swap before this one has changed
@@ -649,13 +958,20 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         for s in &changes {
             let file = s.file.as_ref().and_then(|f| f.file_name()).map_or_else(|| format!("recording {}", s.id), |f| f.to_string_lossy().into_owned());
             status(&format!("Putting {file} into {path}..."));
-            let made = s.make(&bank).with_context(|| file.clone())?;
-            bank.replace(unhex(&s.id)?, &made.samples, made.grains.as_ref()).with_context(|| file.clone())?;
+            let mut made = s.make(&bank).with_context(|| file.clone())?;
+            let id = unhex(&s.id)?;
+            bank.replace(id, &made.samples, made.grains.as_ref()).with_context(|| file.clone())?;
+            if fits_only(path) {
+                fit(&mut bank, id, &mut made).with_context(|| file.clone())?;
+            }
             if made.limited {
                 limited.push(json!({ "bank": path, "id": s.id }));
             }
         }
-        let data = bank.write()?;
+        let data = if fits_only(path) { bank.write_in_place()? } else { bank.write()? };
+        if fits_only(path) {
+            ensure!(data.len() == bank.size(), "{path} changed its size ({} bytes, the game's {})", data.len(), bank.size());
+        }
         let back = Bank::new(data.clone())?;
         for s in &changes {
             back.decode(unhex(&s.id)?).context("the changed bank doesn't read back")?;
@@ -664,4 +980,395 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}"), &data)?;
     }
     Ok(json!({ "files": files, "missing": missing, "limited": limited }))
+}
+
+#[cfg(test)]
+mod research {
+    use super::*;
+
+    fn snr(a: &[f32], b: &[f32]) -> f64 {
+        let (mut s, mut n) = (0f64, 0f64);
+        for (x, y) in a.iter().zip(b) {
+            s += f64::from(*x).powi(2);
+            n += f64::from(x - y).powi(2);
+        }
+        10.0 * (s / n.max(1e-12)).log10()
+    }
+
+    /// Research, read only: the form of the game's engine recordings (codec, rate, bit rate) and how near ours come to
+    /// them. `VCS_GAME=<game> VCS_WORK=<work with index/sounds.json> cargo test --release research -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn engine_recordings_form() {
+        let (Ok(game), Ok(work)) = (std::env::var("VCS_GAME"), std::env::var("VCS_WORK")) else { return };
+        let index: Value = serde_json::from_slice(&std::fs::read(Path::new(&work).join("index/sounds.json")).unwrap()).unwrap();
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let mut banks: HashMap<String, Bank> = HashMap::new();
+        let mut forms: BTreeMap<(u8, u32, u8), (usize, f64, f64)> = BTreeMap::new();
+        let mut tried = 0;
+        let mut kinds: BTreeMap<(u8, bool, String), usize> = BTreeMap::new();
+        for r in index["recordings"].as_array().unwrap() {
+            let (path, id) = (r["bank"].as_str().unwrap(), r["id"].as_str().unwrap());
+            if !banks.contains_key(path) {
+                let Ok(b) = audio.bank(path) else { continue };
+                banks.insert(path.to_owned(), b);
+            }
+            let bank = &banks[path];
+            let id = unhex(id).unwrap();
+            let Some(h) = bank.head(id) else { continue };
+            let bytes = bank.sound_bytes(id).unwrap_or(0) as f64;
+            let grains = bank.grains(id).ok().flatten().is_some_and(|g| !g.grains.is_empty());
+            *kinds.entry((h.codec, grains, r["name"].as_str().unwrap_or("?").to_owned())).or_default() += 1;
+            let e = forms.entry((h.codec, h.rate, h.channels)).or_default();
+            e.0 += 1;
+            e.1 += bytes * 8.0;
+            e.2 += h.seconds();
+            // our encoder against the game's, on the game's own sound (itself already coded once)
+            if h.codec == crate::bank::XMA2 && h.rate == crate::xma::RATE && tried < 6 && r["role"].as_u64() == Some(1) {
+                tried += 1;
+                let (_, x) = bank.decode(id).unwrap();
+                let (_, packets) = crate::xma::decode(bank.sound(id).unwrap(), h.rate).unwrap();
+                let mut sizes: BTreeMap<String, usize> = BTreeMap::new();
+                let frames: Vec<_> = packets.iter().flatten().collect();
+                for f in &frames {
+                    *sizes.entry(format!("{:?}", f.blocks)).or_default() += 1;
+                }
+                let per = frames.iter().map(|f| f.bits as f64).sum::<f64>() / frames.len() as f64;
+                println!("game blocks {sizes:?}; {per:.0} bits a frame, {} frames in {} packets", frames.len(), packets.len());
+                let game_kbps = bytes * 8.0 / h.seconds() / 1000.0;
+                for bits in [1000, 1600, 2400] {
+                    let enc = crate::xma::encode(&x, bits).unwrap();
+                    let (y, packets) = crate::xma::decode(&enc.data, crate::xma::RATE).unwrap();
+                    let y = &y[packets[0][0].trim_start as usize..];
+                    let kbps = enc.data.len() as f64 * 8.0 / (x.len() as f64 / f64::from(h.rate)) / 1000.0;
+                    println!("{path} {id:08x} game {game_kbps:.0} kbit/s; ours at {bits} bits a frame: {kbps:.0} kbit/s, {:.1} dB", snr(&x, y));
+                }
+            }
+        }
+        for want in ["core.vehicles.engines/5a7e01c9e656ac6c", "core.vehicles.engines/ce32eff76817acb3"] {
+            if let Ok(b) = audio.bank(want) {
+                println!("game bank {want}: {} bytes", b.size());
+            }
+        }
+        let mut sizes: Vec<usize> = banks.values().map(|b| b.size()).collect();
+        sizes.sort();
+        println!("engine banks: {} of them, {} to {} bytes, middle {}", sizes.len(), sizes[0], sizes[sizes.len() - 1], sizes[sizes.len() / 2]);
+        for ((codec, grains, name), n) in kinds {
+            println!("kind codec {codec} grains {grains} {name}: {n}");
+        }
+        for ((codec, rate, ch), (n, bits, secs)) in forms {
+            println!("codec {codec} rate {rate} channels {ch}: {n} recordings, {:.0} kbit/s on average, {:.0} s", bits / secs / 1000.0, secs);
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_path {
+    use super::*;
+
+    /// Energy in each band, in dB against the whole.
+    fn bands(x: &[f32], rate: f32) -> Vec<(u32, f64)> {
+        let n = 4096;
+        let edges = [0.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 6000.0, 8000.0, 12000.0, 16000.0, 24000.0];
+        let mut e = vec![0f64; edges.len() - 1];
+        for chunk in x.chunks_exact(n).step_by(4) {
+            for k in 1..n / 2 {
+                let f = k as f32 * rate / n as f32;
+                let (mut re, mut im) = (0f64, 0f64);
+                // a plain DFT bin: slow, but only research
+                if k % 3 != 0 { continue; }
+                for (i, v) in chunk.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+                    let a = 2.0 * std::f64::consts::PI * (k * i) as f64 / n as f64;
+                    re += f64::from(*v) * w * a.cos();
+                    im -= f64::from(*v) * w * a.sin();
+                }
+                if let Some(b) = edges.windows(2).position(|w| f >= w[0] && f < w[1]) {
+                    e[b] += re * re + im * im;
+                }
+            }
+        }
+        let all: f64 = e.iter().sum();
+        edges.windows(2).zip(e).map(|(w, v)| (w[1] as u32, 10.0 * (v / all).max(1e-12).log10())).collect()
+    }
+
+    /// Research, read only: a Forza recording from its file to what the mod's bank plays, band by band.
+    /// `VCS_SOURCE=<wav> VCS_BANK=<mod bank file> VCS_ID=<hex>`
+    #[test]
+    #[ignore]
+    fn forza_to_bank() {
+        let (Ok(src), Ok(bank), Ok(id)) = (std::env::var("VCS_SOURCE"), std::env::var("VCS_BANK"), std::env::var("VCS_ID")) else { return };
+        let s = audio_file::Sound::read(Path::new(&src)).unwrap();
+        let at48 = s.to(1, 48_000, 0.0, Some(8.0)).unwrap();
+        let at32 = s.to(1, 32_000, 0.0, Some(8.0)).unwrap();
+        println!("source at 48k  {:?}", bands(&at48, 48_000.0));
+        println!("source at 32k  {:?}", bands(&at32, 32_000.0));
+        let b = Bank::new(std::fs::read(&bank).unwrap()).unwrap();
+        let (h, y) = b.decode(unhex(&id).unwrap()).unwrap();
+        println!("bank ({} Hz)   {:?}", h.rate, bands(&y[..y.len().min(8 * 32_000)], h.rate as f32));
+        for bits in [900, 1600, 2400, 3200] {
+            let e = crate::xma::encode(&at32, bits).unwrap();
+            let (z, p) = crate::xma::decode(&e.data, 32_000).unwrap();
+            let z = &z[p[0][0].trim_start as usize..];
+            let (mut sig, mut noise) = (0f64, 0f64);
+            for (a, c) in at32.iter().zip(z) {
+                sig += f64::from(*a).powi(2);
+                noise += f64::from(a - c).powi(2);
+            }
+            let total_noise = 10.0 * (noise / sig).log10();
+            let sb = bands(&at32, 32_000.0);
+            let nb = bands(&at32.iter().zip(z).map(|(a, c)| a - c).collect::<Vec<_>>(), 32_000.0);
+            // each band's signal over its noise, in dB
+            let per: Vec<i32> = sb.iter().zip(&nb).take(9).map(|(s, n)| (s.1 - (n.1 + total_noise)).round() as i32).collect();
+            println!("ours at {bits}: {:.0} kbit/s, {:.1} dB; by band {per:?}", e.data.len() as f64 * 8.0 / (at32.len() as f64 / 32000.0) / 1000.0, -total_noise);
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_loud {
+    use super::*;
+
+    #[test]
+    fn the_limiter_keeps_under_the_top_and_brings_the_rest_up() {
+        // sharp pulses four times a second, at three times the top, over a lower body
+        let x: Vec<f32> = (0..32_000).map(|i| {
+            let t = (i % 8000) as f32;
+            3.0 * (-t / 20.0).exp() * if (i / 7) % 2 == 0 { 1.0 } else { -1.0 } + 0.4 * (i as f32 * 0.05).sin()
+        }).collect();
+        let mut y = x.clone();
+        limit(&mut y, 1, 32_000.0);
+        assert!(peak(&y) <= TOP + 1e-6, "{}", peak(&y));
+        // the body is left as it was: 150 ms after a pulse, the gain has come back
+        let calm: Vec<usize> = (0..32_000).filter(|i| (4800..7900).contains(&(i % 8000))).collect();
+        let off = calm.iter().map(|&i| (x[i] - y[i]).abs()).fold(0f32, f32::max);
+        assert!(off < 0.05, "{off}");
+    }
+
+    /// Research, read only: how far each change of a plan falls short of the game's loudness. `VCS_GAME`, `VCS_PLAN`
+    #[test]
+    #[ignore]
+    fn plan_loudness() {
+        let (Ok(game), Ok(plan)) = (std::env::var("VCS_GAME"), std::env::var("VCS_PLAN")) else { return };
+        let plan: Plan = serde_json::from_slice(&std::fs::read(plan).unwrap()).unwrap();
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        for c in &plan.sounds {
+            let bank = audio.bank(&c.bank).unwrap();
+            let (_, old) = bank.decode(unhex(&c.id).unwrap()).unwrap();
+            let made = c.make(&bank).unwrap();
+            let db = |v: f32| 20.0 * v.max(1e-9).log10();
+            println!("{} {}: game {:.1} dB (peak {:.1}), ours {:.1} dB (peak {:.1}){}", c.bank, c.id, db(loudness(&old)), db(peak(&old)), db(loudness(&made.samples)), db(peak(&made.samples)), if made.limited { " LIMITED" } else { "" });
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_tables {
+    use super::*;
+
+    /// Research, read only: the layout of the two files of sound objects. `VCS_GAME`
+    #[test]
+    #[ignore]
+    fn table_layout() {
+        let Ok(game) = std::env::var("VCS_GAME") else { return };
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let metadata = audio.inner(METADATA).unwrap();
+        for (label, name) in [("objects", GAME_OBJECTS), ("sounds", SOUNDS)] {
+            let e = metadata.entries.iter().find(|e| e.name == name).unwrap();
+            let d = audio.reader.read(&metadata, e).unwrap();
+            if let Ok(dir) = std::env::var("VCS_DUMP") {
+                std::fs::write(Path::new(&dir).join(label), &d).unwrap();
+            }
+            let u = |o: usize| u32_at(&d, o).unwrap();
+            println!("== {label}: {} bytes; first word {:08x}; data {} bytes", d.len(), u(0), u(4));
+            let mut p = 8 + u(4) as usize;
+            for k in 0..2 {
+                println!("  block {k} at {p}: {} bytes", u(p));
+                p += 4 + u(p) as usize;
+            }
+            for (what, size) in [("index", 8usize), ("rows12", 12)] {
+                let n = u(p) as usize;
+                let rows: Vec<u32> = (0..n).map(|i| u(p + 4 + i * size)).collect();
+                let sorted = rows.windows(2).all(|w| w[0] <= w[1]);
+                println!("  {what} at {p}: {n} rows of {size}, first hashes sorted: {sorted}; first {:x?}", &rows[..n.min(4)]);
+                if size == 12 {
+                    for i in 0..n.min(4) {
+                        println!("    {:08x} {:08x} {:08x}", u(p + 4 + i * 12), u(p + 8 + i * 12), u(p + 12 + i * 12));
+                    }
+                }
+                p += 4 + n * size;
+            }
+            for k in 0..if name == SOUNDS { 2 } else { 3 } {
+                let n = u(p) as usize;
+                let first: Vec<u32> = (0..n.min(5)).map(|i| u(p + 4 + i * 4)).collect();
+                let sorted = (0..n.saturating_sub(1)).all(|i| u(p + 4 + i * 4) <= u(p + 8 + i * 4));
+                println!("  list {k} at {p}: {n}, sorted {sorted}, first {first:?}");
+                p += 4 + n * 4;
+            }
+            let n = u(p) as usize;
+            println!("  references at {p}: {n} rows of 8; first {:x?}", (0..n.min(4)).map(|i| (u(p + 4 + i * 8), u(p + 8 + i * 8))).collect::<Vec<_>>());
+            p += 4 + n * 8;
+            let n = u(p) as usize;
+            println!("  places at {p}: {n}; end at {}", p + 4 + n * 4);
+            let o = Objects::new(d.clone(), name == SOUNDS).unwrap();
+            // how an object starts: its type byte and the words after
+            let mut kinds: BTreeMap<u8, usize> = BTreeMap::new();
+            for (_, (from, _)) in o.at.iter() {
+                *kinds.entry(d[*from]).or_default() += 1;
+            }
+            println!("  objects {} by type byte: {:?}", o.at.len(), kinds.iter().take(40).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_spare {
+    use super::*;
+
+    /// Research, read only: engine objects (of the type cars' engines are) that no car names, whether their recordings
+    /// are theirs alone and whether they have every role. Spare ones could take a converted car without a host. `VCS_GAME`
+    #[test]
+    #[ignore]
+    fn spare_engines() {
+        let Ok(game) = std::env::var("VCS_GAME") else { return };
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let t = audio.tables().unwrap();
+        let mut used: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for car in t.objects.cars().unwrap() {
+            if let Some((_, o)) = t.objects.car(car).ok().and_then(|c| c.slots.get(&joaat("engine")).copied()) {
+                used.entry(o).or_default().push(car);
+            }
+        }
+        let kinds: BTreeSet<u8> = used.keys().filter_map(|o| t.objects.at.get(o)).map(|r| t.objects.d[r.0]).collect();
+        println!("engines named by cars: {}, their type bytes {kinds:?}", used.len());
+        // every recording heard by a car's object, of any slot
+        let mut heard_by_cars: HashMap<(u32, u32), usize> = HashMap::new();
+        let mut car_objects: BTreeSet<u32> = BTreeSet::new();
+        for car in t.objects.cars().unwrap() {
+            if let Ok(c) = t.objects.car(car) {
+                car_objects.extend(c.slots.values().map(|s| s.1));
+            }
+        }
+        for o in &car_objects {
+            for r in t.heard(*o).keys() {
+                *heard_by_cars.entry(*r).or_default() += 1;
+            }
+        }
+        // spares whose every recording with a role (the engine's, exhaust's) no car hears; and which of them share one
+        let spares: Vec<(u32, BTreeSet<(u32, u32)>, usize)> = t
+            .objects
+            .at
+            .iter()
+            .filter(|(h, r)| kinds.contains(&t.objects.d[r.0]) && !used.contains_key(h) && r.1 - r.0 == 540)
+            .filter_map(|(h, _)| {
+                let heard = t.heard(*h);
+                let roles: BTreeSet<u8> = heard.values().flatten().copied().collect();
+                let mine: BTreeSet<(u32, u32)> = heard.iter().filter(|(_, r)| r.is_some()).map(|(k, _)| *k).collect();
+                (roles.len() == ROLES.len() && mine.iter().all(|k| !heard_by_cars.contains_key(k))).then(|| (*h, mine, t.levels(*h).len()))
+            })
+            .collect();
+        let mut seen: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut alone = 0;
+        for (h, mine, levels) in &spares {
+            let with: BTreeSet<u32> = mine.iter().filter_map(|k| seen.get(k).copied()).collect();
+            if with.is_empty() {
+                alone += 1;
+            }
+            let refs: Vec<u32> = t.objects.references.iter().filter(|r| r.0 == *h).map(|r| r.1).collect();
+            let car_banks: BTreeSet<u32> = heard_by_cars.keys().map(|k| k.0).collect();
+            let banks: BTreeSet<u32> = mine.iter().map(|k| k.0).collect();
+            println!("  spare {h:08x}: {} role recordings, none a car's; levels {levels}; shares with earlier {with:x?}; reference rows (kinds) {refs:?}; banks {banks:x?} also cars' {}",
+                mine.len(), banks.iter().all(|b| car_banks.contains(b)));
+            for k in mine {
+                seen.entry(*k).or_insert(*h);
+            }
+        }
+        println!("spares with all roles none a car hears: {}; that share with no earlier one: {alone}", spares.len());
+        // are their banks in the game's archives? by name, else one holding the recordings
+        let mut named: HashMap<u32, String> = HashMap::new();
+        let mut unnamed: Vec<(String, HashSet<u32>, bool)> = Vec::new();
+        for archive in BANKS {
+            let inner = audio.inner(&format!("sfx/{archive}")).unwrap();
+            for e in &inner.entries {
+                let n = audio.reader.name(e).map(str::to_owned);
+                let Ok(bank) = audio.reader.read(&inner, e).and_then(Bank::new) else { continue };
+                let shown = format!("{archive}/{}", audio.reader.shown(e));
+                if let Some(n) = &n {
+                    named.insert(joaat(&format!("{archive}/{}", n.trim_end_matches(".awc"))), shown.clone());
+                }
+                let mono = bank.names().all(|id| bank.head(id).is_some_and(|h| h.channels == 1));
+                unnamed.push((shown, bank.names().collect(), mono));
+            }
+        }
+        for (h, mine, _) in &spares {
+            for b in mine.iter().map(|k| k.0).collect::<BTreeSet<_>>() {
+                let ids: HashSet<u32> = mine.iter().filter(|k| k.0 == b).map(|k| k.1).collect();
+                let all: Vec<&String> = unnamed.iter().filter(|u| ids.iter().all(|i| u.1.contains(i))).map(|u| &u.0).collect();
+                let at = named.get(&b).cloned().or_else(|| unnamed.iter().find(|u| ids.iter().all(|i| u.1.contains(i))).map(|u| format!("{} (by its recordings, mono {}; {} banks hold them all)", u.0, u.2, all.len())));
+                println!("    {h:08x} bank {b:08x} ({} recordings): {at:?}", ids.len());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_spare_words {
+    use super::*;
+
+    /// Research: the "words" change that points CAR's engine slot at the spare engine SPARE (hashes in hex), as a mod's
+    /// GAME_OBJECTS .vcsadd has it. `VCS_GAME`, `VCS_CAR` (name), `VCS_SPARE`, `VCS_OUT` (file to write)
+    #[test]
+    #[ignore]
+    fn spare_words() {
+        let (Ok(game), Ok(car), Ok(spare)) = (std::env::var("VCS_GAME"), std::env::var("VCS_CAR"), std::env::var("VCS_SPARE")) else { return };
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let t = audio.tables().unwrap();
+        let spare = u32::from_str_radix(&spare, 16).unwrap();
+        let c = t.objects.car(joaat(&car)).unwrap();
+        let (at, engine) = c.slots[&joaat("engine")];
+        let was = u32_at(&t.objects.d, at).unwrap();
+        println!("{car}: engine {engine:08x} at {at}, word {was} -> reference {:?}", t.objects.references.get(was as usize));
+        let rows: Vec<usize> = t.objects.references.iter().enumerate().filter(|(_, r)| r.0 == spare).map(|(i, _)| i).collect();
+        println!("spare {spare:08x}: reference rows {rows:?} {:?}", rows.iter().map(|i| t.objects.references[*i]).collect::<Vec<_>>());
+        // who else names the spare
+        for (o, (from, to)) in t.objects.at.iter() {
+            if t.objects.named(*o).any(|n| n.1 == spare) {
+                println!("  named by {o:08x} (type {}, size {})", t.objects.d[*from], to - from);
+            }
+        }
+        for ((bank, id), role) in t.heard(spare) {
+            if let Some(r) = role {
+                println!("  plays bank {bank:08x} id {id:08x} role {r} ({})", ROLES.get(r as usize).unwrap_or(&"?"));
+            }
+        }
+        if let (Ok(out), Some(now)) = (std::env::var("VCS_OUT"), rows.first()) {
+            std::fs::write(out, serde_json::to_vec(&json!({ "words": [[at, was, now]] })).unwrap()).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_named_by {
+    use super::*;
+
+    /// Research: which objects name VCS_OBJECT (hex), with their type and who names them in turn (two steps up).
+    #[test]
+    #[ignore]
+    fn named_by() {
+        let (Ok(game), Ok(object)) = (std::env::var("VCS_GAME"), std::env::var("VCS_OBJECT")) else { return };
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let t = audio.tables().unwrap();
+        let o = &t.objects;
+        let by = |h: u32| -> Vec<(u32, u8, usize, usize)> {
+            o.at.iter().filter_map(|(x, (from, to))| o.named(*x).find(|n| n.1 == h).map(|n| (*x, o.d[*from], to - from, n.0 - from))).collect()
+        };
+        let h = u32::from_str_radix(&object, 16).unwrap();
+        let cars: HashMap<u32, u32> = o.cars().unwrap().into_iter().filter_map(|c| o.car(c).ok().map(|k| (k.collection, c))).collect();
+        for (x, ty, size, at) in by(h) {
+            println!("{h:08x} named by {x:08x} type {ty} size {size} at +{at}{}", cars.get(&x).map(|c| format!(" (collection of car {c:08x})")).unwrap_or_default());
+            for (y, ty2, size2, at2) in by(x) {
+                println!("    which is named by {y:08x} type {ty2} size {size2} at +{at2}{}", cars.get(&y).map(|c| format!(" (collection of car {c:08x})")).unwrap_or_default());
+            }
+        }
+    }
 }

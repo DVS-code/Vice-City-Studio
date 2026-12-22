@@ -7,7 +7,7 @@ Every character, pedestrian and animal, put together from its parts.
 
 The first character you open takes about a minute longer: the app looks up once which clothes, skin and hair belong together. Once the game has been [read ahead](02-setup.md#reading-the-game-ahead), that is done already.
 
-Some bodies have no skin picture of their own in the game's files, because the game paints them while it runs. They are shown in the colour of the character's face. Hair is drawn with far fewer strands than in the game. Eyebrows and eyelashes are the game's own strands where the app can tell which belong to the character, and otherwise ones of the same kind, so their shape can differ a little from the game's. A beard is drawn with the game's strands for that style, fine and see-through, over the stubble the game paints on the face.
+Some bodies have no skin picture of their own in the game's files, because the game paints them while it runs. They are shown in the colour of the character's face. Hair is drawn with far fewer strands than in the game. For some hairstyles it isn't known which strands they are made of; those people wear the closest style that is known. Eyebrows and eyelashes are the game's own strands where the app can tell which belong to the character, and otherwise ones of the same kind, so their shape can differ a little from the game's. A beard is drawn with the game's strands for that style, fine and see-through, over the stubble the game paints on the face.
 
 ## Character Editor
 

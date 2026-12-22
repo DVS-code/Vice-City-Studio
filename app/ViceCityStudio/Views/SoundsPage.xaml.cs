@@ -41,6 +41,9 @@ public sealed partial class SoundsPage : Page
     private readonly MediaPlayer _player = new() { AudioCategory = MediaPlayerAudioCategory.Media };
     private SoundIndex _index = new();
     private Dictionary<string, string> _names = new();
+    /// <summary>What a swap's From starts with when it names an engine that no car has (gta6ts-core sounds::SPARE).</summary>
+    private const string Spare = "engine:";
+    private string NameOf(string from) => from.StartsWith(Spare, StringComparison.Ordinal) ? "a spare engine" : _names.GetValueOrDefault(from, from);
     private List<SoundRow> _cars = new(), _slots = new(), _sounds = new();
     /// <summary>Object → the vehicles that have it, in any slot.</summary>
     private Dictionary<string, List<string>> _users = new();
@@ -61,7 +64,7 @@ public sealed partial class SoundsPage : Page
         _player.MediaFailed += (_, e) => DispatcherQueue.TryEnqueue(() => { Stop(); Wrong($"It can't be played: {e.ErrorMessage}"); });
         Unloaded += (_, _) => { if (!IsLoaded) Stop(); };
         _edits.Altered += Altered;
-        Mod.Bind(this, SaveAsync, () => { _edits.Load(EditMod.Folder); return Task.CompletedTask; });
+        Mod.Bind(this, SaveAsync, () => { _edits.Load(EditMod.Folder); if (_index != null) { NewCar(); Find(); Marks(); } return Task.CompletedTask; });
         _edits.Load(EditMod.Folder);
     }
 
@@ -85,6 +88,7 @@ public sealed partial class SoundsPage : Page
                 foreach (int i in list) (_heardIn.TryGetValue(_index.Recordings[i].Key, out var l) ? l : _heardIn[_index.Recordings[i].Key] = new()).Add(o);
             var cars = _index.Cars.Where(c => c.Slots.Count > 0).ToDictionary(c => c.Hash);
             _cars = (await vehicles).Where(v => cars.ContainsKey($"{Vehicles.Joaat(v.Name):x8}")).Select(v => new SoundRow(cars[$"{Vehicles.Joaat(v.Name):x8}"], v.Title, v.Name)).ToList();
+            NewCar();
             CarBox.IsEnabled = true;
             Find();
             Marks();
@@ -103,6 +107,19 @@ public sealed partial class SoundsPage : Page
             Busy(null);
         }
     }
+
+    /// <summary>The new car of the open mod, when it has a sound of its own, first in the list of cars.</summary>
+    private void NewCar()
+    {
+        _cars.RemoveAll(r => r.Item is SoundCar c && c.Hash == _newCar);
+        if (_newCar != null) _names.Remove(_newCar);
+        _newCar = EngineSounds.VoiceOf(EditMod.Folder);
+        if (_newCar == null || _index!.Cars.FirstOrDefault(c => c.Hash == _newCar) is not { } sound || PartProject.CarOf(EditMod.Folder).AddOn is not { } name) { _newCar = null; return; }
+        _names[_newCar] = name;
+        _cars.Insert(0, new SoundRow(sound, name, "Your new car"));
+    }
+
+    private string? _newCar;
 
     private void Busy(string? text)
     {
@@ -200,6 +217,8 @@ public sealed partial class SoundsPage : Page
     private string? ObjectIn(SoundCar car, string slot)
     {
         var from = _edits.From(car.Hash, slot);
+        // an engine no car has (a converted car's, gta6ts-core sounds::SPARE)
+        if (from != null && from.StartsWith(Spare, StringComparison.Ordinal)) return from[Spare.Length..];
         return (from == null ? null : _index.Cars.FirstOrDefault(c => c.Hash == from)?.Slots.GetValueOrDefault(slot)) ?? car.Slots.GetValueOrDefault(slot);
     }
 
@@ -222,7 +241,7 @@ public sealed partial class SoundsPage : Page
             var slot = (string)r.Item;
             var from = _edits.From(_car.Hash, slot);
             int n = HeardIn(_car, slot).Count();
-            r.Detail = from != null ? $"From {_names.GetValueOrDefault(from, from)}" : n == 1 ? "1 recording" : $"{n} recordings";
+            r.Detail = from != null ? $"From {NameOf(from)}" : n == 1 ? "1 recording" : $"{n} recordings";
             r.Mark = from != null || HeardIn(_car, slot).Any(x => changed.Contains(x.Key)) ? 1 : 0;
         }
         foreach (var r in _sounds)
@@ -269,7 +288,7 @@ public sealed partial class SoundsPage : Page
             return;
         }
         var from = _edits.From(_car.Hash, slot);
-        SlotTitle.Text = from == null ? SlotName(slot) : $"{SlotName(slot)} from {_names.GetValueOrDefault(from, from)}";
+        SlotTitle.Text = from == null ? SlotName(slot) : $"{SlotName(slot)} from {NameOf(from)}";
         OwnButton.Visibility = from == null ? Visibility.Collapsed : Visibility.Visible;
         var o = ObjectIn(_car, slot);
         if (keep && o == _shownObject) return;

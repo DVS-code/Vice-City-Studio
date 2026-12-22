@@ -163,11 +163,14 @@ public sealed class EnginePlayer : IDisposable
     private const int Block = 1024, Blocks = 4;
     private readonly EngineSource _synth;
     private readonly Thread _thread;
+    private readonly string? _name;
     private volatile bool _stop;
 
-    public EnginePlayer(EngineSource synth)
+    /// <param name="name">In the app's own tests, the .wav is called after it (beside the engine's).</param>
+    public EnginePlayer(EngineSource synth, string? name = null)
     {
         _synth = synth;
+        _name = name;
         _thread = new Thread(Run) { IsBackground = true, Name = "Engine sound", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -183,7 +186,7 @@ public sealed class EnginePlayer : IDisposable
         try
         {
 #if DEBUG
-            if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 } test) { Record(Path.ChangeExtension(test, ".wav")); return; }
+            if (Environment.GetEnvironmentVariable("VCS_TEST") is { Length: > 0 } test) { Record(Path.ChangeExtension(test, _name == null ? ".wav" : $".{_name}.wav")); return; }
 #endif
             Play();
         }

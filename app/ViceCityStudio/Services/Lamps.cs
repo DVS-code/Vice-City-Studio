@@ -30,7 +30,8 @@ public sealed record SplitLight(string Kind, float[] At, float[] To, float[]? Co
 }
 
 /// <summary>What the game hangs on a lamp's bone: the way it shines there (a turn of the bone's own, in the game's axes), and its light.</summary>
-public sealed record LampLight(Quaternion Turn, LightValues Light);
+/// <param name="Low">a headlight's low beam: lamps are named by what they do, on every car alike</param>
+public sealed record LampLight(Quaternion Turn, LightValues Light, bool Low = false);
 
 /// <summary>The lamps of one vehicle: which bones light up and with what, and the changes to them.</summary>
 public sealed class VehicleLamps
@@ -69,12 +70,17 @@ public sealed class VehicleLamps
     public static string NameOf(string kind) => Kinds.FirstOrDefault(k => k.Id == kind)?.Name ?? Other.Name;
 
     private readonly Dictionary<uint, LampLight[]> _of = new();
+    /// <summary>The names of the left and the right low beam (futo and comet7: 11,000; the other two, 27,000 and 31,000, are the high beams).</summary>
+    private static readonly HashSet<uint> LowBeams = new() { 0x5D4B97DB, 0xA00944D4 };
 
     /// <summary>Vehicles that have the same light record: what is changed here they get too.</summary>
     public IReadOnlyList<string> Also { get; private init; } = Array.Empty<string>();
 
     /// <summary>The light a bone shines with, the strongest of several, or null when the game hangs none on it.</summary>
     public LampLight? Of(string bone) => _of.GetValueOrDefault(Vehicles.Joaat(bone))?[0];
+
+    /// <summary>All the lights a bone shines with, the strongest first: a headlight's high beam and its low one.</summary>
+    public IReadOnlyList<LampLight> All(string bone) => _of.GetValueOrDefault(Vehicles.Joaat(bone)) ?? Array.Empty<LampLight>();
 
     public static async Task<VehicleLamps> GetAsync(string vehicle)
     {
@@ -88,7 +94,7 @@ public sealed class VehicleLamps
         foreach (var bone in records.SelectMany(r => r.Groups).Distinct().Select(g => data.Groups.GetValueOrDefault(g)).OfType<LampGroup>().SelectMany(g => g.Lamps).GroupBy(l => l.Bone))
         {
             var lights = bone.SelectMany(l => (data.Models.TryGetValue(l.Model, out var m) ? m.Lights.GetValueOrDefault(l.Light)?.Lights : null ?? Array.Empty<LightValues>()) is { } of
-                    ? of.Select(v => new LampLight(l.Turn.Length == 4 ? new Quaternion(l.Turn[0], l.Turn[1], l.Turn[2], l.Turn[3]) : Quaternion.Identity, v)) : Array.Empty<LampLight>())
+                    ? of.Select(v => new LampLight(l.Turn.Length == 4 ? new Quaternion(l.Turn[0], l.Turn[1], l.Turn[2], l.Turn[3]) : Quaternion.Identity, v, LowBeams.Contains(l.Name))) : Array.Empty<LampLight>())
                 .OrderByDescending(l => l.Light.Power * l.Light.Reach).ToArray();
             if (lights.Length > 0) lamps._of[bone.Key] = lights;
         }

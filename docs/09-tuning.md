@@ -1,6 +1,6 @@
 # Car Tuning Shop
 
-A dyno for the game's cars. Put a car on the rollers, run it up through its gears, and read its power and torque. Then
+A dyno for the game's cars, and the backfire of all of them. Put a car on the rollers, run it up through its gears, and read its power and torque. Then
 change the torque and the gearing and run it again. **Save** puts the new numbers into the mod; for a car you converted, that is the car's own mod.
 
 1. Pick a car on the left. It goes onto the rollers.
@@ -12,8 +12,8 @@ change the torque and the gearing and run it again. **Save** puts the new number
 5. **Save**, then **Install in game**.
 
 The box **Model** below the list puts the car you [converted](07-cars.md) onto it on the rollers, or **The game's own**. A
-converted car drives with the numbers of the game car it is on, so they are tuned together. That goes for a car
-[added as a new car](18-add-on-vehicles.md) too.
+converted car drives with the numbers of the game car it is on, so they are tuned together, and so are two converted cars
+on the same game car. A car [added as a new car](18-add-on-vehicles.md) has numbers of its own: with its mod open, you tune that car only.
 
 **Stop** ends a run early. Drag in the view to look around the car, and double-click to go back.
 
@@ -40,6 +40,67 @@ changes only what you hear here. To change a car's sound in the game, use the [S
 - The rollers weigh on every tune of a car the same, so more torque gives a quicker pull. The seconds compare tunes of
   one car; they are not its acceleration on the road.
 - Drag, grip and weight transfer are not simulated.
+
+## Backfire
+
+The **Backfire** card changes the flame cars blow out of their exhaust and the pops they make. The game has one backfire
+for every car, so this changes it for all of them, trucks too.
+
+1. **Flame**: click a colour, or the last button for any other. The first is the game's own orange.
+2. **Size**: how big the flame is against the game's. 2 is twice as big.
+3. **Pops**: one of Forza Horizon 6's backfire sounds (V8, I4, Rotary and others), from your copy of the game, or
+   **The game's own**.
+4. **On the cars with**: each car of the game has either bangs or crackles, or no pops. Change both, or only one kind.
+5. **Save**, then **Install in game**. **Reset** puts the game's own backfire back.
+
+### On the dyno
+
+The car on the rollers backfires as it would in the game: when the throttle shuts at high revs, at the end of the pull,
+and a few times more while the engine runs down. **Backfire now** gives one at once. **See the exhaust** turns the view to
+the end of the car its exhaust is at; double-click the view for the front again.
+
+- The flame comes out where the car's exhausts are on the Part Editor's **Lights and places** tab, the way their arrows
+  point. Move or turn one there and save, and the dyno follows. One that is off gives no flame.
+
+- The flame is drawn from the game's own effect, with the pictures and the numbers read from your copy of the game: an
+  orange and a violet tongue, a puff of fire, wisps that drift up behind, sparks, and a light. No two are quite the same.
+- It is as short as the game's: each pop gives one flash of about a tenth of a second.
+- It was checked beside the game's, filmed at a tenth of its speed: at the game's size it is about 0.4 m long and 0.2 m
+  high in both, with nearly the same colours. The game's has finer wisps at its edges, more violet, and a stronger glow at
+  night.
+- With a colour of your own the flame is nearly white, and its glow has the colour, as in the game.
+- You hear the pops the car has: its bangs or its crackles, or none. They are made as the mod makes them, as loud as
+  they will be in the game beside the engine's recordings, which you hear with them. The speaker button's volume is for
+  both.
+- Under the card, a line says which pops the car has and which you hear.
+- The car's paint, plastic, leather, rubber and metal are told apart as the game does it. Their colours are close to the game's,
+  not exact: a car's own trim colour, such as tan leather, is shown as dark.
+- Wheels with camber turn about their own leaning axle.
+
+### When cars backfire in the game
+
+A car backfires when it has performance parts (engine, exhaust, turbo, transmission) and you lift off the throttle at
+high revs, such as after a burnout or at speed. Not every lift-off gives a flame: the game picks at random.
+
+### What it changes
+
+- The flame is the game's particle effect `veh_exhaust_backfire` in the vehicle effects
+  (`data.rpf/data/effects/ptfx/fxlists.rpf/veh_core.zpt`). The mod carries that file with the colour and size you chose.
+  A colour of your own also makes the flame white before it is coloured, as the game's tinted flames are.
+- The pops are recordings in `core.resident/vehicles.extras.awc` that the cars share. Forza's sounds take their place,
+  each pop matched to a Forza sound of about its length. The game keeps that file loaded all the time, so it keeps its
+  size: each pop goes where the game's own was, and one longer than the game's own is shortened to its length. They are
+  made louder than the game's own, which are deeper. They are in the mod's list of sounds, so the
+  [Sound Editor](07-sounds.md) shows them too.
+- Forza's sounds are read from Forza Horizon 6's folder (`mediapc/audio/FMODBanks`). The app finds the game where Steam
+  or the Xbox app put it, or where you pointed it in **Game Setup**. Without it, only the game's own pops are offered.
+
+### What to know
+
+- The sparks that fly with the flame stay orange.
+- Two mods that change the backfire can't both be installed: the last one in the load order wins.
+- The flame and its size were seen in the game, and so were Forza's pops with their flame (a Nissan GT-R, V6 pops).
+- A backfire mod saved with version 0.6.3 has pops that stop every car from backfiring. Save it again.
 
 ## Upgrades the game offers
 

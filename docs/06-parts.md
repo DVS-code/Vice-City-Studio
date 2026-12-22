@@ -63,6 +63,14 @@ The same tab has the car's other places. Move them like a lamp:
 
 A car converted from Forza gets its own places for both. Tail lights, brake lights, indicators, headlights and these places were seen working in the game on converted cars. Other lamps, such as neon and fog lights, haven't been looked at.
 
+### Generate lights
+
+**Generate lights** above the view shows the car at night with its lamps on. Each lamp shines the game's own beam pattern on the road, in its colour, brightness, reach and width. Change or move a lamp and the light follows. **Back to editing** ends it.
+
+The buttons below switch on what the driver would: **High beams**, **Fog lights**, **Brakes**, **Indicators** and **Reversing**. Only those the car has are shown.
+
+How near it is to the game: the headlights' beams of two cars were compared with the game. Their shape and colour match well. The brightness can be off by nearly two times, as it also depends on how the car stands, the street lamps nearby and how the game's camera adjusts to the dark. The other lamps are drawn by the same rules but haven't been compared. The game also lights up walls, people and other cars, which the view doesn't have, and it makes the indicators blink.
+
 ## License plates
 
 The **License plates** tab chooses what is on the car's plates.

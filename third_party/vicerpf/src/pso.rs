@@ -33,6 +33,7 @@
 //! and is applied that way. A `block` that is not the root's block is refused.
 
 pub(crate) mod cars;
+pub(crate) mod handling;
 pub(crate) mod height;
 pub(crate) mod items;
 pub(crate) mod stickers;

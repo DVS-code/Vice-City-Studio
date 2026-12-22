@@ -349,14 +349,15 @@ pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>, rim
     };
     let materials: Vec<Option<(usize, u32)>> = doc["materials"].as_array().map(|a| a.iter().map(shader).collect()).unwrap_or_default();
 
-    // The paint: the materials of the paint shader without a texture; where a vehicle has none, the ones vicerpf painted.
+    // The paint: the materials of the paint shader; where a vehicle has none without a texture, the ones vicerpf painted.
     let plain = |m: &Value| m["pbrMetallicRoughness"]["baseColorTexture"].is_null();
-    // A body can name a plain white texture instead of none (the thrax's: 4 x 4): it takes the paint as well, and the
-    // texture goes, as it says nothing.
-    let white = flat_textures(&doc, &glb[20 + n..], |p| p.iter().all(|&c| c >= 250));
+    // What that shader names as its picture is no colour: where it isn't plain, it is a stripe pattern that eight unlike cars share, the
+    // dominator9's stripes, or bumps, dirt and holes packed in its channels. In the game such a body has the recipe's paint all over.
+    // The one of the body's plastic is told below.
+    let none = flat_textures(&doc, &glb[20 + n..], |p| p[0] <= 4 && p[1] >= 250 && p[2].abs_diff(127) <= 4);
     for i in (0..materials.len()).filter(|&i| materials[i].is_some_and(|m| m.1 == PAINT)) {
         let pbr = &mut doc["materials"][i]["pbrMetallicRoughness"];
-        if pbr["baseColorTexture"]["index"].as_u64().is_some_and(|t| white.contains(&t)) {
+        if pbr["baseColorTexture"]["index"].as_u64().is_some_and(|t| !none.contains(&t)) {
             pbr.as_object_mut().unwrap().remove("baseColorTexture");
         }
     }
@@ -407,7 +408,6 @@ pub fn finish(glb: &[u8], entry: &[u8], virt: usize, paint: Option<[u8; 3]>, rim
 
     // The plastic of a body names a few pixels of (0, 255, 127): what its shader reads there is no colour, and the car
     // would be bright green under its bumpers and around its windows.
-    let none = flat_textures(&doc, &glb[20 + n..], |p| p[0] <= 4 && p[1] >= 250 && p[2].abs_diff(127) <= 4);
     for m in doc["materials"].as_array_mut().into_iter().flatten() {
         let pbr = &mut m["pbrMetallicRoughness"];
         if pbr["baseColorTexture"]["index"].as_u64().is_some_and(|t| none.contains(&t)) {

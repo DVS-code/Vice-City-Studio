@@ -302,7 +302,11 @@ public static class Vehicles
         var file = Path.Combine(S.WorkFolder, "parts", "plan.json");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, plan.ToJsonString());
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-build", "--game", S.GameFolder, "--plan", file, "--out", folder }), "Building the parts");
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-build", "--game", S.GameFolder, "--plan", file, "--out", folder }, onStdErrLine: line =>
+        {
+            try { if (JsonNode.Parse(line)?["status"]?.GetValue<string>() is { } said) EditMod.Said?.Invoke(said.Replace("...", "…")); }
+            catch (JsonException) { }
+        }), "Building the parts");
         var entries = (node["entries"] as JsonArray ?? new()).OfType<JsonObject>().ToList();
         var notes = entries.SelectMany(e => (e["notes"] as JsonArray ?? new()).Select(n => $"{Path.GetFileName((string?)e["entry"])}: {(string?)n}")).ToList();
         // the points of light of the new lamps, by the model (its details have the same)

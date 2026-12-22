@@ -100,9 +100,9 @@ fn steps(path: &str) -> Result<Vec<(u32, Option<Pick>)>> {
 /// An array of the data that has items: its header, where they are and what one is.
 #[derive(Clone)]
 pub(super) struct Items {
-    header: usize,
+    pub header: usize,
     ty: u8,
-    refr: u64,
+    pub refr: u64,
     pub count: usize,
     pub base: usize,
     pub stride: usize,
@@ -115,7 +115,7 @@ impl Items {
     }
 
     /// The header when it has `count` items at `off` of their region; without any it points nowhere, as the game's do.
-    fn header(&self, count: usize, off: usize) -> Result<Vec<u8>> {
+    pub fn header(&self, count: usize, off: usize) -> Result<Vec<u8>> {
         if count == 0 {
             return Ok(vec![0; if self.ty == 82 { 12 } else { 16 }]);
         }

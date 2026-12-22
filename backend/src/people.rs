@@ -19,11 +19,12 @@ use sixng_core::scan::ArchiveIndex;
 use sixng_core::{groom, hairlink, hairtone, outfit, partskin, pedlook, pedtint};
 
 use crate::decor::{self, Sheet};
+use crate::strands;
 
 /// Which strands a style is made of is worked out, not stored; under this it is a stab in the dark.
 const LIKELY: f32 = 0.2;
 /// Points of one style's strands: more is hardly seen, and weighs on the view.
-const HAIR_POINTS: f32 = 160_000.0;
+const HAIR_POINTS: f32 = 110_000.0;
 /// The shade of plain cloth in a dye map.
 const MID_SHADE: f32 = 120.0;
 
@@ -47,9 +48,12 @@ const SEAM_POINTS: usize = 10;
 
 /// How far (degrees) an upper lash that had to be seated on the face is tilted forward (`Glb::seat`).
 const LASH_TILT: f32 = 20.0;
+/// Where lashes made for wider eyes are drawn in to across (metres past the eyeball's inner and outer edge, `Glb::fit_eyes`).
+const LASH_IN: f32 = 0.002;
+const LASH_OUT: f32 = 0.004;
 
 /// Changes whenever what is made here changes: an older copy isn't used then.
-const VERSION: u32 = 4 + 16;
+const VERSION: u32 = 4 + 22;
 
 /// A palette whose rows are often only stand-ins that the game fills as it runs (`ped_tint_generic_clean`).
 const STAND_IN: u32 = 0xa7c8_d8e0;
@@ -114,6 +118,56 @@ pub(crate) fn style<'a>(links: &'a hairlink::HairLinks, part: &pedlook::LookPart
     (link.confidence >= LIKELY && !links.uncontested(link).is_empty()).then_some(link)
 }
 
+/// The words of a hair style's name after its kind and body fit: how curly, how long, its fringe and parting (`wavy`, `l08`, `non`, `sm`).
+struct Cut<'a> {
+    word: &'a str,
+    fit: &'a str,
+    curl: &'a str,
+    long: f32,
+    fringe: &'a str,
+    parting: &'a str,
+}
+
+impl<'a> Cut<'a> {
+    fn of(name: &'a str) -> Option<Self> {
+        let word = pedlook::item_word(name);
+        let mut rest = name[name.find(&format!("{word}_"))? + word.len() + 1..].split('_');
+        let (fit, _, curl) = (rest.next()?, rest.next()?, rest.next()?);
+        let long = rest.next()?.strip_prefix('l')?.parse().ok()?;
+        Some(Self { word, fit, curl, long, fringe: rest.next()?, parting: rest.next()? })
+    }
+
+    /// How unlike two styles are. A bob a little longer is nearer than another kind of style, however alike the rest.
+    fn from(&self, o: &Self) -> f32 {
+        let apart = |same: bool, by: f32| if same { 0.0 } else { by };
+        apart(self.word == o.word, 3.0) + apart(self.fit == o.fit, 1.0) + apart(self.curl == o.curl, 1.5) + (self.long - o.long).abs() * 0.8
+            + apart(self.fringe == o.fringe, 0.5) + apart(self.parting == o.parting, 0.3)
+    }
+}
+
+/// The hair a part of an outfit stands for: its own style, or, where its strands aren't known (one in five of the people looked at were
+/// bald for it), the likest one whose are, for the same kind of body.
+pub(crate) fn hair_style<'a>(links: &'a hairlink::HairLinks, part: &pedlook::LookPart, fit: Option<&str>) -> Option<&'a hairlink::Link> {
+    if let Some(own) = style(links, part, fit) {
+        return Some(own);
+    }
+    if !part.strands || part.slot != "hair" {
+        return None;
+    }
+    let wanted = Cut::of(&part.drawable)?;
+    links
+        .links
+        .values()
+        .flatten()
+        // a style of one character's own is theirs (`cs_andrea_hairlob_...`)
+        .filter(|l| l.confidence >= LIKELY && l.placeholder.starts_with("hair") && !links.uncontested(l).is_empty())
+        .filter_map(|l| Cut::of(&l.placeholder).map(|c| (l, c)))
+        // a man's head isn't a woman's, nor a child's
+        .filter(|(_, c)| c.fit.get(..1) == wanted.fit.get(..1) && (c.fit.get(1..2) == Some("i")) == (wanted.fit.get(1..2) == Some("i")))
+        .min_by(|(a, x), (b, y)| wanted.from(x).total_cmp(&wanted.from(y)).then(b.confidence.total_cmp(&a.confidence)).then_with(|| a.placeholder.cmp(&b.placeholder)))
+        .map(|(l, _)| l)
+}
+
 /// What `name` can wear, with the hair and beards of its outfits.
 pub fn parts(game: &Path, work: &Path, name: &str) -> Result<CharacterParts> {
     let mut all = characters::character_parts(game, work, name)?;
@@ -130,7 +184,7 @@ pub fn parts(game: &Path, work: &Path, name: &str) -> Result<CharacterParts> {
     for (worn, outfit) in all.outfits.iter_mut().zip(dressed) {
         let mut slots = HashSet::new();
         for part in &outfit.parts {
-            let Some(link) = style(links, part, look.fit.as_deref()) else { continue };
+            let Some(link) = hair_style(links, part, look.fit.as_deref()) else { continue };
             let Some(&offset) = offsets.get(&link.placeholder.to_ascii_lowercase()) else { continue };
             if !slots.insert(part.slot.clone()) {
                 continue;
@@ -291,7 +345,7 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
             let Some(link) = tries.first() else { continue };
             let preset = worn
                 .iter()
-                .find(|p| p.hair_preset.is_some() && style(links, p, fit).is_some_and(|l| l.placeholder == link.placeholder))
+                .find(|p| p.hair_preset.is_some() && hair_style(links, p, fit).is_some_and(|l| l.placeholder == link.placeholder))
                 .and_then(|p| p.hair_preset.clone());
             grown.push((tries, preset));
         }
@@ -349,7 +403,9 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
                         continue;
                     }
                     let skin = if of_face { model.surface(|part| is_head(part) && !part.ends_with("_eyes")) } else { Vec::new() };
+                    let eyes: Vec<V3> = if slot == "lashes" { model.surface(|part| part.ends_with("_eyes")).into_iter().map(|(p, _)| p).collect() } else { Vec::new() };
                     for mut piece in pieces {
+                        piece.fit_eyes(&eyes);
                         piece.seat(&skin, slot == "lashes");
                         model.join(piece, &link.placeholder, "strands", "SKEL_Head")?;
                     }
@@ -361,6 +417,7 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
     }
     model.stubble(folder);
     model.scalp()?;
+    model.under_hat();
     model.shine(folder);
     let aside = out.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&aside, model.write()?)?;
@@ -427,6 +484,7 @@ fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str
         .map_err(|e| anyhow!("{e}"))?;
     let all: usize = pieces.iter().map(|g| g.stored_strands() * g.points_per_strand).sum();
     let share = (HAIR_POINTS / all.max(1) as f32).min(1.0);
+    let about = if face_hair { None } else { strands::middle(&pieces) };
     Ok(pieces
         .iter()
         .map(|g| {
@@ -447,7 +505,7 @@ fn grow(people: &People, game: &Path, link: &hairlink::Link, preset: Option<&str
             }
             let width = if g.width > 0.0 { g.width } else { 0.0003 };
             let width = if face_hair { width.min(0.0002) } else { width };
-            g.coat_glb(&link.placeholder, &coat, width * (1.0 / share).powf(0.75).min(7.0), &colours, json!({}))
+            strands::glb(g, &link.placeholder, &coat, width * (1.0 / share).powf(0.75).min(7.0), &colours, about)
         })
         .collect())
 }
@@ -1221,6 +1279,39 @@ impl Glb {
     /// lids (her eyes lie deeper), a sheet over them. Each strand (`vertices_per_strand` in the scene's extras, as the ribbons are
     /// written) that stands off the face `skin` is moved along the face's normal until its root touches it; without strands each
     /// bit (a side; of lashes, the upper and the lower) is moved by what its nearest points stand off.
+    /// Lashes made for wider eyes (the stand-ins) reach past the corners: each side's are drawn in across to `eyes`
+    /// (the eyeballs' points), inner end `LASH_IN` past the eyeball, outer end `LASH_OUT`. Lashes that fit already are left.
+    fn fit_eyes(&mut self, eyes: &[V3]) {
+        for prim in self.prims() {
+            let a = &prim.json["attributes"];
+            let Some(mut p) = self.floats::<3>(&a["POSITION"]) else { continue };
+            let mut moved = false;
+            for sign in [1.0f32, -1.0] {
+                let span = |xs: &mut Vec<f32>, lo: f32, hi: f32| -> Option<(f32, f32)> {
+                    xs.sort_by(f32::total_cmp);
+                    (xs.len() >= 8).then(|| (xs[(xs.len() as f32 * lo) as usize], xs[((xs.len() as f32 * hi) as usize).min(xs.len() - 1)]))
+                };
+                let Some((ein, eout)) = span(&mut eyes.iter().map(|q| q[0] * sign).filter(|x| *x > 0.0).collect(), 0.0, 1.0) else { continue };
+                let Some((lin, lout)) = span(&mut p.iter().map(|q| q[0] * sign).filter(|x| *x > 0.0).collect(), 0.05, 0.95) else { continue };
+                let (tin, tout) = (ein + LASH_IN, eout + LASH_OUT);
+                if lout <= tout + 0.002 || lout - lin < 0.005 {
+                    continue;
+                }
+                let scale = (tout - tin) / (lout - lin);
+                for q in p.iter_mut().filter(|q| q[0] * sign > 0.0) {
+                    q[0] = sign * (tin + (q[0] * sign - lin) * scale).max(0.001);
+                }
+                moved = true;
+            }
+            if moved {
+                self.put(&a["POSITION"], &p);
+                let edge = |pick: fn(f32, f32) -> f32| -> V3 { std::array::from_fn(|k| p.iter().map(|q| q[k]).reduce(pick).unwrap_or(0.0)) };
+                let accessor = &mut self.json["accessors"][a["POSITION"].as_u64().unwrap_or(0) as usize];
+                (accessor["min"], accessor["max"]) = (json!(edge(f32::min)), json!(edge(f32::max)));
+            }
+        }
+    }
+
     fn seat(&mut self, skin: &[(V3, V3)], lashes: bool) {
         if skin.is_empty() {
             return;
@@ -1471,6 +1562,37 @@ impl Glb {
         }
     }
 
+    /// Leaves away the hair that comes out through a hat: what lies behind the hat as seen from inside its crown. Hair under the
+    /// brim stays.
+    fn under_hat(&mut self) {
+        let prims = self.prims();
+        let mut hat: Vec<[V3; 3]> = Vec::new();
+        for prim in prims.iter().filter(|p| pedlook::slot_of(&p.part) == "hat") {
+            let (Some(p), Some(t)) = (self.floats::<3>(&prim.json["attributes"]["POSITION"]), self.whole::<1>(&prim.json["indices"])) else { continue };
+            hat.extend(t.chunks_exact(3).filter_map(|t| Some([*p.get(t[0][0] as usize)?, *p.get(t[1][0] as usize)?, *p.get(t[2][0] as usize)?])));
+        }
+        let Some(shell) = Shell::of(&hat) else { return };
+        for prim in &prims {
+            if self.json["meshes"][prim.mesh]["name"].as_str().is_none_or(|n| !n.ends_with("/strands")) || pedlook::slot_of(&prim.part) != "hair" {
+                continue;
+            }
+            let (Some(p), Some(t)) = (self.floats::<3>(&prim.json["attributes"]["POSITION"]), self.whole::<1>(&prim.json["indices"])) else { continue };
+            let t: Vec<u32> = t.into_iter().flatten().filter(|v| (*v as usize) < p.len()).collect();
+            let out: Vec<bool> = p.iter().map(|p| shell.hides(*p)).collect();
+            let mut left: Vec<u32> = t.chunks_exact(3).filter(|t| !t.iter().any(|v| out[*v as usize])).flatten().copied().collect();
+            if left.len() == t.len() {
+                continue;
+            }
+            // glTF has no primitives without triangles: one that can't be seen
+            if left.is_empty() {
+                left = vec![t[0]; 3];
+            }
+            let bytes: Vec<u8> = left.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let indices = self.push(&bytes, json!({ "componentType": 5125, "count": left.len(), "type": "SCALAR" }));
+            self.json["meshes"][prim.mesh]["primitives"][prim.at]["indices"] = json!(indices);
+        }
+    }
+
     /// Adds what `other` is, strands grown as ribbons or a garment, as a `kind` of the part `name`, held by `bone`.
     fn join(&mut self, other: Self, name: &str, kind: &str, bone: &str) -> Result<()> {
         let head = self.joints().iter().position(|j| j.name == bone);
@@ -1519,6 +1641,59 @@ impl Glb {
             self.json["scenes"][scene]["nodes"].as_array_mut().context("a GLB without a scene")?.push(json!(node));
         }
         Ok(())
+    }
+}
+
+/// How far out a hat is in each direction from the middle of its crown.
+struct Shell {
+    middle: V3,
+    lowest: f32,
+    near: Vec<f32>,
+}
+
+impl Shell {
+    const ROUND: usize = 256;
+    const DOWN: usize = 128;
+
+    fn of(hat: &[[V3; 3]]) -> Option<Self> {
+        let all = || hat.iter().flatten();
+        let (lowest, top) = all().fold(None, |b: Option<(f32, f32)>, p| Some(b.map_or((p[1], p[1]), |(l, h)| (l.min(p[1]), h.max(p[1])))))?;
+        // the crown is the upper half: a peak or a brim reaches out to one side of it
+        let crown: Vec<&V3> = all().filter(|p| p[1] > (lowest + top) / 2.0).collect();
+        let mean = |k: usize| crown.iter().map(|p| p[k]).sum::<f32>() / crown.len().max(1) as f32;
+        let mut shell = Self { middle: [mean(0), lowest + (top - lowest) * 0.3, mean(2)], lowest, near: vec![f32::MAX; Self::ROUND * Self::DOWN] };
+        for [a, b, c] in hat {
+            // points all over it, closer together than a cell is wide
+            let n = ([sub(*b, *a), sub(*c, *a), sub(*c, *b)].map(length).into_iter().fold(0.0, f32::max) / 0.0015).ceil().clamp(1.0, 200.0) as usize;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let (at, far) = shell.cell(add(*a, add(times(sub(*b, *a), u), times(sub(*c, *a), v))));
+                    shell.near[at] = shell.near[at].min(far);
+                }
+            }
+        }
+        // straight up the cells are slivers that a point can miss: as near as the nearest around there
+        for row in 0..6 {
+            let around = &mut shell.near[row * Self::ROUND..(row + 1) * Self::ROUND];
+            let least = around.iter().copied().fold(f32::MAX, f32::min);
+            around.iter_mut().filter(|n| **n == f32::MAX).for_each(|n| *n = least);
+        }
+        Some(shell)
+    }
+
+    /// The cell of the direction to `p`, and how far `p` is.
+    fn cell(&self, p: V3) -> (usize, f32) {
+        let d = sub(p, self.middle);
+        let far = length(d).max(1e-6);
+        let round = (d[2].atan2(d[0]) / std::f32::consts::TAU + 0.5) * Self::ROUND as f32;
+        let down = (d[1] / far).clamp(-1.0, 1.0).acos() / std::f32::consts::PI * Self::DOWN as f32;
+        ((down as usize).min(Self::DOWN - 1) * Self::ROUND + (round as usize).min(Self::ROUND - 1), far)
+    }
+
+    fn hides(&self, p: V3) -> bool {
+        let (at, far) = self.cell(p);
+        p[1] > self.lowest && far > self.near[at] - 0.002
     }
 }
 
@@ -1739,6 +1914,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hat_hides_the_hair_that_comes_out_of_it() {
+        // a crown of a box, open below, 20 cm wide and 10 high
+        let (l, h, w) = (1.0f32, 1.1f32, 0.1f32);
+        let c = [[-w, -w], [w, -w], [w, w], [-w, w]];
+        let mut hat = vec![[[-w, h, -w], [w, h, -w], [w, h, w]], [[-w, h, -w], [w, h, w], [-w, h, w]]];
+        for i in 0..4 {
+            let (a, b) = (c[i], c[(i + 1) % 4]);
+            hat.push([[a[0], l, a[1]], [b[0], l, b[1]], [b[0], h, b[1]]]);
+            hat.push([[a[0], l, a[1]], [b[0], h, b[1]], [a[0], h, a[1]]]);
+        }
+        let shell = Shell::of(&hat).unwrap();
+        assert!(shell.hides([0.0, 1.13, 0.0]) && shell.hides([0.12, 1.05, 0.0]));
+        assert!(!shell.hides([0.0, 1.05, 0.05]) && !shell.hides([0.12, 0.9, 0.0]));
+        assert!(Shell::of(&[]).is_none());
+    }
+
+    #[test]
+    fn the_likest_hair_is_of_the_same_kind() {
+        let of = |n| Cut::of(n).unwrap();
+        let bun = of("hairbun_fr1_009_wavy_l08_non_sm_n_full");
+        assert_eq!((bun.word, bun.fit, bun.curl, bun.long), ("hairbun", "fr1", "wavy", 8.0));
+        assert!(bun.from(&of("hairbun_fr1_001_wavy_l07_non_sb_m_full")) < bun.from(&of("hairlob_fr1_003_wavy_l08_non_sm_n_full")));
+        assert_eq!(of("cs_vicki_hairbun_fr1_000_straight_l06_non_sm_m_full").word, "hairbun");
+        assert!(Cut::of("browsangle_fr1_000_medium_n_full").is_none());
+    }
+
+    #[test]
     fn cloth_covers_the_skin_under_it() {
         let mut cloth = Cloth::default();
         cloth.add([-0.1, 1.02, -0.1], [0.1, 1.02, -0.1], [0.0, 1.02, 0.1]);
@@ -1761,4 +1963,43 @@ mod tests {
 
 fn dist2(a: &V3, b: &V3) -> f32 {
     (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
+}
+
+#[cfg(test)]
+mod research_bald {
+    use super::*;
+
+    /// Research (2026-12-22): what the outfits of people say of their hair, and why the first one shows none. VCS_GAME, VCS_WORK,
+    /// VCS_CHARS (names, a line each). Only looks.
+    #[test]
+    #[ignore]
+    fn who_has_no_hair() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let people = People::open(&game, &work).unwrap();
+        let links = people.hair().unwrap();
+        let offsets = people.best();
+        let mut count: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for name in std::fs::read_to_string(std::env::var("VCS_CHARS").unwrap()).unwrap().lines() {
+            let Ok(look) = people.look(&game, name) else { count.entry("no look".into()).or_default().push(name.into()); continue };
+            let fit = look.fit.as_deref();
+            let dressed: Vec<_> = look.outfits.iter().filter(|o| o.parts.iter().any(|p| !p.strands && offsets.contains_key(&p.drawable))).collect();
+            let hair = |o: &&pedlook::Outfit| o.parts.iter().find(|p| p.slot == "hair").map(|p| (p.strands, p.guid.is_some(), hair_style(links, p, fit).is_some(), p.drawable.clone(), p.guid.clone()));
+            let Some(first) = dressed.first() else { count.entry("no outfits".into()).or_default().push(name.into()); continue };
+            let any = dressed.iter().filter(|o| hair(o).is_some_and(|h| h.2)).count();
+            let hat = first.parts.iter().filter(|p| ["hat", "head", "helmet", "cap", "hood"].iter().any(|w| p.slot.contains(w))).map(|p| p.slot.clone()).collect::<Vec<_>>().join(",");
+            if std::env::var_os("VCS_SAY").is_some() && let Some(p) = first.parts.iter().find(|p| p.slot == "hair") && style(links, p, fit).is_none() {
+                println!("  {name}: {} -> {:?}", p.drawable, hair_style(links, p, fit).map(|l| &l.placeholder));
+            }
+            let k = match hair(first) {
+                None => format!("first names no hair ({hat}); {}", if any > 0 { "another shows some" } else { "none shows any" }),
+                Some((_, _, true, ..)) => "first shows hair".into(),
+                Some((_, _, false, d, g)) => {
+                    let l = g.as_deref().and_then(|g| u64::from_str_radix(g, 16).ok()).map(|g| links.resolve(g, fit)).unwrap_or_else(|| links.by_placeholder(&d));
+                    format!("first's hair not known: {}; {}", match l { None => "no link".into(), Some(l) if l.confidence < LIKELY => "unsure".to_string(), Some(_) => "all its strands another's".into() }, if any > 0 { "another shows some" } else { "none shows any" })
+                }
+            };
+            count.entry(k).or_default().push(name.into());
+        }
+        for (k, v) in &count { println!("{:4} {k}: {}", v.len(), v.iter().take(6).cloned().collect::<Vec<_>>().join(" ")); }
+    }
 }

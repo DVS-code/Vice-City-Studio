@@ -238,7 +238,7 @@ public sealed partial class CarConverterPage : Page
             foreach (var (box, at) in new[] { (EngineBox, 2), (ExhaustBox, 3) })
                 if (a.Length > at) box.SelectedItem = box.Items.OfType<ComboBoxItem>().First(i => a[at] == "-" ? i.Tag == null : $"{i.Content}".Contains(a[at]));
             string Of(ComboBox b) => $"{(b.SelectedItem as ComboBoxItem)?.Content} of {b.Items.Count} [{string.Join(", ", b.Items.OfType<ComboBoxItem>().Skip(1).Take(3).Select(i => i.Content))}]";
-            return $"card {EngineCard.Visibility}; {EngineText.Text}; engine {Of(EngineBox)}; exhaust {Of(ExhaustBox)}";
+            return $"card {EngineCard.Visibility}; {EngineText.Text}; engine {Of(EngineBox)}; exhaust {Of(ExhaustBox)}; levels {ChosenEngine()?.ExhaustLevels ?? "none"}";
         }
         if (a[1] == "side")   // workshop|side[|keep or mirror]: whether a right-hand-drive car's cabin stays as it is
         {
@@ -737,6 +737,8 @@ public sealed partial class CarConverterPage : Page
     // ---------- the engine's sound (Forza's cars) ----------
 
     private int _engineAsked;
+    /// <summary>What the car shown is heard with, from <see cref="EngineSounds.LookAsync"/>.</summary>
+    private ForzaEngine? _engineFound;
 
     private void ShowEngineCard()
     {
@@ -777,6 +779,7 @@ public sealed partial class CarConverterPage : Page
     private async Task LoadEngineAsync()
     {
         int asked = ++_engineAsked;
+        _engineFound = null;
         EngineBox.Items.Clear();
         ExhaustBox.Items.Clear();
         ShowEngineCard();
@@ -787,8 +790,9 @@ public sealed partial class CarConverterPage : Page
         {
             var found = await EngineSounds.LookAsync(zip);
             if (asked != _engineAsked) return;
+            _engineFound = found;
             Fill(EngineBox, found.Engine, found.Packs, "_Eng");
-            Fill(ExhaustBox, found.Exhaust, found.Packs, "_Exh");
+            Fill(ExhaustBox, found.Exhaust, found.Packs, "_Exh", found.LevelFiles != null ? ", with its upgrades" : "");
             EngineText.Text = About(found);
         }
         catch (Exception ex)
@@ -799,12 +803,12 @@ public sealed partial class CarConverterPage : Page
         }
     }
 
-    private static void Fill(ComboBox box, EngineChannel? own, List<EnginePack> packs, string kind)
+    private static void Fill(ComboBox box, EngineChannel? own, List<EnginePack> packs, string kind, string upgrades = "")
     {
         // an engine's place gets engines and an exhaust's exhausts, or whatever there is when there are none
         if (packs.Where(p => p.Name.EndsWith(kind, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } fits) packs = fits;
         box.Items.Add(new ComboBoxItem { Content = "The game car's own" });
-        if (own?.File != null) box.Items.Add(new ComboBoxItem { Content = $"This car's own ({own.Name})", Tag = own.File });
+        if (own?.File != null) box.Items.Add(new ComboBoxItem { Content = $"This car's own ({own.Name}{upgrades})", Tag = own.File });
         // those most like the car's own come first: the same engine, then the same maker's
         var words = (own?.Name ?? "").Split('_');
         foreach (var p in packs.Where(p => p.File != own?.File)
@@ -819,7 +823,12 @@ public sealed partial class CarConverterPage : Page
         bool engine = found.Engine?.File != null, exhaust = found.Exhaust?.File != null;
         var others = found.Packs.Count == 0 ? "" : " You can also choose another engine here.";
         const string room = " Installing it makes a changed copy of the game's sounds, which takes 28 GB on the mods folder's drive.";
-        if (engine && exhaust) return $"The car's own engine and exhaust come with it.{room}";
+        // Forza's exhaust upgrades go on the game's: stock, then its three exhaust upgrades
+        var levels = found.LevelFiles != null
+            ? $" Its exhaust is Forza's Race exhaust, and with the game's exhaust upgrades it sounds as in Forza: stock {Short(0)}, then {Short(1)}, {Short(2)} and {Short(3)}."
+            : exhaust ? " Its exhaust is the one of Forza's most upgrade." : "";
+        string Short(int i) => found.ExhaustLevels![i].Name ?? "none";
+        if (engine && exhaust) return $"The car's own engine and exhaust come with it.{levels}{room}";
         if (found.Engine == null && found.Exhaust == null) return $"Forza has no engine sound for this car.{others}";
         if (engine || exhaust) return $"The car's own {(engine ? "engine" : "exhaust")} comes with it, but Forza has no {(engine ? "exhaust" : "engine")} sound for it.{others}{room}";
         return $"The car's own sound isn't in Forza's folder. Choose the folder it is in.{others}";
@@ -829,7 +838,9 @@ public sealed partial class CarConverterPage : Page
     {
         if (!ForzaCar(ModelPath)) return null;
         var (engine, exhaust) = ((EngineBox.SelectedItem as ComboBoxItem)?.Tag as string, (ExhaustBox.SelectedItem as ComboBoxItem)?.Tag as string);
-        return engine == null && exhaust == null ? null : new(engine, exhaust);
+        // the car's own exhaust comes with its upgrades; another pack is the same at every upgrade
+        var levels = exhaust != null && exhaust == _engineFound?.Exhaust?.File ? _engineFound.LevelFiles : null;
+        return engine == null && exhaust == null ? null : new(engine, exhaust, levels);
     }
 
     private async void EngineFolder_Click(object sender, RoutedEventArgs e)

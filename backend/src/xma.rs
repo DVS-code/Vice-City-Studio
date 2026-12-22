@@ -673,8 +673,9 @@ fn put_frame(plan: &[Vec<f32>], loud: i32, first: bool, last_in_packet: bool) ->
         .map(|b| {
             let power: f64 = plan.iter().map(|p| p[b[0]..b[1]].iter().map(|x| f64::from(*x).powi(2)).sum::<f64>()).sum::<f64>() / (plan.len() * (b[1] - b[0])) as f64;
             let level = 10.0 * (power + 1.0).log10();
-            // quiet ones get finer steps down to what can be heard at all
-            (0.55 * level / f64::from(STEP)).round() as i32
+            // quiet ones get finer steps down to what can be heard at all. 0.45 of the level: against 0.55, Forza's Integra
+            // (exhaust and engine, accel) came 3 dB clearer in its loud low bands and within 1 dB in the quiet high ones
+            (0.45 * level / f64::from(STEP)).round() as i32
         })
         .collect();
     // the code takes steps of any size, but the first is counted from 45 dB

@@ -56,12 +56,14 @@ With a Forza car, **Configure** has a card **Engine sound**. It picks the sound 
 - A few cars have no engine sound of their own in Forza. Give those another one from the list.
 - The **Car Tuning Shop** plays the converted car's own sound on the dyno.
 - You can also give the car any other engine in the list. Those most like its own come first.
-- The engine pulling, coasting and idling come along. The horn, turbo, gear changes, backfires and the sound of the air intake stay the game car's. The [Backfire Editor](09-backfire.md) can give every car Forza's backfire pops.
-- Most engines in the game are shared by several cars. So that those don't change, the sound takes the place of an engine only one car has, and that car gets your game car's old sound instead. Saving tells you which car it is.
-- A car [added as a new car](18-add-on-vehicles.md) uses the sound of the game car it is built on, so that one sounds the same.
+- **Exhaust upgrades**: in Forza many cars sound different with each exhaust upgrade. With the car's own exhaust, the game's stock exhaust sounds like Forza's Stock, and the game's three exhaust upgrades like Forza's Street, Sport and Race. The card tells you which sound goes on which. An exhaust you choose from the list is the same at every upgrade.
+- The engine pulling, coasting and idling come along. The horn, turbo, gear changes, backfires and the sound of the air intake stay the game car's. The [Car Tuning Shop](09-tuning.md#backfire) can give every car Forza's backfire pops.
+- Most engines in the game are shared by several cars. So that those don't change, the sound goes on one of the game's spare engines, which no car uses. There are six of them, one per converted car.
+- A car with Forza's exhaust upgrades first takes the place of an engine only one car has and that has upgrades too, since no spare engine has them. That car gets your game car's old sound instead, and saving tells you which car it is. When those are all in use, it goes on a spare engine with one exhaust sound.
+- A car [added as a new car](18-add-on-vehicles.md) has a sound of its own, for up to three such cars at a time. After that, the game car it is built on sounds the same.
 - Afterwards the recordings are in the mod like any others: open it in the [Sound Editor](07-sounds.md) to make them louder or replace one.
 - The game's sounds are 28 GB, and installing makes a changed copy of them: that much must be free on the drive of the mods folder.
-- Not heard in the game yet.
+- Tested in the game on a few cars, including on a spare engine.
 
 ## Cars made for FiveM (GTA V)
 
@@ -114,7 +116,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 
 ## A new car instead of a replacement
 
-**Add it as a new car instead** makes the converted car a car of its own, which you spawn by its own name. It is built on the game car you choose and keeps its handling, sounds and damage. The game car stays as it is. See [Adding cars without replacing a stock model](18-add-on-vehicles.md).
+**Add it as a new car instead** makes the converted car a car of its own, which you spawn by its own name. It is built on the game car you choose, keeps its damage, and starts with a copy of its handling and its sounds. The game car stays as it is. See [Adding cars without replacing a stock model](18-add-on-vehicles.md).
 
 ## What stays the donor's
 

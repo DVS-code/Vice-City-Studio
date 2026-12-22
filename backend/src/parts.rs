@@ -487,6 +487,8 @@ struct ScenePiece {
     pos: Vec<[f32; 3]>,
     nrm: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
+    /// the surface each point has, on the body's shader
+    surface: Vec<u8>,
     idx: Vec<u32>,
     textured: bool,
 }
@@ -504,6 +506,9 @@ pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb
         serde_json::from_slice(&glb[20..20 + n])?
     };
     let bones = Pieces::of(&m);
+    // the body's shader draws paint, plastic, leather and metal alike, by a number in the points, which vicerpf's glTF lacks: from the model,
+    // whose points it has in their order
+    let bodies: Vec<Mesh> = m.level(0).into_iter().filter(|g| BODY.contains(&g.1)).filter_map(|g| m.mesh(g.0).ok()).filter(|x| !x.pos.is_empty() && colours_of(x, 0).is_some()).collect();
 
     let mut pieces: BTreeMap<String, BTreeMap<usize, ScenePiece>> = BTreeMap::new();
     for node in doc.nodes() {
@@ -522,6 +527,14 @@ pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb
             let js: Option<Vec<[u16; 4]>> = r.read_joints(0).map(|j| j.into_u16().collect());
             let ws: Option<Vec<[f32; 4]>> = r.read_weights(0).map(|w| w.into_f32().collect());
             let vertex_piece = |v: usize| bones.name(&joints, drawable, &pos, js.as_deref(), ws.as_deref(), v);
+            let body = (!bones.is_wheel(drawable)).then(|| {
+                let same = |x: &Mesh, v: usize| {
+                    let p = cc::to_game(pos[v]);
+                    (0..3).all(|k| (x.pos[v][k] - p[k]).abs() < 1e-3)
+                };
+                bodies.iter().find(|x| x.pos.len() == pos.len() && [0, pos.len() / 2, pos.len() - 1].into_iter().all(|v| same(x, v)))
+            });
+            let body = body.flatten();
             // a primitive without joints is one piece: asked once
             let whole = (js.is_none() || bones.is_wheel(drawable)).then(|| vertex_piece(0));
             let mut to: HashMap<(String, u32), u32> = HashMap::new();
@@ -534,6 +547,9 @@ pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb
                         piece.pos.push(pos[v as usize]);
                         piece.nrm.push(nrm.as_ref().map_or([0.0, 1.0, 0.0], |n| n[v as usize]));
                         piece.uv.push(uv.as_ref().map_or([0.0; 2], |t| t[v as usize]));
+                        if let Some(c) = body.and_then(|x| colours_of(x, v as usize)) {
+                            piece.surface.push(c[3]);
+                        }
                         (piece.pos.len() - 1) as u32
                     });
                     piece.idx.push(id);
@@ -566,7 +582,12 @@ pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb
         for (mat, p) in by_material {
             verts += p.pos.len();
             tris += p.idx.len() / 3;
-            prims.push(out.primitive(&p.pos, &p.nrm, p.textured.then_some(&p.uv), &p.idx, (*mat != usize::MAX).then_some(*mat)));
+            let mut prim = out.primitive(&p.pos, &p.nrm, p.textured.then_some(&p.uv), &p.idx, (*mat != usize::MAX).then_some(*mat));
+            // all of them, or it isn't known which is whose
+            if p.surface.len() == p.pos.len() {
+                prim["extras"] = json!({ "surfaces": out.bytes(&p.surface) });
+            }
+            prims.push(prim);
         }
         out.mesh(name, prims);
         let b = cc::bbox(by_material.values().flat_map(|p| p.pos.iter())).unwrap();
@@ -1668,6 +1689,9 @@ fn used_bones(x: &Model, geoms: &[(usize, u32)], meshes: &HashMap<usize, Mesh>) 
 
 /// Makes the plan's edits and writes every model it changes to `out`, at the model's entry path.
 pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Value> {
+    crate::sounds::status("Reading the new parts...");
+    // how many models are written so far, to say while they are made all at once
+    let models_built = std::sync::atomic::AtomicUsize::new(0);
     let wanted: BTreeSet<(&String, &Vec<String>)> = plan.models.iter().flat_map(|m| &m.edits).flat_map(|e| &e.add).map(|a| (&a.from, &a.from_bones)).collect();
     let sources: Sources = wanted.into_par_iter().map(|(from, bones)| Ok(((from.clone(), bones.clone()), source(reader, game, from, bones)?))).collect::<Result<_>>()?;
     // the livery's picture, once for every model: at the texture's size, with a clear spot the stock stickers of its
@@ -1861,6 +1885,8 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             r.out = entry.split(['/', '\\']).fold(out.to_path_buf(), |p, s| p.join(s));
             std::fs::create_dir_all(r.out.parent().unwrap())?;
             std::fs::write(&r.out, bytes).with_context(|| format!("writing {}", r.out.display()))?;
+            let n = models_built.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            crate::sounds::status(&format!("Built {} ({n} models so far)...", entry.rsplit(['/', '\\']).next().unwrap_or(entry)));
             Ok(Some(r))
         }).collect::<Result<_>>()?;
         Ok(done.into_iter().flatten().collect())
@@ -2710,6 +2736,12 @@ impl Glb {
         }
         p
     }
+    /// A number from 0 to 255 for each point.
+    fn bytes(&mut self, v: &[u8]) -> usize {
+        let view = self.view(v, None);
+        self.accessors.push(json!({ "bufferView": view, "componentType": 5121, "count": v.len(), "type": "SCALAR" }));
+        self.accessors.len() - 1
+    }
     pub fn mesh(&mut self, name: &str, primitives: Vec<Value>) {
         self.meshes.push(json!({ "name": name, "primitives": primitives }));
         self.nodes.push(json!({ "name": name, "mesh": self.meshes.len() - 1 }));
@@ -3473,6 +3505,66 @@ mod tests {
                     v.sort_by_key(|x| std::cmp::Reverse(x.1));
                     for ((bone, uv), n) in v.iter().take(12) {
                         println!("    uv28 {bone} {:.2},{:.2} x{n}", uv[0] as f32 / 100.0, uv[1] as f32 / 100.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod research_many_bones {
+    use super::*;
+
+    /// Research (2026-12-21): how a model of more than 255 bones (futo: 296) ties the vertices of its doors to bones past 255:
+    /// per geometry, the size of the bone numbers (stream 20) and, for vertices that stream 33 binds to a bone past 255, which
+    /// bone stream 20 names. VCS_ENTRY (or VCS_FILE), VCS_GAME, VCS_NAMES. Only looks.
+    #[test]
+    #[ignore]
+    fn bones_past_255() {
+        let x = match std::env::var("VCS_ENTRY") {
+            Ok(entry) => {
+                let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+                let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+                Model::open(&reader, &game, &entry).unwrap()
+            }
+            Err(_) => {
+                let (d, tag) = ms::open(std::fs::read(std::env::var("VCS_FILE").unwrap()).unwrap());
+                Model::new(d, tag.unwrap()).unwrap()
+            }
+        };
+        let opening: Vec<(usize, String)> = x.bones.iter().enumerate().filter(|(_, b)| ["door", "boot", "bonnet"].iter().any(|w| b.name.contains(w))).map(|(i, b)| (i, b.name.clone())).collect();
+        println!("{} bones; doors, boot, bonnet: {opening:?}", x.bones.len());
+        for level in 0..4 {
+            for (g, shader) in x.level(level) {
+                let Ok(m) = x.mesh(g) else { continue };
+                let size = m.stream(20).map(|s| s.size);
+                let mut past: std::collections::BTreeMap<(String, String), usize> = Default::default();
+                let mut high_in_20 = 0;
+                for v in 0..m.pos.len() {
+                    if m.bone(v).is_some_and(|b| b > 255) {
+                        high_in_20 += 1;
+                    }
+                    if let Some(b) = m.bound(v).filter(|b| *b > 255) {
+                        *past.entry((x.bone_name(Some(b)), x.bone_name(m.bone(v)))).or_default() += 1;
+                    }
+                }
+                // vertices of the doors, boot and bonnet: by the bone number and by what stream 33 binds them to
+                let opening_bones: Vec<u16> = opening.iter().map(|o| o.0 as u16).collect();
+                let mut on: std::collections::BTreeMap<(String, String), usize> = Default::default();
+                for v in 0..m.pos.len() {
+                    let (b, t) = (m.bone(v), m.bound(v));
+                    if b.is_some_and(|b| opening_bones.contains(&b)) || t.is_some_and(|t| opening_bones.contains(&t)) {
+                        *on.entry((x.bone_name(b), t.map_or("-".into(), |t| x.bone_name(Some(t))))).or_default() += 1;
+                    }
+                }
+                if level == 0 && !on.is_empty() {
+                    println!("level 0 geometry {g} shader {shader:08x} ({} points, stream 20 size {size:?}): opening parts {on:?}", m.pos.len());
+                }
+                if std::env::var_os("VCS_ALL").is_some() && (!past.is_empty() || high_in_20 > 0 || level == 0) {
+                    println!("level {level} geometry {g} shader {shader:08x}: {} points, stream 20 size {size:?}, stream 33 {:?}, bone>255 in 20: {high_in_20}", m.pos.len(), m.stream(33).map(|s| s.size));
+                    for ((bound, named), n) in past.iter().take(8) {
+                        println!("    bound to {bound}, numbered {named}: {n}");
                     }
                 }
             }

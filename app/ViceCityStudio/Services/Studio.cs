@@ -160,8 +160,22 @@ public static class Studio
         back.Normalize();
         viewport.Items.Add(new DirectionalLight3D { Direction = back, Color = Color.FromArgb(255, 52, 55, 62) });   // parts hair and shoulders from the background
         viewport.SSAOIntensity = 0.9;
+        Smooth(viewport);
         Aim(rig, centre, reach);
         return rig;
+    }
+
+    /// <summary>Draws a view with four samples a pixel: a strand of hair is thinner than one, and smoothed afterwards only, it is a row of dots.
+    /// The view has no setting for it, only what draws it, which is made after the view is on the page.</summary>
+    private static void Smooth(Viewport3DX viewport)
+    {
+        void Set(object? _, object __)
+        {
+            if (viewport.RenderHost is not { } host) return;
+            viewport.LayoutUpdated -= Set;
+            host.MSAA = MSAALevel.Four;
+        }
+        viewport.LayoutUpdated += Set;
     }
 
     // ---- the view ----
@@ -234,13 +248,17 @@ public static class Studio
         return made;
     }
 
+    private const float Sheen = 0.1f;
+
     /// <summary>
     /// Drawn hair in the light of <see cref="LightPeople"/>: matt, as a strand seen from its edge gets a blinding highlight from the physical
     /// material. <paramref name="tone"/>: its middling colour, for the light from all around.
     /// </summary>
     public static PhongMaterial Hair(SDX.Color4 tone, bool coloured) => new()
     {
-        DiffuseColor = tone, VertexColorBlendingFactor = coloured ? 1 : 0, SpecularColor = new SDX.Color4(0, 0, 0, 1), AmbientColor = new SDX.Color4(0, 0, 0, 1),
+        DiffuseColor = tone, VertexColorBlendingFactor = coloured ? 1 : 0, AmbientColor = new SDX.Color4(0, 0, 0, 1),
+        // the sheen: broad, and tinted as light that went into the strand is
+        SpecularColor = new SDX.Color4(Sheen + tone.Red * Sheen * 5, Sheen + tone.Green * Sheen * 5, Sheen + tone.Blue * Sheen * 5, 1), SpecularShininess = 14,
         EmissiveColor = new SDX.Color4(tone.Red * 0.6f, tone.Green * 0.6f, tone.Blue * 0.6f, 1), RenderShadowMap = true,
     };
 

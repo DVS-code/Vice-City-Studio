@@ -97,7 +97,7 @@ public sealed partial class LiveryEditorPage
         if (_game is not { } game || _stickers is not { } own) return;
         foreach (var (id, title, _) in WindowStickers.Windows)
         {
-            if (game.Of(vehicle, id).Count > 0) continue;
+            if (game.Of(vehicle, id).Count > 0 && id != "sides") continue;
             var mine = own.More.Where(g => game.Groups[g].Any(p => game.Parts.GetValueOrDefault(p)?.Window == id)).ToList();
             if (mine.Count == 0 && game.OfferFor(vehicle, id) is null) continue;
             var item = new ToggleMenuFlyoutItem { Text = title, IsChecked = mine.Count > 0, Tag = id };
@@ -117,8 +117,8 @@ public sealed partial class LiveryEditorPage
     {
         if (_game is not { } game || _stickers is not { } own || _vehicle is not { } vehicle) return;
         var of = own.More.Where(g => game.Groups[g].Any(p => game.Parts.GetValueOrDefault(p)?.Window == window)).Select(g => $"{g:X8}").ToHashSet();
-        // only for a window the car's own shop has none for
-        if (on && of.Count == 0 && game.Of(vehicle.Name, window).Count == 0 && game.OfferFor(vehicle.Name, window) is { } list) own.Offered.Add($"{list:X8}");
+        // only for a window the car's own shop has none for; and the sides, which the 22 cars that list them don't show without the menu the mod adds
+        if (on && of.Count == 0 && (game.Of(vehicle.Name, window).Count == 0 || window == "sides") && game.OfferFor(vehicle.Name, window) is { } list) own.Offered.Add($"{list:X8}");
         if (!on)
         {
             own.Offered.RemoveAll(of.Contains);

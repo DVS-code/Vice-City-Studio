@@ -25,7 +25,6 @@ public sealed partial class ShellPage : Page
         ["Liveries"] = typeof(LiveryEditorPage),
         ["Tuning"] = typeof(CarTuningPage),
         ["Sounds"] = typeof(SoundsPage),
-        ["Backfire"] = typeof(BackfirePage),
         ["Files"] = typeof(FileEditorPage),
         ["Textures"] = typeof(TextureEditorPage),
         ["Menus"] = typeof(MenuEditorPage),

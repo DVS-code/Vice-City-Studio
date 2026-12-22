@@ -191,6 +191,14 @@ public sealed partial class PartsPage
                 if (ShellPage.Current.TestPage.GetType().Name != a[1]) throw new InvalidOperationException("Navigation did not complete.");
                 break;
             case "nav": return await ShellPage.Current.TestNavigateAsync(a[1]);
+            // the busy texts shown since the last time: `said`, or `said|TEXT` for only those holding TEXT
+            case "said":
+            {
+                var all = new List<string>();
+                while (EditMod.Trail.TryDequeue(out var t)) all.Add(t);
+                var some = all.Where(t => a.Length < 2 || t.Contains(a[1], StringComparison.Ordinal)).Distinct().ToList();
+                return $"{some.Count} of {all.Count}: {string.Join(" | ", some.Take(12))}";
+            }
             case "mod": await EditMod.OpenAsync(a[1]); return EditMod.Name;
             case "pc-folder": return await ((SaveEditorPage)ShellPage.Current.TestPage).TestPcAsync(a[1]);
             case "mods": return await ((ModManagerPage)ShellPage.Current.TestPage).TestAsync(a);
@@ -243,7 +251,7 @@ public sealed partial class PartsPage
             case "wheels-tab": await ((PartsPage)ShellPage.Current.TestPage).ShowTestTabAsync(a[1] == "on"); await Task.Delay(1500); return ((PartsPage)ShellPage.Current.TestPage).WheelState();
             case "uv": return await ((UvEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "light": return await ((LightingPage)ShellPage.Current.TestPage).TestAsync(a);
-            case "backfire": return await ((BackfirePage)ShellPage.Current.TestPage).TestAsync(a);
+            case "backfire": return await ((CarTuningPage)ShellPage.Current.TestPage).TestAsync(new[] { "tuning" }.Concat(a).ToArray());
             case "plug":
             {
                 if (a[1] == "open") { PluginPage.Open(a[2], a.Length > 3 ? a[3] : null, a.Length > 4 ? a[4] : null); await Task.Delay(800); return "ok"; }
@@ -285,7 +293,7 @@ public sealed partial class PartsPage
             {
                 var last = "";
                 await EditMod.OpenAsync(a[1]);
-                var wrong = await ModInstaller.PackageAsync(EditMod.Folder, a[1]) ?? await ModInstaller.InstallAsync(EditMod.Folder, l => last = l);
+                var wrong = await ModInstaller.PackageAsync(EditMod.Folder, a[1]) ?? await ModInstaller.InstallAsync(EditMod.Folder, l => { last = l; EditMod.Leave(l); });
                 return $"{wrong ?? "installed"}; {last}";
             }
             case "sounds": return await ((SoundsPage)ShellPage.Current.TestPage).TestAsync(a);

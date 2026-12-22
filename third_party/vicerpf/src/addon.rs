@@ -19,6 +19,9 @@
 //! - `vehicles_<class>.zmt.vcsadd`: copies of the donor's two records in its class's manifest (0x06B510A2 and the
 //!   LOD set 0x35113883), named for the new model, the LOD set naming the new fragments.
 //!
+//! - `vehiclehandling.zmt.vcsadd`: a copy of the donor's handling under the new name, which the new vehicleinfo names
+//!   (member 0xEC41BD9C, and 0xFB1F80FF of its upgrades' records: the engine), so that the two can be tuned apart (pso/handling.rs).
+//!
 //! A LOD set also holds the points of light the game draws on the model's lamps when they are on (one per bulb or LED
 //! of it), by the lamps' bones. They are no part of the fragments: a car with another body shows them where the lamps
 //! of the car before it were. `{"unlit": [...]}` empties them for the models it names, as they are for most models.
@@ -39,6 +42,8 @@ pub const EXT: &str = "vcsadd";
 
 const METADATA: &str = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf";
 const CLASSES: &str = "levels/americas/vehicles/vehicles_";
+/// The handling of every vehicle.
+const HANDLING: &str = "data.rpf/data/vehiclehandling.zmt";
 /// The vehicle index's root struct (vehiclecontent.zmt) and its list of root files.
 const INDEX_ROOT: u32 = 0x3021_E8C0;
 const ROOT_FILES: usize = 0x80;
@@ -68,6 +73,8 @@ pub struct Add {
     pub models: Vec<Model>,
     pub unlit: Vec<String>,
     pub lit: Vec<(String, Vec<(String, Vec<[f32; 3]>)>)>,
+    /// to vehiclehandling.zmt (pso/handling.rs)
+    pub handling: Vec<crate::pso::handling::Entry>,
 }
 
 impl Add {
@@ -111,12 +118,13 @@ impl Add {
                         add.models.push(Model { like: get("like")?, name: get("name")? });
                     }
                 }
+                "handling" => add.handling = list.iter().map(crate::pso::handling::Entry::parse).collect::<Result<_>>()?,
                 "unlit" => {
                     for m in list {
                         add.unlit.push(m.as_str().context("an unlit model is not a string")?.to_string());
                     }
                 }
-                _ => bail!("{k}: not root_files, models, unlit or lit"),
+                _ => bail!("{k}: not root_files, models, unlit, lit or handling"),
             }
         }
         Ok(add)
@@ -251,8 +259,16 @@ impl Psin {
     }
 }
 
-/// Applies `.vcsadd` files (their texts, in load order) to an entry's data.
-pub fn apply(data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+/// A PSIN file with `add` at the end of its blocks (one each).
+pub(crate) fn longer(data: &[u8], add: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut p = Psin::read(data)?;
+    ensure!(p.blocks.len() == add.len(), "{} blocks, additions to {}", p.blocks.len(), add.len());
+    p.blocks.iter_mut().zip(add).for_each(|(b, a)| b.extend_from_slice(a));
+    Ok(p.write())
+}
+
+/// Applies `.vcsadd` files (their texts, in load order) to an entry's data; `game`: the entry before any mod's changes.
+pub fn apply(game: &[u8], data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let mut p = Psin::read(data)?;
     let adds = adds.iter().map(|(text, path)| Ok((Add::parse(text).with_context(|| format!("reading {}", path.display()))?, path))).collect::<Result<Vec<_>>>()?;
     for (add, path) in &adds {
@@ -273,7 +289,11 @@ pub fn apply(data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec<u8>> {
             light(&mut p, model, lamps).with_context(|| format!("{}: the points of light of {model}", path.display()))?;
         }
     }
-    Ok(p.write())
+    let mut out = p.write();
+    for (add, path) in &adds {
+        out = crate::pso::handling::add(game, out, &add.handling).with_context(|| path.display().to_string())?;
+    }
+    Ok(out)
 }
 
 /// `text` added to vehiclecontent.zmt's root files, unless it is there (in any letter case).
@@ -558,7 +578,7 @@ pub fn check_name(name: &str, donor: &str) -> Result<()> {
 /// `changes`: a `.vcsadd` file of what the new car has otherwise than its donor (wheels, lamps), by the names the donor's
 /// vehicleinfo has (`pso::items::apply`). `info_only`: only the vehicleinfo is made, for a new car that is in `out` already.
 #[allow(clippy::too_many_arguments)]
-pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, changes: Option<&Path>, info_only: bool, out: &Path) -> Result<Vec<String>> {
+pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, changes: Option<&Path>, info_only: bool, sound: Option<&str>, out: &Path) -> Result<Vec<String>> {
     let like = like.to_ascii_lowercase();
     check_name(name, &like)?;
     let g = game.to_string_lossy().replace('\\', "/");
@@ -664,6 +684,35 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     }
     for p in &parts {
         swap(&mut v, &name64(p).to_le_bytes(), &name64(&part_name(p)).to_le_bytes(), false);
+    }
+    // whose sound it has: the one asked for, else the one it had
+    let info = out.join(format!("{METADATA}/{name}/vehicleinfo.zmt"));
+    let sound = match sound {
+        Some(s) => Some(crate::pso::handling::id(s)?),
+        None if info_only => {
+            let (had, virt) = write::virtual_tag(std::fs::read(&info).with_context(|| format!("reading {}", info.display()))?);
+            let (had, _) = write::like_tag(had);
+            virt.map(|virt| crate::pso::handling::sound(&had, virt)).transpose()?.flatten().map(|s| s.1)
+        }
+        None => None,
+    };
+    if let (Some(s), Some((at, _))) = (sound, crate::pso::handling::sound(&v, vi_virt)?) {
+        v[at..at + 4].copy_from_slice(&s.to_le_bytes());
+    }
+    // a handling of its own, as the donor's until a tune changes it (pso/handling.rs); a mod's own numbers stay when its
+    // vehicleinfo is written again
+    if let (Some((donor, places)), Some((game, _))) = (crate::pso::handling::named(&v, vi_virt)?, read(&format!("{g}/{HANDLING}"))?) {
+        use crate::pso::handling::has;
+        if has(&game, donor)? && !has(&game, joaat(name))? {
+            for at in places {
+                v[at..at + 4].copy_from_slice(&joaat(name).to_le_bytes());
+            }
+            let rel = format!("{HANDLING}.{EXT}");
+            if !(info_only && out.join(&rel).is_file()) {
+                let own = serde_json::json!({ "handling": [{ "like": format!("0x{donor:08X}"), "name": name }] });
+                put(rel, &serde_json::to_vec_pretty(&own).unwrap())?;
+            }
+        }
     }
     put(format!("{METADATA}/{name}/vehicleinfo.zmt"), &tagged(v, name64(&format!("{like}/vehicleinfo")), vi_virt))?;
     if info_only {
@@ -833,18 +882,18 @@ mod tests {
         // no points, but the lamps (two groups of them) stay
         let on = |n: &str| (name64(n), 3, 2);
         let off = |n: &str| (name64(n), 0, 2);
-        assert_eq!(lit(&apply(&d, &[b.clone()]).unwrap()), [on("donor"), on("other"), on("donor_hood"), off("new")]);
-        let out = apply(&d, &[a, b, c]).unwrap();
+        assert_eq!(lit(&apply(&[], &d, &[b.clone()]).unwrap()), [on("donor"), on("other"), on("donor_hood"), off("new")]);
+        let out = apply(&d, &d, &[a, b, c]).unwrap();
         assert_eq!(lit(&out), [off("donor"), on("other"), off("donor_hood"), off("new"), on("same")]);
         assert_eq!(lamps(&out), [(joaat("bootlight_m"), 0, 0), (joaat("headlight_l"), 0, 0)]);
-        assert!(apply(&index(), &[(r#"{"unlit":["donor"]}"#.into(), "a".into())]).is_err());
+        assert!(apply(&[], &index(), &[(r#"{"unlit":["donor"]}"#.into(), "a".into())]).is_err());
     }
 
     #[test]
     fn a_car_gets_its_own_points_of_light() {
         let d = manifest(&["donor", "other"]);
         let a = (r#"{"unlit":["donor"],"lit":{"donor":{"headlight_l":[[-0.6,2.0,0.1]],"taillight_r":[[0.6,-2.0,0.2],[0.5,-2.0,0.2]]}}}"#.to_string(), PathBuf::from("a.vcsadd"));
-        let out = apply(&d, &[a]).unwrap();
+        let out = apply(&d, &d, &[a]).unwrap();
         assert_eq!(lit(&out), [(name64("donor"), 3, 2), (name64("other"), 3, 2)]);
         let p = Psin::read(&out).unwrap();
         let (b, o) = (2, 0);
@@ -863,7 +912,7 @@ mod tests {
         assert_eq!((u32_at(t, 16).unwrap(), &t[24..28]), (0x5645_A41E, &[3u8, 0, 0, 0][..]));
         assert_eq!((u32_at(t, 272 + 16).unwrap(), &t[272 + 24..272 + 28]), (0x8F40_3980, &[0u8, 0, 1, 0][..]));
         assert_eq!((u32_at(t, 272 + 32).unwrap(), &t[272 + 40..272 + 44]), (0x367D_8298, &[1u8, 0, 2, 0][..]));
-        assert!(apply(&d, &[(r#"{"lit":{"none":{"headlight_l":[[0,0,0]]}}}"#.into(), "b".into())]).is_err());
+        assert!(apply(&[], &d, &[(r#"{"lit":{"none":{"headlight_l":[[0,0,0]]}}}"#.into(), "b".into())]).is_err());
     }
 
     /// The tables of lamps of a class list of the game, made again from what they hold: the same bytes. Run with
@@ -913,7 +962,7 @@ mod tests {
     fn apply_a_vcsadd() {
         let (Ok(list), Ok(add), Ok(out)) = (std::env::var("VICERPF_CLASS_LIST"), std::env::var("VICERPF_VCSADD"), std::env::var("VICERPF_OUT")) else { return };
         let text = std::fs::read_to_string(&add).unwrap();
-        std::fs::write(out, apply(&std::fs::read(list).unwrap(), &[(text, add.into())]).unwrap()).unwrap();
+        std::fs::write(out, apply(&[], &std::fs::read(list).unwrap(), &[(text, add.into())]).unwrap()).unwrap();
     }
 
     /// A PSIN file of `blocks`, each of its type.
@@ -947,7 +996,7 @@ mod tests {
         let d = index();
         let a = (r#"{"root_files":["vcsamb/vehicleinfo"]}"#.to_string(), PathBuf::from("a.vcsadd"));
         let b = (r#"{"root_files":["vcsother/vehicleinfo","VCSAMB/vehicleinfo"]}"#.to_string(), PathBuf::from("b.vcsadd"));
-        let out = apply(&d, &[a, b]).unwrap();
+        let out = apply(&d, &d, &[a, b]).unwrap();
         let p = Psin::read(&out).unwrap();
         let (count, r) = p.array(2, ROOT_FILES).unwrap();
         let (sb, off) = deref(r).unwrap();
@@ -968,12 +1017,12 @@ mod tests {
     fn the_additions_the_game_ran() {
         let dir = PathBuf::from(std::env::var("VCS_ADDON_TEST").expect("VCS_ADDON_TEST"));
         let rd = |f: &str| std::fs::read(dir.join(f)).unwrap();
-        let vc = apply(&rd("vc.bin"), &[(r#"{"root_files":["vcsamb/vehicleinfo"]}"#.into(), "a".into())]).unwrap();
+        let vc = apply(&[], &rd("vc.bin"), &[(r#"{"root_files":["vcsamb/vehicleinfo"]}"#.into(), "a".into())]).unwrap();
         assert!(vc == rd("vc_ad18.zmt"), "vehiclecontent differs");
-        let m = apply(&rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into())]).unwrap();
+        let m = apply(&[], &rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into())]).unwrap();
         assert!(m == rd("vamb_ad18.zmt"), "manifest differs");
         // a second mod's car goes on after the first
-        let twice = apply(&rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into()), (r#"{"models":[{"like":"ambulance","name":"vcsam2"},{"like":"ambulance","name":"vcsamb"}]}"#.into(), "b".into())]).unwrap();
+        let twice = apply(&[], &rd("vamb.zmt"), &[(r#"{"models":[{"like":"ambulance","name":"vcsamb"}]}"#.into(), "a".into()), (r#"{"models":[{"like":"ambulance","name":"vcsam2"},{"like":"ambulance","name":"vcsamb"}]}"#.into(), "b".into())]).unwrap();
         let p = Psin::read(&twice).unwrap();
         let root = p.block_of(MANIFEST_ROOT).unwrap();
         assert_eq!(p.array(root, RECORDS).unwrap().0, 65);

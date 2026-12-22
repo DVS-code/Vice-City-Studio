@@ -40,4 +40,6 @@ What is added to a PSO resource starts where a struct of its region would: a reg
 
 `mod addon --changes <json>` gives the new vehicle's own data the changes of such a `.vcsadd`, written for the donor's names, and `--info-only` writes that data again without the models. See `src/addon.rs`.
 
+`mod addon` gives the new vehicle handling of its own: `vehiclehandling.zmt.vcsadd` (`{"handling": [{"like", "name", "values": [{"at", "now"}]}]}`) puts a copy of the donor's entry, with numbers of its own, at the end of the game's, and the new vehicleinfo names it for the body and for the engine. `--sound <hash>` names another car whose sound it has. A PSIN file takes `.vcsadd` files and XMLs together, the XMLs first. See `src/pso/handling.rs`.
+
 Its `.github` folder is left out.

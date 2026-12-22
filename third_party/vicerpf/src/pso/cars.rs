@@ -229,7 +229,7 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
             for v in f.list(ext, 0x1057_9DF2) {
                 let Some(n) = f.hash(v, name) else { continue };
                 let its: Vec<Value> = f.list(v, 0x1057_9DF2).into_iter()
-                    .map(|l| json!({ "colour": f.numbers(l, 0x5BDC_13E3), "power": f.numbers(l, joaat("intensity")).first(), "reach": f.numbers(l, 0xCC68_06E8).first(), "inner": f.numbers(l, 0x455C_3938).first(), "outer": f.numbers(l, 0xF8D9_E344).first() }))
+                    .map(|l| json!({ "colour": f.numbers(l, 0x5BDC_13E3), "power": f.numbers(l, joaat("intensity")).first(), "reach": f.numbers(l, 0xCC68_06E8).first(), "inner": f.numbers(l, 0x455C_3938).first(), "outer": f.numbers(l, 0xF8D9_E344).first(), "picture": f.wide(l, 0x3593_C602).filter(|p| *p != 0).map(|p| format!("{p:016x}")) }))
                     .collect();
                 lights.entry(hex(n)).or_insert_with(|| json!({ "extension": e, "lights": its }));
             }

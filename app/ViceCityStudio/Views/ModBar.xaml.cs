@@ -161,6 +161,7 @@ public sealed partial class ModBar : UserControl
         if (_busy || (IsLoaded && !await TakeNameAsync())) return false;
         ResultBar.IsOpen = false;
         Busy("Saving…");
+        EditMod.Said = line => { EditMod.Leave($"Saving… {line}"); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = $"Saving… {line}"; }); };
         try
         {
             string? wrong = null;
@@ -188,6 +189,7 @@ public sealed partial class ModBar : UserControl
         }
         finally
         {
+            EditMod.Said = null;
             Busy(null);
         }
     }
@@ -203,7 +205,7 @@ public sealed partial class ModBar : UserControl
             string? wrong = null;
             await EditMod.RunAsync(async () =>
             {
-                wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }));
+                wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => { EditMod.Leave(line); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }); });
             });
             if (wrong == null) Show(InfoBarSeverity.Success, "Installed", "Start the game to see it.");
             else Show(InfoBarSeverity.Error, "Not installed", Short(wrong));

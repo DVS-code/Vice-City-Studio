@@ -123,13 +123,14 @@ public static class Vicerpf
         ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, Tidy(log), Tidy(log));
 
     /// <summary>vicerpf <c>mod addon</c>: an add-on car <paramref name="name"/>, a copy of <paramref name="donor"/>, written into
-    /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own.</summary>
-    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, string? changes = null, bool infoOnly = false, Action<string>? log = null)
+    /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own. <paramref name="sound"/>: the car whose sound it has (0x...).</summary>
+    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, string? changes = null, bool infoOnly = false, string? sound = null, Action<string>? log = null)
     {
         var args = WithExe("mod", "addon", S.GameFolder, "--like", donor, "--name", name, "-o", modFolder);
         if (models != null) args.AddRange(new[] { "--models", models });
         if (changes != null) args.AddRange(new[] { "--changes", changes });
         if (infoOnly) args.Add("--info-only");
+        if (sound != null) args.AddRange(new[] { "--sound", sound });
         return ToolRunner.RunAsync(Exe, args, S.GameFolder, Tidy(log), Tidy(log));
     }
 

@@ -93,6 +93,32 @@
                                 <StackPanel x:Name="RatioPanel" Spacing="2"/>
                             </StackPanel>
                         </Border>
+                        <Border x:Name="BackfireCard" Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <TextBlock Text="Backfire" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button x:Name="BackfireReset" Content="Reset" HorizontalAlignment="Right" Click="BackfireReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own backfire"/>
+                                </Grid>
+                                <TextBlock Text="Flame" FontSize="12" Opacity="0.8"/>
+                                <StackPanel x:Name="Swatches" Orientation="Horizontal" Spacing="5"/>
+                                <Slider x:Name="FlameSlider" Header="Size: as big as the game's" Minimum="0.5" Maximum="4" StepFrequency="0.1" Value="1" ValueChanged="FlameSlider_ValueChanged"/>
+                                <ComboBox x:Name="PopsBox" Header="Pops" HorizontalAlignment="Stretch" SelectionChanged="PopsBox_SelectionChanged"/>
+                                <ComboBox x:Name="PopKindBox" Header="On the cars with" HorizontalAlignment="Stretch" SelectionChanged="PopKindBox_SelectionChanged">
+                                    <x:String>Bangs and crackles</x:String>
+                                    <x:String>Bangs only</x:String>
+                                    <x:String>Crackles only</x:String>
+                                </ComboBox>
+                                <TextBlock x:Name="PopsNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="FireButton" Click="Fire_Click" IsEnabled="False" ToolTipService.ToolTip="One backfire, at the volume of the engine sound">
+                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE945;" FontSize="14"/><TextBlock Text="Backfire now"/></StackPanel>
+                                    </Button>
+                                    <Button Click="BackView_Click" ToolTipService.ToolTip="Turns the view to the back of the car">
+                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE890;" FontSize="14"/><TextBlock Text="See the exhaust"/></StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12">
                             <StackPanel Spacing="6">
                                 <TextBlock Text="Kept runs" FontWeight="SemiBold"/>

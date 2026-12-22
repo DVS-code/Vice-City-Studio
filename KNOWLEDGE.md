@@ -414,6 +414,26 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   touches it; an upper lash is tilted 20 degrees forward (`LASH_TILT`), as one made for eyes that stand further out ran up the lid.
   Lucia's now stand off the lid edge, Jason's are unchanged (`agents/evidence-2026-12-21/lashes`). Compared with the game's close-ups
   of Lucia (run f1), not seen in the game with ours (the Character Editor's look is the app's).
+- **Hair as three-sided strands (2026-12-22, [app]), `backend/src/strands.rs`.** sixng's `coat_glb` draws a flat strip in the skin's plane, next to
+  nothing from its edge. Three-sided, with the light's direction taken from the middle of the scalp, `HAIR_POINTS` 110,000 (was 160,000):
+  Lucia 21.1 -> 25.1 MB, Jason 19.9 -> 24.2 MB. The app's part: a sheen (`Studio.Hair`), and four samples a pixel. `Viewport3DX` of HelixToolkit
+  2.27.3 for WinUI has no MSAA property; its `RenderHost` has, and is there only after `Loaded` (`Studio.Smooth`). See-through meshes are drawn
+  after that with one depth a pixel: skin showed as specks beside the strands until the scalp's cap was drawn solid where it is over 0.8
+  (`PersonView.Solid`). Evidence `agents/evidence-2026-12-22/hair`. Drawing speed not measured.
+- **Who was bald, and why (2026-12-22, test `who_has_no_hair`, 624 people).** 131 had hair in their first outfit whose strands weren't known (60 with
+  no link, 71 under `LIKELY`). `hair_style` takes the likest known style by the name's words (kind, curl, length, fringe, parting) for the same
+  kind of body: 3 left, small children. 58 more name no hair in that outfit, 18 of them with a hat: left as the data has them.
+  Which strands the game gives those 131 is still not known.
+- **Hair through hats:** `Glb::under_hat` leaves away strands beyond the hat as seen from the middle of its crown (`Shell`).
+- **Hair density tried (2026-12-21, [app]).** `HAIR_POINTS` 480,000 against 160,000: Lucia's look 21.1 -> 38.3 MB, Jason's 19.9 -> 42.4 MB,
+  built in 1-2 s either way, the editor shown in 3.0 s either way. In the Character Editor the hair is a little fuller at Lucia's back and
+  hardly different on Jason (the strands are drawn wider when fewer: width x (1/share)^0.75). Kept 160,000. Evidence
+  `agents/evidence-2026-12-21/hair-density`.
+- **Stand-in lashes too wide (`Glb::fit_eyes`, 2026-12-21, [app]).** Lucia's lashes (`lashesnatural_fr1_000_full`, her own link is a
+  whole-head piece) reached 5.5 cm out (p95 of each side), her eyeballs 4.3 cm: the "brown fuzz" went past the eye corners. Each side
+  is now drawn in across to the eyeball's inner edge +2 mm and outer edge +4 mm (`LASH_IN`, `LASH_OUT`), before seating: 1.7-4.7 cm.
+  Jason's (2.4-5.0 cm, eyes 1.8-4.7) are left. Upper lashes still show over the lid from the front: they stand 5.7 mm off it
+  (median of those above 0.610), as curled lashes do. Evidence `agents/evidence-2026-12-21/lashes/*-fitted-*.png`.
 
 ### Animations (anim.rs, motion.rs)
 - The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
@@ -460,6 +480,15 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   colour `5BDC13E3`, `intensity`, reach `CC6806E8`, inner and outer cone `455C3938`/`F8D9E344`. Groups and records are shared by
   many vehicles. 12,679 of the 19,213 lamps counted over the cars name a bone the car hasn't got. A lamp shines along its own -Z.
 - So moving a lamp's bone moves its light, for add-on cars too. That the game does so is UNVERIFIED.
+- **The lamps' light (2026-12-22) [game], `Services/NightLights.cs` ("Generate lights").** A light's `3593C602` (u64) is a picture of the texture stores,
+  BC6H, that it shines: 64 of them on vehicle lights (headlights 17, with the cut-off; tail, fog, reversing, drl, neon others); 0: a plain beam.
+  `CC6806E8` is joaat("falloff"). Lamps are named by what they do: 5D4B97DB/A00944D4 left and right low beam, 4A73392D/AEB7B5CC high (futo 11,000 and
+  27,000, comet7 11,000 and 31,000). Measured with rig `beams.lua`: a car on the lot at 23:00 seen from 20 m above, lamps on less lamps off (the player
+  gets in by the game's own way; the low beams come on by themselves about 10 s later; `vehicle.lights` makes the lamps glow but throws no beam).
+  Best for both cars at once, no tilt: colour as it stands (linear) x power x picture / d2 x (1 - (d/falloff)2)2 x cos, the picture as wide as tan of 1.2 x
+  the outer angle, a cone that ends softly at 0.48 to 0.68 of it. Explains 0.88 (futo) and 0.79 (comet7) of the light added. **Not settled:** the
+  brightness (the two ask for 52 and 17 per 11,000; half a degree of the car's lean changes it by up to half): 30 is taken. High beams, tail and the rest are drawn
+  by the same rule but were not measured; the pad's RIGHT did not change the futo's beam. Evidence `agents/evidence-2026-12-22/night-lights`.
 - Slots of the groups: 78AC02BC headlights, F2F2C98B tail, 998545C4 clusters, 3BFDCA20 brake, FCB5CE0A rear indicators,
   2FC72B89 front indicators, FD337276 reversing, 63A0C8BF plate, 2CAAD537 daytime, 00C86367 fog, 3709387E markers, 7F93C8A3 middle
   brake, A7A65C7F middle indicators, F3708993 interior, 288EA1F3 boot, 67F6B0FE door, 3DEC12D2 dash glow, C1A61532/0EE698D4/
@@ -504,6 +533,21 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - The bytes beside it are by far most often `[0, 0, 0, id]` and `[0, 128, 128, 63]`; paint (00) has `64, 128, 128, 155` and `63`.
 - `car_convert.rs` `FINISHES` (23) are these, with the words in material and part names that choose one. That each looks like
   its name in the game is UNVERIFIED.
+
+- **On the dyno (2026-12-22, [app])**: `part-scene` hands these numbers on, a byte a point, in an accessor named by a primitive's `extras.surfaces` (body
+  shaders only; vicerpf's glTF gives all of them the paint's colour). `Services/CarSurfaces.cs` says which number is what; a number it doesn't know
+  is black plastic. The roughness and metal are near `materialpalettes` (preset field `2CC72F7C`: metal from/to, roughness from/to); the
+  preset's `5CFFE5E0` is an `albedopalettes` colour of what is worn (rust brown, primer), not the surface's own, which comes from the recipe: not read.
+  A saved converted car was all in its paint before this (Silvia on penumbraff). UNVERIFIED which of 06, 08, 89 and de the game paints (shown painted).
+- **The paint shader's picture (`C8E8C282` of 4AA38282) is no colour (2026-12-22)**: 310 vehicles name a plain one no store has; the rest are bumps, dirt and holes
+  packed in channels (`162c3ae4..`, `6661cc66..`, `e7eecdd4..`), or stripes: `9516591515734bbe`, dark green with pinstripes, is shared by 8 (comet7, sugoi,
+  hermes, windsor2, elegy, sandking..), dominator9's `52962118499c09c2` is flat grey with alpha 0 above and 255 below. **[game]**: the owner's GT-R on dominator9
+  is one colour, comet7's body has its recipe's paint. The app drew it as the colour: hood and bumpers grey, doors red. `vehicle::finish` now takes it
+  off (but for the plastic's (0, 255, 127)). What switches the stripes on is not known.
+- dominator9's panels are there twice, one side facing in, in the same place (2,904 of 2,904 on the hood). With both sides drawn the inner ones come through;
+  the dyno draws such a mesh from its front only (`CarSurface.IsShell`).
+- A wheel's axle is measured from its shape (`DynoRoom.AxleOf`): with the owner's camber (8.8 and 6.9 degrees) the tyre's top swung 22 to 47 mm
+  sideways when turned about x, 0.1 mm at most about the measured axle.
 
 ### Forza's material pictures (research 2026-12-21, **[offline]**, `forza.rs` test `pictures_of_the_materials`)
 
@@ -614,7 +658,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   874,140 triangles (finest level) on bone `root`; the stock `trunk_a` (bone 46 `boneTrunk`) is left out as the shell covers it.
 - penumbraff and tailgater2 spawn with one door white, penumbraff rusty (wear UVs 30/31 over most of its paint: stock far model 1,632 of
   2,798 points worn, converted 3,901 of 9,122); from 30 m the converted Silvia was all rust-brown (stock not seen beside it).
-- E46 M3 on futo (296 bones): door skins and trunk lid not drawn, cabin and hood fine; the Part Editor shows them.
+- E46 M3 on futo: door skins and trunk lid not drawn in the overnight build; converted anew on 2026-12-21 both doors and the trunk lid
+  are drawn and open in the game (`agents/evidence-2026-12-21/car-e46-futo-*`). futo has 314 bones, but the doors use low ones.
 
 ### Clean paint and opening doors in the Part Editor (0.6.3), 2026-12-21
 
@@ -706,6 +751,13 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   puts the game's list with the most stickers of a window into the kit's offers through `VehicleChanges` (an add-on's own copy, else the shared
   file): on a copy of NIS-GTR-17-on-zion2, sides -> 40EE6953 added, `stickers --with` then lists it for zion2 and not for other cars. That the
   shop reads the kit's list so: UNVERIFIED in game. Lists are only offered for a window the car's own shop has none for.
+- **The shop shows a list only under its menus (2026-12-21, [game]).** A group (`_0x63368D27` in common_vehicle.zmt) has `59A59C3E`, the
+  slots (shop menus) its parts show under: 82D352B5's six are exactly the six menus its parts were in on penumbraff (`vehicle.shop`). Of the 1,318
+  groups 14 have none, and of the 964 sticker lists only 40EE6953 (the 21 sides): so no shop showed side stickers, not even penumbraff's, whose kit
+  lists it (its one side item was its own part 158D7CB7, from the kit's single parts). With `B411FA7E[40EE6953]/59A59C3E` = [B341236F] (a list
+  filled that was empty) penumbraff and zion2 (with 40EE6953 added to its kit) listed all 21; fitted with `vehicle.item`, zion2 drew them on its
+  right quarter window (agents/evidence-2026-12-21/stickers). `StickerProject.Put` writes it while the mod offers 40EE6953 or has side stickers
+  (`Unlisted`), and the sides are offered also where the kit has them. Penumbraff's glass: not seen clearly. Left side of zion2: nothing seen.
 - **Thinning dented the owner's BMW (2026-12-21).** The owner **[game]**: the M4 GTS on the willard looked dented across the doors and round
   the handles, with dark patches on the roof, in the Euroform shop. Found **[offline]**:
   - The game likely drew willard_mid there (UNVERIFIED; futo below drew its middle model 4 m off). Its paint (Forza `body.paint`, 229,347 triangles) had 45,000 (`WHOLE / 2`), with
@@ -762,7 +814,36 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   box. `vehicle-finish`, `part-scene` and `livery-guide` take `--from <model file>`.
 - `vcs-sources/parts-files.json` lists what the Part Editor wrote; the rest of the mod is other editors' and is kept on
   the next save. Models without the livery: `vcs-sources/livery-base/`. Engine sound: `vcs-sources/engine-sound.json`.
-- An add-on car has no handling or sound of its own: tuning it tunes the donor.
+- An add-on car has handling and, for three at a time, an engine sound of its own since 0.6.4 (below); before, both were the donor's.
+- **What picks a car's handling (2026-12-21) [game].** Two places in the vehicleinfo, each the joaat of an entry of `vehiclehandling.zmt`. They
+  are the same in 314 of the 327 vehicles; the other 13 name variants in some records too.
+  - The body: member `0xEC41BD9C` of record 0xE59AA857. An add-on of bogan with only this one its own had its own mass (10 times: 0.6 km/h a
+    second after full gas from rest) and its donor's torque: at 60 of its own it drove as bogan at 480 did, and at 240 as bogan at 60.
+  - The engine: `0xFB1F80FF` of the upgrades' records (0x51019114, 25 in bogan). Changed too, 60 of its own gave 4.6 4.0 3.9 4.2 km/h. Not
+    `0x120E5836`, nor the list `0x907E59CD`: with either changed it drove as bogan. Gearbox: UNVERIFIED which of the two.
+  - Peak torque works on a stock car: bogan (240: 14.9 14.1 14.6 15.8 13.3) with 60 did 4.5 4.3 4.4 4.4 4.1. At 480, 17.9 and 14.7, and the
+    same as stock after 3 s: likely the tyres (UNVERIFIED). banshee, untouched in that install, drove as stock (one clean pull).
+  - On mobilityscooter's body (a block 0x70317F27 that bogan's lacks) the car was under the map from the start (one run).
+- **What picks a car's sound (2026-12-22) [game].** `0x120E5836` of the same record names a car's object in the sounds (GAME_OBJECTS): in 231 of
+  the 327 vehicles it is one of the 260 car objects, in three of them another car's. An add-on keeps its donor's. Five of the 260 are
+  named by no vehicle; three have an engine and all of bogan's 13 slots or more: 632797ff, fb7576cb (these two share an engine),
+  5deaa6b8 (no `interior`). An add-on of bogan naming 632797ff, with that object's engine the spare 1183584f with three test tones and its
+  other slots bogan's: the tones at the revving pitch in 51 of 146 slices of 0.68 s; bogan in the same install in none
+  (`agents/evidence-2026-12-22/addon-sound`).
+  - In the app: `forza-engine-plan --new-car` puts the engine on the first of the three no other mod claims (`voice` in
+    `vcs-sources/engine-sound.json`, `voice:<hash>` in `--taken`), its other slots the donor's; `mod addon --sound 0x...` writes the name,
+    and `--info-only` without it keeps the one there. None free: the donor's object, as before. The Sound Editor shows the car as a row of its
+    own; the dyno follows (`heard_engine`).
+  - [game] Forza's Integra added as `itg2` on futo by the app, both driven in one install: new car engine 44.0 dB over 40-2000 Hz while
+    revving, hiss 21.0 under it; futo 42.4 and 22.4; no sample clipped (`addon-sound/integra-result.txt`, clips and frames beside it). No
+    row of futo's is in the mod. That the engine heard is the Integra's was not measured here (the tones above were).
+- **An add-on's own handling.** `mod addon` writes `vehiclehandling.zmt.vcsadd` (`{"handling": [{like, name, values: [{at, now}]}]}`) and both
+  names above. vicerpf's `pso/handling.rs` puts a copy of the donor's entry, with all it points at but its lists of ids, at the end of the list
+  (in no order). Copies of one in seven of the game's entries read as their donors, and none of the game's changed (test
+  `entries_added_to_the_games`). Entries are copied from the game's data, so a donor another mod tunes stays apart. The Car Tuning Shop writes
+  the add-on's `values`; the Part Editor keeps them, and moves a tune an older add-on mod had put on the donor (`Handling.KeepOwnAsync`)
+  **[app]**. The mod as the app saved it **[game]**: at half torque 8.9 7.8 8.4 7.9 km/h after 1 s, bogan beside it 15.8 14.3 14.4 14.1,
+  the add-on untuned 15.1 12.9 (one pull 9.1, disturbed). Evidence `agents/evidence-2026-12-21/handling-id`.
 
 ### Prints on clothes (decor.rs), 2026-12-19, all **[offline]**
 
@@ -875,7 +956,7 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - Broke it: inserting the name into vehiclecontent's names/lights lists or renaming the donor's joaats (0x45D56ADA)
   made it explode on the spawn (ad12-ad14); joaat renames with record renames crashed (ad15).
 - The model strings are written in place, so **the new name is at most as long as the donor's** (the app and vicerpf
-  refuse longer). The new car keeps the donor's handling, sounds and damage (so a new engine sound is the donor's too); traffic, garages and shops not checked.
+  refuse longer). The new car keeps the donor's sounds and damage (so a new engine sound is the donor's too), and starts as a copy of its handling; traffic, garages and shops not checked.
 - vehiclecontent.zmt and the class manifests get `<entry>.vcsadd` files (JSON `root_files` / `models`), applied in
   load order at install, so add-on mods merge: R32-addon + test-addon both in the deployed index, both spawned (ad22)
   **[game]**. `mod addon` reproduces the prototype that ran (ad18) byte for byte (test `the_additions_the_game_ran`).
@@ -1029,6 +1110,49 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
 - Which car sounds how is now written as `<entry>.vcsadd` (`{"words": [[offset, was, now]]}`), not as the whole 20 MB table, so
   that several mods merge. It is refused when the game's table has changed.
 - UNVERIFIED: that the game plays any of it, and whether idling at another speed than the donor's sounds right.
+- **Exhaust upgrades, 2026-12-21.** Every car's engine object leads to two sets of exhaust recordings (`ENGINE_GROUP` 68,
+  roles 1, 3, 5): one recording each, and a group of three each whose +6 is `0x5654B6FA` where other groups have a hash of
+  their own (zion2: `262dd56b`, `e5ccbe7a`, `5a6936a7`, bank `b7d23e45db3d5bdf`). The three are the same engine over the same
+  speeds with different tones (zion2 accel centroids 919, 659, 1335 Hz; correlation under 0.1). Read as the shop's three
+  exhaust upgrades (`power_mod_exhaust_1` to `_3`), in group order. `sounds::index` (VERSION 3) gives them `level` 1 to 3; 159
+  engines have the full set. **[game]**: the owner fitted exhaust upgrades to the GT-R with Forza's Sport_1 on stock and 1-2 and
+  Sport_3 on 3 (host drafter, `drafter_extra.awc`), and they worked. That the group order is level 1, 2, 3 is not checked level by
+  level.
+- The hosts of the fewest recordings have no upgrade set; 16 one-car engines have one with every recording their own. `host()`
+  takes one of those when the exhaust differs by upgrade. Forza: of 725 cars, the exhaust changes by upgrade on 515 and the
+  engine on none (`upgrades()`, LEVELS Stock/Street/Sport/Race). `look` returns `exhaust` at its most upgrade and
+  `exhaustLevels` (a level left empty takes the one below); `forza-engine-plan --exhaust-levels a|b|c|d`. App: the converter's
+  "This car's own (…, with its upgrades)" passes them; `engine-sound.json` keeps `exhaustLevels`. Integra (ACU_IntegraR_01 on
+  futo) through the app: stock and 1 Sport_6, 2 Race_1, 3 Race_2, as Forza **[offline]**.
+- **Clearer sound, 2026-12-21 [offline; measured in game (Spare engines, int1), not listened to].** The game's engine recordings: XMA2 32 kHz, frames of 4 blocks of 128,
+  ~760-1010 bits a frame (55-66 kbit/s); start-up/shut-down XMA2 without grains; 689 Opus 48 kHz and 15 PCM recordings beside them.
+  Forza's sources hold little above 6 kHz (-34 dB), so 32 kHz loses nothing (mod bank spectrum within 0.3 dB of the source). What hissed
+  was the coder: at 1600 bits a frame and noise shaping 0.55 the Integra came out at 31 dB SNR, 7-9 dB in the 8-16 kHz bands. Now
+  `bank::XMA_BITS` 2400 (150 kbit/s) and shaping 0.45 (`xma.rs`): 39-42 dB, 15-16 dB at the top; `sounds::fit` steps down 2400, 1600,
+  1000 before it shortens. Banks grow ~1.55x (Integra 5a7e01c9e656ac6c 1,185,792 -> 1,847,296 bytes); the game's 146 engine banks are
+  4,224 to 15,322,288 bytes. Loudness: the Integra's recordings were 1.4-4.4 dB under the game's; a gain past the room (x1.06) now goes
+  through `sounds::limit` (1.5 ms look-ahead, 60 ms release, at most 8 dB, `LIMIT` 2.5) and `grains::remeasure`: all within 0.2 dB
+  but 1c6d8f99 (0.7 short). Research tests (ignored): `research*` in sounds.rs.
+- **The exhaust limit is the hosts**: a converted car borrows an engine object only one car uses; 19 such, 16 with exhaust upgrades,
+  so at most that many converted cars with their own sound at once. Past it: clone an engine object and its sound tree under new hashes
+  in core.metadata (layout in agents/GOAL-2026-12-21.md). Not built.
+- **Spare engines (2026-12-21, test `research_spare`; [game]).** 215 engine objects are named by cars; of the same type and size (540
+  bytes) there are 32 that no car names, with all six roles, none of whose role recordings a car plays. Their banks are in
+  `core.vehicles.engines`, unnamed (found by their recording ids). A car's slot names one with one word, the spare's row in the table of
+  references (futo -> 0b8fc706: word 88985 -> 91371). **A car plays a spare's recordings:** with the game recorded
+  (agents/test-kit/loop.cs), three tones at 600:900:1350 Hz (their ratio survives the engine's pitch, `engine-tones/tri2.py`) in all
+  of a spare's role recordings showed together at futo's idle pitch (k 0.46) in 7 windows of 0.7 s at up to 28 dB over their
+  surroundings; the same tones in futo's own recordings in 17; the stock run in none (`engine-tones/three-tones.txt`). A single 1 kHz
+  tone was not enough to tell (the engine pitches it, the city has lines of its own).
+  - The converter (`forza_sound::host`) takes a spare before any car's engine: `sounds::index` lists them (`spares`: object, group,
+    word), leaving out those whose bank is a guess between banks of the same recordings (0b8fc706's group, 31e2fb1a's): 24 in 6
+    groups that share no recording; one mod a group (the mod's `Host` is `engine:<group>`). The swap is `from: "engine:<object>"`;
+    `sounds::build` writes the spare's row of the kind the car's slot names. None of the 6 has the exhaust's upgrades, so a car
+    with upgrades takes a car's engine that has them first.
+  - [game] futo with 1183584f toned through `sounds::build`'s `engine:` swap: the tones in 49 of 146 windows at 20 dB or more (stock
+    run 3), at one pitch (k 1.10). Then Forza's Integra converted by `forza-engine-plan` (spare 1183584f): while revving as loud as
+    stock futo (engine band 30.1 dB against 32.0), hiss 8-16 kHz 20.4 dB under the engine in both, no sample clipped
+    (`engine-tones/three-tones.txt`). Not listened to by a person.
 
 ### The backfire (backfire.rs, fsb5.rs, Backfire Editor), 2026-12-21
 
@@ -1065,3 +1189,45 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
   the car's body away (u1), so the rigs fit only the performance ones (Transmission 03bc4fb4, Engine 1324c9da, Turbo da2aa669,
   Exhaust 80116e55, Intakes ba5dedee). zrox's `particle_effects()` lists only effects of lists scripts asked for, so veh_core's
   were "not loaded"; `fx.fire` plays them anyway (`play_any_particle_effect_on`).
+- **0.6.3's pops stopped every backfire** (owner, 2026-12-21: no flames and no bangs on any car). `vehicles.extras.awc` is
+  2,948,832 bytes; Forza's V8 pops made it 30,720 bytes larger, the owner's GT-R V6 32,768. `core.metadata.rpf/85428c98e5b4a8a6`
+  holds that size twice (+0x2823C, +0x43868, beside 26,624 and 2,314,368: header and the part kept in memory), so the game is
+  told the layout. Fix (`Bank::write_in_place`, `sounds::fit`): a core.resident bank keeps its size and every part its offset;
+  a new pop goes where the old one was. The game's pops are Opus at a varying rate (35 to 76 bytes a 20 ms packet on average,
+  80 to 160 at most, one 2 KiB page each); written at the largest packet size all along, Forza's lost up to half their length,
+  so the bit rate comes down first (to 24 kbit/s), then the length (never longer than the game's own pop). Then **[game]**: with
+  the in-place bank the owner saw flames and heard the pops on the GT-R; our own standstill run with the game's own pops (pad
+  `bo4.txt`, rig `bfu.lua` AUTO/RESET: a clear lane, the car put back before each pull) had 14 pop bursts, one at each lift-off
+  (`pops.py`, `lift.py`: 2 ms peaks 10 dB over 200 ms), and the owner saw a flame live. Frames every 20th miss the flame; use
+  `EVERY=3`.
+- **Loudness**: matched by RMS and kept under the game pop's peak, Forza's sharp pops (centroid 500 to 1000 Hz, the game's 130
+  to 580) could not be raised and the owner heard them quiet and muffled. Now `backfire::POPS_GAIN` (+6 dB) and a tanh limit
+  for core.resident sounds: 3.5 to 6 dB louder than the game's own by RMS. The owner confirmed it fixed (2026-12-21).
+- **The flame's pictures** (loose texture stores, `sixng_core::ttpf::global`): the backfire particles' slot +0x320 holds a grey
+  mask in the red channel (alpha all 255): `_side` 7bae59190d733de4 (512x256, four tongues, base at the bottom), `_top`
+  867a407a9bb1d47b (512x512, four puffs 2x2), `_linger_flame` 6006e579d6aa3347 (2048x1024, 32 frames 8x4), b22809aa76cb3066
+  a round mask; the slot +0x328 is a 256x4 ramp the grey goes through (c409498b4c09288b black, red, orange, yellow, white;
+  7f3fe5446125fd58 black to white). 561c38612f43cbee and 0c537fce63f70c68 are in no loose store. `backfire-flame` writes
+  them for the app's dyno (nothing of the game is in the repo). It writes
+  the recipe too (`recipe.json`, what `backfire-info` prints).
+- **What the recipe's numbers mean** (2026-12-22, filmed with `game.slow_motion(0.1)`, every frame, rig `bfslow.lua`: six bursts each
+  from the side, above and behind) **[game]**: life is in seconds (0.1); sizes are in metres, times the emitter's size scalar and
+  the effect's zoom in percent, and a quad is half as large as that says (its `tblr` edges count from the middle); speeds in m/s,
+  drag per second (times the emitter's scalar in percent), pushes in m/s2 with z up. `_side` and `_side_blue` turn about the pipe's
+  axis to face the camera (from right behind they are thin lines), with the picture's bottom at the pipe; `_top` and
+  `_linger_flame` face it at any angle, one `_top` and 1 to 3 wisps a burst. A flame doesn't grow see-through as its alpha falls: it
+  burns away from its thin edges in; the blue less, so violet is seen around the root at the end. About a third of the sparks'
+  number is seen. In play (penumbraff, 16 lifts at 10 to 19 frames a second) a backfire is this same effect, once a pop, sometimes twice after one lift,
+  0 to 0.5 s after it. With a colour of its own the flame is white with a glow in the colour (`play-blue-78.7.jpg`).
+- **The dyno's flame** (`BackfireFlame.cs`) paints that recipe on a picture that faces the camera, for each exhaust and frame.
+  Medians of 40 of ours against the game's six side bursts of run bfs4, what is brighter than 150: at 50 ms 0.36 m long and 0.19 m high (game 0.37, 0.19),
+  area 0.055 m2 (0.046), colour 236,190,175 (242,192,177); at 80 ms area 0.029 (0.038). Set by eye or by those numbers, not from
+  the recipe: the heat, the brightnesses, the glow, the spread of sparks and wisps, orange out of the ramp's yellow. Not done: the
+  game's distortion (finer wisps). Painting one takes 1.4 to 4.6 ms (release build, 10 at most). A Helix material whose picture is
+  null draws its quad white: give it a clear one.
+- **Where it is on the dyno**: at the bones `exhaust`, `exhaust_2`.. of `part-scene`'s `lights` (the glTF has none, the game's skeleton has), blowing
+  along the +z of their place; one that is off has no size. Futo 1, drafter, comet7 and dominator9 4. Until 2026-12-22 it was guessed from the ends of the
+  pieces `exhaust_pipe_*`, wrong for the owner's Silvia, whose exhaust leaves through the hood. `backfire-try` makes the 24 pops as a
+  mod makes them (`sounds::try_all`, with `fit`) and says which kind a car's engine leads to (`kind_of`): futo, zion2,
+  dominator9 bangs; drafter, penumbraff, sentinelclassic2 crackles. In the app's test, V6 pops peaked 5 dB over the
+  loudest 50 ms of the futo's engine recordings at the same volume.

@@ -3,7 +3,7 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
-//! - `<entry>.vcsadd` (Vice City Studio, the vehicle index and class manifests): add-on vehicles, `addon::apply`; of a data
+//! - `<entry>.vcsadd` (Vice City Studio, the vehicle index, class manifests and handling): add-on vehicles, `addon::apply`; of a data
 //!   resource: what it changes of the items it names, `pso::items::apply`. For
 //!   any other file: some of its u32s by where they are, `words`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
@@ -129,7 +129,18 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         // mod) applied in order
         _ if files.iter().all(|f| f.0 == ".vcsadd") && data.starts_with(b"PSIN") => {
             let adds = files.iter().map(|(_, p)| Ok((utf8(&read(p)?, p)?, p.clone()))).collect::<Result<Vec<_>>>()?;
-            crate::addon::apply(data, &adds)
+            crate::addon::apply(data, data, &adds)
+        }
+        // the same with XMLs that change the game's numbers (a tuned car's handling beside an add-on's own): those first
+        _ if data.starts_with(b"PSIN") && files.iter().all(|f| f.0 == ".vcsadd" || f.0 == ".xml") && files.iter().any(|f| f.0 == ".vcsadd") => {
+            let (xmls, adds): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.0 == ".xml");
+            let xmls = xmls.iter().map(|(_, p)| Ok((p.display().to_string(), utf8(&read(p)?, p)?))).collect::<Result<Vec<_>>>()?;
+            let adds = adds.iter().map(|(_, p)| Ok((utf8(&read(p)?, p)?, p.clone()))).collect::<Result<Vec<_>>>()?;
+            let changed = match &xmls[..] {
+                [one] => crate::pso::apply(data, virt, &one.1)?,
+                _ => crate::pso::apply(data, virt, &crate::pso::merge(data, virt, &xmls, false)?)?,
+            };
+            crate::addon::apply(data, &changed, &adds)
         }
         // the rows of a table that mods change (Vice City Studio, which car sounds how): several (one per mod) applied in order
         _ if files.iter().all(|f| f.0 == ".vcsadd") => {

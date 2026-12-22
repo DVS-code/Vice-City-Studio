@@ -301,6 +301,14 @@ public sealed class StickerProject
         common.Copies.RemoveAll(c => c.In == Items && !Plates.Owns(c) && (c.Values.ContainsKey("54EC9205") || c.Values.Keys.Any(Colours.Contains) || c.Values.ContainsKey(StickerOf) || c.Lists.ContainsKey(Puts)));
         foreach (var v in common.Values.Keys.Where(k => k.EndsWith("/" + StickerOf)).ToList()) common.Values.Remove(v);
         foreach (var l in common.Lists.Keys.Where(k => k.EndsWith("/" + Parts)).ToList()) common.Lists.Remove(l);
+        // a list the shop has no menu for: it gets one while the mod offers it or puts stickers on that window
+        foreach (var (list, menu) in Unlisted)
+        {
+            var at = $"{Items}[{list:X8}]/{Menus}";
+            common.Lists.Remove(at);
+            if (More.Contains(list) || Stickers.Any(c => game.Parts.TryGetValue(c.Of, out var p) && p.Window == "sides"))
+                common.Lists[at] = (Array.Empty<string>(), new[] { DataChanges.Hash(menu) });
+        }
         SortedDictionary<string, string> Values() => new(StringComparer.Ordinal);
         SortedDictionary<string, string[]> Lists() => new(StringComparer.Ordinal);
         foreach (var c in Stickers)
@@ -342,6 +350,14 @@ public sealed class StickerProject
             common.Lists[at] = (DataChanges.Hashes(list), now.Append(DataChanges.Hash(part)).ToArray());
         }
     }
+
+    /// <summary>A group's list of the shop menus (slots) it shows its parts under: a group with none is never in a shop.</summary>
+    private const string Menus = "59A59C3E";
+    /// <summary>
+    /// The one sticker list of the game whose menus are empty, the 21 side-window stickers, and the side menu it needs: without it no shop shows
+    /// them, not even the 22 cars that offer them (in game 2026-12-21: with it zion2 and penumbraff list all 21 and they show on the glass).
+    /// </summary>
+    private static readonly (uint List, uint Menu)[] Unlisted = { (0x40EE6953, 0xB341236F) };
 
     /// <summary>A kit's list of the groups its shop offers, the game's lists of stickers among them (all 964 of them; vicerpf <c>pso/stickers.rs</c>).</summary>
     private const string Offers = "AB8E6E7D";

@@ -37,6 +37,8 @@ it, the rear window and, on some cars, the side windows. The one you pick is sho
 - **Add to the shop** is there when the car's shop has no stickers for a window, as most cars have none for the side windows.
   Tick a window and its stickers are offered for this car too, so you can use and change them like the others. A converted car has the shop
   of the car it was made of, so this is how it gets the stickers that car lacks. Untick it to take them away again, with the ones you added there.
+- **Side windows** are always under **Add to the shop**, also on the 22 cars that list side stickers: the game never shows them in a shop,
+  because they have no menu of their own. A mod that offers them, or puts stickers on the side windows, gives them one, for every car that has them.
 
 **Save**, then **Install in game** below. You put the stickers on a car at a tuning shop in the game.
 
@@ -46,7 +48,7 @@ Good to know:
 - A PNG with a clear background works best. On the side windows, your picture goes on both sides and reads the right way on each.
 - The game has 112 unused pictures that can take yours, for all your mods together.
 - Save a car you converted earlier again in the Part Editor, or stickers do not show on its rear and side windows.
-- Not tested in the game yet.
+- Tested in the game: side stickers offered on the zion2 show in its shop and on its side window. Stickers of your own are not tested in the game yet.
 
 ## What to know
 

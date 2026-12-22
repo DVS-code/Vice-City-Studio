@@ -18,7 +18,8 @@ public sealed record LampGroup(uint Name, uint Slot, bool Common, VehicleLamp[] 
 public sealed record VehicleLamp(uint Name, uint Bone, string Model, uint Light, float[] Turn, float[] At);
 
 /// <summary>What a light does: its colour (0 to 255), power, reach in metres and the angles its beam is full within and ends at.</summary>
-public sealed record LightValues(double[] Colour, double Power, double Reach, double Inner, double Outer);
+/// <param name="Picture">the pattern it shines, a picture of the game's stores (16 hex digits), or null for a plain beam</param>
+public sealed record LightValues(double[] Colour, double Power, double Reach, double Inner, double Outer, string? Picture = null);
 
 /// <summary>A part of a vehicle's kit, which the game can fit to it: the slot it goes into, and its models.</summary>
 public sealed record VehicleOption(uint Part, uint Slot, OptionElement[] Models);
@@ -113,7 +114,7 @@ public sealed class VehicleData
                 o[2]!.AsArray().Select(m => new OptionElement(Hex(m![0]), m[1]!.GetValue<string>(), Hex(m[2]), Hashes(m[3]), m[4]!.GetValue<bool>())).ToArray())).ToArray()),
             Models = d["models"]!.AsObject().ToDictionary(m => m.Key, m => (m.Value!["index"]!.GetValue<int>(), Hex(m.Value["name"]), (IReadOnlyDictionary<uint, ModelLight>)m.Value["lights"]!.AsObject().ToDictionary(
                 l => Hex(JsonValue.Create(l.Key)), l => new ModelLight(l.Value!["extension"]!.GetValue<int>(), l.Value["lights"]!.AsArray().Select(v => new LightValues(
-                    v!["colour"]!.AsArray().Select(x => x!.GetValue<double>()).ToArray(), Number(v["power"]), Number(v["reach"]), Number(v["inner"]), Number(v["outer"]))).ToArray()))))
+                    v!["colour"]!.AsArray().Select(x => x!.GetValue<double>()).ToArray(), Number(v["power"]), Number(v["reach"]), Number(v["inner"]), Number(v["outer"]), v["picture"]?.GetValue<string>())).ToArray()))))
         };
         if (data.Recipes.Count == 0) throw new ToolException("The game's vehicle recipes were not found. A game update may have changed them.");
         return data;
@@ -197,7 +198,7 @@ public sealed class DataChanges
 public sealed class VehicleChanges
 {
     /// <summary>In the mod's folder: what its new car has otherwise than the vehicle it was made of.</summary>
-    private const string OwnFile = "vcs-sources/new-car-data.json";
+    internal const string OwnFile = "vcs-sources/new-car-data.json";
 
     private readonly string _folder, _vehicle;
     private readonly string? _addOn;

@@ -25,7 +25,11 @@ vehicle.spawn("mycar")
 
 ## What it takes from the donor
 
-Its handling, seats, sounds and damage. If you give the new car an engine sound from Forza, or tune it, that changes the donor too. Choose a donor that is close in size and drives the way you want.
+Its seats, sounds and damage. Choose a donor that is close in size.
+
+If you give the new car an engine sound from Forza, only your car gets it, and the donor keeps its own. That works for three new cars at a time, as the game has three car sounds to spare. From the fourth on, the donor sounds the same as your car, and saving tells you so.
+
+Its handling starts as a copy of the donor's. Tune it in the [Car Tuning Shop](09-tuning.md) and only your car changes. A car you made with an earlier version gets this when you save it again in the Part Editor.
 
 It isn't in traffic. Whether garages and tuning shops take it hasn't been tested.
 

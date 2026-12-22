@@ -309,6 +309,7 @@ public sealed partial class PartsPage : Page
         var viewport = _viewport;
         _viewport = null;
         _grid = null;
+        ForgetNight();
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);
@@ -585,7 +586,7 @@ public sealed partial class PartsPage : Page
     private Shape? ShapeOf(PartState p) => p.Light ? SymbolOf(p) : _shapes.GetValueOrDefault(p.IsStock ? StockKey(p.Bone) : KeyOf(p.Source!));
 
     /// <summary>The lamps are in the view on their own tab; of the tuning options those that are fitted, in place of what they hide.</summary>
-    private bool InView(PartState p) => !p.Hidden && (p.Light ? OnLights : p.Option != null ? _fitted.Contains(p.Option) : !_covered.Contains(p.Bone));
+    private bool InView(PartState p) => !p.Hidden && (p.Light ? OnLights && (!_night || _selection.Contains(p.Id) || IsPlate(p)) : p.Option != null ? _fitted.Contains(p.Option) : !_covered.Contains(p.Bone));
 
     /// <summary>A part's centre before its pose.</summary>
     private Vector3 Pivot(PartState p) => p.Light ? p.Fit.Translation : ShapeOf(p) is { } s ? Vector3.Transform((s.Min + s.Max) / 2, p.Fit) : Vector3.Zero;
@@ -674,6 +675,8 @@ public sealed partial class PartsPage : Page
             _drawn.Remove(id);
         }
         Dress();
+        _lampsOn.Clear();
+        if (_night) _lampsOn.UnionWith(LitLamps().Select(l => l.Part.Bone));
         _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option) || OnAnims);
 
         foreach (var p in _project.Parts)
@@ -682,17 +685,23 @@ public sealed partial class PartsPage : Page
             if (!_drawn.TryGetValue(p.Id, out var d)) d = Draw(p.Id, shape);
             var place = Place(p) * OpenOf(p);
             bool selected = _selection.Contains(p.Id);
-            var colour = p.Light ? ColourOf(p) : Plain(p);
-            var skin = $"{selected} {colour}";
+            var colour = _night && IsPlate(p) ? PlateAtNight(p) : p.Light ? ColourOf(p) : Plain(p);
+            var face = LitFace(p);
+            var skin = $"{selected} {colour} {face}";
             for (int i = 0; i < d.Views.Count; i++)
             {
                 var view = d.Views[i];
                 if (d.Place != place) view.HxTransform3D = X(place);
                 view.Visibility = InView(p) ? Visibility.Visible : Visibility.Collapsed;
                 if (d.Skin == skin) continue;
+                if (face is { } shine)
+                {
+                    (view.IsTransparent, view.Material) = (false, new DiffuseMaterial { DiffuseColor = shine, EnableUnLit = true });
+                    continue;
+                }
                 view.IsTransparent = colour == null ? shape.Meshes[i].Transparent : colour.Value.Alpha < 1;
                 view.Material = p.Light ? Glow(colour!.Value, selected) : colour == null ? Material(shape.Scene, shape.Meshes[i].MaterialIndex, selected) : PlainMaterial(colour.Value, selected);
-                if (p.Light) view.DepthBias = -100_000;   // over the glass it is behind
+                if (p.Light) view.DepthBias = _night && IsPlate(p) ? 0 : -100_000;   // over the glass it is behind
             }
             d.Skin = skin;
             d.Place = place;
@@ -708,6 +717,7 @@ public sealed partial class PartsPage : Page
         else foreach (var r in _rows) ShowRow(r, _project[r.Id]!);
         FillUpgrades();
         SyncBeams();
+        _ = SyncNightAsync();
         SyncPlates();
         SyncRowSelection();
         ShowSelected();
@@ -1475,7 +1485,11 @@ public sealed partial class PartsPage : Page
         UpdateButtons();
     }
 
-    private void Progress(string line) => DispatcherQueue.TryEnqueue(() => { if (_working && line.Trim().Length > 0) WorkText.Text = line.Trim(); });
+    private void Progress(string line)
+    {
+        EditMod.Leave(line.Trim());
+        DispatcherQueue.TryEnqueue(() => { if (_working && line.Trim().Length > 0) WorkText.Text = line.Trim(); });
+    }
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
@@ -1590,7 +1604,11 @@ public sealed partial class PartsPage : Page
                 plan["livery"] = await Liveries.ConvertedPlanAsync(folder, build);
             // what is only in the game's data, or a new car that is as the one it is made of, changes no model
             if (addOn != null || project.Parts.Any(p => p.Tune != null || p.Plate != null || p.Hides != null)) plan["data"] = true;
-            var built = await Vehicles.BuildPartsAsync(plan, build);
+            var said = EditMod.Said;
+            EditMod.Said = line => Progress($"Building… {line}");
+            Vehicles.PartsBuilt built;
+            try { built = await Vehicles.BuildPartsAsync(plan, build); }
+            finally { EditMod.Said = said; }
             var notes = built.Notes;
             if (addOn != null)
             {
@@ -1601,6 +1619,7 @@ public sealed partial class PartsPage : Page
             if (project.Plate?.Picture is { } platePicture) await Plates.PutPictureAsync(build, platePicture, again ? folder : null);
             await Task.Run(() => PartProject.OwnFiles(build));
             if (again && await Task.Run(() => PartProject.KeepOthers(folder, build)) > 0) await KeepLiveryAsync(project, build, addOn, notes);
+            if (again && addOn != null) await Handling.KeepOwnAsync(folder, build, project.Vehicle, addOn);
             ModActions.WriteCar(build, addOn, project.Vehicle);
             // the wheels it is shown with are its own from now on
             var wheels = await CarWheels.ModOfAsync(project.Vehicle, again ? SavedPartsMods.Read(folder) : null);
@@ -1615,7 +1634,7 @@ public sealed partial class PartsPage : Page
             if (_engine != null || again)
             {
                 if (_engine != null) Working("Making the engine's sound…");
-                try { _engineSaid = await EngineSounds.PutAsync(again ? folder : null, folder, build, project.Vehicle, _engine); }
+                try { _engineSaid = await EngineSounds.PutAsync(again ? folder : null, folder, build, project.Vehicle, addOn, _engine); }
                 catch (Exception ex)
                 {
                     App.Log($"parts: engine sound: {ex}");

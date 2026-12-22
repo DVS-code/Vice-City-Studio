@@ -9,9 +9,10 @@ namespace GTA6TechStudio.Services;
 /// The dyno cell in 3D: a car with its tyres between pairs of rollers let into the floor, strapped down, a fan before it. The wheels, the rollers,
 /// the fan and the car's body move with a <see cref="DynoRun"/>. The models are in the viewer's space (y up, a car's front towards -z).
 /// </summary>
-public sealed class DynoRoom
+public sealed partial class DynoRoom
 {
-    private sealed record Wheel(V Centre, float Radius, GroupModel3D Model);
+    /// <summary>A wheel, and the way its axle goes: with camber it leans.</summary>
+    private sealed record Wheel(V Centre, V Axle, float Radius, GroupModel3D Model);
     private sealed record Drum(V Centre, GroupModel3D Model);
 
     private readonly Viewport3DX _viewport;
@@ -21,7 +22,7 @@ public sealed class DynoRoom
     private readonly List<Drum> _drums = new();
     private GroupModel3D? _body, _blades;
     private V _fan, _rear;
-    private float _drum = 0.16f, _blade, _lean, _shake;
+    private float _drum = 0.16f, _blade, _lean, _shake, _floor;
 
     public SDX.BoundingBox Bounds { get; private set; }
     /// <summary>The tyres' radius on the model, in metres; null when it has no wheels.</summary>
@@ -40,6 +41,9 @@ public sealed class DynoRoom
         _wheels.Clear();
         _drums.Clear();
         _body = _blades = null;
+        _flames.Clear();
+        _fires.Clear();
+        (_flash, _sparkModel, _flag) = (null, null, null);
         Tyre = null;
     }
 
@@ -84,8 +88,62 @@ public sealed class DynoRoom
         return m.BaseColorImage == null && m.Factor.Red > 0.8f && m.Factor.Green > 0.8f ? Studio.Material(C(0.35f, 0.36f, 0.38f), 0.3f, 0.5f) : Studio.Material(m, 0.5f, 0.05f);
     }
 
+    /// <summary>
+    /// The line a wheel turns about, from its shape: what is round about a line has its middle on it, and spreads least along it. The middle, the way
+    /// (a unit long, towards +x) and how far its furthest point is from the line.
+    /// </summary>
+    private static (V Centre, V Axle, float Radius) AxleOf(HelixToolkit.SharpDX.Core.MeshGeometry3D g)
+    {
+        var (p, t) = (g.Positions, g.TriangleIndices);
+        // by surface, not by points: those are doubled along seams
+        double area = 0;
+        double mx = 0, my = 0, mz = 0, xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
+        for (int i = 0; i + 2 < t.Count; i += 3)
+        {
+            V a = p[t[i]], b = p[t[i + 1]], c = p[t[i + 2]];
+            double w = V.Cross(b - a, c - a).Length();
+            area += w;
+            // the middles of a triangle's sides stand for all of it, to the second power
+            foreach (var q in new[] { (a + b) / 2, (b + c) / 2, (c + a) / 2 })
+            {
+                double x = q.X, y = q.Y, z = q.Z, k = w / 3;
+                (mx, my, mz) = (mx + k * x, my + k * y, mz + k * z);
+                (xx, yy, zz, xy, xz, yz) = (xx + k * x * x, yy + k * y * y, zz + k * z * z, xy + k * x * y, xz + k * x * z, yz + k * y * z);
+            }
+        }
+        var box = g.Bound;
+        var (middle, axle) = ((box.Minimum + box.Maximum) / 2, V.UnitX);
+        if (area > 1e-9)
+        {
+            (mx, my, mz) = (mx / area, my / area, mz / area);
+            (xx, yy, zz, xy, xz, yz) = (xx / area - mx * mx, yy / area - my * my, zz / area - mz * mz, xy / area - mx * my, xz / area - mx * mz, yz / area - my * mz);
+            // the way it spreads least: what its spread's inverse draws a way towards, again and again
+            double ax = yy * zz - yz * yz, bx = xz * yz - xy * zz, cx = xy * yz - xz * yy, by = xx * zz - xz * xz, cy = xy * xz - xx * yz, cz = xx * yy - xy * xy;
+            double x = 1, y = 0, z = 0;
+            for (int i = 0; i < 40; i++)
+            {
+                (x, y, z) = (ax * x + bx * y + cx * z, bx * x + by * y + cy * z, cx * x + cy * y + cz * z);
+                double l = Math.Sqrt(x * x + y * y + z * z);
+                if (l < 1e-30) break;
+                (x, y, z) = (x / l, y / l, z / l);
+            }
+            // no wheel leans by 45 degrees: such a shape isn't round
+            if (Math.Abs(x) > 0.7) (middle, axle) = (new V((float)mx, (float)my, (float)mz), new V((float)x, (float)y, (float)z) * Math.Sign(x));
+        }
+        // the middle of its width
+        float near = float.MaxValue, far = float.MinValue, radius = 0;
+        foreach (var q in p)
+        {
+            float along = V.Dot(q - middle, axle);
+            (near, far) = (Math.Min(near, along), Math.Max(far, along));
+            radius = Math.Max(radius, (q - middle - axle * along).Length());
+        }
+        return (middle + axle * (near + far) / 2, axle, radius);
+    }
+
     /// <summary>Puts a car on the rollers.</summary>
-    public void Show(ViewScene car, bool converted = false)
+    /// <param name="places">the bones the game hangs its lamps and its exhausts' fumes on</param>
+    public void Show(ViewScene car, bool converted = false, IReadOnlyList<SceneLight>? places = null)
     {
         Clear();
         var wheelMeshes = car.Meshes.Where(m => m.Piece.StartsWith("wheel ", StringComparison.OrdinalIgnoreCase) && m.Geometry.Positions?.Count > 0).ToList();
@@ -93,23 +151,33 @@ public sealed class DynoRoom
         var paint = car.Meshes.Where(m => !wheelMeshes.Contains(m) && car.Materials[m.MaterialIndex].BaseColorImage == null)
             .GroupBy(m => car.Materials[m.MaterialIndex].Factor).OrderByDescending(g => g.Sum(m => m.Triangles)).Select(g => (SDX.Color4?)g.Key).FirstOrDefault();
 
-        MeshGeometryModel3D Piece(ViewMesh mesh) => new()
+        MeshGeometryModel3D Drawn(ViewMesh mesh, Geometry3D geometry, PBRMaterial material) => new()
         {
-            Geometry = mesh.Geometry, Material = CarMaterial(mesh, car.Materials[mesh.MaterialIndex], paint, converted), IsTransparent = mesh.Transparent, IsThrowingShadow = !mesh.Transparent,
-            CullMode = car.Materials[mesh.MaterialIndex].DoubleSided ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back,
+            Geometry = geometry, Material = material, IsTransparent = mesh.Transparent, IsThrowingShadow = !mesh.Transparent,
+            CullMode = car.Materials[mesh.MaterialIndex].DoubleSided && !CarSurface.IsShell(mesh.Geometry) ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back,
         };
+        MeshGeometryModel3D Piece(ViewMesh mesh) => Drawn(mesh, mesh.Geometry, CarMaterial(mesh, car.Materials[mesh.MaterialIndex], paint, converted));
+        // the game draws a body's paint, plastic, leather and metal with one shader, which vicerpf gives the paint's colour: each point tells which it is
+        var made = new Dictionary<CarSurface, PBRMaterial>();
+        IEnumerable<MeshGeometryModel3D> Body(ViewMesh mesh)
+        {
+            var m = car.Materials[mesh.MaterialIndex];
+            if (mesh.Surfaces == null || mesh.Transparent || m.BaseColorImage != null || paint != m.Factor) return new[] { Piece(mesh) };
+            return CarSurface.Split(mesh).Select(s => Drawn(mesh, s.Geometry, s.Surface == null ? Studio.Material(m, 0.26f, 0.25f, 1f)
+                : made.TryGetValue(s.Surface, out var known) ? known : made[s.Surface] = s.Surface.Material())).ToList();
+        }
 
         // rims and tyres at one place are one wheel
         foreach (var mesh in wheelMeshes.OrderByDescending(m => m.Geometry.Bound.Maximum.Y - m.Geometry.Bound.Minimum.Y))
         {
-            var box = mesh.Geometry.Bound;
-            var centre = (box.Minimum + box.Maximum) / 2;
+            var (centre, axle, radius) = AxleOf(mesh.Geometry);
             var at = _wheels.FirstOrDefault(w => Math.Abs(w.Centre.Z - centre.Z) < 0.2f && Math.Abs(w.Centre.X - centre.X) < 0.45f);
-            if (at == null) _wheels.Add(at = new(centre, (box.Maximum.Y - box.Minimum.Y) / 2, new GroupModel3D()));
+            if (at == null) _wheels.Add(at = new(centre, axle, radius, new GroupModel3D()));
             at.Model.Children.Add(Piece(mesh));
         }
         _body = new GroupModel3D();
-        foreach (var mesh in car.Meshes.Except(wheelMeshes)) _body.Children.Add(Piece(mesh));
+        foreach (var drawn in car.Meshes.Except(wheelMeshes).SelectMany(Body)) _body.Children.Add(drawn);
+        WheelNote = string.Join("; ", _wheels.Select(w => $"{w.Centre.X:0.000},{w.Centre.Y:0.000},{w.Centre.Z:0.000} r {w.Radius:0.000} leans {MathF.Asin(w.Axle.Y) * 180 / MathF.PI:0.00}, toes {MathF.Asin(w.Axle.Z) * 180 / MathF.PI:0.00}"));
 
         var (min, max) = (car.Bounds.Minimum, car.Bounds.Maximum);
         float floor = min.Y, width = max.X - min.X;
@@ -124,6 +192,7 @@ public sealed class DynoRoom
         float apart = 0.74f * r;                                                       // from the axle to each of its two rollers
         float below = MathF.Sqrt((r + _drum) * (r + _drum) - apart * apart);           // the rollers' middle under the axle
         if (axles.Count > 0) floor = axles.Average(a => a.Y) - below + _drum - 0.01f;
+        _floor = floor;
 
         // ---- the floor, with a pit across under each axle ----
         const float halfX = 4.6f;
@@ -252,8 +321,10 @@ public sealed class DynoRoom
         Add(Model(hooks, Studio.Material(C(0.4f, 0.41f, 0.43f), 0.35f, 0.9f)));
         Add(Model(desk, Studio.Material(C(0.10f, 0.012f, 0.014f), 0.35f, 0.2f, 0.6f)));
         Add(Model(screen, Studio.Glow(C(0.10f, 0.30f, 0.42f))));
+        Props(floor, halfX, front, back, high, min, max);
         foreach (var d in _drums) Add(d.Model);
         foreach (var w in _wheels) Add(w.Model);
+        MakeFlames(car, places);
         Add(_body);
 
         Bounds = new SDX.BoundingBox(new V(min.X, floor, min.Z), max);
@@ -304,7 +375,10 @@ public sealed class DynoRoom
         to.AddQuad(b - side - up, b + side - up, a + side - up, a - side - up);
     }
 
-    private static SDX.Matrix Spin(V about, float angle) => SDX.Matrix.Translation(-about) * SDX.Matrix.RotationX(angle) * SDX.Matrix.Translation(about);
+    /// <summary>The wheels as they were measured, for the app's tests.</summary>
+    public string WheelNote { get; private set; } = "";
+
+    private static SDX.Matrix Spin(V about, V axle, float angle) => SDX.Matrix.Translation(-about) * SDX.Matrix.RotationAxis(axle, angle) * SDX.Matrix.Translation(about);
 
     /// <summary>
     /// The moment of a run: how far the rollers have gone (metres), the engine's speed and how hard it pulls (0 to 1, less than 0 when it holds back),
@@ -312,10 +386,12 @@ public sealed class DynoRoom
     /// </summary>
     public void Move(double distance, float rpm, float pull, float speed, float dt, float idle)
     {
-        foreach (var w in _wheels) w.Model.HxTransform3D = Spin(w.Centre, (float)(-distance / w.Radius % (2 * Math.PI)));
-        foreach (var d in _drums) d.Model.HxTransform3D = Spin(d.Centre, (float)(distance / _drum % (2 * Math.PI)));
+        foreach (var w in _wheels) w.Model.HxTransform3D = Spin(w.Centre, w.Axle, (float)(-distance / w.Radius % (2 * Math.PI)));
+        foreach (var d in _drums) d.Model.HxTransform3D = Spin(d.Centre, V.UnitX, (float)(distance / _drum % (2 * Math.PI)));
         _blade += dt * (rpm > 0 ? 9 + Math.Min(speed, 60) * 0.35f : 0);
+        _wind = rpm > 0 ? 0.25f + Math.Min(speed, 60) / 60 : 0.1f;
         if (_blades != null) _blades.HxTransform3D = SDX.Matrix.RotationZ(_blade % (2 * MathF.PI)) * SDX.Matrix.Translation(_fan);
+        Wave(dt);
         if (_body == null) return;
         // the body sits back on its springs under load, and shakes with the engine, most at idle and when it pulls from low
         _lean += (Math.Clamp(pull, -0.4f, 1) * 0.011f - _lean) * Math.Min(1, dt * 5);

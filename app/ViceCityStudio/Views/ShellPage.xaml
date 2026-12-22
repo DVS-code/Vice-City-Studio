@@ -64,9 +64,6 @@
                         <NavigationViewItem Content="Car Tuning Shop" Tag="Tuning">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7EE;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
-                        <NavigationViewItem Content="Backfire Editor" Tag="Backfire">
-                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE945;"/></NavigationViewItem.Icon>
-                        </NavigationViewItem>
                         <NavigationViewItem Content="Sound Editor (beta)" Tag="Sounds">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE767;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>

@@ -61,6 +61,7 @@ public sealed partial class CarTuningPage : Page
         Mod.Bind(this, SaveAsync, ReloadAsync);
         VoiceBox.ItemsSource = Voices.Select(v => v.Name).ToList();
         VoiceBox.SelectedIndex = 0;
+        InitBackfire();
         ModelBox.Picked += async () =>
         {
             if (_vehicle is not { } vehicle) return;
@@ -74,7 +75,8 @@ public sealed partial class CarTuningPage : Page
     protected override async void OnNavigatedTo(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (!App.Settings.GameFolderValid) { HintText.Text = "Set up the game first"; return; }
+        if (!App.Settings.GameFolderValid) { HintText.Text = "Set up the game first"; BackfireCard.Visibility = Visibility.Collapsed; return; }
+        if (!Mod.Unsaved) ReadBackfire();
         _ = Studio.PrepareAsync();
         _vehicles = (await Vehicles.AllAsync()).Where(v => v.IsCar).ToList();
         FillVehicles();
@@ -171,9 +173,12 @@ public sealed partial class CarTuningPage : Page
     private async Task<string> SharedTextAsync(VehicleHandling h)
     {
         var lines = new List<string>();
+        if (h.NewCar != null) lines.Add($"Tunes your new car {h.NewCar} only.");
         var names = (await Vehicles.AllAsync()).Select(v => v.Name).ToList();
         async Task<bool> Say(bool engine, uint? from)
         {
+            // a new car's own numbers are nobody else's; only what its donor takes from another entry is still shared
+            if (from == null && h.NewCar != null) return false;
             var others = await Handling.SharingAsync(h.Vehicle, names, engine);
             if (from == null && others.Count == 0) return false;
             string list = $"{string.Join(", ", others.Take(4))}{(others.Count > 4 ? $" and {others.Count - 4} more" : "")}";
@@ -359,6 +364,7 @@ public sealed partial class CarTuningPage : Page
         _synth = Synth(car, car.Idle);
         _player = new EnginePlayer(_synth);
         _run.Start();
+        (_armed, _popsLeft) = (false, 0);
         _clock.Restart();
         _last = _still = 0;
         CompositionTarget.Rendering += Tick;
@@ -386,6 +392,7 @@ public sealed partial class CarTuningPage : Page
         _last = now;
         var (before, complete) = (run.Phase, run.Complete);
         run.Advance(dt);
+        Backfires(run, dt);
         float pull = run.Torque / Math.Max(run.Car.Torque(run.Rpm), 1);
         if (_synth is { } synth) (synth.Rpm, synth.Throttle, synth.Load, synth.Speed) = (run.Rpm, run.Throttle, Math.Clamp(pull, 0, 1), run.Speed);
         _room.Move(run.Distance, run.Rpm, run.Throttle > 0.1f ? pull : -0.2f * Math.Min(run.Speed / 20, 1), run.Speed, dt, run.Car.Idle);
@@ -445,6 +452,7 @@ public sealed partial class CarTuningPage : Page
     private void Volume_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_synth != null) _synth.Volume = (float)e.NewValue / 100;
+        if (_pops != null) _pops.Volume = (float)e.NewValue / 100;
         if (SoundIcon != null) SoundIcon.Glyph = e.NewValue == 0 ? "\uE74F" : "\uE767";
     }
 
@@ -542,6 +550,13 @@ public sealed partial class CarTuningPage : Page
         }
         _projects.Clear();
         _slotsChanged = false;
+        if (BackfireChanged)
+        {
+            await Backfire.SaveAsync(EditMod.Folder, _bf);
+            _bfSaved = _bf = Backfire.Read(EditMod.Folder);
+            EditMod.Raise();
+            saved.Add("the backfire");
+        }
         UpdateButtons();
         if (saved.Count > 0) Mod.Show(InfoBarSeverity.Success, "Saved", string.Join("; ", saved));
     }
@@ -552,12 +567,13 @@ public sealed partial class CarTuningPage : Page
         _drafts.Clear();
         _projects.Clear();
         _slotsChanged = false;
+        if (App.Settings.GameFolderValid) ReadBackfire();
         if (_vehicle != null) await OpenVehicleAsync(_vehicle);
     }
 
     private void UpdateButtons()
     {
-        bool changed = HandlingChanged || _slotsChanged || _drafts.Keys.Any(k => k != _vehicle?.Name) || _projects.Keys.Any(k => k != _vehicle?.Name);
+        bool changed = HandlingChanged || _slotsChanged || BackfireChanged || _drafts.Keys.Any(k => k != _vehicle?.Name) || _projects.Keys.Any(k => k != _vehicle?.Name);
         var phase = _run?.Phase ?? DynoPhase.Idle;
         bool going = phase is not (DynoPhase.Idle or DynoPhase.SpinDown);
         RunText.Text = going ? "Stop" : _live.Count > 1 ? "Run again" : "Start run";
@@ -616,6 +632,8 @@ public sealed partial class CarTuningPage : Page
             if (show != _shows) return;
             if (car != null) Hint($"Loading {car.Name}…", true);
             _ = LoadVoiceAsync(show, vehicle, car);
+            (_carFolder, _carPops) = (car?.Folder, null);
+            _ = LoadPopsAsync();
             var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car));
             if (show != _shows || _vehicle?.Name != vehicle.Name) return;
             var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
@@ -623,7 +641,8 @@ public sealed partial class CarTuningPage : Page
             if (show != _shows || _vehicle?.Name != vehicle.Name || !IsLoaded) return;
             EnsureDyno();
             Quiet();
-            _room!.Show(view, car != null);
+            _room!.Show(view, car != null, scene.Lights);
+            ShowBackfire(false);
             Gauge.Show(0, 0, 0);
             _tyre = _room.Tyre;
             FrameCar();
@@ -693,6 +712,7 @@ public sealed partial class CarTuningPage : Page
             case "read": Chart.Read(new(Chart.ActualWidth * double.Parse(a[2], CultureInfo.InvariantCulture), 50)); break;
             case "look": _orbit!.TestLook(_room!.Bounds, float.Parse(a[2], CultureInfo.InvariantCulture), float.Parse(a[3], CultureInfo.InvariantCulture)); await Task.Delay(400); break;
             case "save": await SaveAsync(); break;
+            case "backfire": return await BackfireTestAsync(a);
         }
         await Task.Delay(200);
         if (_handling is not { } h) return $"{_vehicle?.Name ?? "none"}: no handling; {_problem}";

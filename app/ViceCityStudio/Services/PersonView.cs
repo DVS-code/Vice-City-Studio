@@ -43,11 +43,12 @@ public sealed class PersonView
         foreach (var mesh in scene.Meshes)
         {
             var source = scene.Materials[mesh.MaterialIndex];
-            void Add(MeshGeometry3D geometry, Material material)
+            void Add(MeshGeometry3D geometry, Material material, bool? clear = null)
             {
+                bool transparent = clear ?? mesh.Transparent;
                 group.Children.Add(new MeshGeometryModel3D
                 {
-                    Geometry = geometry, Material = material, IsTransparent = mesh.Transparent, IsThrowingShadow = !mesh.Transparent,
+                    Geometry = geometry, Material = material, IsTransparent = transparent, IsThrowingShadow = !transparent,
                     CullMode = source.DoubleSided ? SDX.Direct3D11.CullMode.None : SDX.Direct3D11.CullMode.Back,
                 });
                 parts.Add((mesh, geometry));
@@ -61,7 +62,16 @@ public sealed class PersonView
             }
             if (source.Name.EndsWith("/hair") || source.Name.EndsWith("/scalp"))
             {
-                Add(mesh.Geometry, Studio.Hair(Tone(mesh, source), mesh.Coloured));
+                var hair = Studio.Hair(Tone(mesh, source), mesh.Coloured);
+                if (mesh.Transparent && Solid(mesh.Geometry) is { } split)
+                {
+                    // see-through things are drawn when each pixel has one depth, a strand's where one crosses it: the skin showed beside it.
+                    // So the cap is solid where nothing is to be seen through it
+                    Add(split.Solid, hair, false);
+                    Add(split.Clear, hair, true);
+                    continue;
+                }
+                Add(mesh.Geometry, hair);
                 continue;
             }
             if (!made.TryGetValue((mesh.MaterialIndex, mesh.Coloured), out var material))
@@ -86,6 +96,24 @@ public sealed class PersonView
         var all = mesh.Geometry.Colors!;
         return new(all.Average(c => c.Red), all.Average(c => c.Green), all.Average(c => c.Blue), 1);
     }
+
+    /// <summary>A mesh taken apart into what is not see-through at all and the rest; null when all of it is one of them.</summary>
+    private static (MeshGeometry3D Solid, MeshGeometry3D Clear)? Solid(MeshGeometry3D g)
+    {
+        if (g.Colors == null || g.TriangleIndices == null) return null;
+        var (solid, clear) = (new IntCollection(), new IntCollection());
+        for (int i = 0; i + 2 < g.TriangleIndices.Count; i += 3)
+        {
+            var to = Enumerable.Range(i, 3).All(k => g.Colors[g.TriangleIndices[k]].Alpha > 0.8f) ? solid : clear;
+            for (int k = 0; k < 3; k++) to.Add(g.TriangleIndices[i + k]);
+        }
+        return solid.Count == 0 || clear.Count == 0 ? null : (With(g, solid), With(g, clear));
+    }
+
+    private static MeshGeometry3D With(MeshGeometry3D g, IntCollection indices) => new()
+    {
+        Positions = g.Positions, Normals = g.Normals, Colors = g.Colors, TextureCoordinates = g.TextureCoordinates, TriangleIndices = indices
+    };
 
     /// <summary>A mesh taken apart by the colour of its triangles.</summary>
     private static IEnumerable<(SDX.Color4 Colour, MeshGeometry3D Part)> ByColour(MeshGeometry3D g)

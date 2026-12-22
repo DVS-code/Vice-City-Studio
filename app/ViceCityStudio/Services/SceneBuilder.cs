@@ -19,6 +19,8 @@ public sealed class ViewMesh
     public MeshGeometry3D Geometry { get; init; } = null!;
     public int MaterialIndex { get; init; }
     public bool Transparent { get; init; }
+    /// <summary>The number of the surface each point of a vehicle's body has (<see cref="CarSurface"/>), where part-scene tells it.</summary>
+    public byte[]? Surfaces { get; init; }
     /// <summary>It has a colour a point, which its material is multiplied with.</summary>
     public bool Coloured => Geometry.Colors?.Count > 0;
     public int Vertices => Geometry.Positions?.Count ?? 0;
@@ -191,6 +193,7 @@ public static class SceneBuilder
                     MaterialName = material.Name,
                     MaterialIndex = materialIndex,
                     Geometry = geometry,
+                    Surfaces = prim["extras"] is JsonObject told && told["surfaces"] is JsonValue sRef ? System.Array.ConvertAll(doc.ReadInts(sRef.GetValue<int>()), v => (byte)v) : null,
                     Transparent = material.AlphaMode == "BLEND"
                 });
                 p++;

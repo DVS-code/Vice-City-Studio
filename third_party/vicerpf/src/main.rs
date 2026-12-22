@@ -469,6 +469,9 @@ enum ModCmd {
         /// Only write the new car's vehicleinfo again: the rest of it is in the mod folder already
         #[arg(long, conflicts_with = "models")]
         info_only: bool,
+        /// The car whose sound the new car has, by its hash (0x632797FF); without it the donor's, or with --info-only the one it has
+        #[arg(long)]
+        sound: Option<String>,
         /// The mod folder to write into
         #[arg(short, long)]
         out: PathBuf,
@@ -889,8 +892,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
-        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, changes, info_only, out } } => {
-            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), changes.as_deref(), info_only, &out)?;
+        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, changes, info_only, sound, out } } => {
+            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), changes.as_deref(), info_only, sound.as_deref(), &out)?;
             for f in &files {
                 if ctx.json { emit(&mut std::io::stdout(), serde_json::json!({ "file": f }))? } else { println!("{f}") }
             }
