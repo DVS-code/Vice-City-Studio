@@ -154,6 +154,10 @@
                             <Button Content="Folder of engine sounds…" HorizontalAlignment="Right" Click="EngineFolder_Click"
                                     ToolTipService.ToolTip="A folder with Forza Horizon 6 engine packs or GTA V engine sounds (.awc)"/>
                         </Grid>
+                        <RadioButtons x:Name="SoundsBox" MaxColumns="2" Visibility="Collapsed" SelectionChanged="SoundsBox_SelectionChanged">
+                            <x:String>Modded Forza sounds</x:String>
+                            <x:String>Vanilla Forza sounds</x:String>
+                        </RadioButtons>
                         <TextBlock x:Name="EngineText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <ComboBox x:Name="EngineBox" Header="Engine" MinWidth="290" MaxWidth="290"/>

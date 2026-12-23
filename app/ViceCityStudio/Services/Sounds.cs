@@ -73,15 +73,22 @@ public sealed record SoundChange(string Bank, string Id)
 public sealed record SoundSwap(string Car, string Slot, string From);
 
 /// <summary>What is set of a car's sound besides its recordings (gta6ts-core, sounds.rs <c>Tune</c>). <c>Turbo</c>: its turbo, in decibels over
-/// the game's at its best upgrade; null: as it is. <c>Clear</c>: without the game's filter on it. <c>Spare</c>: the unused turbo of the game that it got for its own.</summary>
-public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null)
+/// the game's at its best upgrade; null: as it is. <c>Clear</c>: brought forward, to be heard over the engine. <c>Spare</c>: the unused turbo of the game that it got for its own. <c>Whistle</c>: Forza's
+/// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it.</summary>
+public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null)
 {
+    /// <summary>The most decibels over the game's: +12, as 0.6.5 first had it, hurt the ears. The backend holds to the same.</summary>
+    public const double Loudest = 3;
+
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool Nothing => Turbo == null && !Clear;
+    public bool Nothing => Turbo == null && !Clear && Whistle == null;
+
+    /// <summary>As it is, or as loud as can be where it was set louder than that.</summary>
+    public CarTune Safe() => Turbo > Loudest ? this with { Turbo = Loudest } : this;
 }
 
-/// <summary>A car's turbo at one of its upgrades: volume in decibels, and the filter the game has on it in Hz.</summary>
-public sealed record TurboLevel(double Volume, int Filter);
+/// <summary>A car's turbo at one of its upgrades: its two volumes in decibels, which add up.</summary>
+public sealed record TurboLevel(double Volume, double Own);
 
 /// <summary>What can be set of a car's sound: its turbo (null: the game has none for it), and how many unused turbos the game has to give to cars.</summary>
 public sealed record SoundSetUp(List<TurboLevel>? Turbo, int Spares);
@@ -199,7 +206,7 @@ public static class Sounds
     {
         Directory.CreateDirectory(output);
         var plan = Path.Combine(output, "plan.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes, taken }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes = await Task.WhenAll(tunes.Select(BlowOff.PlanAsync)), taken }, Json));
         var made = await RunAsync("Writing the sounds", null, "sound-build", "--plan", plan, "--out", output);
         var spares = new Dictionary<string, string>();
         foreach (var t in made["tuned"]!.AsArray()) if (t!["spare"] is { } s) spares[t["car"]!.GetValue<string>()] = s.GetValue<string>();
@@ -323,7 +330,7 @@ public sealed class SoundEdits
     public void Load(string folder)
     {
         var kept = Read(folder);
-        _now = new(kept.Swaps, kept.Sounds, kept.Tunes);
+        _now = new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList());
         _undo.Clear();
         _redo.Clear();
         Unsaved = false;

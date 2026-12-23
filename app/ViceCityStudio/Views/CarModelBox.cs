@@ -35,7 +35,8 @@ public sealed class CarModelBox : UserControl
         {
             if (_filling || _vehicle == null || _box.SelectedItem is not Choice c) return;
             ConvertedCars.Pick(_vehicle.Name, c.Car);
-            Picked?.Invoke();
+            // once the list has closed: what follows fills it again
+            DispatcherQueue.TryEnqueue(() => Picked?.Invoke());
         };
     }
 
@@ -50,7 +51,7 @@ public sealed class CarModelBox : UserControl
         _filling = true;
         _vehicle = vehicle;
         var rows = cars.Select(c => new Choice(c)).Append(new Choice((SavedPartsMod?)null)).ToList();
-        _box.ItemsSource = rows;
+        if (_box.ItemsSource is not List<Choice> had || !had.SequenceEqual(rows)) _box.ItemsSource = rows;
         _box.SelectedIndex = car == null ? rows.Count - 1 : cars.IndexOf(car);
         _box.Visibility = cars.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         _note.Text = ConvertedCars.Unsaved == vehicle.Name ? "The car you converted shows up here once it is saved in the Part Editor." : "";
@@ -61,6 +62,8 @@ public sealed class CarModelBox : UserControl
     }
 
 #if DEBUG
+    internal ComboBox TestBox => _box;
+
     internal string TestPick(string name)
     {
         var rows = (List<Choice>)_box.ItemsSource;

@@ -21,6 +21,7 @@ public sealed class DynoGauge : Canvas
     public DynoGauge()
     {
         Width = Height = 2 * R;
+        IsHitTestVisible = false;
         Children.Add(new Ellipse { Width = 2 * R, Height = 2 * R, Fill = new SolidColorBrush(Color.FromArgb(205, 18, 20, 24)), Stroke = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), StrokeThickness = 1 });
         var needle = new Polygon { Fill = Accent, Points = { new Point(R - 14, R - 2.2), new Point(2 * R - 16, R - 0.7), new Point(2 * R - 16, R + 0.7), new Point(R - 14, R + 2.2) }, RenderTransform = _turn };
         _gear = Text(34, White, 60);

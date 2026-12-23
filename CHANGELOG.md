@@ -32,9 +32,18 @@ Badges on converted cars, doors for one-piece models, clothes and engine sounds 
 - **Clothes from GTA V and FiveM**: **GTA V or FiveM clothes…** reads `.ydd` and `.ytd` files from a folder or a `.zip`. So far only tried with clothes made for the test. See [Your own clothes](docs/11-outfits.md#your-own-clothes)
 - **Keep its own picture**: clothes you bring in keep their pattern, logos and seams.
 
+**Asset Library**
+
+- A new page to browse, download, rate and upload mods of vicecitymodz.com, and **Share…** in the Mod Manager. See [Asset Library](docs/13-library.md)
+
 **Car Tuning Shop**
 
-- **Turbo**: a new card sets how loud the car's turbo is in the game, and **Clear** takes off the filter that muffles it. A car with a Forza engine sound is clear from the start. See [Turbo](docs/09-tuning.md#turbo)
+- **Turbo**: a new card sets how loud the car's turbo is in the game, up to a safe limit, and **Bring it forward** makes it loud enough to hear over the engine. Its **Whistle** can be one of Forza Horizon 6's. See [Turbo](docs/09-tuning.md#turbo)
+- **Blow-off valve**: a car with a Forza engine sound can have one of Forza Horizon 6's, heard when you lift off at high revs, on the dyno just as in Forza. A car that gets a turbo engine from Forza gets one with it.
+- **Forza Horizon 6 engines on the dyno**: play any engine of your own Forza on the rollers, and put it on a converted car. If Forza has a `mediapc\audio` folder, you choose between its modded sounds and the vanilla ones; the Car Converter, blow-off valves and backfires offer both too. See [Forza Horizon 6 engines](docs/09-tuning.md#forza-horizon-6-engines)
+- Fixed: the app could close by itself when the mouse moved over a page with a 3D view, most often on the dyno.
+- More made-up engines to try: V6 and straight six with a turbo, three and five cylinders, V8, V12 and W16 with a turbo.
+- **A Forza engine sounds more like it does in Forza**: with its air intake, at the right speed, each part as loud as Forza has it, and never with the exhaust of an engine without a turbo on one that has it.
 
 **Characters, in every character tool**
 

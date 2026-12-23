@@ -737,6 +737,16 @@ public sealed partial class CarConverterPage : Page
     // ---------- the engine's sound (Forza's cars) ----------
 
     private int _engineAsked;
+    /// <summary>Forza's own sounds, and not those of a sound mod.</summary>
+    private bool _vanillaSounds;
+
+    private async void SoundsBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SoundsBox.SelectedIndex < 0 || _vanillaSounds == (SoundsBox.SelectedIndex == 1)) return;
+        _vanillaSounds = SoundsBox.SelectedIndex == 1;
+        await LoadEngineAsync();
+    }
+
     /// <summary>What the car shown is heard with, from <see cref="EngineSounds.LookAsync"/>.</summary>
     private ForzaEngine? _engineFound;
 
@@ -785,10 +795,12 @@ public sealed partial class CarConverterPage : Page
         ShowEngineCard();
         var zip = ModelPath;
         if (!ModelChosen) return;
+        SoundsBox.Visibility = Forza.HasModdedSounds ? Visibility.Visible : Visibility.Collapsed;
+        SoundsBox.SelectedIndex = _vanillaSounds ? 1 : 0;
         EngineText.Text = "Looking for the car's engine sound…";
         try
         {
-            var found = await EngineSounds.LookAsync(zip);
+            var found = await EngineSounds.LookAsync(zip, _vanillaSounds);
             if (asked != _engineAsked) return;
             _engineFound = found;
             Fill(EngineBox, found.Engine, found.Packs, "_Eng");
@@ -840,7 +852,11 @@ public sealed partial class CarConverterPage : Page
         var (engine, exhaust) = ((EngineBox.SelectedItem as ComboBoxItem)?.Tag as string, (ExhaustBox.SelectedItem as ComboBoxItem)?.Tag as string);
         // the car's own exhaust comes with its upgrades; another pack is the same at every upgrade
         var levels = exhaust != null && exhaust == _engineFound?.Exhaust?.File ? _engineFound.LevelFiles : null;
-        return engine == null && exhaust == null ? null : new(engine, exhaust, levels);
+        if (engine == null && exhaust == null) return null;
+        // so do its intake, its speeds and its blow-off valve with the car's own engine
+        return engine != null && engine == _engineFound?.Engine?.File
+            ? new(engine, exhaust, levels, _engineFound.Intake?.File, _engineFound.Scale, _engineFound.Valve, _vanillaSounds, BlowOff.HasTurbo(engine) ? _engineFound.Turbo : null)
+            : new(engine, exhaust, levels, Vanilla: _vanillaSounds);
     }
 
     private async void EngineFolder_Click(object sender, RoutedEventArgs e)

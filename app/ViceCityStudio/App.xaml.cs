@@ -32,6 +32,13 @@ public partial class App : Application
             e.Handled = true;
             if (MainWindow == null) Environment.Exit(1);   // without a window nobody could close it
         };
+        // where Windows' "unexpected" error comes from, should it come through our code: it says nothing by itself
+        int unexpected = 0;
+        AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
+        {
+            if (e.Exception is System.Runtime.InteropServices.COMException { HResult: unchecked((int)0x8000FFFF) } && Interlocked.Increment(ref unexpected) <= 20)
+                Log($"Windows' unexpected error: {e.Exception.Message}\n{Environment.StackTrace}");
+        };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             var ex = e.ExceptionObject as Exception;

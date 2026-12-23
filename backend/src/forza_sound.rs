@@ -157,7 +157,7 @@ impl Pack {
     }
 
     /// The engine going through its speeds, up (`acc`) or down (`dec`), as a file for the game's place of that kind.
-    fn sweep(&mut self, throttle: &str) -> Result<Option<Vec<u8>>> {
+    fn sweep(&mut self, throttle: &str) -> Result<Option<Turning>> {
         let Some(s) = self.sweeps.iter().find(|s| s.throttle == throttle) else { return Ok(None) };
         let (turns, sound) = (s.turns.clone(), s.sound.clone());
         let turns = read(&mut self.zip, &turns)?;
@@ -167,12 +167,12 @@ impl Pack {
     }
 
     /// The engine idling: the sound, and how fast.
-    fn idle(&mut self) -> Result<Option<(Vec<u8>, f32)>> {
+    fn idle(&mut self) -> Result<Option<(Vec<f32>, f32)>> {
         for (rpm, name) in self.idle.clone() {
             let d = read(&mut self.zip, &name)?;
             let x = Sound::of_wav(&d).with_context(|| name.clone())?.to(1, RATE, 0.0, None)?;
             if x.len() as f32 > RATE as f32 * 0.6 {
-                return Ok(Some((audio_file::wav(&x, 1, RATE), rpm)));
+                return Ok(Some((x, rpm)));
             }
         }
         Ok(None)
@@ -190,27 +190,209 @@ impl Recorded {
         Ok(if gtav_sound::is_file(path) { Recorded::GtaV(gtav_sound::Pack::open(path, exhaust)?) } else { Recorded::Forza(Pack::open(path)?) })
     }
 
-    fn sweep(&mut self, throttle: &str) -> Result<Option<Vec<u8>>> {
+    fn sweep(&mut self, throttle: &str) -> Result<Option<Turning>> {
         match self {
             Recorded::Forza(p) => p.sweep(throttle),
             Recorded::GtaV(p) => p.sweep(throttle)?.map(|(x, starts)| ready(&x, &starts, throttle)).transpose(),
         }
     }
 
-    fn idle(&mut self) -> Result<Option<(Vec<u8>, f32)>> {
+    fn idle(&mut self) -> Result<Option<(Vec<f32>, f32)>> {
         match self {
             Recorded::Forza(p) => p.idle(),
-            Recorded::GtaV(p) => p.idle()?.map(|(x, rpm)| Ok((audio_file::wav(&x.to(1, RATE, 0.0, None)?, 1, RATE), rpm))).transpose(),
+            Recorded::GtaV(p) => p.idle()?.map(|(x, rpm)| Ok((x.to(1, RATE, 0.0, None)?, rpm))).transpose(),
         }
     }
 }
 
-/// An engine going through its speeds, as a file for the game's place of that kind; `starts` are where its turns start.
-fn ready(x: &Sound, starts: &[u32], throttle: &str) -> Result<Vec<u8>> {
+/// An engine going through its speeds: its sound at `RATE`, and where each turn starts with how many there are a second.
+struct Turning {
+    x: Vec<f32>,
+    turns: Vec<(u32, f32)>,
+}
+
+impl Turning {
+    fn end(&self, i: usize) -> usize {
+        self.turns.get(i + 1).map_or(self.x.len(), |t| t.0 as usize).min(self.x.len())
+    }
+
+    /// Each turn as loud as `by` says for its rounds a minute.
+    fn shape(&mut self, by: impl Fn(f32) -> f32) {
+        for i in 0..self.turns.len() {
+            let (from, to) = (self.turns[i].0 as usize, self.end(i));
+            let (a, b) = (by(self.turns[i].1 * 120.0), by(self.turns[(i + 1).min(self.turns.len() - 1)].1 * 120.0));
+            let n = to.saturating_sub(from).max(1) as f32;
+            self.x[from..to].iter_mut().enumerate().for_each(|(k, v)| *v *= a + (b - a) * k as f32 / n);
+        }
+    }
+
+    /// Another part of the same engine put on top (its intake): turn by turn, each from where the other is as fast, so the pulses of the
+    /// two stay together. Where the other doesn't go that slow or fast, its nearest.
+    fn put_on(&mut self, other: &Turning) {
+        if other.turns.len() < 4 {
+            return;
+        }
+        let up = |t: &[(u32, f32)]| t[0].1 <= t[t.len() - 1].1;
+        let mut order: Vec<usize> = (0..other.turns.len() - 1).collect();
+        if up(&self.turns) != up(&other.turns) {
+            order.reverse();
+        }
+        let (mut at, fade) = (0usize, RATE as usize / 400);
+        for i in 0..self.turns.len() {
+            let (from, to, hz) = (self.turns[i].0 as usize, self.end(i), self.turns[i].1);
+            let off = |k: usize| (other.turns[order[k]].1 - hz).abs();
+            // the next one each time while it is about as fast, so that no turn is heard twice in a row
+            let mut k = (at + usize::from(i > 0)).min(order.len() - 1);
+            while k + 1 < order.len() && off(k + 1) < off(k) {
+                k += 1;
+            }
+            while k > 0 && off(k) > hz * 0.03 && off(k - 1) < off(k) {
+                k -= 1;
+            }
+            at = k;
+            let (a, b) = (other.turns[order[k]].0 as usize, other.end(order[k]));
+            let step = (b - a) as f64 / (to - from).max(1) as f64;
+            for n in 0..to - from {
+                // turned down for a moment at its ends: the one before it didn't always lead into it
+                let edge = (n.min(to - from - 1 - n) as f32 / fade as f32).min(1.0);
+                self.x[from + n] += audio_file::at(&other.x, a as f64 + n as f64 * step, step) * (0.5 + 0.5 * edge);
+            }
+        }
+    }
+
+    /// A blow-off valve on an engine off the throttle, as strong as `strong`: the game plays the turns of the speed the engine has, so from its
+    /// highest speeds down each has the next bit of the valve, and lifting off up there plays it from its start as the engine slows down.
+    fn blow(&mut self, valve: &[f32], strong: f32) {
+        let most = self.turns.iter().map(|t| t.1).fold(0f32, f32::max);
+        let long = valve.len().min((RATE as f32 * BLOW_LONG) as usize);
+        let has = strength(&valve[..long.min(RATE as usize / 2)]);
+        if most <= 0.0 || has < 1e-5 {
+            return;
+        }
+        let (by, fade) = (strong / has, RATE as usize / 400);
+        for i in 0..self.turns.len() {
+            let along = (1.0 - self.turns[i].1 / most) / BLOW_DOWN;
+            if along >= 1.0 {
+                continue;
+            }
+            let (from, to) = (self.turns[i].0 as usize, self.end(i));
+            let start = (along * long as f32) as usize;
+            // it dies away towards the speed it ends at
+            let level = by * (1.0 - along).sqrt();
+            for n in 0..to.saturating_sub(from) {
+                let Some(v) = valve.get(start + n) else { break };
+                let edge = (n.min(to - from - 1 - n) as f32 / fade as f32).min(1.0);
+                self.x[from + n] += v * level * edge;
+            }
+        }
+    }
+
+    fn file(&self, faster: f32) -> Vec<u8> {
+        let turns: Vec<(u32, f32)> = self.turns.iter().map(|t| (t.0, t.1 * faster)).collect();
+        audio_file::engine_wav(&self.x, RATE, &turns)
+    }
+}
+
+/// How much of a blow-off valve is heard, in seconds, over how much of the engine's speeds: from the highest down to this share under it.
+const BLOW_LONG: f32 = 1.0;
+const BLOW_DOWN: f32 = 0.45;
+/// How strong it is against the engine on the throttle: 12 dB under it to the ear, as Forza plays it (42 blow-offs in the owner's videos, found by
+/// their recordings and measured, 2026-12-23).
+const BLOW: f32 = 0.21;
+/// How much quieter an engine gets off the throttle than the game's do, at most, decibels: Forza's are some 11 to 16 under what they are on it, the
+/// game's 2.
+const COAST: f32 = 8.0;
+const GAME_COAST: f32 = 2.0;
+
+/// How loud Forza plays a pack, by the text beside it (`EngineSynth/<name>.xml`): on the throttle, off it, and by the engine's speed. A
+/// sound mod often has that text alone and leaves the recordings as they are.
+#[derive(Clone)]
+struct Loud {
+    on: f32,
+    off: f32,
+    /// (rounds a minute over the most there are, how loud)
+    speed: Vec<(f32, f32)>,
+    most: f32,
+}
+
+impl Default for Loud {
+    fn default() -> Self {
+        Self { on: 1.0, off: 1.0, speed: Vec::new(), most: 10_000.0 }
+    }
+}
+
+fn along(curve: &[(f32, f32)], at: f32) -> f32 {
+    match curve.iter().position(|p| p.0 >= at) {
+        None => curve.last().map_or(1.0, |p| p.1),
+        Some(0) => curve[0].1,
+        Some(i) => {
+            let (a, b) = (curve[i - 1], curve[i]);
+            a.1 + (b.1 - a.1) * (at - a.0) / (b.0 - a.0).max(1e-6)
+        }
+    }
+}
+
+impl Loud {
+    fn of(xml: &str) -> Self {
+        let mut to = Self::default();
+        let mut master = 1.0;
+        let mut curves: BTreeMap<String, Vec<(f32, f32)>> = BTreeMap::new();
+        let mut now: Option<String> = None;
+        let number = |t: &str, name: &str| attribute(t, name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+        for tag in xml.split('<') {
+            if tag.starts_with("Channel ") {
+                master = number(tag, "MasterVolume").unwrap_or(1.0);
+                to.most = number(tag, "MaxRPM").filter(|v| *v > 1000.0).unwrap_or(to.most);
+            } else if tag.starts_with("VolumeCurve ") {
+                now = attribute(tag, "InputType").map(str::to_owned);
+            } else if tag.starts_with("/VolumeCurve") {
+                now = None;
+            } else if tag.starts_with("Point ")
+                && let (Some(c), Some(k), Some(v)) = (&now, number(tag, "Key"), number(tag, "Value"))
+            {
+                curves.entry(c.clone()).or_default().push((k, v.max(0.0)));
+            }
+        }
+        if let Some(c) = curves.get("Throttle") {
+            (to.on, to.off) = (along(c, 1.0), along(c, 0.0));
+        }
+        (to.on, to.off) = (to.on * master, to.off * master);
+        to.speed = curves.remove("NormEngineRPM").unwrap_or_default();
+        to
+    }
+
+    /// That of a pack, from the first of `folders` that has it.
+    fn find(pack: &Path, folders: &[PathBuf]) -> Self {
+        let name = format!("{}.xml", pack.file_stem().unwrap_or_default().to_string_lossy());
+        let text = folders.iter().map(PathBuf::as_path).chain(pack.parent()).find_map(|f| std::fs::read(inside(f, &name)?).ok());
+        text.map(|t| Self::of(&String::from_utf8_lossy(&t))).unwrap_or_default()
+    }
+
+    fn at(&self, on: bool, rpm: f32) -> f32 {
+        (if on { self.on } else { self.off }) * if self.speed.is_empty() { 1.0 } else { along(&self.speed, rpm / self.most) }
+    }
+}
+
+/// How loud a sound is over all of it.
+fn strength(x: &[f32]) -> f32 {
+    (x.iter().map(|v| f64::from(v * v)).sum::<f64>() / x.len().max(1) as f64).sqrt() as f32
+}
+
+/// How far apart in loudness the engine and its exhaust go from the game's own balance, at most, decibels.
+const APART: f32 = 6.0;
+
+/// Whether a pack is of an engine with a turbo, by its name: `G_I4TC_...`, `G_V6TTM_...` (I4NM: without, V8SCM: supercharged).
+fn has_turbo(name: &str) -> bool {
+    let kind = name.split('_').nth(1).unwrap_or_default();
+    kind.trim_start_matches(|c: char| c.is_ascii_uppercase()).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('T')
+}
+
+/// An engine going through its speeds, for the game's place of that kind; `starts` are where its turns start.
+fn ready(x: &Sound, starts: &[u32], throttle: &str) -> Result<Turning> {
     let (y, turns) = in_order(&x.to(1, x.rate, 0.0, None)?, starts, x.rate, throttle != "dec")?;
     let step = f64::from(x.rate) / f64::from(RATE);
     let turns: Vec<(u32, f32)> = turns.iter().map(|t| ((f64::from(t.0) / step).round() as u32, t.1)).collect();
-    Ok(audio_file::engine_wav(&audio_file::resample(&y, step), RATE, &turns))
+    Ok(Turning { x: audio_file::resample(&y, step), turns })
 }
 
 /// An engine going through its speeds the way the game has it: upwards (`up`) or downwards, and not too long. `starts` are
@@ -262,8 +444,47 @@ fn media<'a>(car: &'a Path, cars: Option<&'a Path>) -> Vec<&'a Path> {
     all
 }
 
+/// Forza's folders of sounds (with `EngineSynth`, `ModularCars`, `Cars`, `FMODBanks` in them): the one the user chose, those that sound mods go
+/// into (`mediapc/audio`, a modified car's beside it first), and the game's own. `original`: only the last.
+fn sounds_of(media: &[&Path], chosen: Option<&Path>, original: bool) -> Vec<PathBuf> {
+    let own = media.iter().filter_map(|m| inside(m, "Audio"));
+    let mut out: Vec<PathBuf> = if original {
+        // a modified car's folder can be called mediapc too
+        own.filter(|f| !f.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("mediapc"))).collect()
+    } else {
+        let chosen = chosen.into_iter().flat_map(|c| [Some(c.to_path_buf()), inside(c, "audio"), inside(c, "mediapc/audio"), c.parent().map(Path::to_path_buf)]).flatten();
+        let chosen = chosen.filter(|c| inside(c, "ModularCars").is_some() || inside(c, "FMODBanks").is_some());
+        let mods = media.iter().filter_map(|m| inside(m.parent()?, "mediapc/audio"));
+        chosen.chain(mods).chain(own).collect()
+    };
+    let mut seen = HashSet::new();
+    out.retain(|f| f.is_dir() && seen.insert(f.to_string_lossy().to_lowercase().replace('\\', "/")));
+    out
+}
+
+/// What a sound list's name for a turbo's valve or a backfire stands for at each of Forza's upgrades (`Cars/ModularCarConfig.xml`:
+/// `<PartLevelProfile Name="JDM" Stock="BOV_Stock_Medium" .../>`), those whose banks start with `kind`, of middle size where there are sizes.
+fn profile(config: &str, name: &str, kind: &str) -> Option<[Option<String>; 4]> {
+    let mut found: Vec<[Option<String>; 4]> = config
+        .split('<')
+        .filter(|t| t.starts_with("PartLevelProfile ") && attribute(t, "Name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .map(|t| LEVELS.map(|l| attribute(t, l).and_then(|v| v.strip_prefix(kind)).filter(|v| !v.is_empty()).map(str::to_owned)))
+        .filter(|l| l[0].is_some())
+        .collect();
+    let middle = found.iter().position(|l| l[0].as_ref().is_some_and(|n| n.ends_with("_Medium"))).unwrap_or(0);
+    (!found.is_empty()).then(|| found.swap_remove(middle))
+}
+
+/// The value of one of a sound list's `<Property Name="TurboBOV" Value="JDM" />`.
+fn property(xml: &str, name: &str) -> Option<String> {
+    xml.split('<').filter(|t| t.starts_with("Property ")).find(|t| attribute(t, "Name") == Some(name)).and_then(|t| attribute(t, "Value")).filter(|v| !v.is_empty() && *v != "None").map(str::to_owned)
+}
+
 /// Where packs can be: the folder the user chose, the one that sound mods go into, and the game's own.
-fn folders(media: &[&Path], chosen: Option<&Path>) -> Vec<PathBuf> {
+fn folders(media: &[&Path], chosen: Option<&Path>, original: bool) -> Vec<PathBuf> {
+    if original {
+        return sounds_of(media, None, true).iter().filter_map(|a| inside(a, "EngineSynth")).collect();
+    }
     let mut out: Vec<PathBuf> = chosen.map(|c| ["", "enginesynth", "audio/enginesynth", "mediapc/audio/enginesynth"].iter().filter_map(|p| if p.is_empty() { Some(c.to_path_buf()) } else { inside(c, p) }).collect()).unwrap_or_default();
     out.extend(media.iter().filter_map(|m| inside(m.parent()?, "mediapc/audio/enginesynth")));
     out.extend(media.iter().filter_map(|m| inside(m, "Audio/EngineSynth")));
@@ -272,10 +493,11 @@ fn folders(media: &[&Path], chosen: Option<&Path>) -> Vec<PathBuf> {
 }
 
 /// What a car is heard with and where that is, and every pack there is. `cars`: the folder of the game's cars; `beside`: the
-/// folder with the sounds of a GTA V car.
-pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Option<&Path>) -> Result<Value> {
+/// folder with the sounds of a GTA V car. `original`: without what sound mods change.
+pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Option<&Path>, original: bool) -> Result<Value> {
     let media = media(car, cars);
-    let of = |name: &str| media.iter().find_map(|m| inside(m, &format!("Audio/ModularCars/{name}-Engine.xml")));
+    let audio = sounds_of(&media, chosen, original);
+    let of = |name: &str| audio.iter().find_map(|a| inside(a, &format!("ModularCars/{name}-Engine.xml")));
     // a mod's zip can have any name; its scene has the car's
     let list = of(&car.file_stem().context("--car")?.to_string_lossy()).or_else(|| of(&crate::forza_parts::Car::open(car).ok()?.name));
     let xml = match &list {
@@ -285,7 +507,7 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Opti
     let named = channels(&xml);
     // of those with one name, the first folder's: a sound mod's goes before the game's
     let mut packs: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
-    for folder in folders(&media, chosen) {
+    for folder in folders(&media, chosen, original) {
         for f in std::fs::read_dir(&folder)?.flatten().map(|e| e.path()) {
             let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let key = stem.to_ascii_lowercase();
@@ -301,9 +523,32 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Opti
         named.get(channel).map(|n| json!({ "name": n, "file": packs.get(&n.to_ascii_lowercase()).map(|f| &f.1) }))
     };
     let (engine, exhaust) = (part("Engine"), part("Exhaust"));
+    let intake = part("Intake").filter(|i| !i["file"].is_null());
+    // its valve, its backfire and its turbo, as the list of profiles beside it has them: at Race, as a turbo is alike at every upgrade here. The
+    // owner's videos of an upgraded Supra (2026-12-23) have that valve: JDM's Street, small to large by the boost
+    let config = audio.iter().find_map(|a| std::fs::read(inside(a, "Cars/ModularCarConfig.xml")?).ok()).map(|t| String::from_utf8_lossy(&t).into_owned()).unwrap_or_default();
+    let bank = |name: &str, kind: &str| property(&xml, name).and_then(|p| profile(&config, &p, kind).map(|l| l[3].clone().or(l[2].clone()).or(l[0].clone())).unwrap_or(Some(p)));
+    let (valve, backfire) = (bank("TurboBOV", crate::backfire::VALVES), bank("Backfire", crate::backfire::POPS));
+    let turbine = xml.split('<').find(|t| t.starts_with("Channel ") && attribute(t, "Name") == Some("Turbo")).and_then(|t| attribute(t, "Profile"));
+    let turbine = turbine.and_then(|p| profile(&config, p, TURBINES)).and_then(|l| l[3].clone().or(l[2].clone()).or(l[0].clone())).map(|n| n.trim_end_matches("_Tbo").to_owned());
+    let scale = xml.split('<').find(|t| t.starts_with("Parameter ") && attribute(t, "Name") == Some("RPMScalar")).and_then(|t| attribute(t, "Stock")?.parse::<f32>().ok()).filter(|v| (0.5..=1.5).contains(v));
     // the exhaust at each of Forza's upgrades, for the game's (when it changes at all): a level Forza leaves empty sounds
     // as the one below it
-    let levels = upgrades(&xml).remove("Exhaust").unwrap_or_default();
+    let mut levels = upgrades(&xml).remove("Exhaust").unwrap_or_default();
+    // an engine with a turbo doesn't get the exhaust of one without: sound mods name such at Stock for what their mix makes of it in Forza,
+    // and here it is a V8's beat with no turbo to be heard (the owner's Silvia, 2026-12-23: I4NM_Asian_Street_8, eight pulses a cycle)
+    if named.get("Engine").is_some_and(|e| has_turbo(e)) {
+        // Forza's own at that upgrade first
+        let stem = list.as_ref().and_then(|l| l.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let own = sounds_of(&media, None, true).iter().find_map(|a| std::fs::read(inside(a, &format!("ModularCars/{stem}"))?).ok());
+        let own = own.map(|t| upgrades(&String::from_utf8_lossy(&t)).remove("Exhaust").unwrap_or_default()).unwrap_or_default();
+        let next = |from: usize, l: &[Option<String>; 4]| own[from].iter().chain(l[from..].iter().flatten()).chain(l[..from].iter().rev().flatten()).find(|n| has_turbo(n)).cloned();
+        for i in 0..levels.len() {
+            if levels[i].as_ref().is_some_and(|n| !has_turbo(n)) {
+                levels[i] = next(i, &levels).or(levels[i].take());
+            }
+        }
+    }
     let mut last: Option<String> = None;
     let levels: Vec<Value> = LEVELS
         .iter()
@@ -324,7 +569,37 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Opti
     for (n, f) in own.into_iter().chain(chosen.map(gtav_sound::packs).unwrap_or_default()) {
         packs.push(json!({ "name": n, "file": f, "gtaV": true }));
     }
-    Ok(json!({ "engine": engine, "exhaust": exhaust, "exhaustLevels": differ.then_some(levels), "packs": packs }))
+    Ok(json!({ "engine": engine, "exhaust": exhaust, "exhaustLevels": differ.then_some(levels), "packs": packs, "intake": intake, "scale": scale, "valve": valve, "turbo": turbine, "backfire": backfire, "folder": audio.first() }))
+}
+
+/// What the packs of Forza's turbos are called before their kind: `Turbo_Turbine_SportsCar_Tbo.zip`.
+const TURBINES: &str = "Turbo_Turbine_";
+
+/// The kinds of turbo there are beside the game's cars `cars`; or the whistle of `kind` at full speed, as a sound that goes round and round.
+pub fn turbines(cars: &Path, chosen: Option<&Path>, original: bool, kind: Option<&str>, out: Option<&Path>) -> Result<Value> {
+    let media = media(&cars.join("any.zip"), Some(cars)).into_iter().map(Path::to_path_buf).collect::<Vec<_>>();
+    let media: Vec<&Path> = media.iter().map(PathBuf::as_path).collect();
+    let mut all: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for folder in folders(&media, chosen, original) {
+        for f in std::fs::read_dir(&folder)?.flatten().map(|e| e.path()) {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let Some(k) = name.strip_prefix(TURBINES).and_then(|n| n.strip_suffix("_Tbo.zip")) {
+                all.entry(k.to_owned()).or_insert(f);
+            }
+        }
+    }
+    let (Some(kind), Some(out)) = (kind, out) else { return Ok(json!({ "turbos": all.keys().collect::<Vec<_>>() })) };
+    let file = all.get(kind).with_context(|| format!("Forza has no turbo named {kind}"))?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(file)?))?;
+    // Acc_07_Acc_24706_ADPCM.wav: under load, at so many turns a minute
+    let speed = |n: &str| n.strip_prefix("Acc_").and_then(|r| r.split('_').nth(2)).and_then(|v| v.parse::<f32>().ok());
+    let (name, rpm) = z.file_names().filter_map(|n| Some((n.to_owned(), speed(n)?))).max_by(|a, b| a.1.total_cmp(&b.1)).with_context(|| format!("{} has no turbo in it", file.display()))?;
+    let x = Sound::of_wav(&read(&mut z, &name)?)?.to(1, 48_000, 0.0, None)?;
+    if let Some(p) = out.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    std::fs::write(out, audio_file::wav(&x, 1, 48_000))?;
+    Ok(json!({ "file": out, "rpm": rpm }))
 }
 
 fn number(v: &Value) -> usize {
@@ -341,6 +616,26 @@ pub fn ramps<'a>(index: &'a Value, object: &str) -> Vec<(u8, &'a Value)> {
 fn upgradable(index: &Value, object: &str) -> bool {
     let has: HashSet<(u8, u64)> = ramps(index, object).iter().filter_map(|(role, r)| Some((*role, r["level"].as_u64()?))).collect();
     [1u8, 3, 5].iter().all(|role| (1..=3).all(|l| has.contains(&(*role, l))))
+}
+
+/// How Forza plays a car's engine besides its two packs.
+#[derive(Default)]
+pub struct How {
+    /// The pack of its intake: where most of a turbo is heard.
+    pub intake: Option<PathBuf>,
+    /// Which of a pack's speeds is heard at a speed of the engine (`RPMScalar`: 0.9 is a deeper engine).
+    pub scale: Option<f32>,
+    /// The sound of its turbo's blow-off valve.
+    pub valve: Option<PathBuf>,
+    /// Where the texts are that say how loud a pack is, the first that has one goes.
+    folders: Vec<PathBuf>,
+}
+
+impl How {
+    pub fn new(intake: Option<PathBuf>, scale: Option<f32>, valve: Option<PathBuf>, chosen: Option<&Path>, cars: Option<&Path>, original: bool) -> Self {
+        let media: Vec<&Path> = cars.and_then(Path::parent).into_iter().collect();
+        Self { intake, valve, scale: scale.filter(|s| (0.5..=1.5).contains(s)), folders: sounds_of(&media, chosen, original).iter().filter_map(|a| inside(a, "EngineSynth")).collect() }
+    }
 }
 
 /// Whose engine takes the recordings.
@@ -417,7 +712,7 @@ fn host(index: &Value, donor: &str, taken: &HashSet<String>, levels: bool, apart
 /// and Race, for the game's stock exhaust and its three upgrades (then `exhaust` is only what a level without one gets).
 /// `new_car`: for a car made of `donor`, which gets a car's sound of its own while there is one (`voice`).
 #[allow(clippy::too_many_arguments)]
-pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engine: Option<&Path>, exhaust: Option<&Path>, levels: &[Option<&Path>], taken: &HashSet<String>, new_car: bool, out: &Path) -> Result<Value> {
+pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engine: Option<&Path>, exhaust: Option<&Path>, levels: &[Option<&Path>], how: &How, taken: &HashSet<String>, new_car: bool, out: &Path) -> Result<Value> {
     let exhaust = levels.first().copied().flatten().or(exhaust);
     ensure!(engine.is_some() || exhaust.is_some(), "no engine sound was chosen");
     let upgrades: Vec<&Path> = levels.iter().skip(1).take(3).map(|l| l.or(exhaust)).collect::<Option<Vec<_>>>().unwrap_or_default();
@@ -439,6 +734,13 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
     let mut new: BTreeMap<(u8, u64), (PathBuf, String, Option<f32>)> = BTreeMap::new();
     let parts = [(0u8, 0u64, engine), (1, 0, exhaust)].into_iter().chain(upgrades.iter().enumerate().map(|(i, p)| (1u8, i as u64 + 1, Some(*p))));
     let mut read: BTreeMap<(PathBuf, u8), BTreeMap<u8, (PathBuf, String, Option<f32>)>> = BTreeMap::new();
+    let faster = 1.0 / how.scale.unwrap_or(1.0);
+    // how loud each part is in Forza, on the throttle: the engine (with its intake) and its exhaust go as far from the game's balance
+    let mut loud: BTreeMap<(u8, u64), f32> = BTreeMap::new();
+    let mut strengths: BTreeMap<(PathBuf, u8), f32> = BTreeMap::new();
+    // and how much quieter each gets off it than the game's do
+    let mut coasts: BTreeMap<(u8, u64), f32> = BTreeMap::new();
+    let mut coasting: BTreeMap<(PathBuf, u8), f32> = BTreeMap::new();
     for (first, level, pack) in parts {
         let Some(path) = pack else { continue };
         // one of GTA V has both the engine and the exhaust
@@ -447,21 +749,57 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
             let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             eprintln!("{}", json!({ "status": format!("Reading {title}...") }));
             let mut p = Recorded::open(path, first == 1)?;
+            let forza = matches!(p, Recorded::Forza(_));
+            let volume = if forza { Loud::find(path, &how.folders) } else { Loud::default() };
+            let mut intake = match how.intake.as_deref().filter(|_| first == 0 && forza) {
+                Some(i) => Some((Pack::open(i)?, Loud::find(i, &how.folders))),
+                None => None,
+            };
             let mut got = BTreeMap::new();
             let n = read.len();
             for (role, throttle) in [(first, "acc"), (first + 2, "dec")] {
-                if let Some(d) = p.sweep(throttle).with_context(|| title.clone())? {
-                    got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} {throttle}"), None));
+                if let Some(mut d) = p.sweep(throttle).with_context(|| title.clone())? {
+                    let on = throttle == "acc";
+                    d.shape(|rpm| volume.at(on, rpm));
+                    if let Some((pack, volume)) = &mut intake
+                        && let Some(mut i) = pack.sweep(throttle)?
+                    {
+                        i.shape(|rpm| volume.at(on, rpm));
+                        d.put_on(&i);
+                    }
+                    if on {
+                        strengths.insert(key.clone(), strength(&d.x));
+                    } else if let Some(s) = strengths.get(&key).copied().filter(|s| *s > 1e-6) {
+                        // in the exhaust too: from behind the car, where the player is, little else of it is heard
+                        if let Some(f) = how.valve.as_deref().filter(|_| forza) {
+                            d.blow(&Sound::read(f)?.to(1, RATE, 0.0, None)?, s * BLOW);
+                        }
+                        if forza {
+                            coasting.insert(key.clone(), (20.0 * (strength(&d.x) / s).max(1e-6).log10() + GAME_COAST).clamp(-COAST, 0.0));
+                        }
+                    }
+                    // room for what is louder than before: the loudness is set when it goes into the game's place
+                    let top = d.x.iter().fold(0f32, |a, b| a.max(b.abs()));
+                    if top > 0.95 {
+                        d.x.iter_mut().for_each(|v| *v *= 0.95 / top);
+                    }
+                    got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d.file(faster))?, format!("{title} {throttle}"), None));
                 }
             }
             if let Some((d, rpm)) = p.idle().with_context(|| title.clone())? {
                 let role = first + 4;
-                got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} idle"), Some(rpm)));
+                got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &audio_file::wav(&d, 1, RATE))?, format!("{title} idle"), Some(rpm * faster)));
             }
             read.insert(key.clone(), got);
         }
         for (role, made) in &read[&key] {
             new.insert((*role, level), made.clone());
+        }
+        if let Some(s) = strengths.get(&key) {
+            loud.insert((first, level), *s);
+        }
+        if let Some(c) = coasting.get(&key) {
+            coasts.insert((first, level), *c);
         }
     }
     ensure!(!new.is_empty(), "there is no engine in the pack");
@@ -483,8 +821,15 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
     };
     let mut nth = [0usize; ROLES.len()];
     for (role, r) in ramps(&index, &object) {
-        let change = |file: &Path, title: &str, rpm: Option<f32>| json!({ "bank": r["bank"], "id": r["id"], "file": file, "title": title, "rpmFrom": rpm, "rpmTo": rpm });
         let level = r["level"].as_u64().unwrap_or(0);
+        // half of what the exhaust is over the engine in Forza goes to it, half off the engine
+        let gain = {
+            let exhaust = loud.get(&(1, if role % 2 == 1 { level } else { 0 })).or_else(|| loud.get(&(1, 0)));
+            let apart = exhaust.zip(loud.get(&(0, 0))).map_or(0.0, |(x, e)| (20.0 * (x / e.max(1e-6)).max(1e-6).log10()).clamp(-APART, APART));
+            let coast = if role / 2 == 1 { coasts.get(&(role % 2, if role % 2 == 1 { level } else { 0 })).or_else(|| coasts.get(&(role % 2, 0))).copied().unwrap_or(0.0) } else { 0.0 };
+            coast + if role % 2 == 1 { apart / 2.0 } else { -apart / 2.0 }
+        };
+        let change = |file: &Path, title: &str, rpm: Option<f32>| json!({ "bank": r["bank"], "id": r["id"], "file": file, "title": title, "rpmFrom": rpm, "rpmTo": rpm, "gain": (gain * 10.0).round() / 10.0 });
         if let Some((file, title, rpm)) = new.get(&(role, level)).or_else(|| new.get(&(role, 0))) {
             list.push(change(file, title, *rpm));
         } else if moved {
@@ -492,7 +837,9 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
             ensure!(!of.is_empty(), "the game car's engine has no {}", ROLES[usize::from(role)]);
             let from = of[nth[usize::from(role)] % of.len()];
             nth[usize::from(role)] += 1;
-            list.push(change(&copy(from)?, &format!("the game car's own {}", ROLES[usize::from(role)]), None));
+            let mut own = change(&copy(from)?, &format!("the game car's own {}", ROLES[usize::from(role)]), None);
+            own["gain"] = json!(0.0);
+            list.push(own);
         }
     }
     // starting and stopping too
@@ -588,6 +935,49 @@ mod tests {
         assert_eq!(channels(r#"<Channel Name="Exhaust" Stock="S" Street="" Sport="P" Race=""/>"#)["Exhaust"], "P");
     }
 
+    #[test]
+    fn a_turbo_is_in_the_name() {
+        assert!(["G_I4TC_Asian_Sport_1_Eng", "G_V6TTM_Euro_1_Exh", "G_R2TC_A_Eng"].iter().all(|n| has_turbo(n)));
+        assert!(!["G_I4NM_Asian_Street_8_Exh", "G_V8SCM_Euro_1_Exh", "Turbo_Turbine", ""].iter().any(|n| has_turbo(n)));
+    }
+
+    #[test]
+    fn a_pack_is_as_loud_as_its_text_says() {
+        let l = Loud::of(
+            r#"<Channel MaxRPM="8000" MasterVolume="0.5"><VolumeCurve InputType="Throttle"><Point Key="0" Value="0.4"/><Point Key="1" Value="1"/></VolumeCurve>
+               <VolumeCurve InputType="NormEngineRPM"><Point Key="0" Value="1"/><Point Key="1" Value="2"/></VolumeCurve></Channel>"#,
+        );
+        assert!((l.at(true, 4000.0) - 0.75).abs() < 1e-5 && (l.at(false, 8000.0) - 0.4).abs() < 1e-5 && (l.at(true, 20_000.0) - 1.0).abs() < 1e-5);
+        assert_eq!(Loud::default().at(true, 3000.0), 1.0);
+    }
+
+    #[test]
+    fn a_valve_blows_from_the_highest_speeds_down() {
+        let turns: Vec<(u32, f32)> = (0..60).map(|i| (i * 500, 60.0 - i as f32)).collect();
+        let mut d = Turning { x: vec![0.0; 30_000], turns };
+        d.blow(&[0.2f32; 40_000], 0.1);
+        let at = |i: usize| d.x[i * 500 + 250].abs();
+        assert!((at(0) - 0.1).abs() < 0.01 && at(10) < at(0) && at(20) < at(10) && at(20) > 0.0);
+        // nothing under the speed it ends at, and no clicks between the turns
+        assert!(at(28) == 0.0 && d.x[500] == 0.0 && d.x[499] == 0.0);
+    }
+
+    #[test]
+    fn an_intake_goes_on_where_the_engine_is_as_fast() {
+        let part = |amount: f32| {
+            let turns: Vec<(u32, f32)> = (0..30).map(|i| (i * 1000, 10.0 + i as f32)).collect();
+            Turning { x: (0..30_000).map(|i| (i / 1000) as f32 * amount).collect(), turns }
+        };
+        let (mut engine, intake) = (part(0.0), part(0.01));
+        engine.put_on(&intake);
+        // the middle of each turn has what the other has at that speed
+        assert!((1..28).all(|i| (engine.x[i * 1000 + 500] - i as f32 * 0.01).abs() < 0.002));
+        let mut back = part(0.0);
+        back.turns = (0..30).map(|i| (i * 1000, 39.0 - i as f32)).collect();
+        back.put_on(&intake);
+        assert!(back.x[1500] > back.x[27_500]);
+    }
+
     /// Turns that get shorter, each with its number as its loudness.
     fn rising() -> (Vec<f32>, Vec<u32>) {
         let (mut x, mut starts) = (Vec::new(), vec![0]);
@@ -617,6 +1007,21 @@ mod tests {
         let starts: Vec<u32> = (0..=2000).map(|i| i * 960).collect();
         let (y, turns) = in_order(&vec![0.1; 1_920_000], &starts, 48_000, true).unwrap();
         assert!((y.len() as f32 / 48_000.0 - LONGEST).abs() < 0.2 && turns.len() == y.len() / 960);
+    }
+
+    /// Research: what the steady loops of the turbines hold (VCS_FORZA, VCS_OUT).
+    #[test]
+    #[ignore = "needs Forza Horizon 6"]
+    fn turbines() {
+        let (Ok(forza), Ok(out)) = (std::env::var("VCS_FORZA"), std::env::var("VCS_OUT")) else { return };
+        for f in std::fs::read_dir(PathBuf::from(forza).join("media/Audio/EngineSynth")).unwrap().flatten().map(|e| e.path()).filter(|f| f.to_string_lossy().ends_with("_Tbo.zip")) {
+            let mut z = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(&f).unwrap())).unwrap();
+            for n in z.file_names().filter(|n| n.starts_with("Acc_") || n.starts_with("Dec_")).map(str::to_owned).collect::<Vec<_>>() {
+                let x = Sound::of_wav(&read(&mut z, &n).unwrap()).unwrap();
+                let stem = f.file_stem().unwrap().to_string_lossy().replace("Turbo_Turbine_", "").replace("_Tbo", "");
+                std::fs::write(Path::new(&out).join(format!("fz_{stem}_{}.wav", n.replace("_ADPCM.wav", ""))), audio_file::wav(&x.to(1, 48_000, 0.0, None).unwrap(), 1, 48_000)).unwrap();
+            }
+        }
     }
 
     /// Every pack of an install (VCS_FORZA: its folder) opens and gives its engine's sounds.
@@ -672,9 +1077,9 @@ mod tests {
         std::fs::write(&path, d).unwrap();
         let wrong = Pack::open(&path).is_err() && is_pack(&path);
         let f = dir.join("a.wav");
-        std::fs::write(&f, up).unwrap();
+        std::fs::write(&f, up.file(1.0)).unwrap();
         let (_, a) = audio_file::turns(&f).unwrap();
-        std::fs::write(&f, down).unwrap();
+        std::fs::write(&f, down.file(1.0)).unwrap();
         let (_, b) = audio_file::turns(&f).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(a[0].1 < a[39].1 && b[0].1 > b[39].1);

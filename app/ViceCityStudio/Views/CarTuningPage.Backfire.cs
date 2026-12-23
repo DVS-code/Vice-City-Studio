@@ -32,6 +32,8 @@ public sealed partial class CarTuningPage
     private readonly List<Button> _swatches = new();
     /// <summary>The mod the car on the rollers comes from (a converted car's), whose sounds it is heard with.</summary>
     private string? _carFolder;
+    /// <summary>The saved conversion that is shown, if it is one.</summary>
+    private SavedPartsMod? _car;
     /// <summary>Which pops the car on the rollers has in the game (bangs, crackles, none); null: not known yet.</summary>
     private string? _carPops;
     /// <summary>The pops it backfires with as the backfire is set now.</summary>
@@ -84,16 +86,19 @@ public sealed partial class CarTuningPage
         _bfFilling = true;
         PopsBox.Items.Clear();
         PopsBox.Items.Add(GameOwnPops);
-        if (Backfire.ForzaRoot() is { } root) foreach (var b in Backfire.Banks(root)) PopsBox.Items.Add($"Forza: {b}");
+        foreach (var b in Backfire.Banks()) PopsBox.Items.Add(PopsTitle(b));
         _bfFilling = false;
         FillBackfire();
     }
+
+    /// <summary><c>vanilla-I4</c> as "Vanilla: I4".</summary>
+    private static string PopsTitle(string bank) => bank.StartsWith(BlowOff.Vanilla) ? $"Vanilla: {bank[BlowOff.Vanilla.Length..]}" : $"{(Forza.HasModdedSounds ? "Modded" : "Forza")}: {bank}";
 
     private void FillBackfire()
     {
         _bfFilling = true;
         FlameSlider.Value = _bf.Size;
-        var pops = _bf.Pops == null ? GameOwnPops : $"Forza: {_bf.Pops}";
+        var pops = _bf.Pops == null ? GameOwnPops : PopsTitle(_bf.Pops);
         if (!PopsBox.Items.Contains(pops)) PopsBox.Items.Add(pops);
         PopsBox.SelectedItem = pops;
         PopKindBox.SelectedIndex = Math.Max(0, Array.IndexOf(PopKinds, _bf.Kind));
@@ -129,7 +134,7 @@ public sealed partial class CarTuningPage
 
     private void PopsBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (PopsBox.SelectedItem is string s) SetBackfire(_bf with { Pops = s == GameOwnPops ? null : s["Forza: ".Length..] });
+        if (PopsBox.SelectedItem is string s) SetBackfire(_bf with { Pops = s == GameOwnPops ? null : Backfire.Banks().FirstOrDefault(b => PopsTitle(b) == s) ?? _bf.Pops });
     }
 
     private void PopKindBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -170,7 +175,7 @@ public sealed partial class CarTuningPage
             _popSet = set.Where(p => p.Bang == (kind == "bangs")).ToList();
             string what = kind == "bangs" ? "bangs" : "crackles";
             PopsNote.Text = kind == "none" ? $"{vehicle.Title} has no pops in the game: on the dyno it shows the flame alone."
-                : picked ? $"{vehicle.Title} has {what}: you hear Forza's {_bf.Pops} in their place, as loud as the mod makes them."
+                : picked ? $"{vehicle.Title} has {what}: you hear \"{PopsTitle(_bf.Pops!)}\" in their place, as loud as the mod makes them."
                 : _bf.Pops != null ? $"{vehicle.Title} has {what}, and keeps the game's own: the pops picked go to the cars with {(kind == "bangs" ? "crackles" : "bangs")}."
                 : $"{vehicle.Title} has {what}: you hear the game's own.";
         }
@@ -272,7 +277,7 @@ public sealed partial class CarTuningPage
             case "colour": SetBackfire(_bf with { Colour = a[3] == "-" ? null : a[3].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray() }); break;
             case "size": FlameSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
             case "pops":
-                PopsBox.SelectedItem = a[3] == "-" ? GameOwnPops : $"Forza: {a[3]}";
+                PopsBox.SelectedItem = a[3] == "-" ? GameOwnPops : PopsTitle(a[3]);
                 if (a.Length > 4) PopKindBox.SelectedIndex = Array.IndexOf(PopKinds, a[4]);
                 break;
             case "fire": Fire(); await Task.Delay(1200); break;

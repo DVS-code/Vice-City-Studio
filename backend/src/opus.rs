@@ -6,7 +6,7 @@ use unsafe_libopus::*;
 /// Samples (a channel) of a packet.
 pub const FRAME: usize = 960;
 /// What an encoder puts ahead of the sound; the game leaves it out.
-const AHEAD: usize = 312;
+pub const AHEAD: usize = 312;
 
 /// The samples of `packets`, channels side by side, from where the sound starts.
 pub fn decode(packets: &[Vec<u8>], channels: u8) -> Result<Vec<f32>> {
@@ -30,6 +30,46 @@ pub fn decode(packets: &[Vec<u8>], channels: u8) -> Result<Vec<f32>> {
     }
     out.drain(..(AHEAD * usize::from(channels)).min(out.len()));
     Ok(out)
+}
+
+/// Packets of `encode` as an Ogg Opus file (RFC 7845), as vicerpf takes one in the place of a recording: `frames` samples a channel.
+pub fn ogg(packets: &[Vec<u8>], channels: u8, frames: usize) -> Vec<u8> {
+    fn page(out: &mut Vec<u8>, kind: u8, at: u64, number: u32, packet: &[u8]) {
+        let start = out.len();
+        out.extend(b"OggS\0");
+        out.push(kind);
+        out.extend(at.to_le_bytes());
+        out.extend(0x5643_5301u32.to_le_bytes());
+        out.extend(number.to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.push((packet.len() / 255 + 1) as u8);
+        out.extend(std::iter::repeat_n(255u8, packet.len() / 255));
+        out.push((packet.len() % 255) as u8);
+        out.extend(packet);
+        let crc = out[start..].iter().fold(0u32, |mut c, b| {
+            c ^= u32::from(*b) << 24;
+            for _ in 0..8 {
+                c = c << 1 ^ if c >> 31 == 1 { 0x04C1_1DB7 } else { 0 };
+            }
+            c
+        });
+        out[start + 22..start + 26].copy_from_slice(&crc.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    let mut head = b"OpusHead\x01".to_vec();
+    head.push(channels);
+    head.extend((AHEAD as u16).to_le_bytes());
+    head.extend(48_000u32.to_le_bytes());
+    head.extend([0; 3]);
+    page(&mut out, 2, 0, 0, &head);
+    page(&mut out, 0, 0, 1, b"OpusTags\x03\0\0\0VCS\0\0\0\0");
+    for (i, p) in packets.iter().enumerate() {
+        let last = i + 1 == packets.len();
+        // the end says how much of the last packet is heard
+        let at = if last { (frames + AHEAD) as u64 } else { ((i + 1) * FRAME) as u64 };
+        page(&mut out, if last { 4 } else { 0 }, at, i as u32 + 2, p);
+    }
+    out
 }
 
 /// Samples at 48 kHz (-1..1) in packets of `size` bytes.

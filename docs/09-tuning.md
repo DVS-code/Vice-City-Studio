@@ -28,21 +28,40 @@ You hear the car's own recordings from the game. With a car you [converted](07-c
 an engine sound you brought from Forza plays here too. Cars without recordings that can be played here, such as electric
 ones, get a sound made up from their torque curve.
 
-The speaker button has the volume, and made-up engines to try: four cylinders, V8, V12, diesel and so on. That choice
-changes only what you hear here. To change a car's sound in the game, use the [Sound Editor](07-sounds.md).
+The speaker button has the volume, and made-up engines to try: threes, fours, fives, straight sixes, V6s, V8s and more, with
+and without a turbo. That choice changes only what you hear here. To change a car's sound in the game, use the
+[Sound Editor](07-sounds.md).
+
+### Forza Horizon 6 engines
+
+With Forza Horizon 6 on this PC, **Forza Horizon 6 engine…** under the speaker button plays any of its engines on the rollers: pick the
+kind (I6 turbo, V6 twin turbo, rotary and so on), the engine and its exhaust. The app finds the game by itself.
+
+- **Modded or vanilla**: if the game has a `mediapc\audio` folder, where sound mods go, you are asked which sounds you want. Without that
+  folder you get the game's own, and nothing is asked. What a sound mod doesn't replace is Forza's own.
+- **This car's own in Forza** is there for a car you converted from Forza: its engine, air intake, exhaust at each upgrade and blow-off valve.
+- **Put it on this car too** changes the sound in the converted car's mod, so you hear it in the game after installing the mod. If the mod has
+  Forza's backfire pops, **This car's own** changes them to the car's as well.
+- The sounds stay in your copy of Forza and don't come with the app: they belong to their makers.
 
 ## Turbo
 
 The **Turbo** card sets how the car's turbo sounds in the game. It is there for cars the game has a turbo for, and is saved into the mod.
 
-- **Volume**: how much louder or quieter than the game's, in decibels. At the game's own volume the car has the sound of its best turbo
-  upgrade.
-- **Clear**: takes off the filter the game has on every turbo, which cuts the high notes and makes it sound muffled. A car that gets a Forza
-  engine sound in the [Part Editor](06-parts.md) has this on from the start.
+- **Volume**: louder or quieter, in decibels. It goes to +3 and no further, and there is a limit on the turbo as a whole, to spare your ears.
+  The car has the sound of its best turbo upgrade.
+- **Bring it forward**: the game has its turbos so quiet that the engine drowns them out. This makes the turbo loud enough to hear. A car that
+  gets a Forza engine sound has it on from the start. Up to 0.6.5's first version this was called **Clear** and was far too loud: save such a
+  mod again.
+- **Whistle**: the turbo spinning up. **The game's**, or one of Forza Horizon 6's, read from your own copy of it. It follows the engine's speed and is
+  hardly heard when it idles. Two cars can have one of Forza's at the same time.
+- **Blow-off valve**: the whoosh when you lift off at high revs, for a car with an engine sound from Forza. With a sound mod in Forza you can pick its
+  valves or the vanilla ones. On the dyno it plays as in Forza, small to large by the boost. The game has no blow-off valves, so there it is part of
+  the engine's own sound and less clean.
 - **Reset** gives the car the game's own turbo back.
 
-You hear the turbo in the game, not on the dyno. It sounds the same at every upgrade that has a turbo. The game has only a few turbos that no
-car uses, and each car you change takes one, so about five cars can have their own at a time. The other cars keep theirs.
+On the dyno you hear the turbo of a car with a Forza engine sound. It sounds the same at every upgrade that has a turbo. The game has only a few turbos that no
+car uses, and each car you change takes one, so four cars can have their own at a time. The other cars keep theirs.
 
 ## What the numbers are
 
@@ -109,7 +128,8 @@ saved with version 0.6.4 or older, save it again to get that.
   size: each pop goes where the game's own was, and one longer than the game's own is shortened to its length. They are
   made louder than the game's own, which are deeper. They are in the mod's list of sounds, so the
   [Sound Editor](07-sounds.md) shows them too.
-- Forza's sounds are read from Forza Horizon 6's folder (`mediapc/audio/FMODBanks`). The app finds the game where Steam
+- Forza's sounds are read from Forza Horizon 6's folder: a sound mod's from `mediapc/audio/FMODBanks`, the vanilla ones from
+  `media/Audio/FMODBanks`. The app finds the game where Steam
   or the Xbox app put it, or where you pointed it in **Game Setup**. Without it, only the game's own pops are offered.
 
 ### What to know

@@ -35,6 +35,22 @@ public static partial class Forza
     /// <summary>Cars whose steering wheel stays on the right; the cabin of any other with it there is mirrored, as the game has no such car.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> OnTheRight = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The folder of Forza's sounds: the game's own (<c>media\Audio</c>), or where sound mods go (<c>mediapc\audio</c>, or the folder that
+    /// was picked); null when it isn't there.</summary>
+    public static string? SoundsFolder(bool vanilla)
+    {
+        if (!vanilla && App.Settings.ForzaSounds is { Length: > 0 } own && Directory.Exists(Path.Combine(own, "FMODBanks"))) return own;
+        if (Backfire.ForzaRoot() is not { } root) return null;
+        var at = vanilla ? Path.Combine(root, "media", "Audio") : Path.Combine(root, "mediapc", "audio");
+        return Directory.Exists(at) ? at : null;
+    }
+
+    /// <summary>Whether there are sounds of a mod to choose besides Forza's own.</summary>
+    public static bool HasModdedSounds => SoundsFolder(false) != null && SoundsFolder(true) != null;
+
+    /// <summary>The folder of the blow-off valves and backfires.</summary>
+    public static string? Banks(bool vanilla) => (SoundsFolder(vanilla) ?? SoundsFolder(!vanilla)) is { } at && Directory.Exists(Path.Combine(at, "FMODBanks")) ? Path.Combine(at, "FMODBanks") : null;
+
     public static bool KeepsSide(string zip) => OnTheRight.ContainsKey(zip);
 
     public static void KeepSide(string zip, bool keep)

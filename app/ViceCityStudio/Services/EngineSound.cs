@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 namespace GTA6TechStudio.Services;
 
 /// <summary>What an engine sounds like: its cylinders and what feeds them.</summary>
-public sealed record EngineVoice(int Cylinders, bool Turbo, bool Diesel, bool Sharp)
+/// <param name="Banks">two banks that don't fire evenly into their pipes, as a V6's</param>
+public sealed record EngineVoice(int Cylinders, bool Turbo, bool Diesel, bool Sharp, bool Banks = false)
 {
     /// <summary>A guess from the torque curve, as the game's handling doesn't say what the engine is: slow ones are diesels, a flat top is a turbo's,
     /// more torque is more cylinders.</summary>
@@ -50,6 +51,7 @@ public sealed class EngineSynth : EngineSource
         {
             // no two cylinders are quite alike; a V8's banks fire unevenly into their pipes
             _strength[i] = 1 + ((float)_random.NextDouble() - 0.5f) * 0.22f;
+            if (voice.Banks) _strength[i] *= i % 2 == 0 ? 1.16f : 0.82f;
             if (n == 8) _strength[i] *= (i % 8) is 1 or 2 or 4 or 7 ? 1.2f : 0.72f;
         }
     }

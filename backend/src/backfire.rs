@@ -135,27 +135,32 @@ pub const BANGS: [&str; 13] =
     ["034a6d97", "050a3117", "0922b311", "096b79d8", "0a7f35c8", "0ede7e87", "1030412b", "119283fa", "13a70e52", "16d394aa", "17d55076", "1bcc1862", "1ee624d0"];
 pub const CRACKLES: [&str; 11] = ["013133ff", "027a70b3", "04adbaec", "08adc2ed", "0e1ec7f7", "11970ee8", "13ec5969", "18331c25", "1a6f6670", "1bc9634c", "1f5eaa77"];
 
-/// Forza Horizon 6's backfire banks, by name (`V8` for `Backfire_V8`).
-pub fn forza_banks(forza: &Path) -> Result<Vec<(String, std::path::PathBuf)>> {
-    let dir = forza.join("mediapc").join("audio").join("FMODBanks");
+/// Forza Horizon 6's banks whose names start with `prefix`, by the rest of it (`V8` for `Backfire_V8`). `folder`: the one they are in,
+/// else that of the PC's version, which sound mods change (`mediapc`; the game's own are in `media`).
+pub fn forza_banks(forza: &Path, folder: Option<&Path>, prefix: &str) -> Result<Vec<(String, std::path::PathBuf)>> {
+    let dir = folder.map_or_else(|| forza.join("mediapc").join("audio").join("FMODBanks"), Path::to_path_buf);
     let mut out: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
         .with_context(|| format!("no FMODBanks folder in {}", forza.display()))?
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            let name = n.strip_prefix("Backfire_")?.strip_suffix(".assets.bank")?.to_owned();
+            let name = n.strip_prefix(prefix)?.strip_suffix(".assets.bank")?.to_owned();
             Some((name, e.path()))
         })
         .collect();
     out.sort();
-    anyhow::ensure!(!out.is_empty(), "no Backfire_*.assets.bank in {}", dir.display());
+    anyhow::ensure!(!out.is_empty(), "no {prefix}*.assets.bank in {}", dir.display());
     Ok(out)
 }
 
-/// The sounds of the Forza backfire bank `name` (or of all of them), as WAV files in `out/<bank>/`.
-pub fn forza_sounds(forza: &Path, name: Option<&str>, out: &Path) -> Result<Value> {
-    let banks: Vec<_> = forza_banks(forza)?.into_iter().filter(|b| name.is_none_or(|n| b.0.eq_ignore_ascii_case(n))).collect();
-    anyhow::ensure!(!banks.is_empty(), "Forza has no backfire bank {}", name.unwrap_or(""));
+/// The backfires, and the blow-off valves.
+pub const POPS: &str = "Backfire_";
+pub const VALVES: &str = "BOV_";
+
+/// The sounds of the Forza bank `name` (or of all of them), as WAV files in `out/<bank>/`.
+pub fn forza_sounds(forza: &Path, folder: Option<&Path>, prefix: &str, name: Option<&str>, out: &Path) -> Result<Value> {
+    let banks: Vec<_> = forza_banks(forza, folder, prefix)?.into_iter().filter(|b| name.is_none_or(|n| b.0.eq_ignore_ascii_case(n))).collect();
+    anyhow::ensure!(!banks.is_empty(), "Forza has no bank {prefix}{}", name.unwrap_or(""));
     let mut read = Vec::new();
     for (bank, path) in &banks {
         read.push((bank.clone(), crate::fsb5::samples(&std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)?));

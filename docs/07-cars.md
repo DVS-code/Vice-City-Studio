@@ -53,12 +53,12 @@ The bumpers, hoods, skirts, spoilers and roll cages Forza offers for a car come 
 
 With a Forza car, **Configure** has a card **Engine sound**. It picks the sound the car has in Forza, and lets you choose another engine or exhaust. **The game car's own** leaves the sound as it is.
 
-- The sounds are read from your own copy of Forza Horizon 6, which is not changed. If a sound mod is installed there, its version is taken. To use packs from somewhere else, choose **Folder of engine sounds…**.
+- The sounds are read from your own copy of Forza Horizon 6, which is not changed. If it has a `mediapc\audio` folder, where sound mods go, choose **Modded** or **Vanilla** on the card. To use packs from somewhere else, choose **Folder of engine sounds…**.
 - A few cars have no engine sound of their own in Forza. Give those another one from the list.
 - The **Car Tuning Shop** plays the converted car's own sound on the dyno.
 - You can also give the car any other engine in the list. Those most like its own come first.
 - **Exhaust upgrades**: in Forza many cars sound different with each exhaust upgrade. With the car's own exhaust, the game's stock exhaust sounds like Forza's Stock, and the game's three exhaust upgrades like Forza's Street, Sport and Race. The card tells you which sound goes on which. An exhaust you choose from the list is the same at every upgrade.
-- The engine pulling, coasting and idling come along. The horn, turbo, gear changes, backfires and the sound of the air intake stay the game car's. The [Car Tuning Shop](09-tuning.md#backfire) can give every car Forza's backfire pops.
+- The engine pulling, coasting and idling come along. So does the sound of the air intake, mixed into the engine's, and a car with a turbo in Forza gets its blow-off valve. Engine and exhaust are as loud against each other as Forza has them, within limits. The horn, the turbo's whistle, gear changes and backfires stay the game car's. The [Car Tuning Shop](09-tuning.md#backfire) can give every car Forza's backfire pops, and [change the engine later](09-tuning.md#forza-horizon-6-engines).
 - Most engines in the game are shared by several cars. So that those don't change, the sound goes on one of the game's spare engines, which no car uses. There are six of them, one per converted car.
 - A car with Forza's exhaust upgrades first takes the place of an engine only one car has and that has upgrades too, since no spare engine has them. That car gets your game car's old sound instead, and saving tells you which car it is. When those are all in use, it goes on a spare engine with one exhaust sound.
 - A car [added as a new car](18-add-on-vehicles.md) has a sound of its own, for up to three such cars at a time. After that, the game car it is built on sounds the same.

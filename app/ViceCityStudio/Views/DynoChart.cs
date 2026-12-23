@@ -14,8 +14,14 @@ public sealed class DynoChart : Canvas
     private static SolidColorBrush B(byte a, byte r, byte g, byte b) => new(Color.FromArgb(a, r, g, b));
     private static readonly SolidColorBrush Power = B(255, 100, 190, 255), Torque = B(255, 255, 170, 80), Grid = B(28, 255, 255, 255), Label = B(150, 255, 255, 255);
     private const double Left = 44, Right = 14, Top = 30, Bottom = 26;
-    private readonly Canvas _back = new(), _reading = new() { IsHitTestVisible = false };
-    private readonly Polyline _power = new() { Stroke = Power, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round }, _torque = new() { Stroke = Torque, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round };
+    // only the sheet itself takes the mouse: what is drawn on it comes and goes under the pointer
+    private readonly Canvas _back = new() { IsHitTestVisible = false }, _reading = new() { IsHitTestVisible = false, Visibility = Microsoft.UI.Xaml.Visibility.Collapsed };
+    private readonly Line _at = new() { Stroke = Label, StrokeThickness = 1 };
+    private readonly Ellipse[] _dots = { new() { Width = 8, Height = 8, Fill = Power }, new() { Width = 8, Height = 8, Fill = Torque } };
+    private readonly TextBlock _says = new() { FontSize = 12, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+    private Point? _pointed;
+    private bool _waiting;
+    private readonly Polyline _power = new() { Stroke = Power, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false }, _torque = new() { Stroke = Torque, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false };
     private IReadOnlyList<DynoPoint> _run = Array.Empty<DynoPoint>();
     private IReadOnlyList<DynoPoint>? _other;
     private string _otherName = "";
@@ -30,8 +36,23 @@ public sealed class DynoChart : Canvas
         Children.Add(_power);
         Children.Add(_reading);
         SizeChanged += (_, _) => Redraw();
-        PointerMoved += (_, e) => Read(e.GetCurrentPoint(this).Position);
-        PointerExited += (_, _) => _reading.Children.Clear();
+        _reading.Children.Add(_at);
+        foreach (var d in _dots) _reading.Children.Add(d);
+        _reading.Children.Add(_says);
+        PointerMoved += (_, e) => Pointed(e.GetCurrentPoint(this).Position);
+        PointerExited += (_, _) => Pointed(null);
+    }
+
+    /// <summary>Reads where the mouse is once Windows is done with its event, and once for all the moves until then.</summary>
+    private void Pointed(Point? at)
+    {
+        _pointed = at;
+        if (_waiting) return;
+        _waiting = DispatcherQueue.TryEnqueue(() =>
+        {
+            _waiting = false;
+            if (_pointed is { } p) Read(p); else _reading.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+        });
     }
 
     private double X(double rpm) => Left + (rpm - _lo) / Math.Max(_hi - _lo, 1) * Math.Max(ActualWidth - Left - Right, 1);
@@ -70,7 +91,7 @@ public sealed class DynoChart : Canvas
     private void Redraw()
     {
         _back.Children.Clear();
-        _reading.Children.Clear();
+        _reading.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         _power.Points.Clear();
         _torque.Points.Clear();
         _drawn = 0;
@@ -121,18 +142,21 @@ public sealed class DynoChart : Canvas
 
     internal void Read(Point at)
     {
-        _reading.Children.Clear();
         double rpm = _lo + (at.X - Left) / Math.Max(ActualWidth - Left - Right, 1) * (_hi - _lo);
-        if ((At(_run, rpm) ?? At(_other, rpm)) is not { } p) return;
-        _reading.Children.Add(new Line { X1 = X(rpm), X2 = X(rpm), Y1 = Top, Y2 = ActualHeight - Bottom, Stroke = Label, StrokeThickness = 1 });
-        foreach (var (v, brush) in new[] { (p.Horsepower, Power), (p.Torque, Torque) })
+        if ((At(_run, rpm) ?? At(_other, rpm)) is not { } p)
         {
-            var dot = new Ellipse { Width = 8, Height = 8, Fill = brush };
+            _reading.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
+            return;
+        }
+        (_at.X1, _at.X2, _at.Y1, _at.Y2) = (X(rpm), X(rpm), Top, ActualHeight - Bottom);
+        foreach (var (dot, v) in new[] { (_dots[0], p.Horsepower), (_dots[1], p.Torque) })
+        {
             SetLeft(dot, X(rpm) - 4);
             SetTop(dot, Y(v) - 4);
-            _reading.Children.Add(dot);
         }
-        var text = Text($"{p.Rpm:0} rpm   {p.Horsepower:0} hp   {p.Torque:0} N·m", 12, new SolidColorBrush(Microsoft.UI.Colors.White));
-        Put(_reading, text, Math.Clamp(X(rpm) + 10, Left, Math.Max(Left, ActualWidth - 190)), Top + 2);
+        _says.Text = $"{p.Rpm:0} rpm   {p.Horsepower:0} hp   {p.Torque:0} N·m";
+        SetLeft(_says, Math.Clamp(X(rpm) + 10, Left, Math.Max(Left, ActualWidth - 190)));
+        SetTop(_says, Top + 2);
+        _reading.Visibility = Microsoft.UI.Xaml.Visibility.Visible;
     }
 }

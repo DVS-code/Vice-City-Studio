@@ -22,7 +22,10 @@ public static class Program
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(p =>
         {
-            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+#if DEBUG
+            if (Environment.GetEnvironmentVariable("VCS_OLD_WAIT") == "1") SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread())); else
+#endif
+            SynchronizationContext.SetSynchronizationContext(new Services.StillContext(DispatcherQueue.GetForCurrentThread()));
             new App();
         });
         return 0;

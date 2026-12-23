@@ -226,6 +226,15 @@ impl Bank {
         packets(&self.data[t.2..t.2 + t.1]).iter().map(Vec::len).max()
     }
 
+    /// The most bytes a packet can have for `frames` samples of one channel to take no more pages than the recording has now. The game has room
+    /// for some banks as large as they are and no larger: a larger one isn't heard at all, whatever is in it.
+    pub fn fitting_packet(&self, name: u32, frames: usize) -> Option<usize> {
+        let pages = self.tag(name, 0x55)?.1 / PAGE;
+        let packets = (frames + opus::AHEAD).div_ceil(opus::FRAME);
+        let each = packets.div_ceil(pages.max(1));
+        ((PAGE - 2) / each).checked_sub(2).filter(|n| *n >= 20)
+    }
+
     /// `replace`, with Opus packets of `size` bytes (a lower bit rate) in place of the size they had in the game's bank, or
     /// XMA2 frames of about `size` bits in place of `XMA_BITS`.
     pub fn replace_sized(&mut self, name: u32, samples: &[f32], grains: Option<&Grains>, size: Option<usize>) -> Result<()> {

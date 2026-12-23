@@ -1,0 +1,17 @@
+<ContentDialog
+    x:Class="GTA6TechStudio.Views.ForzaEngineDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Forza Horizon 6 engine" PrimaryButtonText="Hear it" CloseButtonText="Cancel" DefaultButton="Primary">
+    <StackPanel Width="380" Spacing="12">
+        <RadioButtons x:Name="SourceBox" Header="Which sounds?" MaxColumns="2" SelectionChanged="Source_SelectionChanged" Visibility="Collapsed">
+            <x:String>Modded</x:String>
+            <x:String>Vanilla</x:String>
+        </RadioButtons>
+        <ComboBox x:Name="KindBox" Header="Kind" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="Kind_SelectionChanged"/>
+        <ComboBox x:Name="EngineBox" Header="Engine" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="Engine_SelectionChanged"/>
+        <ComboBox x:Name="ExhaustBox" Header="Exhaust" HorizontalAlignment="Stretch" DisplayMemberPath="Title"/>
+        <CheckBox x:Name="CarBox" Content="Put it on this car too" ToolTipService.ToolTip="Changes the engine sound in the car's mod"/>
+        <TextBlock x:Name="Hint" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+    </StackPanel>
+</ContentDialog>

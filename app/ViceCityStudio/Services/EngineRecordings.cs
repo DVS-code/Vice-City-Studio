@@ -27,16 +27,55 @@ public sealed class EngineRecordings
     /// <summary>Whether the sound comes from the mod, and not from the game.</summary>
     public bool FromMod { get; private set; }
 
+    /// <summary>A turbo's whistle at its full speed, going round and round; and its blow-off valve, for little boost to a lot. At the player's rate.</summary>
+    internal float[]? Whistle { get; private set; }
+    internal float[][][] Valves { get; private set; } = Array.Empty<float[][]>();
+
+    /// <summary>Gives the engine a turbo's own sounds.</summary>
+    public void Boost(string? whistle, IReadOnlyList<string[]> valves)
+    {
+        Whistle = whistle == null ? null : Read(whistle);
+        Valves = valves.Select(v => v.Select(Read).ToArray()).ToArray();
+    }
+
+    public EngineRecordings As(bool fromMod) { FromMod = fromMod; return this; }
+
+    /// <summary>A plain WAV file, one channel, at the player's rate.</summary>
+    private static float[] Read(string file)
+    {
+        var d = File.ReadAllBytes(file);
+        int rate = EngineSynth.Rate, channels = 1;
+        var x = Array.Empty<float>();
+        for (int o = 12; o + 8 <= d.Length;)
+        {
+            int size = BinaryPrimitives.ReadInt32LittleEndian(d.AsSpan(o + 4)), at = o + 8;
+            if (size < 0 || at + size > d.Length) break;
+            if (d.AsSpan(o, 4).SequenceEqual("fmt "u8)) (channels, rate) = (Math.Max((short)1, BinaryPrimitives.ReadInt16LittleEndian(d.AsSpan(at + 2))), BinaryPrimitives.ReadInt32LittleEndian(d.AsSpan(at + 4)));
+            else if (d.AsSpan(o, 4).SequenceEqual("data"u8))
+            {
+                x = new float[size / 2 / channels];
+                for (int i = 0; i < x.Length; i++)
+                    for (int c = 0; c < channels; c++) x[i] += BinaryPrimitives.ReadInt16LittleEndian(d.AsSpan(at + 2 * (i * channels + c))) / 32768f / channels;
+            }
+            o = at + size + size % 2;
+        }
+        if (rate == EngineSynth.Rate || x.Length < 4) return x;
+        var y = new float[(int)((long)x.Length * EngineSynth.Rate / rate)];
+        for (int i = 0; i < y.Length; i++) y[i] = RecordedEngine.At(x, (double)i * rate / EngineSynth.Rate);
+        return y;
+    }
+
     /// <summary>Reads the files the backend wrote. A part whose turns are missing is left out; null: nothing can be played.</summary>
-    public static EngineRecordings? Read(IEnumerable<(string Role, string File)> files, bool fromMod)
+    /// <param name="idles">how fast the engine turns in each recording that has no turns marked, as it idles at one speed</param>
+    public static EngineRecordings? Read(IEnumerable<(string Role, string File)> files, bool fromMod, IReadOnlyDictionary<string, double>? idles = null)
     {
         var all = new EngineRecordings { FromMod = fromMod };
         foreach (var (role, file) in files)
-            if (Part1(role, File.ReadAllBytes(file)) is { } part) all.Parts.Add(part);
+            if (Part1(role, File.ReadAllBytes(file), idles != null && idles.TryGetValue(role, out var rpm) ? (float)rpm : 0) is { } part) all.Parts.Add(part);
         return all.Parts.Any(p => p.Role.EndsWith("_accel")) ? all : null;
     }
 
-    private static Part? Part1(string role, byte[] d)
+    private static Part? Part1(string role, byte[] d, float idle = 0)
     {
         ReadOnlySpan<byte> sound = default, turns = default;
         int rate = 0;
@@ -50,7 +89,7 @@ public sealed class EngineRecordings
             else if (name.SequenceEqual("VCSt"u8)) turns = d.AsSpan(at, size);
             o = at + size + size % 2;
         }
-        if (rate <= 0 || turns.Length < 8 * 4) return null;
+        if (rate <= 0 || (turns.Length < 8 * 4 && idle <= 0)) return null;
         var x = new float[sound.Length / 2];
         for (int i = 0; i < x.Length; i++) x[i] = BinaryPrimitives.ReadInt16LittleEndian(sound[(2 * i)..]) / 32768f;
         var (start, speed) = (new List<int>(), new List<float>());
@@ -62,6 +101,12 @@ public sealed class EngineRecordings
             start.Add(at);
             speed.Add(v);
         }
+        if (start.Count == 0 && idle > 0)
+            for (double at = 0, turn = rate * 120.0 / idle; at + turn <= x.Length; at += turn)
+            {
+                start.Add((int)at);
+                speed.Add(idle / 120);
+            }
         if (start.Count < 4) return null;
         start.Add(Math.Min(x.Length, start[^1] + (int)(rate / speed[^1])));
         var order = Enumerable.Range(0, speed.Count).OrderBy(i => speed[i]).ToArray();
@@ -93,12 +138,23 @@ public sealed class RecordedEngine : EngineSource
     private double _turn = 1;
     private float _rpm, _load, _speed, _volume, _rumble;
 
+    // The turbo, as loud against the engine as in the owner's videos of Forza (2026-12-23): the valve 12 dB under it to the ear, the whistle 19.
+    private const float WhistleLevel = 0.18f, ValveLevel = 0.27f;
+    private readonly float[]? _whistle;
+    private readonly float[][][] _valves;
+    private float[]? _blow;
+    private int _blowAt;
+    private float _spool, _blowLevel;
+    private double _round;
+    private bool _open;
+
     public RecordedEngine(EngineRecordings from)
     {
         _voices = from.Parts.Select(p => new Voice(p)).ToList();
         var idle = _voices.Where(v => v.Idle).SelectMany(v => v.Part.Speed).Order().ToList();
         _idle = idle.Count == 0 ? 0 : idle[idle.Count / 2] * 120;
         _coasts = _voices.Any(v => !v.Idle && !v.Accel);
+        (_whistle, _valves) = (from.Whistle, from.Valves);
     }
 
     /// <summary>A turn at about this speed: not the same one twice, which would buzz.</summary>
@@ -122,7 +178,7 @@ public sealed class RecordedEngine : EngineSource
         return p.Order[low];
     }
 
-    private static float At(float[] x, double place)
+    internal static float At(float[] x, double place)
     {
         int i = (int)place;
         if (i < 1 || i + 2 >= x.Length) return i >= 0 && i < x.Length ? x[i] : 0;
@@ -134,6 +190,39 @@ public sealed class RecordedEngine : EngineSource
     {
         var p = v.Part;
         return At(p.Samples, p.Start[turn] + part * (p.Start[turn + 1] - p.Start[turn]));
+    }
+
+    /// <summary>The turbo: it spools up under load with the engine's speed, and lifting off opens its valve, once.</summary>
+    private float Turbo()
+    {
+        float revs = Math.Clamp(_rpm / Math.Max(Redline, 1), 0, 1.1f), want = Math.Clamp(_load * (0.15f + revs * 1.05f), 0, 1);
+        _spool += (want - _spool) / (EngineSynth.Rate * (want > _spool ? 0.45f : 0.55f));
+        if (Throttle > 0.6f) _open = true;
+        else if (_open && Throttle < 0.3f)
+        {
+            _open = false;
+            if (_spool > 0.25f && _valves.Length > 0)
+            {
+                var size = _valves[Math.Min((int)(_spool * 1.15f * _valves.Length), _valves.Length - 1)];
+                (_blow, _blowAt, _blowLevel) = (size[_random.Next(size.Length)], 0, ValveLevel);
+            }
+        }
+        float y = 0;
+        if (_blow is { } b)
+        {
+            y = b[_blowAt] * _blowLevel;
+            if (++_blowAt >= b.Length) _blow = null;
+        }
+        if (_whistle is { Length: > 4096 } w && _spool > 0.02f)
+        {
+            // its last part goes over into its first
+            int over = 2048, long_ = w.Length - over;
+            _round = (_round + 0.42 + 0.45 * _spool) % long_;
+            float s = At(w, _round);
+            if (_round < over) s = s * (float)(_round / over) + At(w, _round + long_) * (1 - (float)(_round / over));
+            y += s * _spool * _spool * WhistleLevel;
+        }
+        return y;
     }
 
     public override void Fill(Span<float> to)
@@ -171,7 +260,7 @@ public sealed class RecordedEngine : EngineSource
             // the rollers under the wheels
             _rumble += (((float)_random.NextDouble() * 2 - 1) - _rumble) * 0.04f;
             float rollers = _rumble * Math.Clamp(_speed / 60, 0, 1.2f) * 0.25f;
-            to[i] = Math.Clamp((MathF.Tanh(x * 0.9f) * 0.85f + rollers) * _volume, -1, 1);
+            to[i] = Math.Clamp((MathF.Tanh(x * 0.9f) * 0.85f + rollers + Turbo()) * _volume, -1, 1);
         }
     }
 }

@@ -145,7 +145,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car", "original"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -734,7 +734,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "cars": rows.len() })
         }
         // The engine of a Forza car (forza_sound.rs): what it is heard with, and the changes that give it to a game car.
-        "forza-engine" => forza_sound::look(Path::new(args.word(0, "car.zip")?), args.opts.get("packs").map(Path::new), args.opts.get("stock").map(Path::new), args.opts.get("beside").map(Path::new))?,
+        "forza-engine" => forza_sound::look(Path::new(args.word(0, "car.zip")?), args.opts.get("packs").map(Path::new), args.opts.get("stock").map(Path::new), args.opts.get("beside").map(Path::new), args.flag("original"))?,
         "forza-engine-plan" => {
             let ctx = Ctx::from(&args)?;
             let names = args.opts.get("names").map(PathBuf::from);
@@ -742,7 +742,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let pack = |n: &str| args.opts.get(n).map(Path::new);
             // the exhaust at Forza's Stock, Street, Sport and Race, `|` between them (an empty one: none)
             let levels: Vec<Option<&Path>> = args.opts.get("exhaust-levels").map(|l| l.split('|').map(|p| (!p.is_empty()).then(|| Path::new(p))).collect()).unwrap_or_default();
-            forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &levels, &taken, args.flag("new-car"), &args.path("out")?)?
+            let scale = args.opts.get("scale").map(|s| s.parse::<f32>()).transpose().context("--scale")?;
+            let how = forza_sound::How::new(pack("intake").map(Path::to_path_buf), scale, pack("valve").map(Path::to_path_buf), pack("packs"), pack("stock"), args.flag("original"));
+            forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &levels, &how, &taken, args.flag("new-car"), &args.path("out")?)?
         }
         "forza-wheel" => forza::wheel(Path::new(args.word(0, "wheel.zip")?), &args.path("out")?)?,
 
@@ -882,7 +884,14 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 &args.path("out")?,
             )?
         }
-        "backfire-forza" => backfire::forza_sounds(&args.path("forza")?, args.opts.get("bank").map(String::as_str), &args.path("out")?)?,
+        "backfire-forza" => backfire::forza_sounds(&args.path("forza")?, args.opts.get("folder").map(Path::new), backfire::POPS, args.opts.get("bank").map(String::as_str), &args.path("out")?)?,
+        // Forza's blow-off valves: the names of them all, or the sounds of one
+        "blow-off-forza" => match args.opts.get("bank") {
+            Some(bank) => backfire::forza_sounds(&args.path("forza")?, args.opts.get("folder").map(Path::new), backfire::VALVES, Some(bank), &args.path("out")?)?,
+            None => json!({ "banks": backfire::forza_banks(&args.path("forza")?, args.opts.get("folder").map(Path::new), backfire::VALVES)?.into_iter().map(|b| b.0).collect::<Vec<_>>() }),
+        },
+        // Forza's turbos: the kinds of them, or the whistle of one
+        "turbo-forza" => forza_sound::turbines(&args.path("cars")?, args.opts.get("packs").map(Path::new), args.opts.contains_key("original"), args.opts.get("kind").map(String::as_str), args.opts.get("out").map(Path::new))?,
         "backfire-pops" => {
             // the WAV files of a folder (as backfire-forza writes a bank's)
             let files = backfire::wavs(&args.path("from")?)?;

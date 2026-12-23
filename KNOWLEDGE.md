@@ -949,6 +949,9 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 
 ### The editors' 3D views, 2026-12-19
 
+- **The window's thread must not take messages while it waits (2026-12-23).** Helix draws a frame with `Parallel.For` and waits for it on that thread; .NET lets messages in meanwhile, and a mouse
+  message there ends the app (`0xc000027b` in Microsoft.ui.xaml.dll, `CXcpDispatcher::CheckReentrancy`, nothing in the log). `Services/StillContext.cs` waits without them, for 2 seconds at most.
+
 - Helix's PBR writes light x colour without encoding it: give factors, vertex colours and lights in screen space. With
   `VertexColorBlendingFactor = 1` vertex colours stand in place of the picture, not on it.
 - A model is up to three times in packs.rpf under one name: the finest is the largest, then the first (`People::best`).
@@ -1262,10 +1265,21 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
   A larger bank isn't heard: with tones in the exhaust's recordings (a pitch for each level; `rigs/exl.lua`), banks of 1,992,704 and 5,486,592 bytes gave them in 0 to 3% of the
   windows at idle, 1,128,448 and 2,273,280 in 100%, on stock and all three upgrades (92 to 100% on the converted Silvia). `sounds::build` leaves out turns
   (`grains::thin`), then bits, until a bank fits. Tones can't be told while the engine revs: the turns are too short.
-- **Turbo [game]**: a car's slot `turbo` is an object of type 174: four of type 90 (stock and three upgrades) or 218 (none). Type 90: +12 the volume in hundredths of a decibel, +16 the
-  whistle, +20 the blow-off. The whistle's wrapper (type 6, 23 bytes) has a low-pass filter in Hz at +5: 1,200 to 2,900 on penumbraff. The game takes the entry by the
-  vehicle's number F875C88C (0x6c9580), 0 without one: with the last turbo of penumbraff's shop fitted by script it was the stock entry. Six of type 90 no car has
-  (one shares its whistle: five or six are used, `spare_turbos`). +20 dB against -60 dB on all four: after lifting off 4 to 8 kHz is 21 dB louder. The clear sound was not listened to by us.
+- **Turbo [game]** (2026-12-23, tones in the game's sounds, recorded with the radio locked): a car's slot `turbo` is an object of type 174: four of type 90 (stock and
+  three upgrades) or 218 (none). Type 90: +12 a volume in hundredths of a decibel, +16 the whistle, +20 an air rush every car shares. The whistle is a wrapper (type 6, 23 bytes):
+  +5 **its own volume** in hundredths of a decibel (1,200 to 2,900 on penumbraff; not a filter in Hz, as noted before: with 16,000 there tones of 3.3 and 7 kHz were 38 and 30 dB
+  louder), +11 the row of what is under it. Under it a node of type 44 names the sound heard under boost, at one pitch, and a node of type 3 two hisses that go round by turns and follow the
+  engine (`damage_core.awc` b90bf025 and c76c0ce5, their volume at +5 of a type 6, -24 to -18 dB). **There is no blow-off valve.** Ends of type 12, 17 bytes: +4 the frequency
+  sound is cut under, +6 the bank, +10 the recording. Six turbos of type 90 no car has; four are of the right form (`spare_turbos`), two of them with an end of their own.
+  - `sounds::tune` puts Forza's whistle (`Turbo_Turbine_*_Tbo.zip`, its fastest loop) in one of eight looped recordings of damage_core.awc that no sound names. The two volumes
+    together are 3,900 at most: at some 5,300 the owner's ears hurt.
+  - **damage_core.awc can't grow**: one larger than the game's is not heard at all, its crashes neither. `Bank::fitting_packet` keeps each recording in the pages it had.
+  - The blow-off valve of a converted car is in its engine's recording off the throttle (`forza_sound::Turning::blow`): the turns from the highest speed down to 55% of it have the valve in
+    order, so lifting off plays it.
+  - Measured in videos of Forza (an upgraded Supra RZ, 42 blow-offs found by their recordings): `BOV_<name>_Small|Medium|Large` by the boost, the profile's Race column, one of
+    four at its own pitch, once a lift-off, 12 dB under the engine at full throttle to the ear; the turbo's whistle about 19 under. The dyno plays them so (`RecordedEngine.Turbo`).
+- **What Forza plays (2026-12-23)**: `ModularCars/<car>-Engine.xml` has the packs at each upgrade, `RPMScalar`, the turbo's `Profile`, `TurboBOV`, `Burbles`; `Cars/ModularCarConfig.xml` turns
+  profiles into banks at each upgrade; `EngineSynth/<pack>.xml` has how loud a pack is by throttle and speed. A sound mod's are in `mediapc/audio` and go first, `--original` leaves them out.
 - **Spare engines (2026-12-21, test `research_spare`; [game]).** 215 engine objects are named by cars; of the same type and size (540
   bytes) there are 32 that no car names, with all six roles, none of whose role recordings a car plays. Their banks are in
   `core.vehicles.engines`, unnamed (found by their recording ids). A car's slot names one with one word, the spare's row in the table of

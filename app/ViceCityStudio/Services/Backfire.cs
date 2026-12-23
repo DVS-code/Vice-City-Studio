@@ -50,14 +50,18 @@ public static class Backfire
     {
         var cars = Forza.CarsFolder(App.Settings.ForzaFolder) ?? Forza.FindCars();
         for (var at = cars; at != null; at = Path.GetDirectoryName(at))
-            if (Directory.Exists(Path.Combine(at, "mediapc", "audio", "FMODBanks"))) return at;
+            if (Directory.Exists(Path.Combine(at, "mediapc", "audio", "FMODBanks")) || Directory.Exists(Path.Combine(at, "media", "Audio", "FMODBanks"))) return at;
         return null;
     }
 
-    /// <summary>The names of Forza's backfire banks (V8, I4, Rotary ...).</summary>
-    public static List<string> Banks(string root) =>
-        Directory.EnumerateFiles(Path.Combine(root, "mediapc", "audio", "FMODBanks"), "Backfire_*.assets.bank")
-            .Select(f => Path.GetFileName(f)["Backfire_".Length..^".assets.bank".Length]).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+    /// <summary>The names of Forza's backfire banks (V8, I4, Rotary ...).
+    /// Where a sound mod changed them, its own come first and Forza's after them (<see cref="BlowOff.Vanilla"/> before the name).</summary>
+    public static List<string> Banks()
+    {
+        IEnumerable<string> In(bool vanilla) => Forza.Banks(vanilla) is not { } at ? Enumerable.Empty<string>() : Directory.EnumerateFiles(at, "Backfire_*.assets.bank")
+            .Select(f => Path.GetFileName(f)["Backfire_".Length..^".assets.bank".Length]).OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
+        return Forza.HasModdedSounds ? In(false).Concat(In(true).Select(n => BlowOff.Vanilla + n)).ToList() : In(true).ToList();
+    }
 
     private static string SoundsFolder => Path.Combine(App.Settings.WorkFolder, "backfire", "forza");
 
@@ -67,8 +71,13 @@ public static class Backfire
         var dir = Path.Combine(SoundsFolder, bank);
         if (!Directory.Exists(dir) || !Directory.EnumerateFiles(dir, "*.wav").Any())
         {
+            bool vanilla = bank.StartsWith(BlowOff.Vanilla) || !Forza.HasModdedSounds;
+            var (plain, to) = (bank.StartsWith(BlowOff.Vanilla) ? bank[BlowOff.Vanilla.Length..] : bank, Path.Combine(SoundsFolder, "read"));
             var root = ForzaRoot() ?? throw new ToolException("Forza Horizon 6 wasn't found: pick its folder in Settings.");
-            ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, new[] { "backfire-forza", "--forza", root, "--bank", bank, "--out", SoundsFolder }), "Reading Forza's backfire sounds");
+            ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, new[] { "backfire-forza", "--forza", root, "--folder", Forza.Banks(vanilla) ?? "", "--bank", plain, "--out", to }), "Reading Forza's backfire sounds");
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            Directory.CreateDirectory(SoundsFolder);
+            Directory.Move(Path.Combine(to, plain), dir);
         }
         return Directory.EnumerateFiles(dir, "*.wav").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }

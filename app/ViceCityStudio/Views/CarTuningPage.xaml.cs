@@ -294,8 +294,10 @@ public sealed partial class CarTuningPage : Page
 
     private static readonly (string Name, EngineVoice? Voice)[] Voices =
     {
-        ("The car's own", null), ("Four cylinders", new(4, false, false, true)), ("Four cylinders, turbo", new(4, true, false, true)), ("Six cylinders", new(6, false, false, true)),
-        ("V8", new(8, false, false, true)), ("V10", new(10, false, false, true)), ("V12", new(12, false, false, true)), ("Diesel", new(6, true, true, false)),
+        ("The car's own", null), ("Three cylinders, turbo", new(3, true, false, true)), ("Four cylinders", new(4, false, false, true)), ("Four cylinders, turbo", new(4, true, false, true)),
+        ("Five cylinders, turbo", new(5, true, false, true)), ("Straight six", new(6, false, false, true)), ("Straight six, turbo", new(6, true, false, true)),
+        ("V6", new(6, false, false, true, true)), ("V6, turbo", new(6, true, false, true, true)), ("V8", new(8, false, false, true)), ("V8, turbo", new(8, true, false, true)),
+        ("V10", new(10, false, false, true)), ("V12", new(12, false, false, true)), ("V12, turbo", new(12, true, false, true)), ("W16, turbo", new(16, true, false, true)), ("Diesel", new(6, true, true, false)),
     };
 
     private string? _problem;
@@ -319,7 +321,7 @@ public sealed partial class CarTuningPage : Page
 
     private void FillGears()
     {
-        GearBox.ItemsSource = _draft.Ratios.Select((_, i) => $"Pull in gear {i + 1}").ToList();
+        if (GearBox.Items.Count != _draft.Ratios.Length) GearBox.ItemsSource = _draft.Ratios.Select((_, i) => $"Pull in gear {i + 1}").ToList();
         if (_draft.Ratios.Length > 0) GearBox.SelectedIndex = DynoCar.PullGear(_handling?.Game.Ratios ?? _draft.Ratios);
     }
 
@@ -327,7 +329,7 @@ public sealed partial class CarTuningPage : Page
     private EngineSource Synth(DynoCar car, float rpm)
     {
         var voice = Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice;
-        EngineSource made = voice == null && _recordings is { } own ? new RecordedEngine(own) : new EngineSynth(voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque));
+        EngineSource made = voice == null && (_forza ?? _recordings) is { } own ? new RecordedEngine(own) : new EngineSynth(voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque));
         (made.Rpm, made.Redline, made.Volume) = (rpm, car.Redline, (float)VolumeSlider.Value / 100);
         return made;
     }
@@ -335,16 +337,68 @@ public sealed partial class CarTuningPage : Page
     /// <summary>Reads what the car shown is heard with in the game, or in the mod of a converted car.</summary>
     private async Task LoadVoiceAsync(int show, VehicleInfo vehicle, SavedPartsMod? car)
     {
-        _recordings = null;
+        _recordings = _forza = null;
         VoiceNote.Text = "Reading the car's recordings…";
         EngineRecordings? found = null;
-        try { found = await Sounds.EngineAsync(vehicle.Name, car?.Folder); }
+        try
+        {
+            // Forza's own way of playing it where it is one of Forza's: the game's turns can't carry a blow-off valve
+            if (car != null && await EngineSounds.HearModAsync(car.Folder) is { } forza) found = forza.As(true);
+            else found = await Sounds.EngineAsync(vehicle.Name, car?.Folder);
+        }
         catch (Exception ex) { App.Log($"tuning sound of {vehicle.Name}: {ex}"); }
         if (show != _shows) return;
         _recordings = found;
         VoiceNote.Text = found == null ? "This car has no recordings that can be played here, so its sound is made up."
             : found.FromMod ? $"The recordings in {car!.Name}." : "The game's recordings.";
         if (found != null && VoiceBox.SelectedIndex <= 0) ChangeVoice();
+    }
+
+    /// <summary>An engine of Forza that was picked to be heard instead of the car's own, until another car is shown.</summary>
+    private EngineRecordings? _forza;
+
+    private async void Forza_Click(object sender, RoutedEventArgs e)
+    {
+        SoundButton.Flyout.Hide();
+        if (_vehicle is not { } vehicle) return;
+        int show = _shows;
+        var car = _car;
+        var dialog = new ForzaEngineDialog(car is { Converted: true } ? car.Folder : null) { XamlRoot = XamlRoot };
+        if (await dialog.PickAsync() is not { } sound || show != _shows) return;
+        await ForzaEngineAsync(show, vehicle, car, sound, dialog.OnCar, dialog.Pops);
+    }
+
+    /// <summary>Plays an engine of Forza on the rollers, and gives it to the converted car when <paramref name="keep"/>.</summary>
+    private async Task ForzaEngineAsync(int show, VehicleInfo vehicle, SavedPartsMod? car, EngineSound sound, bool keep, string? pops = null)
+    {
+        ForzaButton.IsEnabled = false;
+        var name = Path.GetFileNameWithoutExtension(sound.Engine ?? sound.Exhaust);
+        VoiceNote.Text = $"Reading {name}…";
+        try
+        {
+            var heard = await EngineSounds.HearAsync(sound);
+            if (show != _shows) return;
+            _forza = heard;
+            VoiceBox.SelectedIndex = 0;
+            VoiceNote.Text = heard == null ? $"{name} can't be played here." : $"Forza's {name}, only heard here.";
+            ChangeVoice();
+            if (!keep || car == null || heard == null) return;
+            VoiceNote.Text = $"Putting {name} on the car…";
+            var said = await EngineSounds.ChangeAsync(car.Folder, vehicle.Name, car.AddOn, sound, pops);
+            if (Path.GetFullPath(EditMod.Folder).Equals(Path.GetFullPath(car.Folder), StringComparison.OrdinalIgnoreCase))
+            {
+                ReadBackfire();
+                _ = LoadTuneAsync(vehicle);
+            }
+            EditMod.Raise();
+            if (show == _shows) VoiceNote.Text = $"{name} is on the car now: install the mod to hear it in the game. {said}".TrimEnd();
+        }
+        catch (Exception ex)
+        {
+            App.Log($"tuning Forza engine: {ex}");
+            if (show == _shows) VoiceNote.Text = ex.Message;
+        }
+        finally { ForzaButton.IsEnabled = true; }
     }
 
     private void Run_Click(object sender, RoutedEventArgs e)
@@ -638,7 +692,7 @@ public sealed partial class CarTuningPage : Page
             if (show != _shows) return;
             if (car != null) Hint($"Loading {car.Name}…", true);
             _ = LoadVoiceAsync(show, vehicle, car);
-            (_carFolder, _carPops) = (car?.Folder, null);
+            (_car, _carFolder, _carPops) = (car, car?.Folder, null);
             _ = LoadPopsAsync();
             _ = LoadTuneAsync(vehicle);
             var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car));
@@ -712,6 +766,93 @@ public sealed partial class CarTuningPage : Page
             case "over": while (_run != null) await Task.Delay(100); break;
             case "pull-gear": GearBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture) - 1; break;
             case "heard": for (int i = 0; i < 600 && VoiceNote.Text.StartsWith("Reading"); i++) await Task.Delay(100); return $"{VoiceNote.Text} {_recordings?.Parts.Count} parts; playing {_synth?.GetType().Name}";
+            case "sweep":   // sweep | seconds: points along the chart as fast as a mouse does, with the page drawing it again now and then
+            {
+                int reads = 0;
+                var until = DateTime.UtcNow.AddSeconds(double.Parse(a[2], CultureInfo.InvariantCulture));
+                while (DateTime.UtcNow < until)
+                {
+                    for (int i = 0; i < 40; i++, reads++) Chart.Read(new(_random.NextDouble() * Chart.ActualWidth, 50));
+                    if (_random.Next(20) == 0) UpdateSheet();
+                    await Task.Delay(1);
+                }
+                return $"{reads} reads";
+            }
+            case "waits": return $"{StillContext.Waits} waits on the window's thread, {StillContext.Waited.Count} of them for something\n{string.Join("\n----\n", StillContext.Waited.Select(w => string.Join("\n", w.Split('\n').Skip(2).Take(9))).Distinct().Take(6))}";
+            case "wait-in-frame":   // wait-in-frame | times: waits for another thread while a frame is drawn, and counts what the window's thread does meanwhile
+            {
+                int times = int.Parse(a[2], CultureInfo.InvariantCulture), done = 0, inside = 0, after = 0;
+                bool waiting = false;
+                void Frame(object? s, object e)
+                {
+                    if (done >= times || waiting) return;
+                    done++;
+                    using var gate = new ManualResetEvent(false);
+                    new Thread(() =>
+                    {
+                        for (int i = 0; i < 5; i++) { DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => { if (waiting) inside++; else after++; }); Thread.Sleep(5); }
+                        gate.Set();
+                    }).Start();
+                    waiting = true;
+                    gate.WaitOne();
+                    waiting = false;
+                }
+                CompositionTarget.Rendering += Frame;
+                for (int i = 0; i < 200 && done < times; i++) await Task.Delay(50);
+                CompositionTarget.Rendering -= Frame;
+                await Task.Delay(200);
+                return $"{done} waits; the window's thread did {inside} things in the middle of them and {after} after";
+            }
+            case "needs-me":   // waits for something that needs this very thread: a frozen window without the end of StillContext.Still
+            {
+                var gate = new ManualResetEvent(false);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                new Thread(() => { DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => gate.Set()); }).Start();
+                bool came = gate.WaitOne(20000);
+                return $"{(came ? "went on" : "FROZEN")} after {clock.Elapsed.TotalSeconds:0.0} s";
+            }
+            case "open-lists":   // open-lists | model, gears, voice, pops, kinds, whistle or valve | times: picks from it while it is open, as with the mouse, and has the page fill its lists
+            {
+                var box = a[2] switch { "model" => ModelBox.TestBox, "gears" => GearBox, "voice" => VoiceBox, "pops" => PopsBox, "kinds" => PopKindBox, "whistle" => WhistleBox, _ => ValveBox };
+                if (a[2] == "voice") { SoundButton.Flyout.ShowAt(SoundButton); await Task.Delay(300); }
+                for (int i = 0, times = a.Length > 3 ? int.Parse(a[3], CultureInfo.InvariantCulture) : 3; i < times; i++)
+                {
+                    box.StartBringIntoView();
+                    box.Focus(FocusState.Programmatic);
+                    box.IsDropDownOpen = true;
+                    await Task.Delay(250);
+                    if (a.Length > 4) { FillGears(); ReadBackfire(); _ = LoadTuneAsync(_vehicle!); await Task.Delay(1500); }
+                    box.SelectedIndex = (box.SelectedIndex + 1) % Math.Max(1, box.Items.Count);
+                    await Task.Delay(30);
+                    box.IsDropDownOpen = false;
+                    await Task.Delay(1200);
+                }
+                SoundButton.Flyout.Hide();
+                return $"{box.Items.Count} items at {box.SelectedIndex}";
+            }
+            case "forza-open":   // the window that picks an engine of Forza, for a picture
+            {
+                var asks = new ForzaEngineDialog(_car is { Converted: true } ? _car.Folder : null) { XamlRoot = XamlRoot };
+                _ = asks.PickAsync();
+                await Task.Delay(500);
+                return await asks.TestAsync(a.Length > 2 && a[2] == "vanilla");
+            }
+            case "forza-own":   // forza-own | vanilla or modded: puts the car's own sound in Forza on it
+            {
+                bool own = a.Length > 2 && a[2] == "vanilla";
+                var look = await EngineSounds.LookAsync(EngineSounds.CarOf(_car!.Folder)!, own);
+                var sound = look.Whole(own)!;
+                await ForzaEngineAsync(_shows, _vehicle!, _car, sound, true, look.Backfire);
+                return $"{VoiceNote.Text} {sound}";
+            }
+            case "forza":   // forza | engine | exhaust | vanilla or modded | keep: hears it, and puts it on the car
+            {
+                var packs = await EngineSounds.PacksAsync(a.Length > 4 && a[4] == "vanilla");
+                string? Pack(string n) => packs.Packs.FirstOrDefault(p => p.Name == n)?.File;
+                var engine = Pack(a[2]) ?? throw new ToolException($"no {a[2]}");
+                await ForzaEngineAsync(_shows, _vehicle!, _car, new(engine, Pack(a[3]), null, EngineSounds.IntakeOf(engine, packs.Packs), null, null, a.Length > 4 && a[4] == "vanilla"), a.Length > 5 && a[5] == "keep");
+                return $"{VoiceNote.Text} {_forza?.Parts.Count} parts";
+            }
             case "voice": VoiceBox.SelectedIndex = int.Parse(a[2], CultureInfo.InvariantCulture); break;
             case "keep": Keep_Click(this, null!); return string.Join(", ", (SlotList.ItemsSource as List<KeptRun>)!.Select(k => $"{k.Name}: {k.Figures}"));
             case "slot": Compare(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;
