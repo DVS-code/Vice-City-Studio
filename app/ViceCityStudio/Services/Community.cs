@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -19,7 +20,7 @@ public sealed record SharedMod(long Id, string Name, string Category, string Des
 /// <param name="MaxSize">the largest file the site takes, in bytes</param>
 public sealed record SiteAccount(string Name, long MaxSize, IReadOnlyList<SharedMod> Mods);
 
-/// <summary>Shares mods on vicecitymodz.com. Nothing is sent or looked up until the user presses Share.</summary>
+/// <summary>Mods on vicecitymodz.com: sharing them, and the asset library. Nothing is looked up until the user opens the library or presses Share.</summary>
 public static class Community
 {
     public static string Site { get; } =
@@ -83,6 +84,52 @@ public static class Community
         var me = (await AskAsync(HttpMethod.Get, "/api/me", key, null, Short, stop)).Body!;
         return new SiteAccount(me["name"]!.GetValue<string>(), me["maxSize"]!.GetValue<long>(), me["assets"]!.AsArray()
             .Select(a => new SharedMod(a!["id"]!.GetValue<long>(), a["name"]!.GetValue<string>(), a["category"]!.GetValue<string>(), a["description"]!.GetValue<string>())).ToList());
+    }
+
+    public static string PageOf(long id) => $"{Site}/assets/{id}";
+
+    /// <summary>A page of the asset library, and whether there is another. The key, when there is one, brings the user's own ratings.</summary>
+    public static async Task<(List<LibraryMod> Mods, bool More)> BrowseAsync(string? key, string category, string sort, string search, int page, bool mine, CancellationToken stop)
+    {
+        var path = $"/api/assets?cat={category}&sort={sort}&page={page}&q={Uri.EscapeDataString(search)}{(mine ? "&mine=1" : "")}";
+        var o = (await AskAsync(HttpMethod.Get, path, key, null, Short, stop)).Body!;
+        return (o["assets"]!.AsArray().Select(a => new LibraryMod(a!["id"]!.GetValue<long>(), a["name"]!.GetValue<string>(), a["author"]!.GetValue<string>(), a["category"]!.GetValue<string>(),
+            a["description"]!.GetValue<string>(), a["picture"]?.GetValue<string>() is { } p ? Site + p : null, a["size"]!.GetValue<long>(), a["sha256"]!.GetValue<string>(), a["downloads"]!.GetValue<long>(),
+            a["rating"]!.GetValue<double>(), a["ratings"]!.GetValue<int>(), a["myStars"]!.GetValue<int>(), a["mine"]!.GetValue<bool>(), a["scripts"]!.GetValue<bool>(), a["actions"]!.GetValue<bool>())).ToList(),
+            o["more"]!.GetValue<bool>());
+    }
+
+    /// <summary>Gives a mod 1 to 5 stars. Returns its average and how many rated it.</summary>
+    public static async Task<(double Average, int Count)> RateAsync(string key, long id, int stars, CancellationToken stop)
+    {
+        var o = (await AskAsync(HttpMethod.Post, $"/api/assets/{id}/rate", key, Json(new JsonObject { ["stars"] = stars }), Short, stop)).Body!;
+        return (o["average"]!.GetValue<double>(), o["ratings"]!.GetValue<int>());
+    }
+
+    /// <summary>Downloads a mod's .zip and makes sure it is the file the library lists.</summary>
+    public static async Task DownloadAsync(LibraryMod mod, string? key, string to, IProgress<double> part, CancellationToken stop)
+    {
+        using var ask = new HttpRequestMessage(HttpMethod.Get, $"{Site}/assets/{mod.Id}/download");
+        if (key != null) ask.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var answer = await Http.SendAsync(ask, HttpCompletionOption.ResponseHeadersRead, stop).WaitAsync(TimeSpan.FromSeconds(60), stop);
+        if (!answer.IsSuccessStatusCode)
+            throw new SiteException(answer.StatusCode, answer.StatusCode == HttpStatusCode.NotFound ? "It is no longer in the library." : "The file is not reachable. Try again later.");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await using (var from = await answer.Content.ReadAsStreamAsync(stop))
+        await using (var file = File.Create(to))
+        {
+            var buffer = new byte[1 << 17];
+            long done = 0;
+            for (int n; (n = await from.ReadAsync(buffer, stop).AsTask().WaitAsync(TimeSpan.FromSeconds(60), stop)) > 0;)
+            {
+                if ((done += n) > mod.Size) break;
+                hash.AppendData(buffer, 0, n);
+                await file.WriteAsync(buffer.AsMemory(0, n), stop);
+                part.Report((double)done / Math.Max(1, mod.Size));
+            }
+        }
+        if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(mod.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The download is damaged, or the mod was just updated. Refresh and try again.");
     }
 
     /// <summary>Makes the key useless on the site too.</summary>

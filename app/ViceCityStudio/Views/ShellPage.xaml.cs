@@ -13,6 +13,7 @@ public sealed partial class ShellPage : Page
     internal static readonly Dictionary<string, Type> Pages = new()
     {
         ["Home"] = typeof(HomePage),
+        ["Library"] = typeof(LibraryPage),
         ["Viewer"] = typeof(ViewportPage),
         ["Archives"] = typeof(ArchiveBrowserPage),
         ["Vehicles"] = typeof(VehiclesPage),

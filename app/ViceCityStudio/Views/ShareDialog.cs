@@ -24,13 +24,15 @@ public sealed class ShareDialog : ContentDialog
     private readonly TextBlock _pictureName = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 300 };
     private readonly TextBlock _note = new() { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _form;
+    private readonly bool _onlyLogin;
     private Step _step;
     private SiteAccount? _account;
     private string? _key, _picture, _page;
 
-    private ShareDialog(XamlRoot root, string folder, string name)
+    private ShareDialog(XamlRoot root, string folder, string name, bool onlyLogin = false)
     {
         XamlRoot = root;
+        _onlyLogin = onlyLogin;
         _folder = folder;
         _name.Text = name.Length > 60 ? name[..60] : name;
         foreach (var (id, label) in Community.Categories) _category.Items.Add(new ComboBoxItem { Content = label, Tag = id });
@@ -39,7 +41,7 @@ public sealed class ShareDialog : ContentDialog
             Spacing = 12, Visibility = Visibility.Collapsed,
             Children = { _name, _category, _description, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _pick, _pictureName } }, _note }
         };
-        Title = "Share on vicecitymodz.com";
+        Title = onlyLogin ? "Log in to vicecitymodz.com" : "Share on vicecitymodz.com";
         Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, MinWidth = 420, Children = { _text, _code, _bar, _form } } };
         _name.TextChanged += (_, _) => Check();
         _category.SelectionChanged += (_, _) => Check();
@@ -66,6 +68,15 @@ public sealed class ShareDialog : ContentDialog
     {
         try { await new ShareDialog(root, folder, name).ShowAsync(); }
         catch (System.Runtime.InteropServices.COMException) { }   // another dialog is open
+    }
+
+    /// <summary>Logs in with Discord, for what else needs it. Whether somebody is logged in now.</summary>
+    public static async Task<bool> LoginAsync(XamlRoot root)
+    {
+        var dialog = new ShareDialog(root, "", "", onlyLogin: true);
+        try { await dialog.ShowAsync(); }
+        catch (System.Runtime.InteropServices.COMException) { return false; }   // another dialog is open
+        return dialog._account != null;
     }
 
     private void Go(Step step, string text)
@@ -101,8 +112,9 @@ public sealed class ShareDialog : ContentDialog
         try
         {
             _key ??= CommunityKey.Read();
-            if (_key == null) { Go(Step.Login, "Log in once to share mods. Your browser opens."); return; }
+            if (_key == null) { Go(Step.Login, "Log in once to share and rate mods. Your browser opens."); return; }
             _account = await Community.AccountAsync(_key, _stop.Token);
+            if (_onlyLogin) { Hide(); return; }
             if (Same is { } old)
             {
                 if (_description.Text.Length == 0) _description.Text = old.Description;
@@ -113,7 +125,7 @@ public sealed class ShareDialog : ContentDialog
         catch (SiteException ex) when (ex.Status == HttpStatusCode.Unauthorized)
         {
             Forget();
-            Go(Step.Login, "Log in again to share mods. Your browser opens.");
+            Go(Step.Login, "Log in again. Your browser opens.");
         }
         catch (Exception ex) { Failed(ex); }
     }

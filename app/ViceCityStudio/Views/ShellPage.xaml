@@ -38,6 +38,10 @@
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE80F;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
 
+                <NavigationViewItem Content="Asset Library" Tag="Library">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE719;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+
                 <NavigationViewItem Content="3D Viewer" Tag="Viewer">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xF158;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
