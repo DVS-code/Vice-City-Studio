@@ -9,7 +9,7 @@ Then pick a tool on the left. The round **?** beside a page's title opens its do
 
 Every editor works the same way: change something, give the mod a name, press **Save**, then **Install in game**. Start the game to see it.
 
-- A mod is a folder in `Documents\Vice City Studio\Mods`. It holds only what you changed.
+- A mod is a folder in your **Mod projects folder**, which you choose in Game Setup. It holds only what you changed.
 - The game's own files are never changed. Removing a mod in the **Mod Manager** puts everything back.
 - Several editors can save into the same mod: give it the same name.
 

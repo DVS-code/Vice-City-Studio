@@ -1678,7 +1678,7 @@ public sealed partial class PartsPage : Page
                     io.Message.Contains("access is denied", StringComparison.OrdinalIgnoreCase) ||
                     io.Message.Contains("denied", StringComparison.OrdinalIgnoreCase));
             var blocked = access
-                ? "Windows denied a write while saving. Check antivirus or Windows Controlled Folder Access and allow Vice City Studio to write to Documents.\n"
+                ? "Windows denied a write while saving. Check antivirus or Windows Controlled Folder Access and allow Vice City Studio to write to your mod projects folder.\n"
                 : "";
             Result(InfoBarSeverity.Error, "Not saved", $"{blocked}{ex.Message}{path}\nBuild folder: {build}\nMod folder: {folder}");
             return null;
