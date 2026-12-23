@@ -8,7 +8,7 @@
   [**Download**](https://github.com/DVS-code/Vice-City-Studio/releases/latest) · [Documentation](docs/01-start.md) · [Changelog](CHANGELOG.md) · [Report a problem](https://github.com/DVS-code/Vice-City-Studio/issues)
 </div>
 
-![The Part Editor with a door pulled off a Vitello](docs/images/part-editor.png)
+![The Car Tuning Shop after a dyno pull, with a flame from the exhaust](docs/images/car-tuning.png)
 
 ## What it does
 
@@ -21,7 +21,7 @@
 | **Character Converter** | Puts your own rigged character on a skeleton of the game |
 | **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
 | **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
-| **Car Tuning Shop** | Simulates a dyno pull from the car's handling data; changes torque and gearing |
+| **Car Tuning Shop** | Runs a car on a dyno with its engine's sound; changes torque, gearing, turbo and backfire, and plays engines from your copy of Forza Horizon 6 |
 | **Animation Editor** | Plays the game's animations, poses and changes them, adds your own, or puts movement from Blender or Mixamo in their place |
 | **Map Editor** | Shows the whole map with its roads, lights, collision and navigation, at any time of day; moves, copies, removes and adds objects; changes where people walk and what is solid |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
@@ -41,9 +41,15 @@
 | **Save Editor** | Edits saves of the PC port, PS5 and Xbox (beta) |
 | **Plugins** | Adds tools made by others, in Python, .NET or any other language |
 
-| Menu Editor | File Editor |
+| Part Editor | Map Editor |
 |---|---|
-| ![The Menu Editor with a changed pause menu](docs/images/menu-editor.png) | ![The File Editor with the pause menu's icons](docs/images/file-editor.png) |
+| ![The Part Editor with a car's doors, hood and trunk open](docs/images/part-editor.png) | ![The Map Editor over the city](docs/images/map-editor.png) |
+| **Livery Editor** | **Animation Editor** |
+| ![The Livery Editor with stripes and a number on a car](docs/images/livery-editor.png) | ![The Animation Editor with a pose being turned by hand](docs/images/animation-editor.png) |
+| **Character Editor** | **Outfit Editor** |
+| ![The Character Editor with a character's face](docs/images/character-editor.png) | ![The Outfit Editor with a character's clothes](docs/images/outfit-editor.png) |
+| **Menu Editor** | **Home** |
+| ![The Menu Editor with new words on the pause menu](docs/images/menu-editor.png) | ![The Home page with all the tools](docs/images/home.png) |
 
 ## Install
 
