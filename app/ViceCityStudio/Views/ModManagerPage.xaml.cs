@@ -163,6 +163,18 @@ public sealed partial class ModManagerPage : Page
         await RefreshAsync();
     }
 
+    private async void ShareFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (await SetupPage.PickFolderAsync() is { } folder) await ShareDialog.ShowAsync(XamlRoot, folder, new DirectoryInfo(folder).Name);
+    }
+
+    private async void Share_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string name }) return;
+        if (ModInstaller.ProjectOf(name) is { } folder) await ShareDialog.ShowAsync(XamlRoot, folder, name);
+        else await RefreshAsync();
+    }
+
     private async void Uninstall_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string name }) return;

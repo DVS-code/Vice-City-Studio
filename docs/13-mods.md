@@ -6,6 +6,7 @@ Two mods can change the same file, for example each a car's handling, or each a 
 
 - **Install mod folder** adds a mod; **Uninstall** takes one out and keeps its folder, so you can install it again.
 - **Delete…** uninstalls a mod and deletes its folder from your Vice City Studio mods folder. This is permanent: the folder does not go to the Recycle Bin. The button only shows for mods whose folder is there. A mod you installed from somewhere else keeps its files.
+- **Share…** uploads a mod to [vicecitymodz.com](https://vicecitymodz.com), where everyone can download and rate it. The first time, your browser opens and you log in with Discord. Only what gets installed is uploaded, not the pictures and models you made the mod from. Share it again under the same name to update it: its downloads and ratings stay. **Share mod folder…** does the same for a mod that isn't installed.
 - **Redeploy** builds all mods again. Do this after a game update, or when the page says that mods were installed with an older version.
 - **Last run** shows which changes the game took in its last run.
 

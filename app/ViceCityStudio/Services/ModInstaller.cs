@@ -102,6 +102,16 @@ public static class ModInstaller
         return result.Ok ? null : result.Combined;
     }
 
+    /// <summary>Makes sure a mod's list of files is there and complete, and that the mod passes the check. Null when good, else what is wrong.</summary>
+    public static async Task<string?> ReadyAsync(string folder, Action<string>? log = null)
+    {
+        if (!ModActions.HasGameFiles(folder)) return ModActions.Any(folder) ? null : "There is no mod in this folder.";
+        if (!File.Exists(Path.Combine(folder, "vicerpf-mod.json")) || await Task.Run(() => Unlisted(folder)) != null)
+            return await PackageAsync(folder, ModActions.NameOf(folder), log);
+        var check = await Vicerpf.ModCheckAsync(folder, log);
+        return check.Ok ? null : check.Combined;
+    }
+
     /// <summary>A file for the game that is in a mod made here but not in its list of files, which is all that gets installed: an editor put it
     /// there after the mod was saved (a rim or tyre from outside the game). Null when there is none.</summary>
     private static string? Unlisted(string folder)

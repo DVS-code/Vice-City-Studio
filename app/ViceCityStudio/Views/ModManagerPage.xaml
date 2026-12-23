@@ -20,6 +20,7 @@
             <local:PageTitle Text="Mod Manager" Topic="mods"/>
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
                 <AppBarButton Icon="Add" Label="Install mod folder…" Click="InstallFolder_Click"/>
+                <AppBarButton Icon="Upload" Label="Share mod folder…" Click="ShareFolder_Click" ToolTipService.ToolTip="Upload a mod to vicecitymodz.com"/>
                 <AppBarButton Icon="Refresh" Label="Refresh" Click="Refresh_Click"/>
                 <AppBarButton Label="Redeploy" Click="Redeploy_Click" ToolTipService.ToolTip="Build all mods again, after a game update">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE895;"/></AppBarButton.Icon>
@@ -72,6 +73,8 @@
                                                    ToolTipService.ToolTip="{x:Bind SharedDetail}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Content="Share…" Tag="{x:Bind Name}" Click="Share_Click" Visibility="{x:Bind DeleteVisibility}"
+                                                ToolTipService.ToolTip="Upload it to vicecitymodz.com"/>
                                         <Button Content="Uninstall" Tag="{x:Bind Name}" Click="Uninstall_Click" ToolTipService.ToolTip="Take it out of the game and keep its folder"/>
                                         <Button Content="Delete…" Tag="{x:Bind Name}" Click="Delete_Click" Visibility="{x:Bind DeleteVisibility}"
                                                 ToolTipService.ToolTip="Uninstall it, and delete its folder for good"/>
