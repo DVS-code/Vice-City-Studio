@@ -73,13 +73,41 @@ pub(super) fn material(x: &mut Model, reader: &Reader, game: &Path) -> Result<(u
         return Ok((i, Vec::new()));
     }
     let had = pictures(x, None);
-    let i = graft(x, &Model::open(reader, game, FROM)?)?;
+    let from = Model::open(reader, game, FROM)?;
+    let i = graft(x, &from, own(&from).context("no emitter's material to copy")?)?;
+    ensure!(own(x) == Some(i), "the emitter's material didn't arrive");
     Ok((i, pictures(x, Some(i)).difference(&had).copied().collect()))
 }
 
-/// Copies the emitter's material of `from` into `x`.
-fn graft(x: &mut Model, from: &Model) -> Result<usize> {
-    let i = own(from).context("no emitter's material to copy")?;
+/// Has geometries drawn with other materials of the model: `(level, geometry, the material's number)`. The game's models never have two
+/// meshes of one material in the same list of meshes, and it draws only the first of such (2026-12-22: a converted Silvia had no right
+/// door and no mirrors), so a mesh whose list has the material already gets a copy of it.
+pub(super) fn dress(x: &mut Model, geometries: &[(usize, usize, usize)]) -> Result<()> {
+    let of = |x: &Model, level: usize, g: usize| x.l.models.iter().position(|(l, m)| *l == level && m.drawable == 0 && m.geoms.contains(&g)).context("no such geometry");
+    // the copies there are, and which lists use which materials now
+    let mut copies: Vec<(usize, usize)> = Vec::new();
+    let mut used: Vec<Vec<usize>> = x.l.models.iter().map(|(_, m)| m.shaders.clone()).collect();
+    for &(level, g, to) in geometries {
+        let list = of(x, level, g)?;
+        let place = x.l.models[list].1.geoms.iter().position(|&o| o == g).context("no such geometry")?;
+        let free = std::iter::once(to).chain(copies.iter().filter(|c| c.0 == to).map(|c| c.1)).find(|s| !used[list].contains(s));
+        let material = match free {
+            Some(s) => s,
+            None => {
+                let from = Model::new(x.d.clone(), x.virt)?;
+                let s = graft(x, &from, to)?;
+                copies.push((to, s));
+                s
+            }
+        };
+        repoint(x, level, g, material)?;
+        used[list][place] = material;
+    }
+    Ok(())
+}
+
+/// Copies the material `i` of `from` into `x`.
+fn graft(x: &mut Model, from: &Model, i: usize) -> Result<usize> {
     let (s, v) = (&from.d, from.virt);
     let (_, all, _) = list(from).context("no list of materials")?;
     let at = |o: usize| ptr(s, v, o).context("a material of another form");
@@ -134,10 +162,9 @@ fn graft(x: &mut Model, from: &Model) -> Result<usize> {
     d[group + 0x18..group + 0x1A].copy_from_slice(&(count as u16 + 1).to_le_bytes());
     d[group + 0x1A..group + 0x1C].copy_from_slice(&(room as u16).to_le_bytes());
     *x = Model::new(d, virt)?;
-    ensure!(own(x) == Some(count), "the emitter's material didn't arrive");
     // nothing of it may still name a place of the other model
     let (all, inside) = (base..virt, |p: usize| (base..virt).contains(&p));
-    ensure!(all.step_by(8).filter(|&o| o < array).filter_map(|o| ptr(&x.d, x.virt, o)).all(inside), "a pointer of the emitter's material was left");
+    ensure!(all.step_by(8).filter(|&o| o < array).filter_map(|o| ptr(&x.d, x.virt, o)).all(inside), "a pointer of the copied material was left");
     Ok(count)
 }
 

@@ -88,6 +88,9 @@ pub struct Plan {
     /// `replaces` itself with pictures on it: nothing is made in its place
     #[serde(default)]
     pub in_place: bool,
+    /// it keeps the picture of its file, seen from the front and from the back, as prints over all of it
+    #[serde(default)]
+    pub keep_picture: bool,
     /// `#rrggbb` of each of its materials, for the flat picture of it
     #[serde(default)]
     pub shown: Vec<String>,
@@ -463,6 +466,10 @@ pub struct Made {
     colours: Vec<[u8; 3]>,
     /// by its own bones, or only laid over the old one
     posed: bool,
+    /// whether each vertex is of the side seen from behind: a triangle's corners all are, or none, so no print is torn between the two
+    back: Vec<bool>,
+    /// what its file's pictures show of it, front and back
+    own: Vec<(&'static str, decor::Layer)>,
 }
 
 fn boxed<'a>(ps: impl Iterator<Item = &'a V3>) -> (V3, V3) {
@@ -470,10 +477,26 @@ fn boxed<'a>(ps: impl Iterator<Item = &'a V3>) -> (V3, V3) {
 }
 
 fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Result<Made> {
-    let Source { parts, bones } = source;
+    let Source { parts, bones, arms, placed } = source;
     let take = |i: usize| plan.parts.as_ref().is_none_or(|p| p.contains(&i));
     let mut parts: Vec<gs::Part> = parts.into_iter().enumerate().filter(|(i, _)| take(*i)).map(|p| p.1).collect();
     ensure!(!parts.is_empty(), "no part of the model is chosen");
+    let to = body_joints(skel);
+    // arms held another way than the game's body holds them
+    for a in &arms {
+        let s = if a.left { 1 } else { 2 };
+        let (Some(&x), Some(&y)) = (to.get(&(Arm, s)), to.get(&(Hand, s))) else { continue };
+        let turn = turn_to(a.along, minus(y, x));
+        for (i, p) in parts.iter_mut().enumerate() {
+            let of = plan.parts.as_ref().map_or(i, |l| { let mut l = l.clone(); l.sort_unstable(); l.dedup(); l[i] });
+            for (v, share) in a.shares[of].iter().enumerate().filter(|x| *x.1 > 0.0) {
+                let there = turned(&turn, minus(p.pos[v], a.shoulder));
+                p.pos[v] = std::array::from_fn(|k| p.pos[v][k] + (a.shoulder[k] + there[k] - p.pos[v][k]) * share);
+                let n = turned(&turn, p.nrm[v]);
+                p.nrm[v] = unit(std::array::from_fn(|k| p.nrm[v][k] + (n[k] - p.nrm[v][k]) * share));
+            }
+        }
+    }
     if plan.colours > 1 {
         refine(&mut parts);
     }
@@ -496,12 +519,13 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
         None
     };
     let known: Vec<(Joint, Side)> = (0..bones.len()).map(|i| known(i).unwrap_or((Spine, 0))).collect();
-    let to = body_joints(skel);
     let ways = if parts.iter().any(|p| !p.skin.is_empty()) { ways(&joints, &to) } else { None };
 
-    let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: Vec::new(), posed: ways.is_some() };
+    let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: Vec::new(), posed: ways.is_some(), back: Vec::new(), own: Vec::new() };
     let mut shade = Vec::new();
     let any_uv = parts.iter().all(|p| p.uv.len() == p.pos.len());
+    // each triangle's part and its corners there
+    let from: Vec<(usize, [u32; 3])> = parts.iter().enumerate().flat_map(|(i, p)| p.idx.chunks_exact(3).map(move |t| (i, [t[0], t[1], t[2]]))).collect();
     for p in &parts {
         let first = m.pos.len() as u32;
         for v in 0..p.pos.len() {
@@ -547,7 +571,18 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
         shade.extend(p.idx.chunks_exact(3).map(|t| colour_of(p, t)));
     }
 
-    if !m.posed {
+    if !m.posed && placed {
+        // its shoulders to the body's, and less and less down to the hips
+        let of = |s: Side| Some((arms.iter().find(|a| a.left == (s == 1))?.shoulder, *to.get(&(Arm, s))?));
+        if let (Some((a, x)), Some((b, y))) = (of(1), of(2)) {
+            let (here, there) = (mid(a, b), mid(x, y));
+            let wide = ((x[0] - y[0]) / (a[0] - b[0])).clamp(0.85, 1.15);
+            for p in &mut m.pos {
+                let k = (p[1] / here[1].max(0.1)).clamp(0.0, 1.0);
+                *p = [there[0] + (p[0] - here[0]) * (1.0 + (wide - 1.0) * k), p[1] + (there[1] - here[1]).clamp(-0.12, 0.12) * k, p[2] + (there[2] - here[2]).clamp(-0.08, 0.08) * k];
+            }
+        }
+    } else if !m.posed {
         // without a skeleton its size is all there is to go by. Most are made to the size of people, in one unit or
         // another; it hangs where the old one does, shoes stand where those do
         let new = boxed(m.pos.iter());
@@ -578,7 +613,75 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
     paint(&mut m, &shade, plan.colours.clamp(1, MATERIALS));
     m.pos.iter_mut().for_each(|p| *p = to_game(*p));
     m.nrm.iter_mut().for_each(|p| *p = to_game(*p));
+    if plan.keep_picture && parts.iter().any(|p| p.picture.is_some()) {
+        m.own = [("Front", 1.0), ("Back", -1.0)].into_iter().filter_map(|(side, sign)| Some((side, own_picture(&m, &parts, &from, sign)?))).collect();
+    }
     Ok(m)
+}
+
+/// What one sees of a garment from the front (`sign` 1) or the back, in the pictures of its file: `from` has each triangle's
+/// part and its corners there. It goes on a little past the garment's edges, for its lighter forms are not as wide everywhere.
+fn own_picture(m: &Made, parts: &[gs::Part], from: &[(usize, [u32; 3])], sign: f32) -> Option<decor::Layer> {
+    const LONG: f32 = 2048.0;
+    const PAST: usize = 10;
+    let mine: Vec<usize> = (0..from.len()).filter(|t| m.back[m.idx[3 * t] as usize] == (sign < 0.0)).collect();
+    let to = |v: u32| { let p = m.pos[v as usize]; [p[0] * sign, p[2], -p[1] * sign] };
+    let b = boxed(mine.iter().flat_map(|t| &m.idx[3 * t..3 * t + 3]).map(|v| to(*v)).collect::<Vec<_>>().iter());
+    let size = [b.1[0] - b.0[0], b.1[1] - b.0[1]];
+    let k = (LONG - 2.0 * PAST as f32) / size[0].max(size[1]);
+    if mine.is_empty() || !k.is_finite() {
+        return None;
+    }
+    let (w, h) = ((size[0] * k).ceil() as usize + 2 * PAST, (size[1] * k).ceil() as usize + 2 * PAST);
+    let mut px = vec![[0u8; 4]; w * h];
+    let mut depth = vec![f32::MIN; w * h];
+    for t in mine {
+        let q = [0, 1, 2].map(|i| { let p = to(m.idx[3 * t + i]); [(p[0] - b.0[0]) * k + PAST as f32, (b.1[1] - p[1]) * k + PAST as f32, p[2]] });
+        let (p, corners) = (&parts[from[t].0], from[t].1);
+        let area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let span = |k: usize, most: usize| (q.iter().map(|q| q[k]).fold(f32::MAX, f32::min).floor().max(0.0) as usize, (q.iter().map(|q| q[k]).fold(f32::MIN, f32::max).ceil() as usize).min(most - 1));
+        let ((x0, x1), (y0, y1)) = (span(0, w), span(1, h));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((q[1][0] - fx) * (q[2][1] - fy) - (q[2][0] - fx) * (q[1][1] - fy)) / area;
+                let w1 = ((q[2][0] - fx) * (q[0][1] - fy) - (q[0][0] - fx) * (q[2][1] - fy)) / area;
+                let at = [w0, w1, 1.0 - w0 - w1];
+                let z = (0..3).map(|i| at[i] * q[i][2]).sum::<f32>();
+                if at.iter().any(|a| *a < -1e-4) || z <= depth[y * w + x] {
+                    continue;
+                }
+                depth[y * w + x] = z;
+                let c = match &p.picture {
+                    Some(i) if p.uv.len() == p.pos.len() => i.sharp(std::array::from_fn(|k| (0..3).map(|i| at[i] * p.uv[corners[i] as usize][k]).sum())),
+                    _ => [255.0; 3],
+                };
+                let [r, g, b] = std::array::from_fn(|k| (c[k] * p.colour[k] as f32 / 255.0).round().clamp(0.0, 255.0) as u8);
+                px[y * w + x] = [r, g, b, 255];
+            }
+        }
+    }
+    let mut edge: Vec<usize> = (0..px.len()).filter(|&i| px[i][3] > 0).collect();
+    for _ in 0..PAST {
+        let mut next = Vec::new();
+        for i in edge {
+            let (x, y) = (i % w, i / w);
+            for (a, b) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if a < w && b < h && px[b * w + a][3] == 0 {
+                    px[b * w + a] = px[i];
+                    next.push(b * w + a);
+                }
+            }
+        }
+        edge = next;
+    }
+    let picture = image::RgbaImage::from_raw(w as u32, h as u32, px.into_iter().flatten().collect())?;
+    let past = PAST as f32 / k;
+    let centre = [b.0[0] - past + w as f32 / k / 2.0, b.1[1] + past - h as f32 / k / 2.0];
+    Some(decor::Layer::flat(picture, centre, [w as f32 / k, h as f32 / k]))
 }
 
 /// Splits the triangles over which the picture changes, for a colour is a whole triangle's: else letters would have the
@@ -762,13 +865,15 @@ fn paint(m: &mut Made, shade: &[[u8; 3]], want: usize) {
         .collect();
     let number: HashMap<usize, u8> = order.iter().enumerate().map(|(n, o)| (o.1, n as u8)).collect();
 
-    let mut to: HashMap<(u32, u8), u32> = HashMap::new();
+    let mut to: HashMap<(u32, u8, bool), u32> = HashMap::new();
     let (mut pos, mut nrm, mut uv, mut lim) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // it faces +z here
+    let behind: Vec<bool> = m.idx.chunks_exact(3).map(|t| t.iter().map(|&v| m.nrm[v as usize][2]).sum::<f32>() < 0.0).collect();
     for (i, v) in m.idx.iter_mut().enumerate() {
-        let c = number[&of[i / 3]];
-        *v = *to.entry((*v, c)).or_insert_with(|| {
+        let (c, back) = (number[&of[i / 3]], behind[i / 3]);
+        *v = *to.entry((*v, c, back)).or_insert_with(|| {
             let o = *v as usize;
-            (pos.push(m.pos[o]), nrm.push(m.nrm[o]), uv.push(m.uv[o]), lim.push(m.limb[o]), m.material.push(c));
+            (pos.push(m.pos[o]), nrm.push(m.nrm[o]), uv.push(m.uv[o]), lim.push(m.limb[o]), m.material.push(c), m.back.push(back));
             pos.len() as u32 - 1
         });
     }
@@ -779,14 +884,14 @@ fn paint(m: &mut Made, shade: &[[u8; 3]], want: usize) {
 
 /// Where a garment made here has its prints: the front about (0.25, 0.5) of those UVs, the back about (0.75, 0.5), a
 /// fifth of them a metre, which keeps the steps of their short form under a millimetre.
-fn laid_out(p: V3, n: V3) -> [f32; 2] {
-    let (middle, sign) = if n[1] <= 0.0 { (0.25, 1.0) } else { (0.75, -1.0) };
+fn laid_out(p: V3, back: bool) -> [f32; 2] {
+    let (middle, sign) = if back { (0.75, -1.0) } else { (0.25, 1.0) };
     [middle + p[0] * sign * 0.2, 0.5 - p[2] * 0.2]
 }
 
 impl Made {
     fn cloth(&self) -> Cloth {
-        Cloth { pos: self.pos.clone(), nrm: self.nrm.clone(), uv: self.pos.iter().zip(&self.nrm).map(|(p, n)| laid_out(*p, *n)).collect(), idx: self.idx.clone() }
+        Cloth { pos: self.pos.clone(), nrm: self.nrm.clone(), uv: self.pos.iter().zip(&self.back).map(|(p, b)| laid_out(*p, *b)).collect(), idx: self.idx.clone() }
     }
 }
 
@@ -1040,10 +1145,35 @@ fn uv_set(old: &Mesh, slot: usize) -> Option<Vec<[f32; 2]>> {
     Mesh { pos: old.pos.clone(), streams: vec![Stream { slot: 28, ..s.clone() }], idx: Vec::new(), follows: None }.uvs()
 }
 
+/// The triangles `idx` of the vertices `keep`, with those that the front and the back share parted again: a mesh made lighter
+/// has one of each. Whether each is of the back, too.
+fn sided(m: &Made, keep: &[usize], idx: &[u32]) -> (Vec<usize>, Vec<bool>, Vec<u32>) {
+    let mut to: HashMap<(usize, bool), u32> = HashMap::new();
+    let (mut out, mut back) = (Vec::with_capacity(keep.len()), Vec::with_capacity(keep.len()));
+    let idx = idx
+        .chunks_exact(3)
+        .flat_map(|t| {
+            let t = [0, 1, 2].map(|k| keep[t[k] as usize]);
+            let behind = t.iter().map(|&v| m.nrm[v][1]).sum::<f32>() > 0.0;
+            t.map(|v| (v, behind))
+        })
+        .map(|(v, behind)| {
+            *to.entry((v, behind)).or_insert_with(|| {
+                out.push(v);
+                back.push(behind);
+                out.len() as u32 - 1
+            })
+        })
+        .collect();
+    (out, back, idx)
+}
+
 /// The garment at about `want` triangles in the form of `old`, a mesh of the game's.
 fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton, want: usize, most: usize) -> Result<Mesh> {
-    let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, want, most.min(ms::MAX_VERTICES), ms::MAX_TRIANGLES);
+    // room for the vertices on the line between front and back, which are there twice
+    let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, want, most.min(ms::MAX_VERTICES) * 9 / 10, ms::MAX_TRIANGLES);
     ensure!(!idx.is_empty(), "nothing is left of the garment at {want} triangles");
+    let (keep, back, idx) = sided(m, &keep, &idx);
     let n = keep.len();
     let near: Vec<usize> = keep
         .par_iter()
@@ -1085,7 +1215,7 @@ fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel:
     // where pictures printed on it lie
     if uv_set(old, decor::SLOT).is_some() {
         for (i, &v) in keep.iter().enumerate() {
-            new.set_uv(i, laid_out(m.pos[v], m.nrm[v]), decor::SLOT..=decor::SLOT);
+            new.set_uv(i, laid_out(m.pos[v], back[i]), decor::SLOT..=decor::SLOT);
         }
     }
     let places = if old.stream(17).is_some() && old.stream(21).is_some() { 8 } else { 4 };
@@ -1122,6 +1252,7 @@ struct Ready {
     skel: &'static PedSkeleton,
     made: Made,
     near: Vec<Near>,
+    placed: bool,
 }
 
 fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Result<Ready> {
@@ -1145,8 +1276,10 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
             gather(&Open::read(&reader, game, path)?, &limbs, true, &mut near)?;
         }
     }
-    let made = make(plan, gs::read(&plan.source)?, skel, old)?;
-    Ok(Ready { reader, places, skel, made, near })
+    let source = gs::read(&plan.source)?;
+    let placed = source.placed;
+    let made = make(plan, source, skel, old)?;
+    Ok(Ready { reader, places, skel, made, near, placed })
 }
 
 /// A garment of the game as it is seen nearest, and the number of each vertex's material.
@@ -1200,14 +1333,14 @@ pub fn parts_of(source: &Path) -> Result<Value> {
 /// it (`preview`, a GLB with a material a colour, in the game's place and size) and, as `flat`, a PNG of it seen from
 /// the front and the back.
 pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, preview: Option<&Path>, out: Option<&Path>, flat: Option<&Path>, prints: Option<&Path>) -> Result<Value> {
-    let sheets = |cloth: &Cloth| match prints {
-        Some(folder) => decor::sheets(cloth, &plan.pictures, folder),
+    let sheets = |cloth: &Cloth, own: &[(&str, decor::Layer)]| match prints {
+        Some(folder) => decor::sheets(cloth, own, &plan.pictures, folder),
         None => Ok(Vec::new()),
     };
     if plan.in_place {
         let reader = toc::Reader::new(game, names)?;
         let (cloth, material) = cloth_of(&reader, &places(&reader, game, work)?, game, &plan.replaces.to_lowercase())?;
-        let sheets = sheets(&cloth)?;
+        let sheets = sheets(&cloth, &[])?;
         if let Some(at) = flat {
             let colours: Vec<[u8; 3]> = plan.shown.iter().map(|c| wear::rgb(c)).collect::<Result<_>>()?;
             let colour = |v: u32| colours.get(material[v as usize] as usize).or(colours.first()).copied().unwrap_or([128; 3]);
@@ -1218,7 +1351,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
     let r = ready(game, work, names, plan)?;
     let m = &r.made;
     let cloth = m.cloth();
-    let sheets = sheets(&cloth)?;
+    let sheets = sheets(&cloth, &m.own)?;
     if let Some(at) = flat {
         layout(&cloth, |v| m.colours[m.material[v as usize] as usize], &sheets, at)?;
     }
@@ -1240,7 +1373,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
     }
     let b = boxed(m.pos.iter());
     Ok(json!({
-        "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed, "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
+        "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed || r.placed, "keeps": !m.own.is_empty(), "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
         "size": minus(b.1, b.0), "prints": sheets,
     }))
 }
@@ -1255,7 +1388,7 @@ fn write_preview(m: &Made, at: &Path) -> Result<()> {
             let mut to: HashMap<u32, u32> = HashMap::new();
             let (mut pos, mut nrm, mut uv) = (Vec::new(), Vec::new(), Vec::new());
             let mine = m.idx.chunks_exact(3).filter(|t| m.material[t[0] as usize] as usize == c).flatten();
-            let idx = mine.map(|&v| *to.entry(v).or_insert_with(|| { pos.push(m.pos[v as usize]); nrm.push(m.nrm[v as usize]); uv.push(laid_out(m.pos[v as usize], m.nrm[v as usize])); pos.len() as u32 - 1 })).collect();
+            let idx = mine.map(|&v| *to.entry(v).or_insert_with(|| { pos.push(m.pos[v as usize]); nrm.push(m.nrm[v as usize]); uv.push(laid_out(m.pos[v as usize], m.back[v as usize])); pos.len() as u32 - 1 })).collect();
             let linear = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
             Group { name: format!("garment_{c}"), material: Some(format!("garment_{c}")), rgba: [linear(rgb[0]), linear(rgb[1]), linear(rgb[2]), 1.0], pos, nrm, idx, uv: Some(uv), picture: None, tag: None }
         })
@@ -1280,7 +1413,7 @@ fn spread(m: &Made, weights: &[Vec<(u32, f32)>], caps: &[(usize, usize)]) -> Vec
     let mut next = 0;
     for &(most_triangles, most_vertices) in caps {
         let mut to: HashMap<usize, u32> = HashMap::new();
-        let mut piece = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: m.colours.clone(), posed: m.posed };
+        let mut piece = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: m.colours.clone(), posed: m.posed, back: Vec::new(), own: Vec::new() };
         let mut piece_weights = Vec::new();
         while next < tris.len() && piece.idx.len() / 3 < most_triangles {
             let t = tris[next];
@@ -1295,6 +1428,7 @@ fn spread(m: &Made, weights: &[Vec<(u32, f32)>], caps: &[(usize, usize)]) -> Vec
                     piece.uv.push(m.uv[v]);
                     piece.material.push(m.material[v]);
                     piece.limb.push(m.limb[v]);
+                    piece.back.push(m.back[v]);
                     piece_weights.push(weights[v].clone());
                     piece.pos.len() as u32 - 1
                 });
@@ -1414,10 +1548,22 @@ mod tests {
     }
 
     #[test]
+    fn no_triangle_is_of_the_front_and_the_back() {
+        // a tent: two triangles that share their ridge, one facing the front (-y), one the back
+        let m = Made {
+            pos: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            nrm: vec![[0.0, 0.0, 1.0], [0.0, 0.1, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            uv: vec![[0.0; 2]; 4], idx: vec![0, 1, 2, 0, 1, 3], material: vec![0; 4], limb: vec![None; 4], colours: vec![[0; 3]], posed: false, back: vec![false; 4], own: Vec::new(),
+        };
+        let (keep, back, idx) = sided(&m, &[0, 1, 2, 3], &m.idx);
+        assert_eq!((keep, back, idx), (vec![0, 1, 2, 0, 1, 3], vec![false, false, false, true, true, true], vec![0, 1, 2, 3, 4, 5]));
+    }
+
+    #[test]
     fn a_garment_is_spread_within_each_geometrys_room() {
         // a sheet of 40 x 40 squares standing up
         let n = 41;
-        let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: vec![[0; 3]], posed: false };
+        let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: vec![[0; 3]], posed: false, back: Vec::new(), own: Vec::new() };
         for i in 0..n {
             for j in 0..n {
                 m.pos.push([i as f32 * 0.01, 0.0, j as f32 * 0.01]);
@@ -1425,6 +1571,7 @@ mod tests {
                 m.uv.push([i as f32 / 40.0, j as f32 / 40.0]);
                 m.material.push(0);
                 m.limb.push(None);
+                m.back.push(true);
             }
         }
         for i in 0..n - 1 {

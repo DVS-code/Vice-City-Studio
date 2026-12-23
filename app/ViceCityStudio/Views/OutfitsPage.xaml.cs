@@ -78,7 +78,7 @@ public sealed partial class OutfitsPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
         OutfitList.ItemsSource = _rows;
-        _orbit = new OrbitCamera(InputSurface);
+        _orbit = new OrbitCamera(InputSurface) { Lens = OrbitCamera.Portrait };
         _orbit.FrameRequested += () => { if (_model != null) _orbit.Frame(_bounds); };
         Loaded += (_, _) => EnsureViewport();
         Unloaded += (_, _) => { if (!IsLoaded) ReleaseViewport(); };
@@ -551,13 +551,22 @@ public sealed partial class OutfitsPage : Page
             await AddOwnAsync(g.Path, g.Title, OwnSlots.First(x => Category(x) == g.Category));
     }
 
+    private async void GtaV_Click(object sender, RoutedEventArgs e)
+    {
+        var slot = Selected?.Slot is { } s && OwnSlots.Contains(s) ? s : "top";
+        if (await new ForzaGarmentDialog(Category(slot), _wardrobe?.Fit?.StartsWith('f') == true, Category).PickAsync() is { } g)
+            await AddOwnAsync(g.Path, g.Title, OwnSlots.First(x => Category(x) == g.Category));
+    }
+
     private async void File_Click(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        foreach (var x in new[] { ".glb", ".gltf", ".obj", ".zip" }) picker.FileTypeFilter.Add(x);
+        foreach (var x in new[] { ".glb", ".gltf", ".obj", ".ydd", ".zip" }) picker.FileTypeFilter.Add(x);
         if (await picker.PickSingleFileAsync() is { } file) await AddOwnAsync(file.Path, Path.GetFileNameWithoutExtension(file.Path), (string)((FrameworkElement)sender).Tag);
     }
+
+    private void KeepPicture_Click(object sender, RoutedEventArgs e) => _ = OwnChangedAsync();
 
     private async Task AddOwnAsync(string file, string title, string slot)
     {
@@ -570,7 +579,7 @@ public sealed partial class OutfitsPage : Page
             if (places.Count == 0) throw new ToolException($"{_person.Title} has no {Title(slot).ToLowerInvariant()} in the game that this could take the place of.");
             var row = Worn(outfit).FirstOrDefault(r => r.Slot == slot);
             var target = Best(places, row?.Now?.Model ?? row?.Stock?.Model, fit);
-            var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = slot, Replaces = target.Model };
+            var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = slot, Replaces = target.Model, KeepPicture = true };
             Outfits.SetSource(own.Id, file);
             Busy($"Converting {title}…");
             var made = await Outfits.MakeAsync(own, false, Busy);
@@ -631,14 +640,15 @@ public sealed partial class OutfitsPage : Page
         _ = ShowLayoutAsync(own);
         bool here = Outfits.Source(own.Id) != null;
         // one of the game's keeps its shape, place and colours
-        foreach (var c in new FrameworkElement[] { ReplacesBox, ReplacesNote, CountSlider, FitExpander }) c.Visibility = own.InPlace ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var c in new FrameworkElement[] { ReplacesBox, ReplacesNote, KeepPictureBox, CountSlider, FitExpander }) c.Visibility = own.InPlace ? Visibility.Collapsed : Visibility.Visible;
         PartsExpander.Visibility = Visibility.Collapsed;
         if (own.InPlace) return;
-        foreach (var c in new Control[] { CountSlider, ReplacesBox, SizeSlider, WidthSlider, DepthSlider, SideSlider, UpSlider, ForwardSlider, TurnSlider }) c.IsEnabled = here;
+        foreach (var c in new Control[] { KeepPictureBox, CountSlider, ReplacesBox, SizeSlider, WidthSlider, DepthSlider, SideSlider, UpSlider, ForwardSlider, TurnSlider }) c.IsEnabled = here;
         if (!_ownMoving)
         {
             _filling = true;
             CountSlider.Value = own.Colours;
+            KeepPictureBox.IsChecked = own.KeepPicture;
             (SizeSlider.Value, WidthSlider.Value, DepthSlider.Value) = (own.Size * 100, own.Width * 100, own.Depth * 100);
             (SideSlider.Value, UpSlider.Value, ForwardSlider.Value, TurnSlider.Value) = (own.Side * 100, own.Up * 100, own.Forward * 100, own.Turn);
             _filling = false;
@@ -900,7 +910,7 @@ public sealed partial class OutfitsPage : Page
             var target = ReplacesBox.SelectedIndex >= 0 && ReplacesBox.SelectedIndex < _ownPlaces.Count ? _ownPlaces[ReplacesBox.SelectedIndex] : _ownPlaces.First(g => g.Model == own.Replaces);
             var now = own with
             {
-                Replaces = target.Model, Parts = parts, Colours = (int)CountSlider.Value, Size = (float)SizeSlider.Value / 100, Width = (float)WidthSlider.Value / 100, Depth = (float)DepthSlider.Value / 100,
+                Replaces = target.Model, Parts = parts, Colours = (int)CountSlider.Value, KeepPicture = KeepPictureBox.IsChecked == true, Size = (float)SizeSlider.Value / 100, Width = (float)WidthSlider.Value / 100, Depth = (float)DepthSlider.Value / 100,
                 Side = (float)SideSlider.Value / 100, Up = (float)UpSlider.Value / 100, Forward = (float)ForwardSlider.Value / 100, Turn = (float)TurnSlider.Value
             };
             ViewBusy.Visibility = Visibility.Visible;
@@ -1012,7 +1022,7 @@ public sealed partial class OutfitsPage : Page
             if (!own.InPlace) garments[own.Replaces] = made.Preview;
             prints[own.Id] = made.Prints;
         }
-        var glb = await Outfits.LookAsync(person.Name, worn, garments, prints, _model == null ? Busy : null);
+        var glb = await Outfits.LookAsync(person.Name, outfit.Id, worn, garments, prints, _model == null ? Busy : null);
         if (!still()) return;
         var scene = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(glb)));
         if (!still()) return;
@@ -1110,6 +1120,14 @@ public sealed partial class OutfitsPage : Page
             }
             case "fit": UpSlider.Value = double.Parse(a[2]); SizeSlider.Value = double.Parse(a[3]); break;
             case "count": CountSlider.Value = double.Parse(a[2]); break;
+            case "keep": KeepPictureBox.IsChecked = a[2] == "on"; await OwnChangedAsync(); break;
+            case "gtav":
+            {
+                var d = new ForzaGarmentDialog(Category("top"), a.Length > 3, Category);
+                _ = d.PickAsync();
+                await d.ReadPackAsync(a[2]);
+                return d.TestState;
+            }
             case "forza": _ = new ForzaGarmentDialog(a[2], a.Length > 3).PickAsync(); await Task.Delay(1500); return "open";
             case "save": EditMod.Name = a[2]; return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
             case "reload": _edits.Load(EditMod.Folder); break;

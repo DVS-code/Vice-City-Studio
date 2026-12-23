@@ -119,6 +119,17 @@
                                 </StackPanel>
                             </StackPanel>
                         </Border>
+                        <Border x:Name="TurboCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <TextBlock Text="Turbo" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button x:Name="TurboReset" Content="Reset" HorizontalAlignment="Right" Click="TurboReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own turbo"/>
+                                </Grid>
+                                <Slider x:Name="TurboSlider" Header="Volume: the game's" Minimum="-24" Maximum="12" StepFrequency="1" Value="0" ValueChanged="TurboSlider_ValueChanged"/>
+                                <CheckBox x:Name="TurboClearCheck" Content="Clear" Checked="Tuning_Changed" Unchecked="Tuning_Changed" ToolTipService.ToolTip="Without the filter that muffles it in the game"/>
+                                <TextBlock x:Name="TurboNote" Text="Heard in the game, not on the dyno." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12">
                             <StackPanel Spacing="6">
                                 <TextBlock Text="Kept runs" FontWeight="SemiBold"/>

@@ -30,7 +30,7 @@ public sealed class PersonView
         _rig = Studio.LightPeople(viewport, 1.3f, new SDX.Vector3(0, 0.95f, 0));
         var disc = new MeshBuilder();
         disc.AddCylinder(new SDX.Vector3(0, -0.03f, 0), new SDX.Vector3(0, -0.003f, 0), 1.6, 64, true, true);
-        _floor = new MeshGeometryModel3D { Geometry = disc.ToMesh(), Material = Studio.ForPeople(new SDX.Color4(0.17f, 0.18f, 0.2f, 1), 0.95f), IsHitTestVisible = false };
+        _floor = new MeshGeometryModel3D { Geometry = disc.ToMesh(), Material = Studio.ForPeople(new SDX.Color4(0.12f, 0.128f, 0.142f, 1), 0.95f), IsHitTestVisible = false };
         viewport.Items.Add(_floor);
     }
 
@@ -62,7 +62,9 @@ public sealed class PersonView
             }
             if (source.Name.EndsWith("/hair") || source.Name.EndsWith("/scalp"))
             {
-                var hair = Studio.Hair(Tone(mesh, source), mesh.Coloured);
+                bool onHead = OnHead.IsMatch(source.Name);
+                var hair = Studio.Hair(Tone(mesh, source), mesh.Coloured, onHead ? 0.04f : 0.015f);
+                if (onHead) UnderSky(mesh.Geometry);
                 if (mesh.Transparent && Solid(mesh.Geometry) is { } split)
                 {
                     // see-through things are drawn when each pixel has one depth, a strand's where one crosses it: the skin showed beside it.
@@ -89,6 +91,41 @@ public sealed class PersonView
         // a head or an animal is far smaller than a person
         Studio.Aim(_rig, middle, Math.Clamp(Math.Max(size.Y, Math.Max(size.X, size.Z)) * 0.72f, 0.15f, 4));
     }
+
+    /// <summary>Puts the sky on the upper side of someone's hair, more on one tuft than on the next: in the game a crop is far lighter on top
+    /// than at the sides, and not evenly.</summary>
+    private static void UnderSky(MeshGeometry3D g)
+    {
+        if (g.Colors == null || g.Normals == null || g.Positions == null || g.Colors.Count != g.Normals.Count) return;
+        var lit = new Color4Collection(g.Colors.Count);
+        for (int i = 0; i < g.Colors.Count; i++)
+        {
+            var c = g.Colors[i];
+            float by = 0.02f + 0.2f * MathF.Pow(Math.Max(0, g.Normals[i].Y), 1.5f) * (0.35f + 1.3f * Tuft(g.Positions[i] / 0.006f));
+            lit.Add(new SDX.Color4(c.Red + by, c.Green + by * 0.96f, c.Blue + by * 0.88f, c.Alpha));
+        }
+        g.Colors = lit;
+    }
+
+    /// <summary>0 to 1, changing smoothly from one whole number to the next.</summary>
+    private static float Tuft(SDX.Vector3 p)
+    {
+        static float At(int x, int y, int z)
+        {
+            uint h = (uint)(x * 73856093 ^ y * 19349663 ^ z * 83492791);
+            h = (h ^ (h >> 13)) * 1274126177;
+            return ((h ^ (h >> 16)) & 0xffff) / 65535f;
+        }
+        var (x, y, z) = ((int)MathF.Floor(p.X), (int)MathF.Floor(p.Y), (int)MathF.Floor(p.Z));
+        float S(float f) => f * f * (3 - 2 * f);
+        var (u, v, w) = (S(p.X - x), S(p.Y - y), S(p.Z - z));
+        float L(float a, float b, float t) => a + (b - a) * t;
+        float Face(int k) => L(L(At(x, y, k), At(x + 1, y, k), u), L(At(x, y + 1, k), At(x + 1, y + 1, k), u), v);
+        return L(Face(z), Face(z + 1), w);
+    }
+
+    /// <summary>The hair on a head ("cs_jason_haircaesar..."); not "beardstubble", "browsflat", "leghairfull".</summary>
+    private static readonly System.Text.RegularExpressions.Regex OnHead = new("(^|_)hair");
 
     private static SDX.Color4 Tone(ViewMesh mesh, ViewMaterial material)
     {

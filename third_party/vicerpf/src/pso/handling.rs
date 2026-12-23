@@ -186,14 +186,31 @@ pub fn named(info: &[u8], virt: u64) -> Result<Option<(u32, Vec<usize>)>> {
 
 /// Where a vehicleinfo names the car whose sound the vehicle has (0x120E5836, beside the handling's), and that car.
 pub fn sound(info: &[u8], virt: u64) -> Result<Option<(usize, u32)>> {
+    word(info, virt, 0x120E_5836)
+}
+
+/// Where a vehicleinfo names the texts of the vehicle, and those labels: its maker (0x3DB8DF3E, beside its sound's), its
+/// name with the maker's (0x27B00DC1 there), and the name the game shows when one gets in (0x120E5836 of its 0x78814510
+/// record: not the sound's, which has the same hash in the game's own cars).
+pub fn labels(info: &[u8], virt: u64) -> Result<[Option<(usize, u32)>; 3]> {
+    Ok([word_of(info, virt, 0xE59A_A857, 0x3DB8_DF3E)?, word_of(info, virt, 0xE59A_A857, 0x27B0_0DC1)?, word_of(info, virt, 0x7881_4510, 0x120E_5836)?])
+}
+
+/// A hash of the vehicle's own record.
+fn word(info: &[u8], virt: u64, name: u32) -> Result<Option<(usize, u32)>> {
+    word_of(info, virt, 0xE59A_A857, name)
+}
+
+/// A hash of the first record laid out as `of`.
+fn word_of(info: &[u8], virt: u64, of: u32, name: u32) -> Result<Option<(usize, u32)>> {
     let doc = Doc::parse(info, virt)?.context("not a vehicleinfo")?;
     let r = Reader::new(&doc);
     let (t, at, _) = doc.root.context("a vehicleinfo without a root")?;
     let (m, at) = r.member(t, at, 0xB411_FA7E)?;
     let list = r.items(t, &m, at)?;
     for i in 0..list.count {
-        if let Ok((0xE59A_A857, p)) = r.inside(&list.el, list.base + i * list.stride) {
-            let Ok((_, at)) = r.member(0xE59A_A857, p, 0x120E_5836) else { return Ok(None) };
+        if let Some((_, p)) = r.inside(&list.el, list.base + i * list.stride).ok().filter(|x| x.0 == of) {
+            let Ok((_, at)) = r.member(of, p, name) else { return Ok(None) };
             return Ok(Some((at, doc.num(at, 4)? as u32)));
         }
     }

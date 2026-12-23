@@ -13,6 +13,9 @@
 //! whose `name` is that, `[#0]` the first. `was` is what the game has: when that isn't there, the game has another
 //! version of the file and nothing is changed. Items of two kinds can have one name: what a copy is `of` can tell the kind too, as
 //! `9CEDB475:0CAEF606` (else it is the first one). A copy of an item holds arrays of its own, so its values can be others.
+//! `"records": ["mycar/vehicleinfo.zmt"]` puts every record of another resource of the mod (its path from the file's own
+//! folder) at the end of the root's list: the game's list of vehicles repeats those of each vehicle's own vehicleinfo, and
+//! the garages and the phone's car app go by it.
 //! A list can be emptied, and one that is empty filled: what goes into it lies beside the same list of another item.
 
 use super::{rd, size, Doc, Leaf, Member};
@@ -32,6 +35,8 @@ struct Edits {
     lists: Vec<List>,
     #[serde(default)]
     values: Vec<Value>,
+    #[serde(default)]
+    records: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -661,13 +666,124 @@ fn copy(rd: &mut Reader, out: &mut Regions, added: &mut Added, (root, root_at): 
     Ok(())
 }
 
+/// No region of the game's resources is larger.
+const REGION: usize = 1 << 20;
+
+/// Puts every record of `other`'s root list behind those of the document's own: its regions go to the ends of the
+/// document's of the same type, and what points into them is moved along. `there`: they may be in the list already.
+fn records(rd: &Reader, out: &mut Regions, added: &mut Added, (root, root_at): (u32, usize), other: &Doc, there: bool) -> Result<()> {
+    let doc = rd.doc;
+    let list = |rd: &Reader, (t, at): (u32, usize)| -> Result<Items> {
+        let m = doc.structs.get(&t).context("a root that is not in the schema")?.1.iter().find(|m| m.ty == 92 && m.name != 0x100).context("a root without a list")?;
+        let a = rd.items(t, m, at + m.off as usize)?;
+        ensure!(a.el.ty == 7, "the root's list is not one of records");
+        Ok(a)
+    };
+    let from = Reader::new(other);
+    let (ot, oat, oblock) = other.root.context("no root")?;
+    ensure!(ot == root, "a resource of another kind");
+    let (mine, theirs) = (list(rd, (root, root_at))?, list(&from, (ot, oat))?);
+    let named = |rd: &Reader, a: &Items| -> Vec<(u32, u32)> { (0..a.count).filter_map(|i| Some((rd.inside(&a.el, a.base + i * a.stride).ok()?.0, rd.name_at(&a.el, a.base + i * a.stride)?))).collect() };
+    let have: std::collections::HashSet<(u32, u32)> = named(rd, &mine).into_iter().collect();
+    ensure!(there || !named(&from, &theirs).iter().any(|n| have.contains(n)), "a record of it is in the list already");
+    let alike = |a: &Member, b: &Member| (a.name, a.off, a.ty, a.refi, a.extra) == (b.name, b.off, b.ty, b.refi, b.extra);
+
+    // each region of the other: where it goes
+    let mut to: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (i, &(t, at, n)) in other.blocks.iter().enumerate() {
+        // the root, and its list, which is made longer below
+        if n == 0 || i + 1 == oblock || (at..at + n).contains(&theirs.base) {
+            continue;
+        }
+        let t = match other.structs.get(&t) {
+            Some((size, members)) => {
+                let same = |u: u32| doc.structs.get(&u).is_some_and(|s| s.0 == *size && s.1.len() == members.len() && s.1.iter().zip(members).all(|(a, b)| alike(a, b)));
+                // structs without a name are numbered in each file by itself
+                let found = Some(t).filter(|&t| same(t)).or_else(|| doc.structs.keys().copied().filter(|&u| t < 0x1_0000 && u < 0x1_0000 && same(u)).min());
+                found.with_context(|| format!("a record {t:08X} laid out in another way: {OTHER}"))?
+            }
+            None => t,
+        };
+        let len = |out: &Regions, k: usize| out.new.get(&k).map_or(doc.blocks[k].2, |b| b.len());
+        let of: Vec<usize> = (0..doc.blocks.len()).filter(|&k| doc.blocks[k].0 == t && doc.blocks[k].2 > 0 && k + 1 != doc.root.unwrap().2).collect();
+        let k = of.iter().copied().find(|&k| len(out, k) + n + 16 <= REGION).or(of.iter().copied().min_by_key(|&k| len(out, k))).with_context(|| format!("no place for a record {t:08X}"))?;
+        let o = out.append(k, &other.d[at..at + n]);
+        to.insert(i, (k, o));
+    }
+    let moved = |r: u64| -> Result<u64> {
+        if r << 8 == 0 {
+            return Ok(r);
+        }
+        let (b, off) = ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
+        let &(k, o) = b.checked_sub(1).and_then(|b| to.get(&b)).context("a record that points out of its resource")?;
+        Ok(r & 0xFF00_0000_0000_0000 | ((o + off) as u64) << 20 | (k + 1) as u64)
+    };
+    // where the pointers of a struct are
+    fn pointers(doc: &Doc, t: u32, at: usize, out: &mut Vec<usize>) -> Result<()> {
+        let (size, members) = doc.structs.get(&t).context("a struct that is not in the schema")?;
+        for m in members.iter().filter(|m| m.name != 0x100) {
+            let p = at + m.off as usize;
+            let next = members.iter().filter(|x| x.name != 0x100 && x.off > m.off).map(|x| x.off).min().unwrap_or(*size);
+            match m.ty {
+                5 if doc.structs.contains_key(&m.extra) => pointers(doc, m.extra, p, out)?,
+                7 | 66 | 67 | 82 => out.push(p),
+                92 => out.push(p + 8),
+                // a short text is kept in the field itself
+                68 if doc.d.get(p + 15).is_some_and(|b| b & 0x80 == 0) => out.push(p),
+                68 => {}
+                80 | 83 => {
+                    let el = members.get(m.refi as usize).context("an array of nothing known")?;
+                    match el.ty {
+                        5 => {
+                            let s = doc.structs.get(&el.extra).context("a struct that is not in the schema")?.0 as usize;
+                            (0..m.extra as usize).try_for_each(|i| pointers(doc, el.extra, p + i * s, out))?;
+                        }
+                        7 => out.extend((0..m.extra as usize).map(|i| p + 8 * i)),
+                        t => ensure!(size_known(t), "an array of a kind that can't be moved ({t})"),
+                    }
+                }
+                // a kind not known could be a pointer: fine while there is nothing in it
+                t => ensure!(size_known(t) || doc.d.get(p..at + next as usize).is_some_and(|b| b.iter().all(|x| *x == 0)), "a member of a kind that can't be moved ({t})"),
+            }
+        }
+        Ok(())
+    }
+    // 77 to 79 are names, a picture's or a model's, 99 to 104 sets of flags
+    fn size_known(t: u8) -> bool {
+        size(t).is_some() || matches!(t, 5 | 77..=79 | 99..=104)
+    }
+    for (i, &(t, at, n)) in other.blocks.iter().enumerate() {
+        let Some(&(k, o)) = to.get(&i) else { continue };
+        let mut ps = Vec::new();
+        match t {
+            7 | 66 | 67 | 82 => ps.extend((0..n / if t == 82 { 16 } else { 8 }).map(|j| at + j * if t == 82 { 16 } else { 8 })),
+            68 => ps.extend((0..n / 16).map(|j| at + 16 * j).filter(|p| other.d[p + 15] & 0x80 == 0)),
+            92 => ps.extend((0..n / 16).map(|j| at + 16 * j + 8)),
+            _ => {
+                if let Some(s) = other.structs.get(&t).filter(|s| s.0 > 0) {
+                    (0..n / s.0 as usize).try_for_each(|j| pointers(other, t, at + j * s.0 as usize, &mut ps))?;
+                }
+            }
+        }
+        for p in ps {
+            let r = moved(other.ref_at(p)?)?;
+            out.get(k)[o + p - at..o + p - at + 8].copy_from_slice(&r.to_le_bytes());
+        }
+    }
+    let whole = &mut added.entry(mine.header).or_insert_with(|| (mine.clone(), doc.d[mine.base..mine.base + mine.count * mine.stride].to_vec())).1;
+    for i in 0..theirs.count {
+        whole.extend_from_slice(&moved(other.ref_at(theirs.base + 8 * i)?)?.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// `d` (`virt` bytes of virtual block) with the changes of `files` (what each is called, whether it is an XML, and its text,
 /// in load order); None when one of the XMLs changes more than this puts in.
 pub fn apply(d: &[u8], virt: u64, files: &[(String, bool, String)]) -> Result<Option<Vec<u8>>> {
     let doc = Doc::parse(d, virt)?.filter(|_| !d.starts_with(b"PSIN")).context("not a PSO resource")?;
     let (root, root_at, block) = doc.root.context("a PSO resource without a root")?;
     let mut rd = Reader::new(&doc);
-    let (mut changes, mut copies) = (Changes::default(), BTreeMap::new());
+    let (mut changes, mut copies, mut more) = (Changes::default(), BTreeMap::new(), Vec::new());
     for (name, xml, text) in files {
         if *xml {
             let mut f = Follow { rd: &rd, text, at: 0, out: Changes::default() };
@@ -688,6 +804,13 @@ pub fn apply(d: &[u8], virt: u64, files: &[(String, bool, String)]) -> Result<Op
             continue;
         }
         let e: Edits = serde_json::from_str(text).with_context(|| format!("reading {name}"))?;
+        for r in &e.records {
+            let at = std::path::Path::new(name).parent().unwrap_or(std::path::Path::new("")).join(r);
+            let bytes = std::fs::read(&at).with_context(|| format!("{name}: reading {}", at.display()))?;
+            let (bytes, virt) = vicerpf_core::write::virtual_tag(bytes);
+            let bytes = vicerpf_core::write::dep_tags(vicerpf_core::write::like_tag(bytes).0).0;
+            more.push((at.display().to_string(), virt.unwrap_or(bytes.len() as u64), bytes));
+        }
         for c in e.copies {
             // what a later mod makes under the same name is the one that counts
             copies.insert((c.r#in.clone(), hash(&c.r#as)), (name, c));
@@ -727,6 +850,10 @@ pub fn apply(d: &[u8], virt: u64, files: &[(String, bool, String)]) -> Result<Op
     let mut added = Added::new();
     for (name, c) in copies.values() {
         copy(&mut rd, &mut out, &mut added, (root, root_at), c).with_context(|| format!("{name}: {} as {}", c.of, c.r#as))?;
+    }
+    for (name, virt, bytes) in &more {
+        let mut one = || -> Result<()> { records(&rd, &mut out, &mut added, (root, root_at), &Doc::parse(bytes, *virt)?.context("not a PSO resource")?, false) };
+        one().with_context(|| format!("{name}, into the list"))?;
     }
     // an array that has items added is whole in its new place: what is changed in its old one goes there too
     let mut moved = Vec::new();
@@ -796,6 +923,92 @@ mod tests {
     }
     fn put(d: &[u8], virt: u64, files: &[(bool, &str)]) -> Result<Option<Vec<u8>>> {
         apply(d, virt, &files.iter().enumerate().map(|(i, f)| (format!("file {i}"), f.0, f.1.to_string())).collect::<Vec<_>>())
+    }
+
+    /// What a record holds, pointers followed: the same for a record and its copy in another file.
+    fn told(doc: &Doc, t: u32, at: usize, deep: usize, out: &mut String) {
+        use std::fmt::Write;
+        let rd = Reader::new(doc);
+        let (size, members) = &doc.structs[&t];
+        for m in members.iter().filter(|m| m.name != 0x100) {
+            let p = at + m.off as usize;
+            let next = members.iter().filter(|x| x.name != 0x100 && x.off > m.off).map(|x| x.off).min().unwrap_or(*size);
+            let follow = |r: u64, out: &mut String| match doc.reference(r).unwrap() {
+                Some((u, q, _)) if doc.structs.contains_key(&u) && deep < 20 => told(doc, u, q, deep + 1, out),
+                Some((_, q, end)) => write!(out, "{:x?}", &doc.d[q..doc.d[q..end].iter().position(|b| *b == 0).map_or(end, |n| q + n)]).unwrap(),
+                None => out.push('-'),
+            };
+            match m.ty {
+                5 if doc.structs.contains_key(&m.extra) => told(doc, m.extra, p, deep + 1, out),
+                7 | 66 | 67 => follow(doc.ref_at(p).unwrap(), out),
+                68 if doc.d[p + 15] & 0x80 == 0 => follow(doc.ref_at(p).unwrap(), out),
+                82 | 92 => {
+                    if let Ok(a) = rd.items(t, m, p) {
+                        for i in 0..a.count {
+                            let q = a.base + i * a.stride;
+                            match a.el.ty {
+                                5 => told(doc, a.el.extra, q, deep + 1, out),
+                                7 => follow(doc.ref_at(q).unwrap(), out),
+                                66 | 67 | 82 | 92 => {}
+                                _ => write!(out, "{:x?}", &doc.d[q..q + a.stride]).unwrap(),
+                            }
+                        }
+                    }
+                }
+                _ => write!(out, "{:x?}", &doc.d[p..at + next as usize]).unwrap(),
+            }
+        }
+    }
+
+    /// Every vehicle's records put into the game's list once more (VICERPF_GAME_DIR): they are at its end, and hold what they
+    /// did.
+    #[test]
+    #[ignore = "needs the game"]
+    fn every_vehicle_goes_into_the_list() {
+        let (dir, ctx) = crate::tests::game().unwrap();
+        let (a, _) = ctx.open(&format!("{}/packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf", dir.display())).unwrap();
+        let find = |n: u64| a.entries.iter().find(|e| e.name == n && e.virt > 0).map(|e| (a.read(&ctx.exe, e).unwrap(), e.virt));
+        let name = vicerpf_core::hash::name64;
+        let (list, virt) = find(name("lights_and_vehicleinfo")).unwrap();
+        let doc = Doc::parse(&list, virt).unwrap().unwrap();
+        let (root, root_at, _) = doc.root.unwrap();
+        let names = std::env::var("VICERPF_VEHICLES").unwrap();
+        let (mut n, mut bad) = (0, Vec::new());
+        for v in names.split_whitespace() {
+            let Some((d, dv)) = find(name(&format!("{v}/vehicleinfo"))) else { continue };
+            n += 1;
+            let labels = crate::pso::handling::labels(&d, dv).unwrap();
+            if labels.iter().any(|l| l.is_none()) {
+                println!("{v}: labels {labels:x?}");
+            }
+            let one = || -> Result<()> {
+                let other = Doc::parse(&d, dv)?.context("no document")?;
+                let rd = Reader::new(&doc);
+                let mut out = Regions { doc: &doc, new: BTreeMap::new() };
+                let mut added = Added::new();
+                records(&rd, &mut out, &mut added, (root, root_at), &other, true)?;
+                let (a, bytes) = added.into_values().next().context("nothing")?;
+                let (r, _) = out.of(a.base)?;
+                let o = out.append(r, &bytes);
+                out.put(a.header, &a.header(bytes.len() / a.stride, o)?)?;
+                let made = out.finish(virt as usize)?;
+                let made_doc = Doc::parse(&made, made.len() as u64 - (list.len() as u64 - virt))?.context("no document")?;
+                let of = |doc: &Doc| -> Vec<String> {
+                    let (t, at, _) = doc.root.unwrap();
+                    let m = doc.structs[&t].1.iter().find(|m| m.ty == 92 && m.name != 0x100).unwrap();
+                    let a = Reader::new(doc).items(t, m, at + m.off as usize).unwrap();
+                    (0..a.count).map(|i| { let (u, q) = Reader::new(doc).inside(&a.el, a.base + 8 * i).unwrap(); let mut s = String::new(); told(doc, u, q, 0, &mut s); s }).collect()
+                };
+                let (mine, all) = (of(&other), of(&made_doc));
+                ensure!(all.ends_with(&mine) && all.len() == a.count + mine.len(), "not the same records");
+                Ok(())
+            };
+            if let Err(e) = one() {
+                bad.push(format!("{v}: {e:#}"));
+            }
+        }
+        println!("{n} vehicles, {} fail: {bad:#?}", bad.len());
+        assert!(n > 0 && bad.is_empty());
     }
 
     #[test]

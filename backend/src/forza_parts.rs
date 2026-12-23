@@ -19,7 +19,7 @@ pub struct Entry {
 
 pub trait Bytes: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Bytes for T {}
-type Zip = zip::ZipArchive<Box<dyn Bytes>>;
+pub type Zip = zip::ZipArchive<Box<dyn Bytes>>;
 
 fn is_scene(name: &str) -> bool {
     name.to_lowercase().ends_with(".carbin")

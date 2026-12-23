@@ -152,7 +152,7 @@
                         <Grid>
                             <TextBlock Text="Engine sound" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <Button Content="Folder of engine sounds…" HorizontalAlignment="Right" Click="EngineFolder_Click"
-                                    ToolTipService.ToolTip="A folder with Forza Horizon 6 engine packs, such as a sound mod's"/>
+                                    ToolTipService.ToolTip="A folder with Forza Horizon 6 engine packs or GTA V engine sounds (.awc)"/>
                         </Grid>
                         <TextBlock x:Name="EngineText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                         <StackPanel Orientation="Horizontal" Spacing="12">

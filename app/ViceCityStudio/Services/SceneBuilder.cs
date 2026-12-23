@@ -41,6 +41,10 @@ public sealed class ViewMaterial
     public float Roughness { get; init; } = 1;
     public float Metal { get; init; } = 1;
     public bool DoubleSided { get; init; }
+    /// <summary>The backend says so of a person's face and body.</summary>
+    public bool Skin { get; init; }
+    /// <summary>And of a metal whose picture has the shade of its links only.</summary>
+    public bool Silver { get; init; }
     public string AlphaMode { get; init; } = "OPAQUE";
 }
 
@@ -298,6 +302,8 @@ public static class SceneBuilder
             BaseColorImage = baseImage,
             NormalImage = normalImage,
             DoubleSided = m["doubleSided"]?.GetValue<bool>() ?? false,
+            Skin = (m["extras"] as JsonObject)?["skin"]?.GetValue<bool>() ?? false,
+            Silver = (m["extras"] as JsonObject)?["silver"]?.GetValue<bool>() ?? false,
             AlphaMode = alpha
         };
     }

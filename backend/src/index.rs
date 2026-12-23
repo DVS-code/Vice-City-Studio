@@ -88,13 +88,17 @@ fn people_part(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value
     let characters = ovf::characters::character_list(game, work, |_, _, _| {})?;
     // The Character Editor's parts and outfits: what the first one dressed from its outfits builds (the outfits' looks,
     // the hair's links) serves them all. A character without looks stops before that, so on to the next.
-    let built = || ["asset_drawables.json", "grooms_packs.json", "hair_links.json"].iter().all(|f| work.join("index").join(f).is_file());
+    let built = || ["asset_drawables.json", "grooms_packs.json", sixng_core::hairlink::cache_name()].iter().all(|f| work.join("index").join(f).is_file());
     for one in characters.iter().filter(|c| c.kind == "model" && c.outfits > 0).take(20) {
         if built() {
             break;
         }
         step(P, "Reading the characters' parts")?;
         people::parts(game, work, &one.name).with_context(|| format!("the parts of {}", one.name))?;
+    }
+    step(P, "Reading the fabrics")?;
+    if let Err(e) = crate::fabric::prepare(game, work) {
+        eprintln!("the fabrics: {e:#}");
     }
     step(P, "Listing who has outfits")?;
     let outfits = wear::characters(game, work, names.clone())?;

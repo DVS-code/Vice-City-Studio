@@ -418,6 +418,8 @@
                                   ToolTipService.ToolTip="Spawned by a name of its own"/>
                         <TextBox x:Name="AddOnBox" Header="New car's model name" PlaceholderText="You spawn it by this name" Visibility="Collapsed" TextChanged="AddOn_Changed"/>
                         <TextBlock x:Name="AddOnText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+                        <TextBox x:Name="TitleBox" Header="Name in the game" PlaceholderText="Nissan Silvia" MaxLength="48" Visibility="Collapsed" TextChanged="AddOn_Changed"
+                                 ToolTipService.ToolTip="The maker first."/>
                         <CheckBox x:Name="CleanCheck" Content="Clean paint" Click="Clean_Click"
                                   ToolTipService.ToolTip="The parts you put on get no rust, dirt or mud from the game car, and the game can't paint one door or the hood another colour. Takes effect when you save."/>
                         <TextBox x:Name="NameBox" Header="Mod name" TextChanged="NameBox_TextChanged"/>

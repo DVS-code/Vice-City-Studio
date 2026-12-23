@@ -24,7 +24,7 @@ public sealed record FivemPack(string Path, string Folder, bool Unpacked, List<F
 public static class Fivem
 {
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 3;
+    private const int Version = 4;
 
     private static string Root => Path.Combine(App.Settings.WorkFolder, "parts", "files", "fivem");
 
@@ -57,7 +57,7 @@ public static class Fivem
         {
             // Windows' own tar reads .zip, .7z and .rar; it doesn't write outside the folder
             var tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
-            var found = await ToolRunner.RunAsync(tar, new[] { "-xf", path, "-C", folder, "--include", "*.[yY][fF][tT]", "--include", "*.[yY][tT][dD]" });
+            var found = await ToolRunner.RunAsync(tar, new[] { "-xf", path, "-C", folder, "--include", "*.[yY][fF][tT]", "--include", "*.[yY][tT][dD]", "--include", "*.[aA][wW][cC]" });
             if (!Directory.EnumerateFiles(folder, "*.yft", SearchOption.AllDirectories).Any())
             {
                 App.Log($"fivem: {path}: {found.Combined}");
@@ -96,7 +96,33 @@ public static class Fivem
         if (livery > 0) args.AddRange(new[] { "--livery", livery.ToString() });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, args), $"Reading {car.Name}");
         foreach (var skipped in node["skipped"]?.AsArray() ?? new()) App.Log($"fivem: {car.Name}: {skipped}");
+        await Task.Run(() => KeepSounds(pack, SoundsOf(glb)));
         File.Move(part, glb, overwrite: true);
         return glb;
+    }
+
+    /// <summary>Where the engine sounds that came with a car are kept.</summary>
+    public static string SoundsOf(string glb) => Path.Combine(Path.GetDirectoryName(glb)!, "sounds");
+
+    /// <summary>The pack's banks of sounds (.awc). A car's .yft picked by itself lies in the pack's "stream" folder, the sounds beside that.</summary>
+    private static void KeepSounds(FivemPack pack, string to)
+    {
+        var from = pack.Folder;
+        if (!pack.Unpacked)
+        {
+            var at = new DirectoryInfo(from);
+            for (int i = 0; i < 4 && at != null && !at.Name.Equals("stream", StringComparison.OrdinalIgnoreCase); i++) at = at.Parent;
+            if (at?.Parent == null) return;
+            from = at.Parent.FullName;
+        }
+        try
+        {
+            foreach (var f in Directory.EnumerateFiles(from, "*.awc", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 8, IgnoreInaccessible = true }).Take(40))
+            {
+                Directory.CreateDirectory(to);
+                File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"fivem: sounds: {ex.Message}"); }
     }
 }

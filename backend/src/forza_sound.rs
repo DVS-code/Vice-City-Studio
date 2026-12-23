@@ -7,6 +7,8 @@
 //!
 //! Forza's own packs are locked (zip method 22, forza_lock.rs); those of sound mods are plain files.
 //!
+//! A GTA V car's sounds do as well (gtav_sound.rs): one file with both its engine and its exhaust.
+//!
 //! Most of the game's recordings of engines are heard from several cars. So that only one car changes, the recordings go
 //! into an engine that one car alone has (`host`), and the two cars change engines: the converted one gets the host's, the
 //! host gets the donor's.
@@ -20,7 +22,7 @@ use serde_json::{Value, json};
 use sixng_core::meta7a::joaat;
 
 use crate::audio_file::{self, Sound};
-use crate::forza_lock;
+use crate::{forza_lock, gtav_sound};
 use crate::sounds::{self, ROLES};
 use crate::xma::RATE;
 
@@ -161,10 +163,7 @@ impl Pack {
         let turns = read(&mut self.zip, &turns)?;
         let starts: Vec<u32> = String::from_utf8_lossy(&turns).split_ascii_whitespace().map(|w| w.parse().context("the list of turns isn't numbers")).collect::<Result<_>>()?;
         let x = Sound::of_wav(&read(&mut self.zip, &sound)?).with_context(|| sound.clone())?;
-        let (y, turns) = in_order(&x.to(1, x.rate, 0.0, None)?, &starts, x.rate, throttle != "dec")?;
-        let step = f64::from(x.rate) / f64::from(RATE);
-        let turns: Vec<(u32, f32)> = turns.iter().map(|t| ((f64::from(t.0) / step).round() as u32, t.1)).collect();
-        Ok(Some(audio_file::engine_wav(&audio_file::resample(&y, step), RATE, &turns)))
+        Ok(Some(ready(&x, &starts, throttle)?))
     }
 
     /// The engine idling: the sound, and how fast.
@@ -178,6 +177,40 @@ impl Pack {
         }
         Ok(None)
     }
+}
+
+/// What an engine's recordings come from.
+enum Recorded {
+    Forza(Pack),
+    GtaV(gtav_sound::Pack),
+}
+
+impl Recorded {
+    fn open(path: &Path, exhaust: bool) -> Result<Self> {
+        Ok(if gtav_sound::is_file(path) { Recorded::GtaV(gtav_sound::Pack::open(path, exhaust)?) } else { Recorded::Forza(Pack::open(path)?) })
+    }
+
+    fn sweep(&mut self, throttle: &str) -> Result<Option<Vec<u8>>> {
+        match self {
+            Recorded::Forza(p) => p.sweep(throttle),
+            Recorded::GtaV(p) => p.sweep(throttle)?.map(|(x, starts)| ready(&x, &starts, throttle)).transpose(),
+        }
+    }
+
+    fn idle(&mut self) -> Result<Option<(Vec<u8>, f32)>> {
+        match self {
+            Recorded::Forza(p) => p.idle(),
+            Recorded::GtaV(p) => p.idle()?.map(|(x, rpm)| Ok((audio_file::wav(&x.to(1, RATE, 0.0, None)?, 1, RATE), rpm))).transpose(),
+        }
+    }
+}
+
+/// An engine going through its speeds, as a file for the game's place of that kind; `starts` are where its turns start.
+fn ready(x: &Sound, starts: &[u32], throttle: &str) -> Result<Vec<u8>> {
+    let (y, turns) = in_order(&x.to(1, x.rate, 0.0, None)?, starts, x.rate, throttle != "dec")?;
+    let step = f64::from(x.rate) / f64::from(RATE);
+    let turns: Vec<(u32, f32)> = turns.iter().map(|t| ((f64::from(t.0) / step).round() as u32, t.1)).collect();
+    Ok(audio_file::engine_wav(&audio_file::resample(&y, step), RATE, &turns))
 }
 
 /// An engine going through its speeds the way the game has it: upwards (`up`) or downwards, and not too long. `starts` are
@@ -238,8 +271,9 @@ fn folders(media: &[&Path], chosen: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-/// What a car is heard with and where that is, and every pack there is. `cars`: the folder of the game's cars.
-pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>) -> Result<Value> {
+/// What a car is heard with and where that is, and every pack there is. `cars`: the folder of the game's cars; `beside`: the
+/// folder with the sounds of a GTA V car.
+pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>, beside: Option<&Path>) -> Result<Value> {
     let media = media(car, cars);
     let of = |name: &str| media.iter().find_map(|m| inside(m, &format!("Audio/ModularCars/{name}-Engine.xml")));
     // a mod's zip can have any name; its scene has the car's
@@ -280,7 +314,16 @@ pub fn look(car: &Path, chosen: Option<&Path>, cars: Option<&Path>) -> Result<Va
         })
         .collect();
     let differ = levels.iter().map(|l| &l["name"]).collect::<HashSet<_>>().len() > 1;
-    let packs: Vec<Value> = packs.values().map(|(n, f)| json!({ "name": n, "file": f })).collect();
+    let mut packs: Vec<Value> = packs.values().map(|(n, f)| json!({ "name": n, "file": f })).collect();
+    // a GTA V car's own come first, then those of the folder the user chose
+    let own = beside.map(gtav_sound::packs).unwrap_or_default();
+    let (engine, exhaust) = match own.first() {
+        Some((n, f)) => { let it = json!({ "name": n, "file": f }); (Some(it.clone()), Some(it)) }
+        None => (engine, exhaust),
+    };
+    for (n, f) in own.into_iter().chain(chosen.map(gtav_sound::packs).unwrap_or_default()) {
+        packs.push(json!({ "name": n, "file": f, "gtaV": true }));
+    }
     Ok(json!({ "engine": engine, "exhaust": exhaust, "exhaustLevels": differ.then_some(levels), "packs": packs }))
 }
 
@@ -395,13 +438,15 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
     // speed of one that stays at it
     let mut new: BTreeMap<(u8, u64), (PathBuf, String, Option<f32>)> = BTreeMap::new();
     let parts = [(0u8, 0u64, engine), (1, 0, exhaust)].into_iter().chain(upgrades.iter().enumerate().map(|(i, p)| (1u8, i as u64 + 1, Some(*p))));
-    let mut read: BTreeMap<PathBuf, BTreeMap<u8, (PathBuf, String, Option<f32>)>> = BTreeMap::new();
+    let mut read: BTreeMap<(PathBuf, u8), BTreeMap<u8, (PathBuf, String, Option<f32>)>> = BTreeMap::new();
     for (first, level, pack) in parts {
         let Some(path) = pack else { continue };
-        if !read.contains_key(path) {
+        // one of GTA V has both the engine and the exhaust
+        let key = (path.to_path_buf(), first);
+        if !read.contains_key(&key) {
             let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             eprintln!("{}", json!({ "status": format!("Reading {title}...") }));
-            let mut p = Pack::open(path)?;
+            let mut p = Recorded::open(path, first == 1)?;
             let mut got = BTreeMap::new();
             let n = read.len();
             for (role, throttle) in [(first, "acc"), (first + 2, "dec")] {
@@ -413,9 +458,9 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
                 let role = first + 4;
                 got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d)?, format!("{title} idle"), Some(rpm)));
             }
-            read.insert(path.to_path_buf(), got);
+            read.insert(key.clone(), got);
         }
-        for (role, made) in &read[path] {
+        for (role, made) in &read[&key] {
             new.insert((*role, level), made.clone());
         }
     }

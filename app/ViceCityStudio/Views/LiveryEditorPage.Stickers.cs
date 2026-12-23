@@ -396,18 +396,12 @@ public sealed partial class LiveryEditorPage
     private void UsePicture(StickerTile tile, string file)
     {
         var was = tile.Change ?? new StickerChange { Part = $"{tile.Of.Part:X8}" };
-        if (Roomed(was with { File = file, Title = Path.GetFileNameWithoutExtension(file), Colours = null }, tile.Of) is not { } change) return;
-        Take(tile, change);
+        Take(tile, Roomed(was with { File = file, Title = Path.GetFileNameWithoutExtension(file), Colours = null }, tile.Of));
         FillStickerCard();
     }
 
-    /// <summary>The change with one of the game's unused pictures to go into; null, and said so, when there is none.</summary>
-    private StickerChange? Roomed(StickerChange change, WindowSticker of)
-    {
-        if (_stickers!.WithRoom(_game!, change, _game!.Spots[of.Layout].Aspect) is { } roomed) return roomed;
-        Mod.Show(InfoBarSeverity.Warning, "No room for another picture", $"The game has {_game.Free.Count} unused pictures for own ones, and your mods use them all.");
-        return null;
-    }
+    /// <summary>The change with a texture for its picture.</summary>
+    private StickerChange Roomed(StickerChange change, WindowSticker of) => StickerProject.WithRoom(change, _game!.Spots[of.Layout].Aspect);
 
     private async Task AddStickerAsync(string file)
     {
@@ -415,7 +409,7 @@ public sealed partial class LiveryEditorPage
         // the place most of them have, of those on the car
         var of = Places(Window).OrderByDescending(Fits).ThenByDescending(p => game.Of(vehicle.Name, Window, own.More).Count(s => s.Layout == p.Layout)).First();
         var change = new StickerChange { Id = Guid.NewGuid().ToString("N")[..10], Part = $"{of.Part:X8}", List = $"{list:X8}", File = file, Title = Path.GetFileNameWithoutExtension(file) };
-        if (Roomed(change, of) is not { } roomed) return;
+        var roomed = Roomed(change, of);
         own.Set(roomed);
         _stickersDirty = true;
         await FillTilesAsync(roomed.Key);
@@ -425,7 +419,8 @@ public sealed partial class LiveryEditorPage
     {
         if (_cardFilling || Tile is not { Change: { Id: not null } change } || PlaceBox.SelectedIndex < 0) return;
         var of = Places(Window)[PlaceBox.SelectedIndex];
-        if (of.Part == change.Of || Roomed(change with { Part = $"{of.Part:X8}" }, of) is not { } roomed) return;
+        if (of.Part == change.Of) return;
+        var roomed = Roomed(change with { Part = $"{of.Part:X8}" }, of);
         _stickers!.Set(roomed);
         _stickersDirty = true;
         await FillTilesAsync(roomed.Key);

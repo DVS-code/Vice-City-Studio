@@ -86,7 +86,7 @@ checked on the files or with the tools; **[assumed]** means not checked.
     about 6.5 min (levels.json at +7 min 16 s). map4 took about 2.7 min, and world3/batches2 about 12 s more.
     `ground-picture` and `ground` took under 1 s. The same open on that folder afterwards: **2.3 s**.
   - `characters` 64 s cold, 2.2 s warm. `character-parts hc_colombians` 111 s cold: it builds
-    `asset_drawables.json`, `grooms_packs.json` and `hair_links.json` (sixng pedlook/hairlink), which only a
+    `asset_drawables.json`, `grooms_packs.json` and `hair_links_exact.json` (sixng pedlook/hairlink), which only a
     character with outfit looks reaches (`people::parts` returns before them when it has none). `hc_colombians`
     (`kind: character`, `outfits: 0` in the list) built them; the index tries `kind: model` characters with outfits
     (the first is `a_f_o_beach_00`) until the three files exist: that run built them (129 s, scans already there). `character-parts hc_colombians` takes 2.9 s once they exist.
@@ -366,6 +366,48 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   - `parts::lighten_mesh` drops colour islands (split vertices at colour borders): a re-meshed tee kept 1627 of
     3034 triangles (pr3), hence holes. `car_convert::write_glb` turns game axes into glTF's itself.
 
+### How people look, matched to the game (0.6.5), 2026-12-22
+
+Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00, in sun and under clouds.
+
+- **Hair is linked by id** **[offline]**, seen right **[game]**: a hair asset's GUID is the name64 of its placeholder drawable, and the ids in its
+  piece table are the name64 of its groom files (`.zsm`, characters_secondary_motion.rpf). The old walk by order and shape was wrong for 462 of
+  754 styles, so what the sections below say of wrong links and stand-ins holds only where there is no exact link. 836 styles are linked.
+- A groom's strands are loose (`tri_counts` c0) or in clumps (c1). Growing only c0 left crowns bald (`fill`).
+- **An item's GUID is the name64 of its model**. Heads are the exception: the item names a shared base head, and the character's own-shaped head
+  lies beside it (`player_story000_01_head_mr1_cau_000_m`).
+- **The faces' shape is right** **[offline]**: the app draws the `+hi` head (8,983 points), and the plain one lies within 0.003 mm of it. What looked
+  wrong was the lens: 45 degrees from near by stretches a face. People are seen with 20 (`OrbitCamera.Portrait`). The lids are those of the bind
+  pose; in the game the face's animation holds them a little lower.
+- **Fabrics** (fabric.rs, material library): a preset has 8 materials, each a colour, a weave under a 3-stop gradient and up to 4 mask layers, on
+  UV set 1. The material is `_COLOR0` green >> 2 & 7.
+- Shoe state 1e2f0834 is worn without socks; material 5 (UV0 u > 0.88) is the sock (`bare_ankles`).
+- Item field `35ff19d7`: 64-bit masks of regions that a garment hides below it, not decoded. `hide_underwear` and `hide_under` do it by shape; two
+  small spots of cs_annabelle's leggings still come through her dress.
+- **Hair colours** (hairdye.rs) **[game]**: `packs/base/secondary_motion/material_databases/hair_color_database.zmt` and
+  `hair_color_presets_database.zmt` (RBF0, plain names). A preset is four colours; a colour is four stops from root to tip, as the screen shows
+  them, and a curve of cubic Bezier pieces along the strand. A strand takes one of the four (`Coat::variants`). That the stops are evenly spaced
+  is assumed. The 121 presets in data.rpf that `hairtone` reads are something else, and aren't used for colour any more.
+- A hair item names its preset by joaat (tag `f7b14eb8`). An outfit has items without a model that go before it: tag `b28c2b3f` = (joaat of
+  `hair`, `brows`, `beard`, `lashes` or `bodyhair`, preset).
+- **Decorations** (decor.rs, data/decoration_presets.zmt, 7,509 presets) **[game]**: tag `d9f1087b` of a garment is its print, and of an item
+  without a model (kind `43d760cb` = "tattoo") a tattoo or make-up. Of a preset: +8 kind (1: ink), +12 the set of UVs (0: the fourth of clothes, but the first of a
+  head; 1 the usual one for prints; 2), +32 matrix, +108 zone (joaat of `tshirts`, `pants`, `heads`...; 3817131d upper body, 44925bfd lower body). Of a layer:
+  +8 pictures, +68 three inks, +208 flags, +212 opacity, +224 matrix. An ink is 0xAAVVSSHH (value, saturation, hue). With the first one's AA at 0 the picture is
+  in colour; else it is a mask: alpha is how much, green the shade (128: none), red and blue bring in the second and the third ink.
+  Flags 4, 8 and 16: that ink is the garment's own colour (which of its materials' is a guess).
+- An item's stored colour with opacity FF is only its swatch in shops, and its fabric counts; with 00 it is the real colour (Dr Ray's trousers).
+- An item can bring its own picture (its state's albedo, when that is in an sRGB format), such as Boobie Ike's chains. Tinted jewels whose picture
+  is grey take the palette's colour. The shader 1c43a65b is lenses.
+- Other lists of an outfit, by joaat of kinds of clothes, are not decoded: `33045a8d` with `d0cb1e53` and `fc1147bd`; `37192355` with `ae947435`
+  (percentages) are skin layers (freckles, wear), defined in data.rpf's appearance library with the skin tones (tag `0d6de047`). Not shown yet.
+- The game loads no wardrobe for a person that a script spawns, but for Jason's and Lucia's: others are invisible. agents/test-kit/swap_test.rs
+  dresses those two as others, faces included.
+- **Colours are fitted to the game's pictures, not decoded** (Studio.cs, PersonView.cs): the game's exposure lifts skin and takes colour out of it;
+  hair has a little of the sky on it; an iris is darker than its picture when dark and lighter when light. These are in the
+  view only, but for the irises, which are in the picture. The app's skin at Jason's cheek is within 14% of the game's (linear), Lucia's within 29%.
+- Jason and Lucia, spawned by a script, are invisible until they have a look: `ped.outfit(person)` **[game]**.
+
 ### The face's hair (people.rs), 2026-12-20, **[offline]**
 
 - Outfits never name brows or lashes (Lucia: brows in 270 of 272 outfits, lashes in none; Jason: none in 232). Each character's own are
@@ -443,6 +485,22 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - Another skeleton's movement is taken over as each bone's turn from the rest pose (top of `motion.rs`). The app names the
   bones (`CharacterConverter.Canonical`, `Gta6Bone`). A file with the game's names but other axes goes the same way.
 - `pedskel::get` finds nothing until `names::set_work_dir` is called.
+- **Which clips the game plays (2026-12-22, [game]).** Jason's standing, walking, running and sprinting are in `mega_male_character@jason@normal@standing@...`
+  (`clip_mega_male_character.rpf`), found by asking the game which dictionaries are loaded (`HAS_ANIM_DICT_LOADED` 0xFF64BF35D8009017, joaat) while he
+  stood and walked. A mega dictionary holds clips of many: a clip's stored name is `pack:/<its group>/<clip>.clip`, and several have the same short name.
+  A script asks for them by the group's name; by the mega dictionary's own name the player goes to a rest pose.
+- The dictionaries of the groups themselves are there too, 8,577 of the 61,510, with clips of another kind (+0x10 not 1) and without names; 728 have
+  the name of one with clips. `anim::listed` leaves them out.
+- The clip map's key is two hashes, `{u32 joaat(clip), u32 joaat(group)}`, in bucket `(group << 32 | clip) % buckets` (63 of 63 entries in 7 dictionaries).
+  The clip has both at +0x58 and +0x5C.
+- **A new clip in one of the game's dictionaries plays [game]** (`add_clip`). Its properties (+0x48) and tags (+0x40) have to be its own copy: with those of the
+  other clip shared, the game stopped with 0x80000003 as it loaded the dictionary. They lie in one piece, with places given from where they are said, and
+  pointers back to the clip, the properties and the tags only.
+- **A dictionary of a new name doesn't [game]**: an entry added to `clip_male_type.rpf` was said to be loaded, but the player went to a rest pose.
+- Playing a clip on a person: zrox's `play_anim` (0x044F2930). Its blend times are seconds, not GTA V's rate: 8 faded in over 8 s.
+- A pose is added to a clip as a turn in the bone's own axes on top of its movement, in the app's view (`PoseLayer.cs`) and in what is written (`anim.rs`,
+  `Pose`) by the same sums: a hand was within 1.1 mm in both.
+- Mirrored: every bone turns from its rest pose, in the world, as the one on the other side does (`motion::mirror`): within 0.7 mm of the mirror image.
 
 ## Cars
 
@@ -549,6 +607,20 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - A wheel's axle is measured from its shape (`DynoRoom.AxleOf`): with the owner's camber (8.8 and 6.9 degrees) the tyre's top swung 22 to 47 mm
   sideways when turned about x, 0.1 mm at most about the measured axle.
 
+### Which mesh a converted part goes into (2026-12-22, the owner's Silvia on penumbraff)
+
+- **Materials differ in more than their colour.** UV 28 picks from the shade sheet (346394EA), the masks (7D4F12E2) and the small bumps (84C69350) at once. Its right
+  door was in a material with the same shades as the driver's door but the bump sheet `9fdffaaf..`, which at the paint's place (0, 0.99) is (66, 163, 233): a tilted
+  normal, another white. Its window rubbers were on `0ed11ec1..`, white (255) where it is plain, where the body's `162c3ae4..` is (128, 128, 0). `Skin` has all five now.
+- When the body's meshes (65,535 points each) are full, the next parts go into a mesh the old body left empty, which gets the body's material (`vacant`, `glow::dress`).
+  No stock list of meshes seen has two of one material (penumbraff), so such a mesh gets a copy of the material (`graft`). That the game needs that is UNVERIFIED: the
+  run that seemed to show it had the next cause.
+- **The game doesn't draw cabin meshes from the side [game]**: a mesh whose points are the cabin's (UV 29 u below 0; penumbraff_hi geometries 23 and 24, sun visors and
+  door cards) was drawn from the front and up close (3 m), and not at 90, 145 and 270 degrees from 5.6 m, whatever was in it: the right door, both mirrors and the turbo were
+  gone. The same parts with the same material in geometry 17 (an outside one) were there from every angle. How the game marks such a mesh is not known. `cabins` keeps
+  what is outside out of them. Evidence: `agents/evidence-2026-12-22/silvia`.
+- Surface 13 (engine paint) has the recipe's engine colour and its chips: wipers with it came out white and chipped. Forza names some wipers' material so.
+
 ### Forza's material pictures (research 2026-12-21, **[offline]**, `forza.rs` test `pictures_of_the_materials`)
 
 - A material instance (`MatI` blob) holds an `MTPR` blob whose parameters name their pictures as `Game:\media\cars\...swatchbin`
@@ -562,6 +634,11 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   pyramid), rubber grain, metals (brushed, sandblasted, die-cast, mirror finish, oxidizing), detail decals (screws, rivets, stitches,
   grille meshes, perforated patterns), lamp patterns (`lgt_bucket_016`, `light_023_mask`, gradients, glow `lite` maps), glass (tint,
   defrost lines). Car paint has only flat masks (no pattern).
+- **Badges since 0.6.5** (`forza/prints.rs`): materials `badge/*` and `label/*` outside the car, all on the first UV set. A picture's format is
+  field 16 of its `TXCH` head: 3 BC4 (masks), 5 BC5 (normal maps), 9 BC7 (colours). `_alpha`/`_opac` is the outline (red), the colour is the
+  `basecolor`, or a plain metal's 16² picture. UVs can be one or more pictures to the side (GT-R's badge: 0.98 to 2.04). They are cropped and
+  packed with the livery into one 2048² picture, for the stickers' shader; relief is baked in as light from above.
+  Seen on the M4 GTS, the GT-R NISMO and the RS3 **[game]** 2026-12-23. 50 of 143 donors have that shader on their closest model only.
 - Not yet read: each parameter's name (which picture is which slot) and its tiling (UV scale) in `MTPR`. To bring them over, a converted
   car needs textures of its own for those materials (the game's finishes are fixed shaders with their own maps), most simply a baked
   base colour per material on the car's own UV0, as the livery does (`Liveries.ConvertedPlanAsync`). Work left: TODO, Forza's material patterns.
@@ -660,6 +737,15 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   2,798 points worn, converted 3,901 of 9,122); from 30 m the converted Silvia was all rust-brown (stock not seen beside it).
 - E46 M3 on futo: door skins and trunk lid not drawn in the overnight build; converted anew on 2026-12-21 both doors and the trunk lid
   are drawn and open in the game (`agents/evidence-2026-12-21/car-e46-futo-*`). futo has 314 bones, but the doors use low ones.
+
+### Cars that are one mesh: cut doors, seats, layers (0.6.5), 2026-12-22
+
+- `car_convert/cut.rs`: where the donor has a door, bonnet or boot and the model has none, the panel is cut out of the body along the gaps and
+  creases near the donor's outline (a min cut over the triangles), with its glass, handles and trim. Against the true panels of the GT-R, M4 GTS
+  and RS3 with their names taken off: they match by eye **[offline]**; the M4 GTS body shell's bonnet, four doors and boot open **[game]**.
+- `car_convert/room.rs`: when a head would go through the roof the seats go down, 10 cm at most (Countach on dominator9: 5.5 cm). The seat
+  bones of the built model moved by exactly that **[offline]**. Layers up to 4 mm behind the paint are taken off.
+- A badge is kept whole when a model is made lighter (`parts.rs` `badges`).
 
 ### Clean paint and opening doors in the Part Editor (0.6.3), 2026-12-21
 
@@ -791,9 +877,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   needed); `1A93D716` (~300 entries) names `small` in 356 kits and `rear` in 25, zion2 among them, while those still offer rear lists: meaning unknown.
 - The owner's tip (2026-12-21): some donor cars have a variant with the upgrades unlocked; 22 cars' kits have the side list, so such a donor needs no
   offering at all.
-- The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures go
-  into the 112 of `data/free-sticker-pictures.txt`, BC7 pictures that nothing in the game names: any of those of the right shape with 512 pixels or
-  more, so that mods made on two PCs seldom take the same one. Two mods that each add to
+- The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures are
+  new textures (Texture stores can be added to, below); one was seen on a car's glass **[game]** 2026-12-22. Two mods that each add to
   the end of one list are put together (`pso/items.rs`). Sources: `vcs-sources/window-stickers.json` and `vcs-sources/stickers/`.
 - A side picture is the left side's in the upper half and the right side's, turned by 180 degrees, in the lower one. 15 of the 21 have the same
   on both; 6 have others on the right (61badc38, f0c95519, 9900c195, 1a82ac62, e06ef1d6, 1a3b5fe8). An own picture goes on both.
@@ -857,9 +942,10 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   name at 4, matrix 32 (3 rows of 16), zone 108, sizes 150, layers 160, names 176. A layer is 320: pictures 8, opacity
   212 and 216, matrix 224. Presets are the last list of the file, so one can be added.
 - The zone says what clothes a preset is for; an item's is at its offset 24, or its parent's.
-- A store's textures can be replaced, not added to. Free for that: 2 sRGB ones of 1024² that nothing in `data.rpf`
-  names, then 141 that only `shop_swatches.zmt` names. Format 98 (BC7 without sRGB) is left alone: the wrong brightness.
-- Not proven in game: an added preset, the tag on an item of ours, a replaced picture.
+- Until 0.6.4 a print took the place of a store's texture. Since 0.6.5 it is one of its own (Texture stores, below), 2048².
+- A Forza shirt with its own picture as such a print, and a print on a top of the game: seen **[game]** 2026-12-22.
+- `Keep its own picture` (garment.rs `own_picture`): the garment's texture, seen from the front and from the back, is made
+  into the two prints. Thinned triangles that mixed front and back drew streaks: `sided()` keeps them apart.
 
 ### The editors' 3D views, 2026-12-19
 
@@ -882,6 +968,11 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - The car is one skinned model, every triangle on one bone (0 mixed): doors, bonnet and boot go by bone. The wheel is a
   physics child's own drawable (`wheel_lf` only), drawn at all four, half turned on the right.
 - Not taken: hubs, brakes and suspension, badges, plates, the glass's inner copy (53,279 triangles here).
+- Clothes (`fivem/clothes.rs`, 0.6.5): `.ydd` (165) and `.ytd`, by their published layout. No real file was on the PC: checked with
+  `test-kit/fake_ydd.py` only, **UNVERIFIED** with real ones. The body is laid out as this game's (hips at 0, feet about 1 m below).
+- Engine sounds (`gtav_sound.rs`, 0.6.5): `.awc`, IMA ADPCM and plain; checked with `test-kit/fake_awc.py` only, **UNVERIFIED** with real
+  ones. Its idle's tones were in the recording of the game (8.7, 26, 35 and 52 Hz: 1, 3, 4 and 6 times the turns), and while revving
+  200, 300 and 400 Hz (4, 6 and 8 times 50 turns a second), sliding down after **[game]**.
 - `<car>_sign_N` textures are liveries, on the second UV set of the paint whose `DiffuseSampler2` names one. The paint stays
   under the livery: models without the stickers' shader get no livery, and would have holes.
 - The pack's metas aren't used: the converter has no field for seats or colours, and GTA V's drive force has no checked
@@ -902,6 +993,18 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - The wheel's place comes from the arches: the lower edge of the bodywork, a circle fitted to it; the rounder of eight
   tries wins. An arch that isn't round takes the other axle's. No arches: armoured truck and garbage truck.
 - The 2017 M5's cabin is stored 1.5 m too far back: moved under its windscreen.
+
+### Texture stores can be added to (0.6.5), 2026-12-22, **[game]** unless it says otherwise
+
+- A texture that no store has is added by vicerpf (`<store>.ttpf/<16 hex>.new.png`, src/ttpf.rs) and drawn by the game: on a
+  livery (2048² and 1024², near, at 12 m and 32 m), a plate, a window sticker, a print on clothes, and with two mods' in one store.
+- **A store `<name>_i_n.ttpf` holds only keys with `key & n == i`**: all keys of the game's stores that are numbered so, and the
+  game goes by it. A key in the wrong store isn't found. (`_0_3` to `_3_3` are four stores.)
+- A texture's record has descriptor bits nobody has decoded; for each shape (size, DXGI format, tile mode, number of levels)
+  they have one value in all 57 stores **[offline]**, so a new texture takes them from one of its shape. A shape no texture has can't be added.
+- Our keys: `564353` ("VCS") in the top three bytes, then a random or a content mark (`StoreTexture.cs`, decor.rs `own_texture`), so two
+  PCs don't pick the same one. The lists of "free" textures are gone, and `map-textures` with them.
+- After adding, every other texture of the two stores tried (5,278 and 10,795) is byte for byte what it was **[offline]**.
 
 ### Liveries (livery.rs, Livery Editor), 2026-12-18
 
@@ -953,6 +1056,24 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   ad3, ad17); copies of vehicleinfostr, hullinfo, handlinginfo, lights with the model key changed; the fragments
   (`_hi`, `_mid`, base) under the new name; the donor's records in the class manifest vehicles_<class>.zmt copied
   (0x06B510A2 + LOD set 0x35113883; a donor's add-on part has the LOD set only) **[game]**.
+- **Its name in the game** (0.6.5): record 0x78814510, member `0x120E5836` is the label shown on getting in (the game's: joaat of the model's
+  name; the same member of 0xE59AA857 is the sound, see above). 0xE59AA857 has the maker's (`0x3DB8DF3E`) and the full name's (`0x27B00DC1`).
+  All 327 vehicles have the three. Four new cars showed their own maker and name on getting in, two of them with no sound of
+  their own; with only the sound's hash changed the name had stayed the donor's **[game]** 2026-12-23.
+- `lights_and_vehicleinfo.zmt` lists every vehicle's records; since 0.6.5 a new car's are added at its end (`"records"` in its `.vcsadd`). The
+  game starts and spawns the car with it **[game]**; whether garages and the phone's car app then show it is **UNVERIFIED**.
+- **A new car's model that is longer than its donor's was not padded** (0.6.4 and before; fixed 2026-12-23): the material that makes lamps glow is
+  added at the end of the virtual block, which moves the line between its two pieces of memory. For an entry the game has, the installer pads
+  such a block to whole 64 KiB; a new entry had nothing to be held against. The GT-R on zion2 as a new car: read past a material's values at
+  image+0x32532E when it spawned **[game]**. Now it is held against the entry its `VCSLIKE` tag names (`modpack.rs` `like_of`), `WRITER` 4.
+- **The game stops while loading when a pool of its is full** (int3 at image+0x37730DE, 2026-12-23). What a vehicle's model carries with it is
+  in five pools, sized in `data.rpf/data/gameconfig.zmt` (u32 after the hash): 0x56592A7C 100 (472 bytes each), 0x16867620 50, 0xF9E0C186 11,
+  0xE160FB58 120, 0x1C652231 50. A new car on dominator9 adds 37 models: one started, two did not (either alone did, and both without
+  `levels.rpf` or without `packs.rpf`); with the first pool alone made larger it still stopped. `mod addon` writes 4000 in all five
+  (`{"words": ...}`). Other pools are in the same file (0x46D34109 the name, 0xB2510AA8 the size); their creators look it up by that hash
+  (`0x50CEF40`), so a crash's registers lead to the pool, and that to its name.
+- A donor's add-on parts can be plain models (`dominator9_intakes_filter_01.zdr`), not only fragments: until 0.6.5 they stayed on a converted
+  car (the air filter lay on a Countach's bonnet) **[game]**. 2,864 `.zdr` in the vehicle archives (wheels included).
 - Broke it: inserting the name into vehiclecontent's names/lights lists or renaming the donor's joaats (0x45D56ADA)
   made it explode on the spawn (ad12-ad14); joaat renames with record renames crashed (ad15).
 - The model strings are written in place, so **the new name is at most as long as the donor's** (the app and vicerpf
@@ -1136,6 +1257,15 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
 - **The exhaust limit is the hosts**: a converted car borrows an engine object only one car uses; 19 such, 16 with exhaust upgrades,
   so at most that many converted cars with their own sound at once. Past it: clone an engine object and its sound tree under new hashes
   in core.metadata (layout in agents/GOAL-2026-12-21.md). Not built.
+- **How large a bank can be [game]** (2026-12-22): `core.metadata.rpf/b421088ddbc89176` has the places in memory for sounds, as many as 20 of a kind, each as large as the largest
+  game bank of its kind: 1,196,032 bytes for an engine's own, 2,586,624 for its exhaust upgrades'. Its rows: hash of `archive/bank`, size twice, 0x800, the kind, 1 (151 engine banks).
+  A larger bank isn't heard: with tones in the exhaust's recordings (a pitch for each level; `rigs/exl.lua`), banks of 1,992,704 and 5,486,592 bytes gave them in 0 to 3% of the
+  windows at idle, 1,128,448 and 2,273,280 in 100%, on stock and all three upgrades (92 to 100% on the converted Silvia). `sounds::build` leaves out turns
+  (`grains::thin`), then bits, until a bank fits. Tones can't be told while the engine revs: the turns are too short.
+- **Turbo [game]**: a car's slot `turbo` is an object of type 174: four of type 90 (stock and three upgrades) or 218 (none). Type 90: +12 the volume in hundredths of a decibel, +16 the
+  whistle, +20 the blow-off. The whistle's wrapper (type 6, 23 bytes) has a low-pass filter in Hz at +5: 1,200 to 2,900 on penumbraff. The game takes the entry by the
+  vehicle's number F875C88C (0x6c9580), 0 without one: with the last turbo of penumbraff's shop fitted by script it was the stock entry. Six of type 90 no car has
+  (one shares its whistle: five or six are used, `spare_turbos`). +20 dB against -60 dB on all four: after lifting off 4 to 8 kHz is 21 dB louder. The clear sound was not listened to by us.
 - **Spare engines (2026-12-21, test `research_spare`; [game]).** 215 engine objects are named by cars; of the same type and size (540
   bytes) there are 32 that no car names, with all six roles, none of whose role recordings a car plays. Their banks are in
   `core.vehicles.engines`, unnamed (found by their recording ids). A car's slot names one with one word, the spare's row in the table of
@@ -1168,6 +1298,14 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
   64-bit texture-store hashes from +0x300); the `_tint` ones a white one (`7f3fe5446125fd58`). With only the curves changed the
   flame stayed orange with a blue core (x4); with the white texture it is the colour asked (x5) **[game]**. The sparks keep their
   orange: GPU particles, not changed. vicerpf installs it as a nested `data.rpf` entry like any other.
+- **Where the flame is with an exhaust upgrade [game]**: `exhaust_vfxs` names `mod_exhaust`, `mod_exhaust_1` to `_4` beside `exhaust` to `exhaust_4`. An exhaust option's model has
+  those bones (365 options of 4,003 models), and with one fitted the flame comes from there: penumbraff's three at the stock pipe. `parts::vents` puts them where the car's
+  exhausts were moved to. With the last option fitted, 17 bursts in 15 pulls, all at the Silvia's hood.
+- **What makes a pop** (the game's code, 1.0.2.1, RVAs): 0x837590 each frame, 0x8407b0 plays the engine object's +0xA4 at most every 61 ms. Lifting off: the throttle 0,
+  the revs over a limit that is 0 with an upgraded exhaust and 0.1 without, once until the throttle opens again; changing up; the rev limiter (`revlimiter`); and `backfire`
+  (5F6B9093), which other code can ask for (0x4534990: vehicle, kind). An engine's flags (+4) have two bits (0xC, 1 on dominator9 and 44 others) that let it pop
+  without the upgrade: setting them on penumbraff gave no more flames in one run of 15 pulls (1 burst against about 5), so it is not offered. The numbers at +0x20C to +0x218 are times
+  the engine's speed is smoothed with, not limits. Not tried: asking for `backfire` from a script.
 - When cars backfire **[game]**: with engine, transmission, turbo, exhaust and intakes at their top option (u3 to u7), not on every
   lift-off. Lift-offs at speed (pad `bo4.txt`, full throttle 2.5 s then off) gave three flames in u6; 32 burnout lift-offs with
   the brake held (u4, u5) gave none; u3 had two in its six. The truck behind in u6 blew blue from its stack too: every vehicle shares it.

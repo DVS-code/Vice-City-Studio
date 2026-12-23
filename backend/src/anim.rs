@@ -125,9 +125,41 @@ struct RawClip {
 
 impl RawClip {
     fn short(&self) -> &str {
-        let n = self.name.rsplit(['/', ':']).next().unwrap_or(&self.name);
-        n.strip_suffix(".clip").unwrap_or(n)
+        short(&self.name)
     }
+}
+
+/// `pack:/a@b@walk/move.clip` -> `move`.
+fn short(stored: &str) -> &str {
+    let n = stored.rsplit(['/', ':']).next().unwrap_or(stored);
+    n.strip_suffix(".clip").unwrap_or(n)
+}
+/// `pack:/a@b@walk/move.clip` -> `a@b@walk/move`.
+fn full(stored: &str) -> &str {
+    let n = stored.strip_prefix("pack:/").unwrap_or(stored);
+    n.strip_suffix(".clip").unwrap_or(n)
+}
+
+/// What each clip is called here, and what it is shown as. The game packs groups of clips into one dictionary (`mega_...`),
+/// where many have the same short name (Jason's walk has four `move`): those go by the whole name, and are shown with
+/// what sets their group apart (`move (walk_slow)`).
+fn called(stored: &[&str]) -> Vec<(String, String)> {
+    let mut times: HashMap<String, usize> = HashMap::new();
+    for n in stored {
+        *times.entry(short(n).to_ascii_lowercase()).or_default() += 1;
+    }
+    let group = |n: &str| -> Vec<String> { full(n).rsplit_once('/').map_or(Vec::new(), |x| x.0.split('@').map(str::to_string).collect()) };
+    let groups: Vec<Vec<String>> = stored.iter().map(|n| group(n)).filter(|g| !g.is_empty()).collect();
+    stored
+        .iter()
+        .map(|n| {
+            if times[&short(n).to_ascii_lowercase()] < 2 {
+                return (short(n).to_string(), short(n).to_string());
+            }
+            let own = group(n).into_iter().filter(|p| !groups.iter().all(|g| g.contains(p))).collect::<Vec<_>>().join(" ");
+            (full(n).to_string(), if own.is_empty() { short(n).to_string() } else { format!("{} ({own})", short(n)) })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -202,12 +234,13 @@ fn raw(b: &[u8]) -> Result<Raw> {
     Ok(Raw { clips, anims })
 }
 
-/// The clip of `d` that `name` names: its short name (`walk`), its stored name (`pack:/walk.clip`) or its key.
+/// The clip of `d` that `name` names: its whole name (`group/walk`), its stored name (`pack:/walk.clip`) or its short one.
 fn find_clip<'a>(r: &'a Raw, name: &str) -> Result<&'a RawClip> {
     let want = name.trim().to_ascii_lowercase();
     r.clips
         .iter()
-        .find(|c| c.short().eq_ignore_ascii_case(&want) || c.name.eq_ignore_ascii_case(&want))
+        .find(|c| full(&c.name).eq_ignore_ascii_case(&want) || c.name.eq_ignore_ascii_case(&want))
+        .or_else(|| r.clips.iter().find(|c| c.short().eq_ignore_ascii_case(&want)))
         .with_context(|| format!("the dictionary has no clip {name:?}"))
 }
 
@@ -249,7 +282,9 @@ impl Dict {
     }
 
     pub fn load(game: &Path, work: &Path, q: &str) -> Result<Self> {
-        let (entry, _) = sa::load_dictionary(game, work, q)?;
+        // two dictionaries can have one name: a list without the blends finds the one with clips
+        let known = if q.contains(".rpf@") { None } else { listed(game, work)?.into_iter().find(|d| d.name.eq_ignore_ascii_case(q)).map(|d| d.id) };
+        let (entry, _) = sa::load_dictionary(game, work, known.as_deref().unwrap_or(q))?;
         let ix = sixng_core::scan::load_index(&sixng_core::scan::index_path(&work.join("index"), ARCHIVE))?;
         let e = ix.entries.iter().find(|e| e.id == entry.id).with_context(|| format!("{} is not in the anim.rpf index", entry.id))?;
         let r = sixng_core::resource::Resource::load(&game.join(ARCHIVE), e)?;
@@ -262,12 +297,72 @@ impl Dict {
     }
 }
 
-/// The clip dictionaries whose names hold `find` (all of them when it is empty), at most `limit`.
+/// A clip dictionary that has clips of its own, with their short names.
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+pub struct Listed {
+    pub name: String,
+    pub id: String,
+    pub clips: Vec<String>,
+}
+
+/// The list of [`listed`], in `<work>/index`.
+const LIST: &str = "anim.clips.json";
+
+/// Every clip dictionary of anim.rpf that has clips. Some hold only blends of other dictionaries' clips, without a name;
+/// 700 or so of those have the same name as the one with the clips. The first call reads all of them (a minute or two).
+pub fn listed(game: &Path, work: &Path) -> Result<Vec<Listed>> {
+    use rayon::prelude::*;
+    use sixng_core::{classify::Kind, resource::Resource, scan};
+    let index = scan::index_path(&work.join("index"), ARCHIVE);
+    let kept = work.join("index").join(LIST);
+    let made = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if made(&kept) >= made(&index) {
+        if let Some(v) = std::fs::read(&kept).ok().and_then(|b| serde_json::from_slice::<Vec<Listed>>(&b).ok()) {
+            return Ok(v);
+        }
+    }
+    let ix = scan::load_index(&index)?;
+    let archive = game.join(ARCHIVE);
+    let mut v: Vec<Listed> = ix
+        .entries
+        .par_iter()
+        .filter(|e| e.kind == Kind::RageObj && !e.streams.is_empty())
+        .filter_map(|e| {
+            let b = Resource::load_sys(&archive, e).ok()?.sys;
+            let name = sa::dictionary_name(&b)?;
+            let mut clips: Vec<String> = clip_names(&b).iter().map(|n| short(n).to_string()).collect();
+            clips.sort();
+            clips.dedup();
+            (!clips.is_empty()).then(|| Listed { name, id: e.id.clone(), clips })
+        })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    v.dedup_by(|a, b| a.name == b.name);
+    // aside, then in place: another run may be reading it
+    let aside = kept.with_extension(format!("{}.part", std::process::id()));
+    if std::fs::write(&aside, serde_json::to_vec(&v)?).and_then(|_| std::fs::rename(&aside, &kept)).is_err() {
+        let _ = std::fs::remove_file(&aside);
+    }
+    Ok(v)
+}
+
+/// The stored names of the clips in a dictionary's first page.
+fn clip_names(b: &[u8]) -> Vec<String> {
+    let (Some(buckets), Ok(n)) = (ptr(b, 0x48), r16(b, 0x50)) else { return Vec::new() };
+    walk(b, buckets, n as usize)
+        .into_iter()
+        .filter(|&(_, _, at)| r32(b, at + 0x10).is_ok_and(|k| k == 1) && b.len() > at + 0x40 && !str_field(b, at + 0x30).is_some_and(|n| n.ends_with(".anim")))
+        .filter_map(|(_, _, at)| str_field(b, at + 0x28).filter(|n| !n.is_empty()))
+        .collect()
+}
+
+/// The clip dictionaries whose names or clips hold all words of `find` (all of them when it is empty), at most `limit`.
 pub fn dictionaries(game: &Path, work: &Path, find: &str, limit: usize) -> Result<Value> {
-    let all = sa::dictionaries(game, work)?;
+    let all = listed(game, work)?;
     let words: Vec<String> = find.split_whitespace().map(str::to_ascii_lowercase).collect();
-    let hits: Vec<&sa::DictEntry> = all.iter().filter(|d| words.iter().all(|w| d.name.to_ascii_lowercase().contains(w.as_str()))).collect();
-    let shown: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "name": d.name, "id": d.id })).collect();
+    let has = |d: &Listed, w: &str| d.name.to_ascii_lowercase().contains(w) || d.clips.iter().any(|c| c.to_ascii_lowercase().contains(w));
+    let hits: Vec<&Listed> = all.iter().filter(|d| words.iter().all(|w| has(d, w))).collect();
+    let shown: Vec<Value> = hits.iter().take(limit).map(|d| json!({ "name": d.name, "clips": d.clips.join(" ") })).collect();
     Ok(json!({ "total": all.len(), "found": hits.len(), "dictionaries": shown }))
 }
 
@@ -277,11 +372,13 @@ pub fn clips(d: &Dict) -> Value {
         *m.entry(a).or_default() += 1;
         m
     });
-    let mut out: Vec<Value> = d
-        .raw
-        .clips
+    // a clip without a name is a blend of others: nothing to play or change
+    let own: Vec<&RawClip> = d.raw.clips.iter().filter(|c| !c.name.is_empty()).collect();
+    let names = called(&own.iter().map(|c| c.name.as_str()).collect::<Vec<_>>());
+    let mut out: Vec<Value> = own
         .iter()
-        .map(|c| {
+        .zip(names)
+        .map(|(&c, (name, label))| {
             let parsed = d.parsed.clips.iter().find(|p| p.name == c.name);
             let windows: Vec<Value> = c
                 .sections
@@ -301,7 +398,10 @@ pub fn clips(d: &Dict) -> Value {
                 .collect();
             let mover = parsed.is_some_and(|p| !sa::clip_mover(&d.parsed, p).is_empty());
             json!({
-                "name": c.short(),
+                "name": name,
+                "label": label,
+                // the dictionary the game knows it by: that of its own name, or the one a mega dictionary has it from
+                "group": full(&c.name).rsplit_once('/').map_or(d.name.as_str(), |x| x.0),
                 "stored": c.name,
                 "seconds": parsed.map(|p| p.duration),
                 "sections": c.sections.len(),
@@ -311,7 +411,7 @@ pub fn clips(d: &Dict) -> Value {
             })
         })
         .collect();
-    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    out.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
     json!({ "dictionary": d.name, "id": d.id, "clips": out })
 }
 
@@ -577,6 +677,9 @@ pub fn encode_blocks(lanes: &[Lane], frames: usize) -> Result<(Vec<Vec<u8>>, u16
 #[serde(rename_all = "camelCase")]
 pub struct ClipEdit {
     pub clip: String,
+    /// The clip is a new one, made from this one of the dictionary.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Seconds of the clip (or of the imported animation) it starts and ends at.
     #[serde(default)]
     pub start: Option<f32>,
@@ -591,11 +694,78 @@ pub struct ClipEdit {
     /// It plays where it stands: the mover is kept still.
     #[serde(default)]
     pub in_place: bool,
+    /// Left and right change places.
+    #[serde(default)]
+    pub mirror: bool,
+    /// It plays from its end to its start.
+    #[serde(default)]
+    pub reverse: bool,
+    /// What is added to the movement by hand.
+    #[serde(default)]
+    pub pose: Vec<PoseKey>,
+    /// The character it is mirrored for.
+    #[serde(default)]
+    pub female: bool,
     #[serde(default)]
     pub import: Option<Import>,
     /// Its animations written again as they are (a check of the writer).
     #[serde(default)]
     pub rewrite: bool,
+}
+
+/// How far a bone is turned (and the root moved) from where the movement has it, at one time. Between two keys of a bone it
+/// goes from one to the other, easing in and out; before the first and after the last it stays. In glTF's axes, as the app
+/// shows the skeleton: the turn in the bone's own axes, the way in its parent's.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoseKey {
+    pub bone: String,
+    /// Seconds of the clip (or of the imported animation), as `start` and `end`.
+    pub at: f32,
+    pub turn: [f32; 4],
+    #[serde(default, rename = "move")]
+    pub way: [f32; 3],
+}
+
+/// The pose keys by joaat(bone), in RAGE axes and in order of time.
+struct Pose(HashMap<u32, (Keys, Keys)>);
+
+impl Pose {
+    fn new(keys: &[PoseKey]) -> Result<Self> {
+        let mut sorted: Vec<&PoseKey> = keys.iter().collect();
+        sorted.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut out: HashMap<u32, (Keys, Keys)> = HashMap::new();
+        for k in sorted {
+            ensure!(k.at.is_finite() && k.turn.iter().chain(&k.way).all(|x| x.is_finite()), "a pose of {} has a value that is no number", k.bone);
+            let (turns, ways) = out.entry(joaat(&k.bone)).or_default();
+            let w = zup3(k.way);
+            turns.0.push(k.at);
+            turns.1.push(qnorm(zupq(k.turn)));
+            ways.0.push(k.at);
+            ways.1.push([w[0], w[1], w[2], 0.0]);
+        }
+        Ok(Self(out))
+    }
+
+    /// What is added to a track at source time `u`; None when nothing is.
+    fn at(&self, lane: &Lane, u: f32) -> Option<[f32; 4]> {
+        let (turns, ways) = self.0.get(&lane.bone)?;
+        match lane.kind {
+            track::ROTATION => Some(sample_eased(turns, u, true)),
+            track::TRANSLATION if ways.1.iter().any(|w| *w != [0.0; 4]) => Some(sample_eased(ways, u, false)),
+            _ => None,
+        }
+    }
+}
+
+fn sample_eased(keys: &Keys, t: f32, quat: bool) -> [f32; 4] {
+    let (times, values) = keys;
+    let i = times.partition_point(|&x| x <= t);
+    if i == 0 || i >= times.len() {
+        return values[i.min(times.len() - 1)];
+    }
+    let k = ((t - times[i - 1]) / (times[i] - times[i - 1]).max(1e-6)).clamp(0.0, 1.0);
+    mix(values[i - 1], values[i], k * k * (3.0 - 2.0 * k), quat)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -623,7 +793,7 @@ pub struct Plan {
 
 impl ClipEdit {
     fn changes_values(&self) -> bool {
-        self.rewrite || self.import.is_some() || self.in_place || self.loop_blend.is_some_and(|s| s > 0.0)
+        self.rewrite || self.mirror || self.reverse || !self.pose.is_empty() || self.import.is_some() || self.in_place || self.loop_blend.is_some_and(|s| s > 0.0)
     }
 }
 
@@ -636,6 +806,8 @@ struct Imported {
     split: bool,
     /// The root's way over the ground, smoothed: (file seconds, RAGE X/Y since the start, turn since the start).
     path: Vec<(f32, [f32; 2], f32)>,
+    /// The clip's own movement mirrored: its mover's way and turn, instead of `path`.
+    mover: Option<(Keys, Keys)>,
 }
 
 /// Key times and the values at them.
@@ -757,6 +929,9 @@ impl Imported {
     /// A track's value at file time `t`; None when the file doesn't move it.
     fn value(&self, lane: &Lane, t: f32) -> Option<[f32; 4]> {
         if lane.bone == 0 && (lane.kind == track::MOVER_TRANSLATION || lane.kind == track::MOVER_ROTATION) {
+            if let Some((way, turn)) = &self.mover {
+                return Some(if lane.kind == track::MOVER_TRANSLATION { sample_keys(way, t, false) } else { sample_keys(turn, t, true) });
+            }
             let (p, q) = self.ground(t);
             return Some(if lane.kind == track::MOVER_TRANSLATION { [p[0], p[1], p[2], 0.0] } else { q });
         }
@@ -850,13 +1025,19 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
         // new animations. Each keeps its own frame rate; the clip's own keep their frames where they were, and a
         // trim or a speed is the window's, as in the game's own clips.
         let own_len = parsed.duration;
+        let pose = Pose::new(&e.pose)?;
+        let skeleton = |female: bool| sixng_core::pedskel::get(game, female).context("the game's skeleton wasn't found");
         let (from, to, imported) = match &e.import {
             None => {
                 let from = e.start.unwrap_or(0.0).clamp(0.0, own_len);
-                (from, e.end.unwrap_or(own_len).clamp(from, own_len), None)
+                let mirrored = if e.mirror { Some(mirrored(&d.parsed, parsed, skeleton(e.female)?)?) } else { None };
+                (from, e.end.unwrap_or(own_len).clamp(from, own_len), mirrored)
             }
             Some(imp) => {
-                let (nodes, root, file_len, name, other) = read_import(imp, game)?;
+                let (mut nodes, root, file_len, name, other) = read_import(imp, game)?;
+                if e.mirror {
+                    nodes = motion::mirror(&nodes, skeleton(imp.female)?, file_len)?;
+                }
                 let from = e.start.unwrap_or(0.0).clamp(0.0, file_len);
                 let to = e.end.unwrap_or(file_len).clamp(from, file_len);
                 // how many of the clip's bone tracks the file moves
@@ -876,7 +1057,7 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
                 line["import"] = json!({ "animation": name, "seconds": file_len, "boneTracks": wanted, "moved": moved, "otherSkeleton": other });
                 let split = windows.iter().any(|w| track_list(&d.bytes, w.anim.unwrap()).is_ok_and(|l| l.iter().any(|l| l.bone == 0 && l.kind == track::MOVER_TRANSLATION)));
                 let path = Imported::ground_path(&nodes, root, from, to);
-                (from, to, Some(Imported { nodes, root, split, path }))
+                (from, to, Some(Imported { nodes, root, split, path, mover: None }))
             }
         };
         ensure!(to - from > 1e-3, "{}: nothing is left between {from} and {to} s", c.short());
@@ -900,7 +1081,7 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
             };
             // the frames written: the animation's own from the one at or before u0, or a new grid from u0
             let (origin, first_frame, frames) = match (&imported, a.frames) {
-                (None, n) if n >= 2 => {
+                (None, n) if n >= 2 && !e.reverse => {
                     let i0 = ((u0 * fps + 1e-3).floor().max(0.0) as usize).min(n - 2);
                     let i1 = (((u1 * fps) - 1e-3).ceil().max(0.0) as usize).clamp(i0 + 1, n - 1);
                     (i0 as f32 / fps, Some(i0), i1 - i0 + 1)
@@ -921,34 +1102,47 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
                 let rest = [0.0, 0.0, 0.0, if quat { 1.0 } else { 0.0 }];
                 let own_at = |u: f32| own.map_or(rest, |tr| sample_track(a, tr, u));
                 // its value at source time u (frame k of the grid when it is on one)
+                let back = |u: f32| if e.reverse { u0 + u1 - u } else { u };
+                // the clip seconds (or the file's) of a source time
+                let clip_time = |u: f32| if imported.is_some() { u } else { (u - w.start) / rb };
+                // what an import doesn't move keeps the clip's first value; a mirrored clip's other tracks go on
+                let left = |u: f32| own_at(if e.import.is_some() { w.start } else { w.start + u * rb });
                 let value = |k: usize, u: f32| -> [f32; 4] {
+                    let u = back(u);
                     match &imported {
                         None => match (first_frame, own) {
                             (Some(i0), Some(tr)) => tr.frames.get(i0 + k).copied().unwrap_or_else(|| own_at(u)),
                             _ => own_at(u),
                         },
-                        // what the file doesn't move keeps the clip's first value
-                        Some(im) => im.value(l, u).unwrap_or_else(|| own_at(w.start)),
+                        Some(im) => im.value(l, u).unwrap_or_else(|| left(u)),
                     }
                 };
                 let first = match &imported {
-                    None => own_at(u0),
-                    Some(im) => im.value(l, u0).unwrap_or_else(|| own_at(w.start)),
+                    None => own_at(back(u0)),
+                    Some(im) => im.value(l, back(u0)).unwrap_or_else(|| left(back(u0))),
                 };
+                let posed_first = pose.at(l, clip_time(back(u0)));
                 l.frames = (0..frames)
                     .map(|k| {
                         let u = origin + k as f32 * step;
                         if mover && e.in_place {
                             return first;
                         }
-                        let v = value(k, u);
+                        let mut v = value(k, u);
+                        let mut added = pose.at(l, clip_time(back(u)));
                         // clip seconds of this frame
                         let tau = (u - u0) / rate;
                         if !mover && blend > 0.0 && tau > seconds - blend {
                             let t = ((tau - (seconds - blend)) / blend).clamp(0.0, 1.0);
-                            mix(v, first, t * t * (3.0 - 2.0 * t), quat)
-                        } else {
-                            v
+                            let t = t * t * (3.0 - 2.0 * t);
+                            v = mix(v, first, t, quat);
+                            added = added.zip(posed_first).map(|(a, b)| mix(a, b, t, quat));
+                        }
+                        // the pose on top of the movement, as the app's view does it (ClipPlayer.Pose)
+                        match added {
+                            Some(a) if quat => qnorm(qmul(v, a)),
+                            Some(a) => std::array::from_fn(|i| v[i] + a[i]),
+                            None => v,
                         }
                     })
                     .collect();
@@ -1001,6 +1195,12 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
         if e.in_place {
             line["inPlace"] = json!(true);
         }
+        // the bones posed that the clip has no track for: they stay as they are
+        let has: Vec<u32> = windows.iter().filter_map(|w| track_list(&d.bytes, w.anim?).ok()).flatten().filter(|l| l.kind == track::ROTATION).map(|l| l.bone).collect();
+        let still: std::collections::BTreeSet<&str> = e.pose.iter().map(|k| k.bone.as_str()).filter(|b| !has.contains(&joaat(b))).collect();
+        if !still.is_empty() {
+            line["notPosed"] = json!(still);
+        }
         if blend > 0.0 {
             line["loopBlend"] = json!(blend);
         }
@@ -1012,6 +1212,119 @@ pub fn apply(game: &Path, d: &Dict, edits: &[ClipEdit]) -> Result<(Vec<u8>, Vec<
         b.resize(b.len().next_multiple_of(0x1_0000), 0);
     }
     Ok((b, report))
+}
+
+/// The bytes of `d` with a copy of one of its clips under a new name: the clip, its section, its windows and its events
+/// (footsteps, sounds); the animations are the first one's. Everything but those belongs to one clip: with the events shared,
+/// the game stopped while it loaded the dictionary.
+fn add_clip(d: &Dict, of: &str, name: &str) -> Result<Vec<u8>> {
+    let c = find_clip(&d.raw, of)?;
+    if let Some(why) = refusal(c, &d.raw) {
+        bail!("{} can't be copied: {why}", c.short());
+    }
+    ensure!(!name.is_empty() && name.len() <= 60 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "a clip's name has letters, digits and _ only, not {name:?}");
+    let key = joaat(name);
+    let mut b = d.bytes.clone();
+    let buckets = ptr(&b, 0x48).context("the clip map is missing")?;
+    let count = r16(&b, 0x50)? as usize;
+    // the map's key is two hashes, the clip's and its group's (the dictionary's own name, or in a mega dictionary the one it came
+    // from), in bucket (group << 32 | clip) % buckets: so in all 63 entries of the 7 dictionaries looked at
+    let group = r32(&b, c.at + 0x5c)?;
+    let taken = walk(&b, buckets, count).iter().any(|&(k, node, _)| k == key && r32(&b, node + 4).is_ok_and(|g| g == group));
+    ensure!(!taken, "{} has a clip {name} already", d.name);
+    let put = |b: &mut Vec<u8>, bytes: &[u8]| {
+        pad16(b);
+        let at = b.len();
+        b.extend_from_slice(bytes);
+        at
+    };
+    let sec = &c.sections[0];
+    let first = sec.windows[0].at;
+    let windows = put(&mut b, &d.bytes[first..first + 0x38 * sec.windows.len()]);
+    let section = put(&mut b, &d.bytes[sec.at..sec.at + 0x18]);
+    let stored = format!("pack:/{name}.clip");
+    let text = put(&mut b, stored.as_bytes());
+    b.push(0);
+    let clip = put(&mut b, &d.bytes[c.at..c.at + 0x90]);
+    // the properties (+0x48) and the tags (+0x40) lie in one piece, up to the next thing anything points to. Inside, places are
+    // given from where they are said; the only pointers are back to the clip, the properties and the tags
+    let (props, tags) = (ptr(&b, c.at + 0x48).context("the clip has no properties")?, ptr(&b, c.at + 0x40).context("the clip has no tags")?);
+    ensure!(tags > props && tags - props < 0x1000, "the clip's events lie elsewhere than in the game's other clips");
+    let end = (0..d.bytes.len() / 8).filter_map(|i| ptr(&d.bytes, 8 * i)).filter(|&p| p > tags).min().context("the clip's events have no end")?;
+    let mut events = d.bytes[props..end].to_vec();
+    b.resize(b.len().next_multiple_of(16), 0);
+    let at = b.len() + props % 16;
+    for word in events.chunks_exact_mut(8) {
+        let v = u64::from_le_bytes((&*word).try_into().unwrap());
+        for (old, new) in [(props, at), (tags, at + tags - props), (c.at, clip)] {
+            if v == vaddr(old) {
+                word.copy_from_slice(&vaddr(new).to_le_bytes());
+            }
+        }
+    }
+    b.resize(at, 0);
+    b.extend_from_slice(&events);
+    let slot = buckets + 8 * ((((group as u64) << 32) | key as u64) % count as u64) as usize;
+    let mut node = vec![0u8; 0x18];
+    node[0..4].copy_from_slice(&key.to_le_bytes());
+    node[4..8].copy_from_slice(&group.to_le_bytes());
+    node[8..16].copy_from_slice(&vaddr(clip).to_le_bytes());
+    node[16..24].copy_from_slice(&d.bytes[slot..slot + 8]);
+    let node = put(&mut b, &node);
+    pad16(&mut b);
+    w64(&mut b, section, vaddr(windows));
+    b[clip + 0x28..clip + 0x38].fill(0);
+    w64(&mut b, clip + 0x28, vaddr(text));
+    w16(&mut b, clip + 0x30, stored.len() as u16);
+    w16(&mut b, clip + 0x32, (stored.len() + 1) as u16);
+    w32(&mut b, clip + 0x34, 1);
+    w32(&mut b, clip + 0x58, key);
+    w64(&mut b, clip + 0x48, vaddr(at));
+    w64(&mut b, clip + 0x40, vaddr(at + tags - props));
+    w64(&mut b, clip + 0x68, vaddr(section));
+    w64(&mut b, slot, vaddr(node));
+    let n = r32(&b, 0x58)?;
+    w32(&mut b, 0x58, n + 1);
+    // one more window binds each of its animations
+    for w in &sec.windows {
+        let at = w.anim.unwrap();
+        let n = r32(&b, at + 0x10)?;
+        w32(&mut b, at + 0x10, n + 1);
+    }
+    Ok(b)
+}
+
+/// `d` with the clips the edits make new in it.
+pub fn with_new_clips(mut d: Dict, edits: &[ClipEdit]) -> Result<Dict> {
+    for e in edits {
+        if let Some(of) = &e.from {
+            let bytes = add_clip(&d, of, &e.clip)?;
+            d = Dict::from_bytes(&d.id, bytes)?;
+        }
+    }
+    Ok(d)
+}
+
+/// The clip's own movement with left and right changed, by clip seconds.
+fn mirrored(d: &ClipDictionary, c: &sa::Clip, skel: &sixng_core::pedskel::PedSkeleton) -> Result<Imported> {
+    let mut nodes: HashMap<u32, NodeAnim> = HashMap::new();
+    for t in sa::clip_tracks(d, c) {
+        let Some(&i) = skel.by_hash.get(&t.bone) else { continue };
+        let b = &skel.bones[i];
+        let n = nodes.entry(t.bone).or_insert_with(|| NodeAnim { rest_t: b.translation, rest_r: qnorm(b.rotation), t: None, r: None });
+        match t.kind {
+            track::ROTATION => n.r = Some((t.times, t.values)),
+            track::TRANSLATION => n.t = Some((t.times, t.values)),
+            _ => {}
+        }
+    }
+    let nodes = motion::mirror(&nodes, skel, c.duration)?;
+    let mover = sa::clip_mover(d, c);
+    let of = |kind: u32, none: [f32; 4], flip: fn([f32; 4]) -> [f32; 4]| -> Keys {
+        mover.iter().find(|t| t.kind == kind && !t.times.is_empty()).map_or((vec![0.0], vec![none]), |t| (t.times.clone(), t.values.iter().map(|&v| flip(v)).collect()))
+    };
+    let mover = (of(track::MOVER_TRANSLATION, [0.0; 4], |v| [-v[0], v[1], v[2], v[3]]), of(track::MOVER_ROTATION, [0.0, 0.0, 0.0, 1.0], motion::flip));
+    Ok(Imported { nodes, root: None, split: false, path: Vec::new(), mover: Some(mover) })
 }
 
 /// A copy of the animation at `at` at the end of `b`, in its dictionary's map under a new name: (where, key, name).
@@ -1070,7 +1383,8 @@ pub fn add_animation(glb: &Path, d: &ClipDictionary, clip: &str, root_motion: bo
     let c = d
         .clips
         .iter()
-        .find(|c| c.short_name().eq_ignore_ascii_case(clip) || c.name.eq_ignore_ascii_case(clip))
+        .find(|c| full(&c.name).eq_ignore_ascii_case(clip) || c.name.eq_ignore_ascii_case(clip))
+        .or_else(|| d.clips.iter().find(|c| c.short_name().eq_ignore_ascii_case(clip)))
         .with_context(|| format!("{} has no clip {clip:?}", d.name))?;
     ensure!(c.kind == 1 && !c.bindings.is_empty(), "{} binds no animation that can be read", c.short_name());
     let bytes = std::fs::read(glb).with_context(|| format!("reading {}", glb.display()))?;
@@ -1228,21 +1542,26 @@ pub fn entry_path(reader: &toc::Reader, game: &Path, id: &str) -> Result<String>
 /// The plan's clips changed, written as `<out>/<entry path>`, and read back.
 pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Result<Value> {
     let d = Dict::load(game, work, &plan.dictionary)?;
-    let (bytes, report) = apply(game, &d, &plan.clips)?;
+    let stock_bytes = d.bytes.clone();
+    let d = with_new_clips(d, &plan.clips)?;
+    let (mut bytes, report) = apply(game, &d, &plan.clips)?;
+    if bytes.len() != stock_bytes.len() {
+        bytes.resize(bytes.len().next_multiple_of(0x1_0000), 0);
+    }
     let again = Dict::from_bytes(&d.id, bytes.clone()).context("the changed dictionary doesn't read back")?;
     ensure!(again.parsed.clips.len() == d.parsed.clips.len(), "the changed dictionary lost a clip");
     let reader = toc::Reader::new(game, names)?;
     let entry = entry_path(&reader, game, &d.id)?;
     // what the game has there must be what was changed
     let stock = toc::read(&reader, &game.join(ARCHIVE), entry.strip_prefix("anim.rpf/").unwrap_or(&entry))?;
-    ensure!(stock == d.bytes, "the entry at {entry} is not the dictionary that was read");
+    ensure!(stock == stock_bytes, "the entry at {entry} is not the dictionary that was read");
     let at = out.join(entry.split('/').collect::<PathBuf>());
     std::fs::create_dir_all(at.parent().unwrap())?;
     let mut file = bytes.clone();
     file.extend_from_slice(b"VCSVIRT\0");
     file.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     std::fs::write(&at, &file).with_context(|| format!("writing {}", at.display()))?;
-    Ok(json!({ "entry": entry, "file": at, "bytes": bytes.len(), "was": d.bytes.len(), "clips": report }))
+    Ok(json!({ "entry": entry, "file": at, "bytes": bytes.len(), "was": stock_bytes.len(), "clips": report }))
 }
 
 #[cfg(test)]
@@ -1281,6 +1600,30 @@ mod tests {
         assert_eq!(span, 1023);
         let frames: usize = blocks.iter().map(|b| u16::from_le_bytes(b[0x16..0x18].try_into().unwrap()) as usize).sum();
         assert_eq!(frames - (blocks.len() - 1), n);
+    }
+
+    #[test]
+    fn clips_of_one_name_are_told_apart() {
+        let n = called(&["pack:/a@jason@walk@neutral/move.clip", "pack:/a@jason@walk_slow@neutral/move.clip", "pack:/a@jason@walk@neutral/stop.clip"]);
+        assert_eq!(n[0], ("a@jason@walk@neutral/move".into(), "move (walk)".into()));
+        assert_eq!(n[1], ("a@jason@walk_slow@neutral/move".into(), "move (walk_slow)".into()));
+        assert_eq!(n[2], ("stop".into(), "stop".into()));
+        assert_eq!(called(&["pack:/idle.clip"]), [("idle".to_string(), "idle".to_string())]);
+        assert!(called(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_pose_goes_from_key_to_key_and_stays() {
+        let turn = |a: f32| [0.0, (a / 2.0).sin(), 0.0, (a / 2.0).cos()];
+        let key = |at: f32, a: f32| PoseKey { bone: "SKEL_Head".into(), at, turn: turn(a), way: [0.0, at, 0.0] };
+        let p = Pose::new(&[key(2.0, 1.0), key(1.0, 0.0)]).unwrap();
+        let l = |kind| Lane { bone: joaat("SKEL_Head"), kind, vtype: 0, frames: vec![] };
+        // a turn about glTF's up is one about RAGE's
+        let angle = |t: f32| yaw(p.at(&l(track::ROTATION), t).unwrap());
+        assert!(angle(0.0).abs() < 1e-5 && (angle(1.5) - 0.5).abs() < 1e-3 && (angle(9.0) - 1.0).abs() < 1e-5);
+        assert!(angle(1.1) < 0.05);
+        assert!((p.at(&l(track::TRANSLATION), 1.5).unwrap()[2] - 1.5).abs() < 1e-5);
+        assert!(p.at(&Lane { bone: 1, kind: track::ROTATION, vtype: 0, frames: vec![] }, 0.0).is_none());
     }
 
     /// Real data, read only: `VCS_GAME=<game> VCS_WORK=<work with anim.rpf indexed> VCS_STEP=<every n-th dictionary>
@@ -1322,7 +1665,7 @@ mod tests {
                     continue;
                 }
                 clips += 1;
-                let edit = ClipEdit { clip: c.short().to_string(), rewrite: true, ..Default::default() };
+                let edit = ClipEdit { clip: full(&c.name).to_string(), rewrite: true, ..Default::default() };
                 let after = match apply(Path::new(&game), &d, &[edit]).and_then(|(b, _)| Dict::from_bytes(&d.id, b)) {
                     Ok(x) => x,
                     Err(e) => {
@@ -1376,7 +1719,7 @@ mod tests {
                 }
                 // a trim and a speed: the windows only
                 if trims < 200 && before.duration > 0.5 {
-                    let edit = ClipEdit { clip: c.short().to_string(), start: Some(0.1), end: Some(before.duration - 0.1), speed: Some(2.0), ..Default::default() };
+                    let edit = ClipEdit { clip: full(&c.name).to_string(), start: Some(0.1), end: Some(before.duration - 0.1), speed: Some(2.0), ..Default::default() };
                     let (b, _) = apply(Path::new(&game), &d, &[edit]).unwrap();
                     let t = Dict::from_bytes(&d.id, b).unwrap();
                     let now = t.parsed.clips.iter().find(|p| p.name == c.name).unwrap();

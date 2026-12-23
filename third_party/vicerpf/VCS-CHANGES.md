@@ -42,4 +42,12 @@ What is added to a PSO resource starts where a struct of its region would: a reg
 
 `mod addon` gives the new vehicle handling of its own: `vehiclehandling.zmt.vcsadd` (`{"handling": [{"like", "name", "values": [{"at", "now"}]}]}`) puts a copy of the donor's entry, with numbers of its own, at the end of the game's, and the new vehicleinfo names it for the body and for the engine. `--sound <hash>` names another car whose sound it has. A PSIN file takes `.vcsadd` files and XMLs together, the XMLs first. See `src/pso/handling.rs`.
 
+A texture can be added to a texture store: `<store>.ttpf/<16 hex digits>.new.png` (or `.dds`). It takes the descriptor bits of a texture of its shape, and a key that isn't the store's own number (`_i_n`: `key & n == i`) is refused. See `added` in `src/ttpf.rs`.
+
+A label can be added to a text table through its JSON, not only changed. See `apply` in `src/texttable.rs`.
+
+`{"records": ["<file>"]}` in a `.vcsadd` puts every record of another resource at the end of the list of this one. `mod addon` puts a new car into the game's list of all vehicles so. See `records` in `src/pso/items.rs`.
+
+`mod addon --title <name> --maker <maker>` gives a new car a name of its own in the game's 13 languages, under labels of its own (`labels` in `src/pso/handling.rs`), and makes the pools larger that the game keeps vehicles' models in (`data/gameconfig.zmt`; two cars of one donor filled them, and the game stopped while loading). A `.vcsadd` with `words` can be beside a PSIN file too. Donors whose name the game writes in capitals work, and so do donors' parts that are plain models (`.zdr`). `stickers --free` is gone.
+
 Its `.github` folder is left out.

@@ -11,6 +11,8 @@ public sealed class VehicleInfo
     public string? Medium { get; set; }
     public string? Low { get; set; }
     public List<string> Parts { get; set; } = new();
+    /// <summary>The same that are plain models (an air filter, badges): another body goes without them.</summary>
+    public List<string> Loose { get; set; } = new();
 
     /// <summary>Its models, the most detailed first.</summary>
     [JsonIgnore]

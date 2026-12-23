@@ -1316,7 +1316,13 @@ written (through bcpack-rs too, for a format it decodes). Of the 2,547 textures 
 each one's own DDS, and its PNG where it has one, changes nothing (the ignored test
 `ttpf::tests::store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png`). Refused: a
 texture vicerpf does not read (above), an image or DDS of another size or format, a store that
-would reach 4 GiB. Not shown in the game yet: no store written by vicerpf has been loaded by it.
+would reach 4 GiB. Stores written so were loaded and drawn by the game (2026-12-22).
+
+Adding (`<store>.ttpf/<16 hex>.new.png` or `.dds`): the new texture gets chunks of its own and a record in
+key order. The record's undecoded descriptor bits have one value for each shape (size, DXGI format, tile
+mode, levels) in all 57 stores, so they are taken from a texture of the same shape. A store named
+`<name>_<i>_<n>.ttpf` holds only keys with `key & n == i`, and the game looks a key up by that: another key
+is refused. Textures added so were drawn by the game (2026-12-22).
 
 ### DDS (written and read by vicerpf; src/texture.rs `dds`, `read_dds`)
 
@@ -1367,7 +1373,9 @@ The regions of a text table (`data/lang`):
   tables seen. The game's own tables put regions past the +0x40 target (japanese and russian `global`:
   a region in the remainder block).
 - 0x0101: a hash map: control bytes (0x80 = empty), then 16-byte slots `{ u32 label hash, u32 0,
-  u64 value index << 24 | 1 }`, one slot a value.
+  u64 value index << 24 | 1 }`, one slot a value. Groups of 272 bytes, 16 control bytes and 16 slots: a
+  label's group is `hash >> 7` and its control byte `hash & 0x7F`, and what a group has no room for goes
+  into the next.
 - 0x99331089: 16 bytes whose second u32 is the number of values.
 
 The labels are 32-bit hashes; their text is not stored. vicerpf converts a resource with `0DRP` at +0x10

@@ -29,6 +29,8 @@ const ARCHIVE: &str = "audio.rpf";
 const METADATA: &str = "core.metadata";
 const GAME_OBJECTS: u64 = 0x1f59_393d_72ae_05bb;
 const SOUNDS: u64 = 0xeea9_04ba_cae4_1bbe;
+/// The game's places in memory for sounds, and which bank goes into which kind of them.
+const PLACES: u64 = 0xb421_088d_dbc8_9176;
 /// Archives of banks that cars are heard from.
 const BANKS: [&str; 3] = ["core.vehicles.engines", "core.vehicles", "core.resident"];
 /// The object that lists every car.
@@ -251,6 +253,16 @@ impl Audio {
         Ok(Tables { objects: Objects::new(read(GAME_OBJECTS)?, false)?, sounds: Objects::new(read(SOUNDS)?, true)? })
     }
 
+    /// The most bytes a bank of an engine's sounds can have. The game reads it whole into one of a number of places in memory, all of a
+    /// kind as large as the game's largest bank that goes there: 1,196,032 bytes for an engine's own recordings, 2,586,624 for those of
+    /// its exhaust upgrades. One that is larger isn't heard at all: the owner's Silvia had no exhaust with 5,584,896 (2026-12-22).
+    /// `size`: how large the game's own is. None: the table doesn't have it.
+    fn room(&self, size: usize) -> Result<Option<usize>> {
+        let metadata = self.inner(METADATA)?;
+        let e = metadata.entries.iter().find(|e| e.name == PLACES).context("the game's sound tables aren't where they were")?;
+        Ok(largest(&self.reader.read(&metadata, e)?, size))
+    }
+
     /// The bank at `core.vehicles.engines/xls.awc`, as the index spells them.
     pub fn bank(&self, path: &str) -> Result<Bank> {
         let (archive, name) = path.split_once('/').context("a bank is archive/name")?;
@@ -259,6 +271,15 @@ impl Audio {
         let e = inner.entries.iter().find(|e| self.reader.shown(e) == name).with_context(|| format!("the bank {path} isn't in the game"))?;
         Bank::new(self.reader.read(&inner, e)?)
     }
+}
+
+/// The largest of the banks that share a kind of place with one of `size` bytes: rows of a bank's hash, its size twice, 0x800, the
+/// kind and 1, for the game's 151 banks of engines.
+fn largest(places: &[u8], size: usize) -> Option<usize> {
+    let words: Vec<u32> = places.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+    let rows: Vec<(usize, u32)> = words.windows(6).filter(|w| w[1] == w[2] && w[1] > 0 && w[3] == 0x800 && w[5] == 1).map(|w| (w[1] as usize, w[4])).collect();
+    // two kinds can have a bank of the same size: the smaller of the two then
+    rows.iter().filter(|r| r.0 == size).map(|r| rows.iter().filter(|o| o.1 == r.1).map(|o| o.0).max().unwrap_or(size)).min()
 }
 
 /// Says on stderr what is being done, as `{"status": ...}` (the app shows it).
@@ -483,10 +504,29 @@ struct Swap {
     from: String,
 }
 
+/// What is set of a car's own sound besides its recordings.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tune {
+    car: String,
+    /// The car's turbo, in decibels over the game's at its best upgrade. None: as it is.
+    turbo: Option<f32>,
+    /// Without the filter the game has on it.
+    #[serde(default)]
+    clear: bool,
+    /// The spare turbo it had when it was saved before.
+    spare: Option<String>,
+}
+
 #[derive(Deserialize)]
 pub struct Plan {
     #[serde(default)]
     swaps: Vec<Swap>,
+    #[serde(default)]
+    tunes: Vec<Tune>,
+    /// Spare turbos that other mods use.
+    #[serde(default)]
+    taken: Vec<String>,
     #[serde(default)]
     sounds: Vec<Change>,
 }
@@ -510,6 +550,18 @@ struct Made {
 }
 
 impl Change {
+    /// Puts what was made for this into `bank`, `bits` a frame, and not longer than `long` of the game's own.
+    fn put(&self, bank: &mut Bank, id: u32, made: &Made, bits: Option<usize>, long: Option<f64>) -> Result<()> {
+        let short = match (long, &made.grains) {
+            (Some(k), Some(g)) => grains::thin(&made.samples, g, (bank.decode_original(id)?.0.seconds() * k) as f32),
+            _ => None,
+        };
+        match short {
+            Some((x, g)) => bank.replace_sized(id, &x, Some(&g), bits),
+            None => bank.replace_sized(id, &made.samples, made.grains.as_ref(), bits),
+        }
+    }
+
     fn make(&self, bank: &Bank) -> Result<Made> {
         let id = unhex(&self.id)?;
         let (head, old) = bank.decode(id)?;
@@ -654,6 +706,11 @@ fn limit(x: &mut [f32], channels: usize, rate: f32) {
 fn fits_only(path: &str) -> bool {
     path.starts_with("core.resident/")
 }
+
+/// The steps an engine's bank gets smaller in until it has the room there is for it: fewer of the engine's turns first (as many as the
+/// game's own recordings have are enough), then fewer bits. How much of the game's own length, and the bits a frame.
+const SMALLER: [(f64, usize); 11] =
+    [(2.0, 2400), (1.5, 2400), (1.2, 2400), (1.0, 2400), (1.0, 2100), (1.0, 1850), (1.0, 1600), (0.8, 1600), (0.8, 1300), (0.6, 1300), (0.5, 1000)];
 
 /// Fits a new recording in the room of the one it replaces: no longer than it, and its sound in no more bytes. The game's
 /// pops are Opus at a varying bit rate (vehicles.extras: 35 to 76 bytes a packet on average, at most 80 to 160, one 2 KiB
@@ -892,9 +949,135 @@ pub fn look(file: &Path) -> Result<Value> {
     Ok(json!({ "seconds": x.len() as f64 / 8000.0, "outline": outline(&x, 1) }))
 }
 
+/// A car's turbo (slot `turbo`): what it is heard with at stock and at each of its three upgrades.
+const TURBO: u8 = 174;
+/// One of those: its volume in hundredths of a decibel at +12, the whistle at +16.
+const WHISTLE: u8 = 90;
+/// Where a sound's low-pass filter is, in Hz: a wrapper (type 6) of the form the whistles have. The game's are at 1,200 to 2,900
+/// (2026-12-22), and its recordings go up to 16,000: the owner heard the turbo muffled.
+const FILTER: usize = 5;
+const OPEN: u16 = 16_000;
+
+/// Turbos that no car has, to give a car one of its own: the object, its whistle's sound, and a turbo to hang it in when the car's own
+/// is shared. The game has six (2026-12-22).
+fn spare_turbos(t: &Tables) -> Result<Vec<(u32, u32, u32)>> {
+    let ty = |h: u32| t.objects.at.get(&h).map(|r| t.objects.d[r.0]);
+    let mut live = HashSet::new();
+    for car in t.objects.cars()? {
+        live.extend(t.objects.car(car).ok().and_then(|c| c.slots.get(&joaat("turbo")).map(|s| s.1)));
+    }
+    let used: HashSet<u32> = live.iter().flat_map(|l| t.objects.named(*l)).map(|n| n.1).collect();
+    let row = |h: u32| t.objects.references.iter().any(|r| r.0 == h);
+    let mut idle: Vec<u32> = t.objects.at.keys().copied().filter(|h| ty(*h) == Some(TURBO) && t.objects.at[h].1 - t.objects.at[h].0 == 24 && !live.contains(h) && row(*h)).collect();
+    idle.sort_unstable();
+    let whistle = |h: u32| t.objects.named(h).find(|n| n.0 == t.objects.at[&h].0 + 16).map(|n| n.1);
+    let all: Vec<u32> = t.objects.at.keys().copied().filter(|h| ty(*h) == Some(WHISTLE)).collect();
+    let mut found: Vec<(u32, u32)> = all
+        .iter()
+        .filter(|h| !used.contains(h) && row(**h))
+        .filter_map(|h| Some((*h, whistle(*h)?)))
+        .filter(|(h, w)| t.sounds.at.get(w).is_some_and(|r| r.1 - r.0 == 23 && t.sounds.d[r.0] == 6) && !all.iter().any(|o| o != h && whistle(*o) == Some(*w)))
+        .collect();
+    found.sort_unstable();
+    Ok(found.into_iter().zip(idle).map(|((h, w), i)| (h, w, i)).collect())
+}
+
+/// What can be set of a car's sound besides its recordings: its turbo at each upgrade (volume in decibels, filter in Hz), null when the
+/// game has none for it. `spares`: how many unused turbos there are to give to cars.
+pub fn set_up(game: &Path, names: Option<PathBuf>, car: &str) -> Result<Value> {
+    let t = Audio::open(game, names)?.tables()?;
+    let c = t.objects.car(unhex(car)?)?;
+    let turbo = c.slots.get(&joaat("turbo")).map(|s| s.1).filter(|h| t.objects.at.get(h).is_some_and(|r| t.objects.d[r.0] == TURBO && r.1 - r.0 == 24));
+    let level = |h: u32| -> Option<Value> {
+        let r = t.objects.at.get(&h).filter(|r| t.objects.d[r.0] == WHISTLE)?;
+        let w = t.objects.named(h).find(|x| x.0 == r.0 + 16)?.1;
+        let s = t.sounds.at.get(&w).filter(|s| s.1 - s.0 == 23)?;
+        Some(json!({ "volume": f64::from(u32_at(&t.objects.d, r.0 + 12).ok()? as i32) / 100.0, "filter": u16::from_le_bytes([t.sounds.d[s.0 + FILTER], t.sounds.d[s.0 + FILTER + 1]]) }))
+    };
+    let levels: Vec<(usize, Value)> = turbo.into_iter().flat_map(|h| t.objects.named(h).map(move |n| (n, h))).filter_map(|(n, h)| Some((n.0 - t.objects.at[&h].0, level(n.1)?))).collect();
+    // without the last one there is nothing to take the new one from (`tune`)
+    let has = levels.iter().any(|l| l.0 == 20);
+    let levels: Vec<Value> = levels.into_iter().map(|l| l.1).collect();
+    Ok(json!({ "turbo": if has { json!(levels) } else { Value::Null }, "spares": spare_turbos(&t)?.len() }))
+}
+
+/// The changes to the two tables for the cars' `tunes`, on top of `words`, and which spare each took.
+fn tune(t: &Tables, tunes: &[Tune], taken: &[String], words: &mut BTreeMap<usize, (u32, u32)>, sounds: &mut BTreeMap<usize, (u32, u32)>) -> Result<Vec<Value>> {
+    let d = &t.objects.d;
+    let mut taken: HashSet<u32> = taken.iter().map(|h| unhex(h)).collect::<Result<_>>()?;
+    let spares = spare_turbos(t)?;
+    let mut out = Vec::new();
+    // those that keep the one they had choose first
+    let mut order: Vec<&Tune> = tunes.iter().collect();
+    order.sort_by_key(|x| x.spare.is_none());
+    for x in order {
+        let car = t.objects.car(unhex(&x.car)?)?;
+        // the object a slot names, after the swaps
+        let named = |slot: &str| -> Result<(usize, u32)> {
+            let &(at, object) = car.slots.get(&joaat(slot)).with_context(|| format!("the car has no {slot}"))?;
+            let now = words.get(&at).and_then(|w| t.objects.references.get(w.1 as usize)).map_or(object, |r| r.0);
+            Ok((at, now))
+        };
+        let turbo = named("turbo");
+        let mut said = json!({ "car": x.car });
+        if x.turbo.is_some() || x.clear {
+            let (slot, turbo) = turbo?;
+            let place = t.objects.at.get(&turbo).filter(|r| d[r.0] == TURBO && r.1 - r.0 == 24).context("this car has no turbo in the game")?.0;
+            let levels: Vec<(usize, u32)> = t.objects.named(turbo).map(|n| (n.0 - place, n.1)).collect();
+            // the most upgraded one is what all of its levels become, stock too: there are too few spares for one each, and the game takes the
+            // stock one for parts that say no level (seen with the last turbo of penumbraff's shop, 2026-12-22)
+            let like = levels.iter().find(|l| l.0 == 20).filter(|l| t.objects.at.get(&l.1).is_some_and(|r| d[r.0] == WHISTLE)).context("this car has no turbo in the game")?.1;
+            let had = x.spare.as_deref().map(unhex).transpose()?;
+            let free = || spares.iter().filter(|s| !taken.contains(&s.0));
+            let &(spare, whistle, idle) = free().find(|s| Some(s.0) == had).or_else(|| free().next()).context("every spare turbo of the game is taken by other mods. Set one of them back to the game's own turbo")?;
+            taken.insert(spare);
+            let (from, to) = (t.objects.at[&like], t.objects.at[&spare]);
+            let refs = |h: u32, at: usize| t.objects.named(h).map(|n| n.0 - at).collect::<Vec<_>>();
+            ensure!(from.1 - from.0 == 72 && to.1 - to.0 == 72 && refs(like, from.0) == refs(spare, to.0), other_layout());
+            for o in (4..72).step_by(4).filter(|o| *o != 16) {
+                let now = if o == 12 { (u32_at(d, from.0 + o)? as i32 + (x.turbo.unwrap_or(0.0) * 100.0).round() as i32) as u32 } else { u32_at(d, from.0 + o)? };
+                words.insert(to.0 + o, (u32_at(d, to.0 + o)?, now));
+            }
+            // the whistle, with the filter where it is wanted
+            let s = &t.sounds.d;
+            let of = t.objects.named(like).find(|n| n.0 == from.0 + 16).context("the turbo has no whistle")?.1;
+            let (a, b) = (*t.sounds.at.get(&of).context("the turbo's whistle is missing")?, t.sounds.at[&whistle]);
+            ensure!(a.1 - a.0 == 23 && s[a.0..a.0 + FILTER] == s[b.0..b.0 + FILTER], other_layout());
+            let mut new = s[a.0..a.1].to_vec();
+            let filter = u16::from_le_bytes([new[FILTER], new[FILTER + 1]]);
+            ensure!((500..24_000).contains(&filter), other_layout());
+            if x.clear {
+                new[FILTER..FILTER + 2].copy_from_slice(&OPEN.to_le_bytes());
+            }
+            for o in (3..23).step_by(4) {
+                sounds.insert(b.0 + o, (u32_at(s, b.0 + o)?, u32_at(&new, o)?));
+            }
+            // the car's own turbo, or one no car has where others share the car's
+            let shared = t.objects.cars()?.into_iter().filter(|c| t.objects.car(*c).is_ok_and(|c| c.slots.get(&joaat("turbo")).is_some_and(|s| s.1 == turbo))).count() > 1;
+            let kind = |at: usize| -> Result<u32> { Ok(t.objects.references.get(u32_at(d, at)? as usize).context("a turbo names no row")?.1) };
+            let row = |h: u32, kind: u32| -> Result<u32> { Ok(t.objects.references.iter().position(|r| r.0 == h && r.1 == kind).with_context(|| format!("{h:08x} can't be named by a car"))? as u32) };
+            let into = if shared { t.objects.at[&idle].0 } else { place };
+            if shared {
+                ensure!(t.objects.at[&idle].1 - into == 24, other_layout());
+                words.insert(into + 4, (u32_at(d, into + 4)?, u32_at(d, place + 4)?));
+                words.insert(slot, (u32_at(d, slot)?, row(idle, kind(slot)?)?));
+            }
+            // a level without a turbo stays without
+            for o in [8, 12, 16, 20] {
+                let has = levels.iter().any(|l| l.0 == o && t.objects.at.get(&l.1).is_some_and(|r| d[r.0] == WHISTLE));
+                let now = if has { row(spare, kind(place + o)?)? } else { u32_at(d, place + o)? };
+                words.insert(into + o, (u32_at(d, into + o)?, now));
+            }
+            said["spare"] = json!(hex(spare));
+        }
+        out.push(said);
+    }
+    Ok(out)
+}
+
 /// The mod's files: the changed table of which car sounds how, and the banks with other recordings.
 pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Result<Value> {
-    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty(), "nothing was changed");
+    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty() || !plan.tunes.is_empty(), "nothing was changed");
     let audio = Audio::open(game, names)?;
     let mut files = Vec::new();
     let mut missing: Vec<Value> = Vec::new();
@@ -905,9 +1088,11 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         files.push(path);
         Ok(())
     };
-    if !plan.swaps.is_empty() {
+    let mut tuned = Vec::new();
+    if !plan.swaps.is_empty() || !plan.tunes.is_empty() {
         status("Changing which car sounds how...");
-        let objects = audio.tables()?.objects;
+        let tables = audio.tables()?;
+        let objects = &tables.objects;
         let mut words = BTreeMap::new();
         for s in &plan.swaps {
             ensure!(SLOTS.contains(&s.slot.as_str()), "{} isn't a sound of cars", s.slot);
@@ -934,9 +1119,16 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
                 _ => missing.push(json!({ "car": s.car, "slot": s.slot })),
             }
         }
+        let mut others = BTreeMap::new();
+        tuned = tune(&tables, &plan.tunes, &plan.taken, &mut words, &mut others)?;
         // what is already so stays out
         words.retain(|_, w| w.0 != w.1);
-        let mut d = objects.d;
+        others.retain(|_, w| w.0 != w.1);
+        if !others.is_empty() {
+            let words: Vec<Value> = others.iter().map(|(at, w)| json!([at, w.0, w.1])).collect();
+            write(format!("{ARCHIVE}/{METADATA}.rpf/{SOUNDS:016x}.vcsadd"), &serde_json::to_vec(&json!({ "words": words }))?)?;
+        }
+        let mut d = tables.objects.d;
         for (at, w) in &words {
             d[*at..at + 4].copy_from_slice(&w.1.to_le_bytes());
         }
@@ -955,6 +1147,8 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
     for path in banks {
         let mut bank = audio.bank(path)?;
         let changes: Vec<&Change> = plan.sounds.iter().filter(|s| s.bank == path).collect();
+        let room = if path.starts_with("core.vehicles.engines/") { audio.room(bank.size())? } else { None };
+        let mut all: Vec<(&Change, u32, Made)> = Vec::new();
         for s in &changes {
             let file = s.file.as_ref().and_then(|f| f.file_name()).map_or_else(|| format!("recording {}", s.id), |f| f.to_string_lossy().into_owned());
             status(&format!("Putting {file} into {path}..."));
@@ -967,8 +1161,33 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
             if made.limited {
                 limited.push(json!({ "bank": path, "id": s.id }));
             }
+            all.push((s, id, made));
         }
-        let data = if fits_only(path) { bank.write_in_place()? } else { bank.write()? };
+        let mut data = if fits_only(path) { bank.write_in_place()? } else { bank.write()? };
+        if let Some(room) = room {
+            // about how large the sounds are with `long` of the game's length at most and `bits` a frame, against now
+            let weigh = |long: f64, bits: usize| -> f64 {
+                all.iter().map(|(_, id, m)| (m.samples.len() as f64 / f64::from(crate::xma::RATE)).min(bank.decode_original(*id).map_or(f64::MAX, |o| o.0.seconds() * long)) * bits as f64).sum()
+            };
+            let now = weigh(f64::MAX, crate::bank::XMA_BITS);
+            let sizes: Vec<f64> = SMALLER.iter().map(|(long, bits)| weigh(*long, *bits) / now * data.len() as f64).collect();
+            for ((long, bits), size) in SMALLER.into_iter().zip(sizes) {
+                if data.len() <= room {
+                    break;
+                }
+                // not worth making: far too large still
+                if size > room as f64 * 1.08 {
+                    continue;
+                }
+                status(&format!("Making {path} small enough for the game..."));
+                for (s, id, made) in &all {
+                    let bits = bank.head(*id).filter(|h| h.codec == XMA2).map(|_| bits);
+                    s.put(&mut bank, *id, made, bits, Some(long))?;
+                }
+                data = bank.write()?;
+            }
+            ensure!(data.len() <= room, "{path} would have {} bytes, and the game has room for {room}: use shorter sounds", data.len());
+        }
         if fits_only(path) {
             ensure!(data.len() == bank.size(), "{path} changed its size ({} bytes, the game's {})", data.len(), bank.size());
         }
@@ -979,7 +1198,19 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         let Some((archive, name)) = path.split_once('/') else { bail!("a bank is archive/name") };
         write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}"), &data)?;
     }
-    Ok(json!({ "files": files, "missing": missing, "limited": limited }))
+    Ok(json!({ "files": files, "missing": missing, "limited": limited, "tuned": tuned }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bank_has_the_room_of_the_largest_of_its_kind() {
+        let rows: [[u32; 6]; 4] = [[1, 700, 700, 0x800, 7, 1], [2, 1200, 1200, 0x800, 7, 1], [3, 900, 900, 0x800, 9, 1], [4, 2500, 2500, 0x800, 9, 1]];
+        let table: Vec<u8> = [5u32, 6, 7].iter().chain(rows.iter().flatten()).flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!((largest(&table, 700), largest(&table, 900), largest(&table, 2500), largest(&table, 1)), (Some(1200), Some(2500), Some(2500), None));
+    }
 }
 
 #[cfg(test)]

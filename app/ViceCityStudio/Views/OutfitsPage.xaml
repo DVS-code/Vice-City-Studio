@@ -167,6 +167,8 @@
                                 <StackPanel x:Name="OwnPanel" Spacing="8" Visibility="Collapsed">
                                     <ComboBox x:Name="ReplacesBox" Header="Takes the place of" HorizontalAlignment="Stretch" SelectionChanged="ReplacesBox_SelectionChanged"/>
                                     <TextBlock x:Name="ReplacesNote" Style="{StaticResource MutedTextStyle}"/>
+                                    <CheckBox x:Name="KeepPictureBox" Content="Keep its own picture" Click="KeepPicture_Click"
+                                              ToolTipService.ToolTip="Shows the file's texture on the front and the back instead of plain colours."/>
                                     <Slider x:Name="CountSlider" Header="Number of colours" Minimum="1" Maximum="8" StepFrequency="1" ValueChanged="Own_ValueChanged"/>
                                     <Expander x:Name="FitExpander" Header="Fit" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                         <StackPanel Spacing="4">
@@ -209,6 +211,8 @@
                                     <DropDownButton x:Name="FileButton" Grid.Column="1" Content="Model file" HorizontalAlignment="Stretch" IsEnabled="False">
                                         <DropDownButton.Flyout>
                                             <MenuFlyout>
+                                                <MenuFlyoutItem Text="GTA V or FiveM clothes…" Click="GtaV_Click"/>
+                                                <MenuFlyoutSeparator/>
                                                 <MenuFlyoutItem Text="A top…" Tag="top" Click="File_Click"/>
                                                 <MenuFlyoutItem Text="A jacket or coat…" Tag="outer" Click="File_Click"/>
                                                 <MenuFlyoutItem Text="Trousers or a skirt…" Tag="bottom" Click="File_Click"/>

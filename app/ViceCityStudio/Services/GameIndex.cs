@@ -33,7 +33,7 @@ public static class GameIndex
         var command = args[0];
         if (command is "characters" or "character-parts" or "character-glb" || command.StartsWith("outfit-") || command.StartsWith("garment-"))
             return People;
-        if (command is "map-serve" or "map-textures" or "map-donors") return Map;
+        if (command is "map-serve" or "map-donors") return Map;
         // the commands that scan the archive they are given
         if (command is "scan" or "details" or "texture-png" or "save-textures" or "model-glb" or "save-model" or "raw" or "text"
             || (command == "toc" && args.Contains("--match-scan")))

@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::car_convert::{Group, IDENTITY, Mat4, Tag, apply, bbox, mul, normal_ma
 use crate::forza_parts::{self, Car, Version};
 
 mod gauges;
+mod prints;
 
 /// The detail the game drives the car with (bit 0 is the showroom's, bits 2 to 6 the ones further away).
 const DETAIL: u16 = 2;
@@ -541,7 +542,11 @@ fn look(template: &str, bucket: u16, inside: bool, assembly: &str, front: bool, 
         // the car's livery: its pictures on the paint and the windows (`add` keeps it only with its picture and UVs)
         return Some("Livery");
     }
-    // stickers, badges, stitches and screws are pictures on a flat patch
+    // a badge outside: `add` keeps it only with its pictures
+    if bucket == DECAL && matches!(folder, "badge" | "label") && !inside && !engine {
+        return Some("Livery");
+    }
+    // stickers, stitches and screws are pictures on a flat patch
     if bucket == DECAL && !name.starts_with("grille") && folder != "carpaint_default"
         || name.starts_with("wheelblur")
         || name.starts_with("defrostlines")
@@ -830,6 +835,7 @@ const WHOLE_CAR: f32 = 0.66;
 pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Result<Value> {
     let mut car = Car::open(path)?;
     let ids = car.scene.stock();
+    let cars_in = stock.and_then(|s| if s.is_dir() { Some(s.to_owned()) } else { s.parent().map(Path::to_owned) });
     let stock = stock.map(|s| if s.is_dir() { s.join(format!("{}.zip", car.name)) } else { s.to_owned() }).filter(|s| s.is_file() && !same_file(s, path));
     let mut skipped: Vec<String> = Vec::new();
     let mut original = stock.and_then(|s| Car::open(&s).map_err(|e| skipped.push(format!("the game's own {}: {e:#}", s.display()))).ok());
@@ -843,7 +849,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
 
     // what of the car goes when an upgrade is put on is kept apart
     let units: HashMap<usize, &'static str> = up.stock.iter().flat_map(|(k, l)| l.iter().map(move |v| (v.shown.model, *k))).collect();
-    let mut pictures: Vec<String> = Vec::new();
+    let mut pictures: Vec<prints::Print> = Vec::new();
     let mut wheels: BTreeMap<&str, (Mat4, String)> = BTreeMap::new();
     let mut sets: BTreeMap<Option<Tag>, Shapes> = BTreeMap::new();
     let on = car.scene.shown(&ids).into_iter().map(|shown| (units.get(&shown.model).map(|k| Tag::Unit(k.to_string(), forza_parts::is_loose(&car.scene.models[shown.model], k))), Version { original: false, shown }));
@@ -948,39 +954,24 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         sets.entry(None).or_default().insert(("Cabin".into(), "Gauges"), gauges::part(&gauges));
     }
 
-    // the livery: one picture (the game car's livery is one texture), the one most of its triangles are on
-    let mut used = vec![0usize; pictures.len()];
-    for ((_, look), s) in sets.iter().filter(|s| worn(s.0)).flat_map(|s| s.1) {
+    // the livery and the badges: one picture (the game car's livery is one texture)
+    let cars: Vec<PathBuf> = cars_in.into_iter().chain(path.parent().map(Path::to_owned)).collect();
+    let mut printed = 0;
+    let picture = if pictures.is_empty() {
+        None
+    } else {
+        let shapes = sets.iter_mut().flat_map(|(tag, s)| s.iter_mut().map(move |(k, s)| (k, worn(tag), s))).filter(|x| x.0.1 == "Livery").map(|x| (x.1, x.2));
+        prints::pack(&pictures, shapes, &mut prints::Shelf::new(&mut car, original.as_mut(), &cars), &mut skipped).map(std::sync::Arc::new)
+    };
+    for ((_, look), s) in sets.values_mut().flatten() {
         if *look == "Livery" {
-            for t in s.idx.chunks_exact(3) {
-                used[s.pic[t[0] as usize] as usize] += 1;
+            if picture.is_none() {
+                s.idx.clear();
             }
+            printed += s.idx.len() / 3;
         }
     }
-    let chosen = (0..pictures.len()).max_by_key(|&i| used[i]);
-    let picture = chosen.and_then(|i| {
-        let file = pictures[i].to_lowercase().replace('\\', "/");
-        let name = car.names().find(|n| n.starts_with("textures/") && file.ends_with(n.as_str()))?.clone();
-        match car.read(&name).and_then(|b| swatch(&b)) {
-            Ok((w, h, rgba)) => {
-                let mut png = Vec::new();
-                image::RgbaImage::from_raw(w as u32, h as u32, rgba)?.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-                Some((name, std::sync::Arc::new(png)))
-            }
-            Err(e) => {
-                skipped.push(format!("the livery picture {name}: {e:#}"));
-                None
-            }
-        }
-    });
-    for ((_, look), s) in sets.values_mut().flatten().filter(|(k, _)| k.1 == "Livery") {
-        let keep = |t: &[u32]| picture.is_some() && t.iter().all(|&v| Some(s.pic[v as usize] as usize) == chosen);
-        let before = s.idx.len() / 3;
-        s.idx = s.idx.chunks_exact(3).filter(|t| keep(t)).flatten().copied().collect();
-        if s.idx.len() / 3 < before {
-            skipped.push(format!("{look}: {} triangles on another livery picture or none", before - s.idx.len() / 3));
-        }
-    }
+    told["printed"] = json!(printed);
     sets.values_mut().for_each(|s| s.retain(|_, s| !s.idx.is_empty()));
 
     // an upgrade has the detail of one part, whatever a mod brings
@@ -1075,7 +1066,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
                 nrm: s.nrm.iter().map(turn).collect(),
                 idx: s.idx,
                 uv: told.then_some(s.uv),
-                picture: if livery { picture.as_ref().map(|p| p.1.clone()) } else { None },
+                picture: if livery { picture.clone() } else { None },
                 tag,
             }
         })
@@ -1120,7 +1111,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         "wheelRadius": radius,
         "wheels": wheels.len(),
         "skipped": skipped,
-        "livery": picture.as_ref().map(|p| p.0.clone()),
+        "livery": picture.is_some(),
         "lights": lights,
         "gauges": gauges.iter().map(|s| json!({ "kind": format!("{:?}", s.kind), "at": s.mid, "half": s.half })).collect::<Vec<_>>(),
         "parts": groups.iter().map(|g| json!({ "part": g.name, "look": g.material, "triangles": g.idx.len() / 3 })).collect::<Vec<_>>(),
@@ -1155,7 +1146,7 @@ fn whole(bytes: &[u8], level: u16) -> Result<(Vec<[f32; 3]>, Vec<u32>)> {
 
 /// Adds one model's meshes to the shapes of the parts they move with.
 #[allow(clippy::too_many_arguments)]
-fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<String>) -> Result<()> {
+fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<prints::Print>) -> Result<()> {
     let blobs = bundle(bytes)?;
     let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
     let materials = templates(&blobs);
@@ -1181,8 +1172,14 @@ fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, li
         if look == "Livery" {
             // its UVs on the car's livery picture; a livery copy of a panel or a window without one is left out
             let material = blobs.iter().find(|b| &b.tag == b"MatI" && b.id() == mesh.material);
-            let (Some(picture), Ok((numbered_shape, numbers))) = (material.and_then(livery_picture), numbered(mesh, &blobs)) else { continue };
-            let Some(uv) = uv0(mesh, &blobs, &numbers) else { continue };
+            let picture = |b| if livery { livery_picture(b).map(|colour| prints::Print { colour, livery, ..Default::default() }) } else { prints::of_badge(b) };
+            let (Some(picture), Ok((numbered_shape, numbers))) = (material.and_then(picture), numbered(mesh, &blobs)) else { continue };
+            let Some(mut uv) = uv0(mesh, &blobs, &numbers) else { continue };
+            // pictures repeat: some badges are one or more to the side
+            for k in 0..2 {
+                let (low, high) = uv.iter().fold((f32::MAX, f32::MIN), |r, v| (r.0.min(v[k]), r.1.max(v[k])));
+                uv.iter_mut().for_each(|v| v[k] -= ((low + high) / 2.0).floor());
+            }
             let at = pictures.iter().position(|p| *p == picture).unwrap_or_else(|| {
                 pictures.push(picture);
                 pictures.len() - 1
@@ -1366,31 +1363,26 @@ fn uv0(mesh: &Mesh, blobs: &[Blob], numbers: &[usize]) -> Option<Vec<[f32; 2]>> 
 /// The car's own livery picture a material names (`...\textures\livery\swatches\..._basecoloralpha_....swatchbin`):
 /// its first UV set lies on it (checked on BMW_98_325iFD_89, 2026-12-18).
 fn livery_picture(b: &Blob) -> Option<String> {
-    let inner = bundle(b.data).ok()?;
-    let data = inner.iter().find(|x| &x.tag == b"MTPR")?.data;
-    let mut at = 0;
-    while let Some(i) = data[at..].windows(5).position(|w| w == b"Game:").map(|i| at + i) {
-        let Some(n) = data[i..].windows(10).position(|w| w == b".swatchbin").filter(|n| *n < 400) else { break };
-        let name = String::from_utf8_lossy(&data[i..i + n + 10]).into_owned();
-        if name.to_lowercase().contains("\\textures\\livery\\") {
-            return Some(name);
-        }
-        at = i + n;
-    }
-    None
+    names_in(b).into_iter().find(|n| n.to_lowercase().contains("\\textures\\livery\\"))
 }
 
-/// The picture a material has its colours from. Its parameters name their pictures; which is which their names say.
-fn diffuse(b: &Blob) -> Option<String> {
-    let inner = bundle(b.data).ok()?;
-    let data = inner.iter().find(|x| &x.tag == b"MTPR")?.data;
+/// The pictures a material's parameters name, in their order.
+fn names_in(b: &Blob) -> Vec<String> {
     let mut names = Vec::new();
+    let Ok(inner) = bundle(b.data) else { return names };
+    let Some(data) = inner.iter().find(|x| &x.tag == b"MTPR").map(|x| x.data) else { return names };
     let mut at = 0;
     while let Some(i) = data[at..].windows(5).position(|w| w == b"Game:").map(|i| at + i) {
         let Some(n) = data[i..].windows(10).position(|w| w == b".swatchbin").filter(|n| *n < 400) else { break };
         names.push(String::from_utf8_lossy(&data[i..i + n + 10]).into_owned());
         at = i + n;
     }
+    names
+}
+
+/// The picture a material has its colours from. Its parameters name their pictures; which is which their names say.
+fn diffuse(b: &Blob) -> Option<String> {
+    let names = names_in(b);
     let file = |n: &str| n.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
     let wanted = |n: &&String| ["_diff", "basecolor", "base_color", "albedo", "_color", "_colour"].iter().any(|w| file(n).contains(w));
     let plain = |n: &&String| !["detail", "logo", "mask", "pattern"].iter().any(|w| file(n).contains(w));
@@ -1451,14 +1443,14 @@ pub fn swatch(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     let (w, h) = (R::new(head, 24).u32()?, R::new(head, 28).u32()?);
     ensure!((1..=8192).contains(&w) && (1..=8192).contains(&h), "a picture of {w} x {h}");
     let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
-    // the largest comes first; with its smaller copies it is a third larger
+    // the largest comes first; its head says the format (all three seen in the shared pictures, 2026-12-23), else its size
     let each = b.data.len() as f32 * 0.75 / blocks as f32;
-    let (format, n) = if each > 40.0 {
-        (Fmt::Rgba8, (w * h * 4) as usize)
-    } else if each > 11.0 {
-        (Fmt::Bc7, blocks * 16)
-    } else {
-        (Fmt::Bc1, blocks * 8)
+    let (format, n) = match R::new(head, 64).u32().unwrap_or(0) {
+        3 if each < 11.0 => (Fmt::Bc4, blocks * 8),
+        5 if each > 11.0 && each < 40.0 => (Fmt::Bc5, blocks * 16),
+        _ if each > 40.0 => (Fmt::Rgba8, (w * h * 4) as usize),
+        _ if each > 11.0 => (Fmt::Bc7, blocks * 16),
+        _ => (Fmt::Bc1, blocks * 8),
     };
     let rgba = to_rgba(format, b.data.get(..n).context("a picture that ends too early")?, w, h)?;
     Ok((w as usize, h as usize, rgba))
@@ -1490,7 +1482,8 @@ mod tests {
         assert_eq!(look("glass/glass_window_side", SEE_THROUGH, false, "platform", false, false, "x/body_a.modelbin"), Some("Glass"));
         assert_eq!(look("lamp/emitter_ch1", SOLID, false, "doors", false, false, "x/wingMirrorL_a.modelbin"), Some("Indicator"));
         assert_eq!(look("glass/glass_limotint", SOLID, false, "secondarylights", false, false, ""), Some("Taillight"));
-        assert_eq!(look("badge/mfr_badge_ch1", DECAL, false, "bumperf", true, false, ""), None);
+        assert_eq!(look("badge/mfr_badge_ch1", DECAL, false, "bumperf", true, false, ""), Some("Livery"));
+        assert_eq!(look("badge/mfr_badge_ch1", DECAL, true, "steeringwheel", true, false, ""), None);
         assert_eq!(look("detail/grille", DECAL, false, "bumperf", true, false, ""), Some("Plastic"));
         assert_eq!(look("glass/glass", SEE_THROUGH, true, "gauges", true, false, ""), None);
         assert_eq!(look("leather/leather", SOLID, true, "seats", true, false, ""), Some("Leather"));

@@ -118,6 +118,13 @@ fn first_stream(archive: &Archive, e: &Entry) -> Option<u64> {
     Some(archive.base + e.offset + e.stored.checked_sub(chunked)?)
 }
 
+/// (name hash, offset in OpenVI's scan) of every entry of the archive at `path`, a file in the game folder: for SixNG's `hairlink::CONTENTS`.
+pub fn hashes(path: &Path) -> Result<Vec<(u64, u64)>> {
+    let game = path.parent().context("the archive has no folder")?;
+    let reader = Reader { exe: Exe::load(&game.join("game_scarlett_master.exe"))?, names: Names::default() };
+    Ok(list(&reader, path, "")?.into_iter().filter_map(|(e, at)| Some((u64::from_str_radix(&e.hash, 16).ok()?, at?))).collect())
+}
+
 /// Every entry of the archive at `path` (`id` relative to the game folder), nested archives included.
 pub fn list(reader: &Reader, path: &Path, id: &str) -> Result<Vec<(TocEntry, Option<u64>)>> {
     let archive = Archive::open(&reader.exe, path)?;

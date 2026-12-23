@@ -31,8 +31,26 @@ public sealed class ClipPlayer
     private readonly (Vector3 S, Quaternion R, Vector3 T)[] _rest;
     private readonly List<Track> _tracks = new();
     private readonly List<Skin> _skins = new();
+    private readonly Dictionary<string, int> _named = new();
 
     public float Seconds { get; }
+
+    /// <summary>What is added to the movement by hand.</summary>
+    public PoseLayer? Layer { get; set; }
+
+    /// <summary>A bone in the last pose: where it is and how it stands in the world, how its parent stands, and its own turn before the layer.</summary>
+    public sealed record Joint(Vector3 At, Quaternion Turn, Quaternion Parent, Quaternion Base);
+
+    private (Vector3[] At, Quaternion[] Turn, Quaternion[] Base)? _stance;
+
+    /// <summary>The bones the clip turns.</summary>
+    public IReadOnlySet<string> Turned { get; }
+
+    public Joint? Bone(string name)
+    {
+        if (_stance is not { } s || !_named.TryGetValue(name, out int i)) return null;
+        return new(s.At[i], s.Turn[i], _parents[i] >= 0 ? s.Turn[_parents[i]] : Quaternion.Identity, s.Base[i]);
+    }
 
     public ClipPlayer(GltfDocument doc, ViewScene scene)
     {
@@ -55,6 +73,9 @@ public sealed class ClipPlayer
                 if (times.Length > 0) Seconds = Math.Max(Seconds, times[^1]);
             }
         }
+
+        for (int i = 0; i < count; i++) _named.TryAdd(doc.NodeName(i), i);
+        Turned = _tracks.Where(t => t.Turn).Select(t => doc.NodeName(t.Node)).ToHashSet();
 
         // the node each mesh hangs on
         var nodes = doc.Array("nodes");
@@ -108,13 +129,26 @@ public sealed class ClipPlayer
             if (k.Turn) local[k.Node].R = Quaternion.Slerp(new(v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]), new(v[j * 4], v[j * 4 + 1], v[j * 4 + 2], v[j * 4 + 3]), x);
             else local[k.Node].T = Vector3.Lerp(new(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]), new(v[j * 3], v[j * 3 + 1], v[j * 3 + 2]), x);
         }
+        var bases = System.Array.ConvertAll(local, l => l.R);
+        if (Layer is { } layer)
+            foreach (var bone in layer.Bones)
+                if (_named.TryGetValue(bone, out int at))
+                {
+                    // as the backend writes it (anim.rs): on top of the movement
+                    var (turn, move) = layer.At(bone, t);
+                    local[at].R = Quaternion.Normalize(local[at].R * turn);
+                    local[at].T += move;
+                }
         var world = new Matrix4x4[local.Length];
+        var stands = new Quaternion[local.Length];
         foreach (int i in _order)
         {
+            stands[i] = _parents[i] >= 0 ? Quaternion.Normalize(stands[_parents[i]] * local[i].R) : local[i].R;
             var m = Matrix4x4.CreateScale(local[i].S) * Matrix4x4.CreateFromQuaternion(local[i].R);
             m.Translation = local[i].T;
             world[i] = _parents[i] >= 0 ? m * world[_parents[i]] : m;
         }
+        _stance = (System.Array.ConvertAll(world, m => m.Translation), stands, bases);
         Parallel.ForEach(_skins, s => Move(s, world));
     }
 

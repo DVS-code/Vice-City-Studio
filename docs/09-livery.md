@@ -46,9 +46,8 @@ Good to know:
 
 - The shops share their stickers. The card beside the car says how many vehicles have the one you picked: a change shows on all of them.
 - A PNG with a clear background works best. On the side windows, your picture goes on both sides and reads the right way on each.
-- The game has 112 unused pictures that can take yours, for all your mods together.
 - Save a car you converted earlier again in the Part Editor, or stickers do not show on its rear and side windows.
-- Tested in the game: side stickers offered on the zion2 show in its shop and on its side window. Stickers of your own are not tested in the game yet.
+- Tested in the game: side stickers offered on the zion2 show in its shop and on its side window. So does one with a picture of your own.
 
 ## What to know
 
@@ -64,7 +63,7 @@ Good to know:
   printed with the material they use.
 - Parts you changed on a game car in the [Part Editor](06-parts.md) and a livery of that car can't be in one mod, since
   both write the car's models. Make the livery in another mod. Liveries of different cars can share a mod.
-- The picture goes into a texture of the game that nothing in the world shows. Each livery takes one of its own.
+- Each livery is a new picture of its own, 2048 by 2048 pixels. No picture of the game goes for it, and liveries of several mods can be used together. One you made with an earlier version gets this when you build it again.
 - **Remove from mod** takes the livery out of the mod again. Install the mod once more and the car is plain.
 - A livery is made for one car model. Cars of other mods are not supported yet.
 
@@ -72,5 +71,5 @@ Good to know:
 
 The box **Model** below the list shows the car you [converted](07-cars.md) onto the one you picked, or **The game's own**.
 With a converted car, the livery is printed on its models and goes into its own mod. Saving the car again in the Part Editor
-prints it again. A car that came from Forza with a livery of its own gets yours in its place, so the old one is gone from the preview as soon
+prints it again. Its badges are printed the same way, so a livery of yours takes their place. A car that came from Forza with a livery of its own gets yours in its place, so the old one is gone from the preview as soon
 as you add a picture. **Remove from mod** brings it back. Not tested in the game yet.

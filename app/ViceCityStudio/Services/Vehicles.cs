@@ -69,7 +69,8 @@ public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, str
 
 /// <summary>A converted car: its parts, the lights the model has of its own, and for a Forza car its upgrades.</summary>
 /// <param name="Told">all the converter found out about a Forza car's parts</param>
-public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told);
+/// <param name="SeatsDown">how far the game car's seats have to go down for the people in them to fit under the roof, metres</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0);
 
 /// <summary>
 /// The game's vehicles as whole models: vicerpf converts the main model with its rims and tyres, gta6ts-core lists
@@ -279,7 +280,7 @@ public static class Vehicles
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
         if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
-        return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone());
+        return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0);
     }
 
     /// <summary>
@@ -336,7 +337,7 @@ public static class Vehicles
     /// <summary>Makes a built mod (<see cref="BuildPartsAsync"/>'s folder) a new car named <paramref name="name"/> in
     /// place of a change to <paramref name="donor"/>: its built models of the donor become the new car's, which vicerpf
     /// <c>mod addon</c> writes with the donor's data copied under the new name (KNOWLEDGE.md, "Add-on cars").</summary>
-    public static async Task MakeAddOnAsync(string folder, string donor, string name)
+    public static async Task MakeAddOnAsync(string folder, string donor, string name, string? title = null)
     {
         if (AddOnProblem(name, donor) is { } problem) throw new ToolException(problem);
         var models = Path.Combine(S.WorkFolder, "parts", "addon-models");
@@ -345,13 +346,13 @@ public static class Vehicles
         // the donor's models and add-on parts (bonnets, spoilers: <donor>_<part>) that the build changed or hid become the
         // new car's, so the donor's own stay as they are
         var own = new[] { donor, donor + "_mid", donor + "_hi" };
-        foreach (var f in Directory.EnumerateFiles(folder, "*.zft", SearchOption.AllDirectories).ToList())
+        foreach (var f in Directory.EnumerateFiles(folder, "*.z??", SearchOption.AllDirectories).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".zft" or ".zdr").ToList())
         {
             var stem = Path.GetFileNameWithoutExtension(f);
             if (own.Contains(stem, StringComparer.OrdinalIgnoreCase) || stem.StartsWith(donor + "_", StringComparison.OrdinalIgnoreCase))
                 File.Move(f, Path.Combine(models, Path.GetFileName(f).ToLowerInvariant()));
         }
-        var result = await Vicerpf.ModAddonAsync(folder, donor, name, models);
+        var result = await Vicerpf.ModAddonAsync(folder, donor, name, models, title: title);
         if (result.ExitCode != 0) throw new ToolException($"The new car could not be made.\n{result.Combined}");
         Directory.Delete(models, true);
     }

@@ -15,16 +15,25 @@ use crate::forza;
 /// What a zip may unpack to.
 const MOST: u64 = 1 << 30;
 
-/// A picture, made small: only its colours are wanted.
+/// A picture, made small: only its colours are wanted. And as large as a texture can be, for the garment that keeps it.
 pub struct Picture {
     pub w: usize,
     pub h: usize,
     pub rgb: Vec<[u8; 3]>,
+    fine: Option<Box<Picture>>,
 }
 
 impl Picture {
     pub fn new(w: usize, h: usize, rgba: &[u8]) -> Self {
-        let step = (w.max(h)).div_ceil(512).max(1);
+        let mut p = Self::at_most(512, w, h, rgba);
+        if w.max(h) > 512 {
+            p.fine = Some(Box::new(Self::at_most(2048, w, h, rgba)));
+        }
+        p
+    }
+
+    fn at_most(most: usize, w: usize, h: usize, rgba: &[u8]) -> Self {
+        let step = (w.max(h)).div_ceil(most).max(1);
         let (nw, nh) = ((w / step).max(1), (h / step).max(1));
         let mut rgb = Vec::with_capacity(nw * nh);
         for y in 0..nh {
@@ -39,12 +48,25 @@ impl Picture {
                 rgb.push(sum.map(|s| (s / n) as u8));
             }
         }
-        Self { w: nw, h: nh, rgb }
+        Self { w: nw, h: nh, rgb, fine: None }
     }
 
     pub fn at(&self, uv: [f32; 2]) -> [u8; 3] {
         let of = |t: f32, n: usize| ((t - t.floor()) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
         self.rgb[of(uv[1], self.h) * self.w + of(uv[0], self.w)]
+    }
+
+    /// The colour at a place of the picture at its best, between its pixels too.
+    pub fn sharp(&self, uv: [f32; 2]) -> [f32; 3] {
+        let p = self.fine.as_deref().unwrap_or(self);
+        let (x, y) = ((uv[0] - uv[0].floor()) * p.w as f32 - 0.5, (uv[1] - uv[1].floor()) * p.h as f32 - 0.5);
+        let mut out = [0.0; 3];
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let part = (1.0 - (x - x.floor() - dx as f32).abs()) * (1.0 - (y - y.floor() - dy as f32).abs());
+            let c = p.rgb[(y.floor() as i64 + dy).rem_euclid(p.h as i64) as usize * p.w + (x.floor() as i64 + dx).rem_euclid(p.w as i64) as usize];
+            (0..3).for_each(|k| out[k] += c[k] as f32 * part);
+        }
+        out
     }
 }
 
@@ -70,10 +92,22 @@ pub struct Bone {
     pub at: [f32; 3],
 }
 
+/// An arm of a garment whose bones have no names (fivem/clothes.rs): where it starts, where it goes, and how much each vertex
+/// of each part follows it.
+pub struct Arm {
+    pub left: bool,
+    pub shoulder: [f32; 3],
+    pub along: [f32; 3],
+    pub shares: Vec<Vec<f32>>,
+}
+
 #[derive(Default)]
 pub struct Source {
     pub parts: Vec<Part>,
     pub bones: Vec<Bone>,
+    pub arms: Vec<Arm>,
+    /// it is where it is worn on a body as the game's: in metres, the hips in the middle, the feet a metre below
+    pub placed: bool,
 }
 
 pub fn read(path: &Path) -> Result<Source> {
@@ -82,8 +116,9 @@ pub fn read(path: &Path) -> Result<Source> {
         "glb" | "gltf" => read_gltf(path)?,
         "obj" => read_plain(path)?,
         "zip" => read_zip(path)?,
+        "ydd" | "ytd" => crate::fivem::clothes::read(path)?,
         "fbx" | "blend" | "dae" => bail!("a .{ext} isn't read: open it in Blender and export it as glTF (.glb)"),
-        _ => bail!("{} isn't a model that is read (.glb, .gltf, .obj, or a .zip with one)", path.display()),
+        _ => bail!("{} isn't a model that is read (.glb, .gltf, .obj, .ydd, or a .zip with one)", path.display()),
     };
     s.parts.retain(|p| !p.idx.is_empty());
     ensure!(!s.parts.is_empty(), "there is no mesh in {}", path.display());
@@ -156,7 +191,7 @@ fn read_plain(path: &Path) -> Result<Source> {
             ..Part::default()
         })
         .collect();
-    Ok(Source { parts, bones: Vec::new() })
+    Ok(Source { parts, ..Source::default() })
 }
 
 fn read_zip(path: &Path) -> Result<Source> {
@@ -389,5 +424,5 @@ fn read_forza(path: &Path, bytes: &[u8]) -> Result<Source> {
         })
         .collect();
     let bones = g.bones.into_iter().map(|(name, parent, at)| Bone { name, parent: usize::try_from(parent).ok(), at: turn(at) }).collect();
-    Ok(Source { parts, bones })
+    Ok(Source { parts, bones, ..Source::default() })
 }

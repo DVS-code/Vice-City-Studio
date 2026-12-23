@@ -1,5 +1,7 @@
 //! Hair on people: which strand grooms are a human hair asset (GUID).
 //!
+//! Vice City Studio reads the links from the archive's name hashes ([`exact`]). What follows is the way without those.
+//!
 //! No resource links a hair asset to its grooms. Five facts together place
 //! many of them; all of it is inferred from names, order and geometry:
 //!
@@ -149,17 +151,86 @@ impl HairLinks {
     }
 }
 
+/// Vice City Studio: every entry of an archive's own table of contents, as (name hash, offset the scan has it at). The scan has no name
+/// hashes; the application that can read the table sets this once, before the first [`get`].
+pub type Contents = fn(&Path) -> Result<Vec<(u64, u64)>>;
+pub static CONTENTS: OnceLock<Contents> = OnceLock::new();
+
+/// The file in `<work>/index` the table is kept in: another one when the links are read and not inferred.
+pub fn cache_name() -> &'static str {
+    if CONTENTS.get().is_some() { "hair_links_exact.json" } else { "hair_links.json" }
+}
+
+/// Vice City Studio: the links as the game has them. An asset's GUID is the name hash of its placeholder drawable, and the ids the piece
+/// table lists for it are the name hashes of its grooms, so with the archive's table of contents nothing has to be inferred.
+pub fn exact(a: &crate::game::ArchiveInfo, all: &[crate::scan::Entry], contents: &[(u64, u64)]) -> Result<HairLinks> {
+    let table = crate::furlink::piece_table(&a.path, all);
+    if table.is_empty() {
+        return Err(anyhow!("groom piece table not found in {}", a.id));
+    }
+    let hash_at: HashMap<u64, u64> = contents.iter().map(|&(hash, off)| (off, hash)).collect();
+    let mut at: HashMap<u64, Vec<u64>> = HashMap::new();
+    for &(hash, off) in contents {
+        at.entry(hash).or_default().push(off);
+    }
+    let drawables: std::collections::HashSet<u64> = all.iter().filter(|e| e.rtype.as_deref() == Some("dr")).map(|e| e.off).collect();
+    let known: std::collections::HashSet<u64> = all.iter().map(|e| e.off).collect();
+    let mut links: BTreeMap<String, Vec<Link>> = BTreeMap::new();
+    for e in all.iter().filter(|e| e.rtype.as_deref() == Some("dr")) {
+        let Some(p) = e.name.as_deref().and_then(|n| placeholder(&n.to_ascii_lowercase())) else { continue };
+        let Some(guid) = hash_at.get(&e.off) else { continue };
+        let Some(ids) = table.get(guid) else { continue };
+        // a groom may share its name with a drawable: that one isn't it
+        let grooms: Vec<u64> = ids.iter().filter_map(|id| at.get(id)?.iter().copied().find(|o| known.contains(o) && !drawables.contains(o))).collect();
+        let to = links.entry(format!("{guid:016x}")).or_default();
+        if to.iter().any(|l| l.placeholder == p.name) {
+            continue;
+        }
+        to.push(Link {
+            placeholder: p.name.clone(),
+            fit: p.fit.clone(),
+            part: p.part.to_string(),
+            confidence: 1.0,
+            chains: grooms.iter().map(|&g| vec![g]).collect(),
+            shared: Vec::new(),
+            listed: ids.len(),
+            missing: ids.len() - grooms.len(),
+            rivals: 0,
+            grooms,
+        });
+    }
+    if links.is_empty() {
+        return Err(anyhow!("no hair asset of {} is in its table of contents", a.id));
+    }
+    Ok(HairLinks { version: CACHE_VERSION, note: "Read from the archive's name hashes and the piece table.".into(), links })
+}
+
 /// The table (built on first use, then cached in the work directory).
 pub fn get(work: &Path, a: &crate::game::ArchiveInfo, all: &[crate::scan::Entry]) -> Result<&'static HairLinks, String> {
     static T: OnceLock<Result<HairLinks, String>> = OnceLock::new();
     T.get_or_init(|| {
-        let cache = work.join("index").join("hair_links.json");
+        let cache = work.join("index").join(cache_name());
         let ixp = crate::scan::index_path(&work.join("index"), &a.id);
         let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         if let Ok(b) = std::fs::read(&cache) {
             if let Ok(t) = serde_json::from_slice::<HairLinks>(&b) {
                 if t.version == CACHE_VERSION && stamp(&cache) >= stamp(&ixp) {
                     return Ok(t);
+                }
+            }
+        }
+        if let Some(contents) = CONTENTS.get() {
+            match contents(&a.path).and_then(|c| exact(a, all, &c)) {
+                Ok(t) => {
+                    if let Ok(b) = serde_json::to_vec(&t) {
+                        let _ = std::fs::write(&cache, b);
+                    }
+                    return Ok(t);
+                }
+                // not kept: the next run tries again
+                Err(e) => {
+                    eprintln!("the hair's links are inferred: {e:#}");
+                    return build(work, a, all).map_err(|e| e.to_string());
                 }
             }
         }

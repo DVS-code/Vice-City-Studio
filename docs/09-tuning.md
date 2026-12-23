@@ -31,6 +31,19 @@ ones, get a sound made up from their torque curve.
 The speaker button has the volume, and made-up engines to try: four cylinders, V8, V12, diesel and so on. That choice
 changes only what you hear here. To change a car's sound in the game, use the [Sound Editor](07-sounds.md).
 
+## Turbo
+
+The **Turbo** card sets how the car's turbo sounds in the game. It is there for cars the game has a turbo for, and is saved into the mod.
+
+- **Volume**: how much louder or quieter than the game's, in decibels. At the game's own volume the car has the sound of its best turbo
+  upgrade.
+- **Clear**: takes off the filter the game has on every turbo, which cuts the high notes and makes it sound muffled. A car that gets a Forza
+  engine sound in the [Part Editor](06-parts.md) has this on from the start.
+- **Reset** gives the car the game's own turbo back.
+
+You hear the turbo in the game, not on the dyno. It sounds the same at every upgrade that has a turbo. The game has only a few turbos that no
+car uses, and each car you change takes one, so about five cars can have their own at a time. The other cars keep theirs.
+
 ## What the numbers are
 
 - The curve is the game's own. The engine's torque is given at about ten engine speeds, as a share of its peak torque.
@@ -79,8 +92,12 @@ the end of the car its exhaust is at; double-click the view for the front again.
 
 ### When cars backfire in the game
 
-A car backfires when it has performance parts (engine, exhaust, turbo, transmission) and you lift off the throttle at
-high revs, such as after a burnout or at speed. Not every lift-off gives a flame: the game picks at random.
+A car backfires when you lift off the throttle at high revs, when it changes up, and when it runs into its rev limiter. Lifting off gives
+one at most until you press the throttle again. With an upgraded exhaust it happens at lower revs too, so that is what makes a car
+backfire more often: in our test runs a car with one had many more flames than without.
+
+The flame comes out where the exhausts are in the [Part Editor](06-parts.md), also with one of the game's exhaust upgrades fitted. For a car
+saved with version 0.6.4 or older, save it again to get that.
 
 ### What it changes
 

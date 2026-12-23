@@ -1,10 +1,19 @@
 //! Strands of hair as a view draws them: three-sided, so that one is as wide from every side. A flat strip lying on the skin
 //! (`Groom::coat_glb`) is next to nothing from its edge, and hair hanging beside a face broke up into dots.
 
+use crate::hairdye::Dye;
 use sixng_core::gltf;
 use sixng_core::groom::{Coat, Groom};
 
 type V3 = [f32; 3];
+
+const LEAST: f32 = 0.85;
+const MOST: f32 = 1.15;
+
+/// Light, of what the screen shows.
+pub fn linear(v: f32) -> f32 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -28,19 +37,31 @@ pub fn middle(pieces: &[Groom]) -> Option<V3> {
     Some([0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0))
 }
 
-/// The coat of `g` as a GLB, a strand `width` metres across at its root. `colours`: linear, one a guide. Light falls on a strand as
+/// The coat of `g` as a GLB, a strand `width` metres across at its root. `dye`: its colours, `under`: the skin
+/// it grows on (linear) and how much of that comes through. Light falls on a strand as
 /// on the head of hair it is part of: away from `about`, the middle of the scalp; without it, as on the skin under its root.
-pub fn glb(g: &Groom, name: &str, coat: &Coat, width: f32, colours: &[[u8; 3]], about: Option<V3>) -> Vec<u8> {
+pub fn glb(g: &Groom, name: &str, coat: &Coat, width: f32, dye: &Dye, under: Option<(V3, f32)>, about: Option<V3>) -> Vec<u8> {
     let (k, n) = (coat.k, coat.guides.len());
     let (mut positions, mut normals, mut tint, mut indices) = (Vec::with_capacity(n * k * 3), Vec::with_capacity(n * k * 3), Vec::with_capacity(n * k * 3), Vec::with_capacity(n * k * 18));
+    // by how far along a strand it is, for each of the four
+    let ramps: Vec<Vec<V3>> = dye
+        .iter()
+        .map(|ramp| {
+            (0..k)
+                .map(|j| {
+                    let hair = ramp.at(j as f32 / (k.max(2) - 1) as f32).map(linear);
+                    under.map_or(hair, |(skin, through)| [0, 1, 2].map(|q| hair[q] + (skin[q] - hair[q]) * through))
+                })
+                .collect()
+        })
+        .collect();
+    // the colours are bytes, too coarse for black hair as they are: the brightest of them is 255, and the material's colour makes up for it
+    let top = ramps.iter().flatten().flatten().copied().fold(0.004, f32::max) * MOST;
     let even = g.taper.iter().all(|&b| b == 0);
-    for (s, (guides, w)) in coat.guides.iter().enumerate() {
-        let mut colour = [255u8; 4];
-        if let (Some(a), Some(b), Some(c)) = (colours.get(guides[0] as usize), colours.get(guides[1] as usize), colours.get(guides[2] as usize)) {
-            for q in 0..3 {
-                colour[q] = (a[q] as f32 * w[0] + b[q] as f32 * w[1] + c[q] as f32 * w[2] + 0.5) as u8;
-            }
-        }
+    for s in 0..n {
+        let ramp = &ramps[coat.variants.get(s).map_or(0, |v| *v as usize) % ramps.len()];
+        // no two hairs are the same shade
+        let own = LEAST + (MOST - LEAST) * sixng_core::hairtone::scatter(s);
         let (strand, skin) = (&coat.points[s * k..(s + 1) * k], coat.normals[s]);
         let base = positions.len() as u32;
         for j in 0..k {
@@ -57,7 +78,8 @@ pub fn glb(g: &Groom, name: &str, coat: &Coat, width: f32, colours: &[[u8; 3]], 
                 let (sin, cos) = (turn as f32 * std::f32::consts::TAU / 3.0).sin_cos();
                 positions.push([0, 1, 2].map(|q| p[q] + (a[q] * cos + b[q] * sin) * r));
                 normals.push(light);
-                tint.push(colour);
+                let c = ramp[j].map(|c| (c * own / top * 255.0).round().min(255.0) as u8);
+                tint.push([c[0], c[1], c[2], 255]);
             }
         }
         for j in 0..k.saturating_sub(1) as u32 {
@@ -73,7 +95,7 @@ pub fn glb(g: &Groom, name: &str, coat: &Coat, width: f32, colours: &[[u8; 3]], 
     };
     let material = gltf::Material {
         name: "fur".into(), base_color_uri: None, normal_uri: None,
-        gltf: serde_json::json!({ "doubleSided": true, "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.85 } }),
+        gltf: serde_json::json!({ "doubleSided": true, "pbrMetallicRoughness": { "baseColorFactor": [top, top, top, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.85 } }),
         extras: serde_json::json!({}),
     };
     gltf::mesh_glb(name, &[gltf::NodeGroup { name: name.to_string(), prims: vec![prim] }], &[material], &[], serde_json::json!({}))

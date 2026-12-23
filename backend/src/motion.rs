@@ -776,6 +776,67 @@ pub fn retarget(m: &Motion, names: &HashMap<String, String>, skel: &PedSkeleton)
     Ok(out)
 }
 
+/// A turn seen in a mirror that stands between left and right (RAGE's X).
+pub fn flip(q: Q) -> Q {
+    [q[0], -q[1], -q[2], q[3]]
+}
+
+/// The bone on the other side: `SKEL_L_Hand` and `SKEL_R_Hand`; a bone of the middle has none.
+fn other_side(name: &str) -> Option<String> {
+    let swap = |a: &str, b: &str| name.contains(a).then(|| name.replacen(a, b, 1));
+    swap("_L_", "_R_").or_else(|| swap("_R_", "_L_")).or_else(|| Some(format!("{}_R", name.strip_suffix("_L")?))).or_else(|| Some(format!("{}_L", name.strip_suffix("_R")?)))
+}
+
+/// A movement on the game's skeleton with left and right changed: every bone turns from its rest pose, in the world, as the
+/// one on the other side does in a mirror. The rest pose is the same on both sides.
+pub fn mirror(nodes: &HashMap<u32, NodeAnim>, skel: &PedSkeleton, seconds: f32) -> Result<HashMap<u32, NodeAnim>> {
+    let count = skel.bones.len();
+    let up = |i: usize| skel.bones[i].parent.map(usize::from);
+    let order = parents_first(count, up)?;
+    let rest = |i: usize| (skel.bones[i].translation, qnorm(skel.bones[i].rotation), [1.0; 3]);
+    let (gp, gq) = world(count, up, &order, rest);
+    let hash: Vec<u32> = skel.bones.iter().map(|b| joaat(&b.name)).collect();
+    let pair: Vec<usize> = (0..count).map(|i| other_side(&skel.bones[i].name).and_then(|n| skel.by_hash.get(&joaat(&n)).copied()).unwrap_or(i)).collect();
+    let times = grid(nodes.values().flat_map(|n| n.t.iter().chain(&n.r).flat_map(|k| k.0.iter().copied())).filter(|&t| t <= seconds).collect(), seconds);
+    let mut out: HashMap<u32, NodeAnim> = HashMap::new();
+    let mut turned: Vec<Option<Vec<[f32; 4]>>> = vec![None; count];
+    let mut moved: Vec<Option<Vec<[f32; 4]>>> = vec![None; count];
+    for i in 0..count {
+        let of = [nodes.get(&hash[i]), nodes.get(&hash[pair[i]])];
+        turned[i] = of.iter().flatten().any(|n| n.r.is_some()).then(Vec::new);
+        moved[i] = of.iter().flatten().any(|n| n.t.is_some()).then(Vec::new);
+    }
+    for &t in &times {
+        let (p, q) = world(count, up, &order, |i| nodes.get(&hash[i]).map_or(rest(i), |n| { let (t, r) = n.at(t); (t, qnorm(r), [1.0; 3]) }));
+        let mut nq = vec![STILL; count];
+        // how far each bone is from its place at rest, in the mirror
+        let place = |i: usize| -> V3 {
+            let j = pair[i];
+            let off = minus(p[j], gp[j]);
+            [gp[i][0] - off[0], gp[i][1] + off[1], gp[i][2] + off[2]]
+        };
+        for &i in &order {
+            let j = pair[i];
+            nq[i] = qnorm(qmul(flip(qmul(q[j], qinv(gq[j]))), gq[i]));
+            let parent = up(i).map_or(STILL, |a| nq[a]);
+            if let Some(v) = &mut turned[i] {
+                v.push(qnorm(qmul(qinv(parent), nq[i])));
+            }
+            if let Some(v) = &mut moved[i] {
+                let at = up(i).map_or(place(i), |a| rotate(qinv(parent), minus(place(i), place(a))));
+                v.push([at[0], at[1], at[2], 0.0]);
+            }
+        }
+    }
+    for i in 0..count {
+        if turned[i].is_some() || moved[i].is_some() {
+            let (rest_t, rest_r, _) = rest(i);
+            out.insert(hash[i], NodeAnim { rest_t, rest_r, t: moved[i].take().map(|v| (times.clone(), v)), r: turned[i].take().map(|v| (times.clone(), v)) });
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

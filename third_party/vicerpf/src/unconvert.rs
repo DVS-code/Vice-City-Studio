@@ -76,8 +76,18 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
     // `{"words": ...}` is the other form a `.vcsadd` has
-    let resource = data.get(0x10..0x14) == Some(b"0DRP") && !data.starts_with(b"PSIN")
-        && !files.iter().any(|(m, p)| m == ".vcsadd" && read(p).is_ok_and(|b| b.windows(7).any(|w| w == b"\"words\"")));
+    let worded = |(m, p): &(String, PathBuf)| m == ".vcsadd" && read(p).is_ok_and(|b| b.windows(7).any(|w| w == b"\"words\""));
+    if data.starts_with(b"PSIN") && files.iter().any(worded) {
+        // a file with other mods' changes in it too (the game's settings: a pool made larger, and an XML): theirs first
+        let (words_of, others): (Vec<_>, Vec<_>) = files.into_iter().partition(worded);
+        let mut out = if others.is_empty() { data.to_vec() } else { entry(plugins, platform, data, name, virt, &others)? };
+        ensure!(out.len() == data.len(), "{name}: mods that add to it and mods that change its numbers can't be put together");
+        for (_, p) in &words_of {
+            words(data, &mut out, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?;
+        }
+        return Ok(out);
+    }
+    let resource = data.get(0x10..0x14) == Some(b"0DRP") && !data.starts_with(b"PSIN") && !files.iter().any(worded);
     match &files[..] {
         // the changes to a data resource, its XML's and those that name what they change, put straight into it, several mods'
         // put together (Vice City Studio); map and type files, whose mods add objects, go the longer way below
@@ -237,6 +247,20 @@ mod tests {
         for bad in [r#"{"words":[[4,7,90]]}"#, r#"{"words":[[18,5,1]]}"#, r#"{"words":[[4,2]]}"#, "{}"] {
             assert!(words(&data, &mut out, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn words_of_a_psin_file_are_changed_in_place() {
+        let mut d = b"PSIN".to_vec();
+        d.extend([7u32, 100, 9].iter().flat_map(|w| w.to_le_bytes()));
+        let p = std::env::temp_dir().join(format!("vicerpf-words-{}.vcsadd", std::process::id()));
+        std::fs::write(&p, r#"{"words": [[8, 100, 4000]]}"#).unwrap();
+        // two mods that ask for the same
+        let files = vec![(".vcsadd".to_string(), p.clone()), (".vcsadd".to_string(), p.clone())];
+        let r = entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "gameconfig.zmt", 0, &files);
+        let _ = std::fs::remove_file(&p);
+        d[8..12].copy_from_slice(&4000u32.to_le_bytes());
+        assert_eq!(r.unwrap(), d);
     }
 
     #[test]

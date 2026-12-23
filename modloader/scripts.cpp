@@ -352,7 +352,7 @@ game = group("", "notify help subtitle message time freeze_time weather slow_mot
 player = group("player_", "position heading teleport to_waypoint heal invincible wanted weapon vehicle ped enter walk_in outfit wears")
 vehicle = group("vehicle_", "repair flip boost speed dirt engine lights door recipe items item shop")
 fx = group("fx_", "play list fire")
-ped = group("ped_", "spawn")
+ped = group("ped_", "spawn outfit")
 entity = group("", "position move turn heading delete")
 model = group("model_", "info")
 types = group("types_", "info keep")
@@ -383,6 +383,15 @@ function vehicle.spawn(name, x, y, z, heading)
   end
   error("the vehicle didn't load in time", 2)
 end
+function ped.animation(who, dictionary, clip, again, upper_body, speed)
+  if not dictionary then return call("ped_animation", who) end
+  for _ = 1, 200 do
+    if call("ped_animation", who, dictionary, clip, again or false, upper_body or false, speed or 1.0) then return end
+    wait(25)
+  end
+  error("the animation didn't load in time: " .. tostring(dictionary), 2)
+end
+function player.animation(...) return ped.animation(call("player_ped"), ...) end
 function game.ready()
   local there = 0
   while there < 6 do  -- while the game loads, the player is at the middle of the map

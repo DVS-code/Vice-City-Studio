@@ -19,7 +19,7 @@ use sixng_core::resource::Resource;
 use sixng_core::wardrobe::{self, PartTint};
 use sixng_core::{matlib, outfit, pedtint};
 
-use crate::decor::{self, Decorations, Sheet, Spare};
+use crate::decor::{self, Decorations, Sheet};
 use crate::kit::{self, Kit, Look, chain, look};
 use crate::people::{self, People};
 use crate::presets::{self, Presets};
@@ -217,6 +217,8 @@ impl Colours {
             preset: (look.preset != 0).then(|| hex(look.preset)),
             tex_remap: Vec::new(),
             skins: Vec::new(),
+            decorations: Vec::new(),
+            state: String::new(),
             found_by: "asset id",
         }
     }
@@ -502,6 +504,9 @@ pub struct Dressed {
     pub pieces: Vec<Piece>,
     #[serde(default = "yes")]
     pub hair: bool,
+    /// the outfit the pieces are of: it says the colours of the hair, and tattoos
+    #[serde(default)]
+    pub outfit: Option<String>,
     /// pictures of garments from outside the game (`garment::build`'s `preview`), by the model they replace
     #[serde(default)]
     pub garments: BTreeMap<String, PathBuf>,
@@ -555,8 +560,10 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
             hair_preset: part.hair_preset.clone(),
             preset_colours: part.preset.as_deref().and_then(|p| unhex(p).ok()).map(|p| colours.preset(p)).unwrap_or_default(),
             preset: part.preset.clone(),
+            decorations: part.decorations.clone(),
             tex_remap: if part.drawable.as_deref() == Some(drawable) { part.tex_remap.clone() } else { Vec::new() },
             skins: part.skins.clone(),
+            state,
             found_by: "asset id",
         };
         if let Some(sheets) = piece.garment.as_ref().and_then(|g| plan.prints.get(g))
@@ -586,6 +593,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
             }
         } else if let Some(argb) = piece.argb()? {
             worn.colour = Some(argb.to_be_bytes());
+            worn.preset_colours.clear();
         } else if let Some(t) = &piece.tint {
             worn.colour = None;
             worn.preset_colours.clear();
@@ -596,6 +604,25 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
         }
     }
     ensure!(!parts.is_empty(), "nothing is worn");
+    let mut tattoos = Vec::new();
+    if let Some(id) = plan.outfit.as_deref().map(unhex).transpose()? {
+        let file = wear.file(&plan.name)?;
+        let sets: HashMap<u32, _> = wear.kit(file)?.outfits()?.into_iter().map(|o| (o.id, o)).collect();
+        let mut links = Vec::new();
+        flatten(&sets, id, &mut Vec::new(), &mut links);
+        let listed: Vec<String> = links.iter().map(|l| hex(l.0)).collect();
+        if let Some(all) = files.get(&file.name) {
+            let settings = |item: &String| all.iter().flat_map(|v| &v.parts).find(|p| p.guid.is_none() && p.item == *item);
+            let settings: Vec<_> = listed.iter().filter_map(settings).collect();
+            tattoos = settings.iter().flat_map(|p| p.decorations.iter().copied()).collect();
+            let dyes: HashMap<u32, u32> = settings.iter().filter_map(|p| p.dye).collect();
+            for (_, part) in parts.iter_mut().filter(|p| p.1.strands) {
+                if let Some(preset) = dyes.get(&joaat(&part.slot.replace(' ', ""))) {
+                    part.hair_preset = Some(hex(*preset));
+                }
+            }
+        }
+    }
     let fit = parts.iter().filter(|p| p.1.slot == "head").chain(&parts).find_map(|p| fit_of(&p.1.drawable)).map(str::to_owned);
     if plan.hair && parts.iter().any(|p| p.1.strands) {
         // strands that aren't known for sure would stand anywhere
@@ -603,7 +630,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
         parts.retain(|p| !p.1.strands || !["brows", "lashes"].contains(&p.1.slot.as_str()) && people::style(links, &p.1, fit.as_deref()).is_some());
     }
     let (chosen, worn): (Vec<u64>, Vec<&LookPart>) = parts.iter().map(|p| (p.0, &p.1)).unzip();
-    people::assemble(&people, game, work, &plan.name.to_ascii_lowercase(), &chosen, &worn, fit.as_deref(), plan.hair, &new, &prints)
+    people::assemble(&people, game, work, &plan.name.to_ascii_lowercase(), &chosen, &worn, fit.as_deref(), plan.hair, &new, &prints, &tattoos)
 }
 
 /// A change to an outfit. `was`: the piece that goes; `wear`: the one that comes.
@@ -635,7 +662,7 @@ pub struct Plans {
 pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, out: &Path) -> Result<Value> {
     let wear = Wear::open(game, work, names.clone())?;
     let mut shades: Option<Presets> = None;
-    let mut decorations: Option<(Decorations, Spare)> = None;
+    let mut decorations: Option<Decorations> = None;
     let mut pictures: Vec<(String, PathBuf)> = Vec::new();
     let mut made = HashSet::new();
     let mut files = Vec::new();
@@ -680,14 +707,11 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                         let name = joaat(&format!("vcs print {garment} {} {zone:08x} {:?} {}", sheet.side, sheet.matrix, decor::mark(&bytes)));
                         if made.insert(name) {
                             if decorations.is_none() {
-                                let all = Decorations::open(game, names.clone())?;
-                                let spare = Spare::open(game, names.clone(), &work.join("index"), &all)?;
-                                decorations = Some((all, spare));
+                                decorations = Some(Decorations::open(game, names.clone())?);
                             }
-                            let (all, spare) = decorations.as_mut().unwrap();
-                            let (store, picture) = spare.take(&format!("{garment} {}", sheet.side))?;
-                            all.add(name, zone, &sheet.matrix, picture)?;
-                            pictures.push((format!("{store}/{picture:016x}.png"), sheet.picture.clone()));
+                            let (store, picture) = decor::own_texture(&bytes);
+                            decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture)?;
+                            pictures.push((format!("{store}/{picture:016x}.new.png"), sheet.picture.clone()));
                         }
                         decor.push(name);
                     }
@@ -776,7 +800,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
     if let Some(shades) = shades {
         write(&format!("{}/{}", presets::ARCHIVE, presets::FILE), &shades.finish())?;
     }
-    if let Some((all, _)) = decorations {
+    if let Some(all) = decorations {
         write(&format!("{}/{}", presets::ARCHIVE, decor::FILE), &all.finish())?;
     }
     for (path, picture) in &pictures {

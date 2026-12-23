@@ -49,12 +49,15 @@ pub struct Vehicle {
     pub low: Option<String>,
     /// Its add-on parts (bonnets, splitters, roof racks...): entry paths, the most detailed model of each.
     pub parts: Vec<String>,
+    /// The same that are plain models (`.zdr`: an air filter, badges, a taxi's sign): another body goes without them.
+    pub loose: Vec<String>,
 }
 
 /// Every vehicle that has a model: a folder each in the vehicle metadata, its models in the vehicle archives.
 pub fn list(reader: &Reader, game: &Path) -> Result<Vec<Vehicle>> {
     let levels = reader.open(&game.join("levels.rpf"))?;
     let mut entries: Vec<(String, String, String)> = Vec::new(); // class, name, path
+    let mut plain: Vec<(String, String)> = Vec::new(); // name, path
     for e in &levels.entries {
         let Some(name) = reader.name(e) else { continue };
         let Some(class) = name.strip_prefix(FOLDER).and_then(|n| n.strip_prefix("vehicles_")) else { continue };
@@ -67,6 +70,8 @@ pub fn list(reader: &Reader, game: &Path) -> Result<Vec<Vehicle>> {
                 if let Some(n) = reader.name(m) {
                     entries.push((class.to_owned(), n.to_owned(), format!("levels.rpf/{name}.rpf/{n}.zft")));
                 }
+            } else if let Some(n) = reader.name(m).filter(|_| reader.ext(m) == Some("zdr")) {
+                plain.push((n.to_owned(), format!("levels.rpf/{name}.rpf/{n}.zdr")));
             }
         }
     }
@@ -107,13 +112,20 @@ pub fn list(reader: &Reader, game: &Path) -> Result<Vec<Vehicle>> {
             v.parts.push(path.to_owned());
         }
     }
+    for (name, path) in &plain {
+        // one of each, by its least detailed
+        if let Some(v) = owner(name, &names).filter(|_| split_detail(name).1 == 0).and_then(|o| out.get_mut(o)) {
+            v.loose.push(path.to_owned());
+        }
+    }
     Ok(out.into_values().collect())
 }
 
 /// The models an add-on's one stands for: the same part at every distance, the most detailed first.
 pub fn details(path: &str) -> [String; 3] {
-    let stem = split_detail(path.strip_suffix(".zft").unwrap_or(path)).0;
-    ["_hi", "_mid", ""].map(|d| format!("{stem}{d}.zft"))
+    let (stem, ext) = path.strip_suffix(".zdr").map_or((path.strip_suffix(".zft").unwrap_or(path), "zft"), |s| (s, "zdr"));
+    let stem = split_detail(stem).0;
+    ["_hi", "_mid", ""].map(|d| format!("{stem}{d}.{ext}"))
 }
 
 fn split_detail(name: &str) -> (&str, u8) {

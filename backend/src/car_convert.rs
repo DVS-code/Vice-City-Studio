@@ -24,6 +24,11 @@ use serde_json::{Value, json};
 
 use crate::shine::Shine;
 
+mod cut;
+mod room;
+pub use cut::Panel;
+pub use room::{Seat, room};
+
 // ---- the model in ----
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize)]
@@ -49,6 +54,39 @@ pub(crate) struct Part {
     /// a livery's picture (its file's bytes, PNG or JPEG): the base colour texture of a material named for a livery
     pub(crate) picture: Option<Picture>,
     pub(crate) tag: Option<Tag>,
+    /// the donor's door, bonnet or boot it was cut out for (`cut`); without it the names say
+    pub(crate) opens: Option<String>,
+}
+
+impl Part {
+    /// The same part with only some of its triangles.
+    fn some_of(&self, triangles: &[usize]) -> Part {
+        let mut to: HashMap<u32, u32> = HashMap::new();
+        let mut from: Vec<usize> = Vec::new();
+        let idx = triangles
+            .iter()
+            .flat_map(|&t| &self.idx[3 * t..3 * t + 3])
+            .map(|&v| {
+                *to.entry(v).or_insert_with(|| {
+                    from.push(v as usize);
+                    from.len() as u32 - 1
+                })
+            })
+            .collect();
+        Part {
+            name: self.name.clone(),
+            kind: self.kind,
+            material: self.material.clone(),
+            colour: self.colour,
+            pos: from.iter().map(|&v| self.pos[v]).collect(),
+            nrm: from.iter().map(|&v| self.nrm[v]).collect(),
+            uv: self.uv.as_ref().map(|u| from.iter().map(|&v| u[v]).collect()),
+            idx,
+            picture: self.picture.clone(),
+            tag: self.tag.clone(),
+            opens: self.opens.clone(),
+        }
+    }
 }
 
 /// What a mesh of a Forza car is of its upgrades (`forza_parts`), in its node's `extras`.
@@ -235,7 +273,7 @@ fn read_scene(path: &Path, skipped: &mut Vec<String>, upgrades: bool) -> Result<
             if kind == Kind::Other && blend && pbr.base_color_factor()[3] < 0.7 {
                 kind = Kind::Glass;
             }
-            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx, picture, tag: tag.clone() });
+            parts.push(Part { name, kind, material: mat_name, colour, pos, nrm, uv, idx, picture, tag: tag.clone(), opens: None });
         }
     }
     Ok((parts, told))
@@ -271,7 +309,7 @@ pub(crate) fn read_obj(path: &Path) -> Result<Vec<Part>> {
         let uv = (mesh.texcoords.len() / 2 == pos.len() && !pos.is_empty()).then(|| mesh.texcoords.chunks_exact(2).map(|t| [t[0], 1.0 - t[1]]).collect());
         let mat_name = mesh.material_id.and_then(|i| materials.get(i)).map(|m| m.name.clone()).unwrap_or_default();
         let kind = classify(&m.name, "", "", &mat_name);
-        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx, picture: None, tag: None });
+        parts.push(Part { name: format!("{} | | | {}", m.name, mat_name), kind, material: mat_name, colour: None, pos, nrm, uv, idx, picture: None, tag: None, opens: None });
     }
     Ok(parts)
 }
@@ -329,7 +367,7 @@ pub(crate) fn names_say(node: &str, material: &str) -> &'static str {
     if kind == Kind::Wheel {
         return "wheel";
     }
-    finish(&Part { name: format!("{node} |  | {node} | {material}"), kind, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None })
+    finish(&Part { name: format!("{node} |  | {node} | {material}"), kind, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None, opens: None })
 }
 
 /// Whether a name has a word that says where on a car something is, or what it opens with.
@@ -762,13 +800,6 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
                     list(short)
                 ));
             }
-            // the donor's seats stay where they are: a much lower roof leaves the occupants' heads out in the open
-            let low = d.body.1[2] - nb.1[2];
-            if low > 0.15 {
-                warnings.push(format!(
-                    "the fitted roof is {low:.2} m below the donor's: the donor's seats stay, so the driver's and passengers' heads show through the roof; pick a donor whose roof is within 0.15 m (Suggest ranks by roof height)"
-                ));
-            }
         }
     }
     let wheels_after = wheels.map(|w| w.map(|x| Wheel { centre: tf(x.centre), radius: x.radius * scale[2] }));
@@ -967,6 +998,9 @@ fn finish(p: &Part) -> &'static str {
         "fabric"
     } else if has(&["softtrim"]) {
         "softtrim"
+    } else if has(&["wiper"]) {
+        // Forza gives some the engine's lacquer, which in the game has the colour and the chips of the car's engine
+        "plastic"
     } else if has(&["enginepaint"]) {
         "enginepaint"
     } else if has(&["enginemetal"]) {
@@ -992,6 +1026,9 @@ fn finish(p: &Part) -> &'static str {
 
 /// Which of the donor's `pieces` a primitive opens with: its door, bonnet or boot, told by its names and its side.
 fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
+    if p.opens.is_some() {
+        return p.opens.clone();
+    }
     let ws = words(&p.name);
     let has = |list: &[&str]| ws.iter().any(|w| list.iter().any(|s| w.starts_with(s)));
     let b = bbox(p.pos.iter())?;
@@ -1017,13 +1054,23 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
 /// with their middles; `lamps`: those with the glass of its lamps) and writes it to `out` as one glTF for each finish
 /// and opening part, and for each lamp of the donor that one of the model's lights up with. The report has the model's
 /// own lights too, where they shine from on the fitted car.
-/// `hinges`: of those lamps, the door, bonnet or boot each opens with.
-pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, opt: &Options, out: &Path) -> Result<Value> {
+/// `hinges`: of those lamps, the door, bonnet or boot each opens with. `panels`: the donor's doors, bonnet and boot; the
+/// ones that no part of the model is named as are cut out of its body, where it has shut lines for them. `seats`: its front
+/// seats, which have to go down when the model's roof is lower.
+#[allow(clippy::too_many_arguments)]
+pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, panels: &[Panel], seats: &[Seat], opt: &Options, out: &Path) -> Result<Value> {
     let donor = Donor { wheels: donor_wheels(&read_vicerpf_glb(&std::fs::read(donor_glb).with_context(|| format!("reading {}", donor_glb.display()))?)?), body };
     let mut f = load_and_fit(model, Some(&donor), opt)?;
     guess_paint(&mut f.parts, &mut f.fit.warnings);
     for (m, look) in &opt.finishes {
         ensure!(FINISHES.contains(&look.as_str()), "{m}: {look} is not a finish ({})", FINISHES.join(", "));
+    }
+    let behind = room::backing(&mut f.parts, opt);
+    f.parts.retain(|p| !p.idx.is_empty());
+    let cuts = cut::open(&mut f.parts, panels, pieces, opt);
+    let seats = room::seats(&f.parts, seats);
+    if seats.missing > 0.02 {
+        f.fit.warnings.push(format!("the roof is {:.0} cm too low for the people in it, even with the seats {:.0} cm down: their heads show through it; pick a donor with a lower roof", seats.missing * 100.0, seats.down * 100.0));
     }
     // the upgrades go where they are on the model's own car
     let (mut more, told) = match model.extension().and_then(|e| e.to_str()) {
@@ -1151,7 +1198,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         list.push(json!({ "name": name.strip_prefix(&of).unwrap_or(&name), "file": file, "finish": look, "on": on, "triangles": triangles, "unit": unit, "upgrade": upgrade, "loose": loose }));
     }
     let lights: Vec<Value> = f.lights.iter().map(|l| json!({ "kind": l.kind, "at": to_gltf(l.at), "to": to_gltf(l.to), "colour": l.colour, "count": l.count })).collect();
-    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit }))
+    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit, "cuts": cuts, "seats": seats, "behind": behind }))
 }
 
 /// How near the model is to a donor (`wheels`: the centres of its wheel bones, `body`: its box): 0 is the same.
@@ -1324,7 +1371,7 @@ mod tests {
 
     #[test]
     fn a_materials_finish_can_be_chosen() {
-        let part = |material: &str| Part { name: "trim".into(), kind: Kind::Other, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None };
+        let part = |material: &str| Part { name: "trim".into(), kind: Kind::Other, material: material.into(), colour: None, pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None, opens: None };
         let mut opt = Options { fit: None, yaw: None, finishes: HashMap::new() };
         assert_eq!(opt.finish_of(&part("Chrome")), "chrome");
         for (material, finish) in [("Leather", "leather"), ("Carpet", "carpet"), ("Fabric", "fabric"), ("Softtrim", "softtrim"), ("Enginepaint", "enginepaint"), ("Enginemetal", "enginemetal"), ("Darkmetal", "darkmetal"), ("Metal", "metal"), ("Plastic", "plastic"), ("Interior_black", "softtrim")] {
@@ -1425,7 +1472,7 @@ mod tests {
     fn only_separate_parts_open() {
         let part = |name: &str, min: [f32; 3], max: [f32; 3]| Part {
             name: name.into(), kind: Kind::Paint, material: "Paint".into(), colour: None,
-            pos: vec![min, max], nrm: vec![[0.0, 0.0, 1.0]; 2], uv: None, idx: vec![0, 1, 0], picture: None, tag: None,
+            pos: vec![min, max], nrm: vec![[0.0, 0.0, 1.0]; 2], uv: None, idx: vec![0, 1, 0], picture: None, tag: None, opens: None,
         };
         let pieces: HashMap<String, [f32; 3]> = [
             ("door_dside_f", [-0.9, 0.3, 0.6]), ("door_pside_f", [0.9, 0.3, 0.6]), ("door_dside_r", [-0.9, -0.6, 0.6]),
@@ -1472,7 +1519,7 @@ mod tests {
         assert_eq!(p.picture.as_deref(), Some(&*picture));
         assert_eq!(finish(p), "livery");
         // without its picture it is the paint it was
-        let plain = Part { picture: None, ..Part { name: p.name.clone(), kind: Kind::Paint, material: p.material.clone(), colour: None, pos: p.pos.clone(), nrm: p.nrm.clone(), uv: p.uv.clone(), idx: p.idx.clone(), picture: None, tag: None } };
+        let plain = Part { picture: None, ..Part { name: p.name.clone(), kind: Kind::Paint, material: p.material.clone(), colour: None, pos: p.pos.clone(), nrm: p.nrm.clone(), uv: p.uv.clone(), idx: p.idx.clone(), picture: None, tag: None, opens: None } };
         assert_eq!(finish(&plain), "paint");
     }
 }

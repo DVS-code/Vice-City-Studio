@@ -196,12 +196,10 @@ public static class OwnModels
     public const string LooksFile = "own-textures.json";
 
     /// <summary>The props' texture stores (loose files under the game's data/ttdb).</summary>
-    private static readonly string[] PropStores = Enumerable.Range(0, 4).Select(k => $"data/ttdb/props/ttdb_props_{k}_3.ttpf").ToArray();
 
     /// <summary>A store's texture an own model's picture goes into: its hash (16 hex digits), its store, its size.</summary>
     public sealed record Look(string Texture, string Store, uint Width, uint Height);
 
-    private static List<Backend.UnseenTexture>? _unseen;
 
     private static Dictionary<string, Look> Looks(string folder)
     {
@@ -217,42 +215,17 @@ public static class OwnModels
         else File.WriteAllText(file, JsonSerializer.Serialize(looks));
     }
 
-    /// <summary>The store textures the own models of a mod's folder take.</summary>
-    internal static IEnumerable<string> TexturesIn(string folder) => Looks(folder).Values.Select(l => l.Texture);
-
     private static void DropLook(string folder, Look look)
     {
-        var picture = Path.Combine(folder, look.Store.Replace('/', Path.DirectorySeparatorChar), look.Texture + ".png");
+        var picture = StoreTexture.FileIn(folder, look.Store, look.Texture);
         if (File.Exists(picture)) File.Delete(picture);
     }
 
-    /// <summary>
-    /// A texture for a new picture: a base colour map only props no map places use (the game never shows it), in a props
-    /// store, square, 256 pixels or more, and taken by no own model of this mod or of the other mods in the projects folder;
-    /// for a cut-out one that keeps alpha. One at random: the first would be the same one in mods made on two PCs. The
-    /// picture gets its size, so one of 1024 pixels or more if there is one. Null when there is none left (the model keeps
-    /// the concrete).
-    /// </summary>
-    private static async Task<Look?> FreeLookAsync(string folder, IEnumerable<Look> mine, bool alpha)
+    /// <summary>A texture for a new picture, of a size all the props' stores have.</summary>
+    private static Look NewLook()
     {
-        var taken = mine.Select(l => l.Texture).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var other in Directory.EnumerateDirectories(App.Settings.ProjectsFolder))
-                if (!Path.GetFullPath(other).Equals(Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
-                    taken.UnionWith(Looks(other).Values.Select(l => l.Texture));
-            foreach (var mod in Directory.EnumerateDirectories(App.Settings.ProjectsFolder).Append(folder))
-                taken.UnionWith(Liveries.TexturesIn(mod));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        // the list says where each is and its size, so no picture has to be read out to choose (one was, up to 24 times)
-        _unseen ??= await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/");
-        var free = _unseen.Where(t => !taken.Contains(t.Texture) && t.Store != null && PropStores.Contains(t.Store, StringComparer.OrdinalIgnoreCase)
-            && t.Width == t.Height && t.Width >= 256 && (!alpha || t.Alpha)).ToArray();
-        if (free.Length == 0) return null;
-        Random.Shared.Shuffle(free);
-        var pick = free.FirstOrDefault(t => t.Width >= 1024) ?? free.MaxBy(t => t.Width)!;
-        return new Look(pick.Texture, pick.Store!, pick.Width, pick.Height);
+        var (texture, store) = StoreTexture.New(StoreTexture.Props);
+        return new Look(texture, store, 1024, 1024);
     }
 
     // ---------- pieces: each material of a model its own drawable, so each shows its own picture ----------
@@ -402,8 +375,8 @@ public static class OwnModels
                 looks.TryGetValue(names[k], out var look);
                 // the collision piece draws nothing, so it needs no picture
                 if (piece?.Collision == true) { if (look != null) { DropLook(folder, look); looks.Remove(names[k]); look = null; } }
-                else look ??= await FreeLookAsync(folder, looks.Values, piece?.Cutout == true);
-                var picture = look == null ? null : At(folder, $"{look.Store}/{look.Texture}.png");
+                else look ??= NewLook();
+                var picture = look == null ? null : StoreTexture.FileIn(folder, look.Store, look.Texture);
                 var one = await Backend.MapOwnAsync(glb, names[k], Carrier, folder, k == 0 && donors.TryGetValue(name, out var d) ? d.Name : null,
                     look == null ? null : (look.Texture, look.Width, look.Height, picture!), piece);
                 // a piece without a picture or colour of its own keeps the concrete, and no texture

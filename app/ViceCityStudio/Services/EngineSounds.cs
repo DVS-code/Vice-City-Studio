@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 
 namespace GTA6TechStudio.Services;
 
-/// <summary>A pack of an engine's recordings out of Forza Horizon 6.</summary>
-public sealed record EnginePack(string Name, string File);
+/// <summary>A pack of an engine's recordings out of Forza Horizon 6, or (<c>GtaV</c>) the engine and exhaust of a GTA V car in one file.</summary>
+public sealed record EnginePack(string Name, string File, bool GtaV = false);
 
 /// <summary>What a car of Forza is heard with in one place.</summary>
 public sealed class EngineChannel
@@ -50,7 +50,19 @@ public static class EngineSounds
 {
     /// <summary><c>Host</c>: the car whose engine the recordings went into, by the hash of its name. <c>Voice</c>: the car's sound that a new
     /// car made of <c>Car</c> has for its own, which no vehicle of the game uses; null when it sounds as <c>Car</c> does.</summary>
-    private sealed record Kept(string? Engine, string? Exhaust, string Host, List<string> Keys, List<SoundSwap> Swaps, string? ExhaustLevels = null, string? Car = null, string? Voice = null);
+    private sealed record Kept(string? Engine, string? Exhaust, string Host, List<string> Keys, List<SoundSwap> Swaps, string? ExhaustLevels = null, string? Car = null, string? Voice = null, int Made = 0);
+
+    /// <summary>How the sounds are made: goes up when those of older mods have to be made again. 1: banks no larger than the game has room for (a
+    /// larger one isn't heard), and the turbo without the game's filter.</summary>
+    private const int Making = 1;
+
+    /// <summary>Takes the game's filter off the turbo of a car that gets another engine, if it has one and nothing was set of its sound.</summary>
+    private static async Task ClearTurboAsync(SoundEdits edits, string car)
+    {
+        if (edits.HasTune(car)) return;
+        var of = await Sounds.SetUpAsync(car);
+        if (of.Turbo != null && SoundEdits.HasSpare(car, of)) edits.Set(new CarTune(car, Clear: true));
+    }
 
     /// <summary>The car's sound of its own that the mod's new car has, by its hash, or null.</summary>
     public static string? VoiceOf(string folder) => Read(folder)?.Voice;
@@ -71,13 +83,14 @@ public static class EngineSounds
     /// <summary>The engine sound of a saved conversion, or null.</summary>
     public static EngineSound? Of(string folder) => Read(folder) is { } k ? new(k.Engine, k.Exhaust, k.ExhaustLevels) : null;
 
-    /// <summary>What a car's zip is heard with. A sound mod's packs go before Forza's own.</summary>
+    /// <summary>What a car's zip is heard with, or a GTA V car's glTF. A sound mod's packs go before Forza's own.</summary>
     public static async Task<ForzaEngine> LookAsync(string zip)
     {
         var args = new List<string> { "forza-engine", zip };
         if (Directory.Exists(App.Settings.ForzaSounds)) args.AddRange(new[] { "--packs", App.Settings.ForzaSounds });
         // a modified car needn't lie in the game's folder
         if (Forza.FindCars() is { } cars) args.AddRange(new[] { "--stock", cars });
+        if (Directory.Exists(Fivem.SoundsOf(zip))) args.AddRange(new[] { "--beside", Fivem.SoundsOf(zip) });
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, args), "Looking for the engine's sound").Deserialize<ForzaEngine>(Outfits.Json)!;
     }
 
@@ -108,11 +121,16 @@ public static class EngineSounds
         {
             File.Copy(FileOf(old!), FileOf(build), true);
             if (was.Voice != null) await VoiceAsync(build, vehicle, addOn!, was.Voice);
+            if (was.Made >= Making) return null;
+            if (!edits.Changes.All(Sounds.HasSource)) return "The engine sound was made by an older version: choose it again if you don't hear it.";
+            await ClearTurboAsync(edits, was.Voice ?? $"{Vehicles.Joaat(vehicle):x8}");
+            await edits.SaveAsync(build);
+            await File.WriteAllTextAsync(FileOf(build), JsonSerializer.Serialize(was with { Made = Making }, Outfits.Json));
             return null;
         }
         var swaps = edits.Swaps.Where(s => was == null || !was.Swaps.Contains(s)).ToList();
         var changes = edits.Changes.Where(c => was == null || !was.Keys.Contains(c.Key)).ToList();
-        string? said = null;
+        string? said = null, tuned = null;
         if (sound != null)
         {
             var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"engine-{Guid.NewGuid():N}");
@@ -142,7 +160,8 @@ public static class EngineSounds
                 // an engine no car has (a spare), or the car's whose engine it took: no other mod can take it then
                 var spare = plan["spare"]?.GetValue<string>();
                 var voice = plan["voice"]?.GetValue<string>();
-                await File.WriteAllTextAsync(FileOf(build), JsonSerializer.Serialize(new Kept(sound.Engine, sound.Exhaust, spare ?? host ?? $"{Vehicles.Joaat(vehicle):x8}", keys.ToList(), newSwaps, sound.ExhaustLevels, vehicle, voice), Outfits.Json));
+                await File.WriteAllTextAsync(FileOf(build), JsonSerializer.Serialize(new Kept(sound.Engine, sound.Exhaust, spare ?? host ?? $"{Vehicles.Joaat(vehicle):x8}", keys.ToList(), newSwaps, sound.ExhaustLevels, vehicle, voice, Making), Outfits.Json));
+                tuned = voice ?? $"{Vehicles.Joaat(vehicle):x8}";
                 if (voice != null) await VoiceAsync(build, vehicle, addOn!, voice);
                 else if (addOn != null) said = "Your other new cars use every sound there is for them, so the car it is built on sounds like it too.";
                 if (host != null)
@@ -158,6 +177,7 @@ public static class EngineSounds
             }
         }
         edits.Put(swaps, changes);
+        if (tuned != null) await ClearTurboAsync(edits, tuned);
         await edits.SaveAsync(build);
         return said;
     }

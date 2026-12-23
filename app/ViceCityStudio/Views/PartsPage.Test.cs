@@ -143,7 +143,7 @@ public sealed partial class PartsPage
                 var (lo, hi) = BoxOf(Selected);
                 return $"{lo} .. {hi}";
             case "addon":   // addon | <model name>, or addon | - to replace the vehicle
-                SetAddOn(a[1] == "-" ? null : a[1]);
+                SetAddOn(a[1] == "-" ? null : a[1], a.Length > 2 ? a[2] : null);
                 await Task.Delay(300);   // TextChanged comes after this returns
                 return $"{AddOnName ?? "-"}: {AddOnText.Text} (save {(SaveButton.IsEnabled ? "on" : "off")})";
             case "save":
@@ -159,7 +159,7 @@ public sealed partial class PartsPage
                 for (int i = 0; i < 600 && _busy; i++) await Task.Delay(100);
                 return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(_savedAs == null ? "-" : Path.GetFileName(_savedAs))}, " +
                     $"{_project?.Parts.Count(p => !p.IsStock)} added parts, {_project?.Parts.Count(p => p.IsStock && p.Hidden)} hidden, add-on {AddOnName ?? "-"}";
-            case "plan": return _project!.Plan(Pivot, _vehicle!.Parts, _options).ToJsonString();
+            case "plan": return _project!.Plan(Pivot, _vehicle!.Parts.Concat(_vehicle.Loose), _options).ToJsonString();
             // clean|on or clean|off: the Clean paint box; clean alone says how it is
             case "clean":
                 if (a.Length > 1) { CleanCheck.IsChecked = a[1] == "on"; _savedAs = null; }

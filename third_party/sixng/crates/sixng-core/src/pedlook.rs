@@ -775,6 +775,12 @@ pub struct LookPart {
     /// heads, whose drawables bind no face texture.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skins: Vec<(String, String)>,
+    /// The state of the item the outfit asks for (hex): the same shoes with socks and without are two.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// The decoration presets printed on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorations: Vec<u32>,
     /// How the drawable was found: "name" (the item's tags name it),
     /// "textures" (it shares most of the item's textures), "head" (the eyes
     /// named after the head) or "default" (the whole skin mesh of the fit,
@@ -794,6 +800,9 @@ pub struct Outfit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_shape: Option<String>,
     pub parts: Vec<LookPart>,
+    /// Tattoos: decoration presets of items without a model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tattoos: Vec<u32>,
     /// Items of the outfit that resolved to no drawable (item id, slot hash).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unresolved: Vec<String>,
@@ -1128,7 +1137,7 @@ fn own_look(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str) -> Option<Look> {
     let names: HashSet<String> = ix.entries.iter().filter(|e| e.rtype.as_deref() == Some("dr")).filter_map(|e| e.name.as_ref().map(|n| n.to_ascii_lowercase())).collect();
     let exists = |n: &str| names.contains(n);
     let mut parts: Vec<LookPart> = Vec::new();
-    let plain = |slot: String, drawable: String, found_by: &'static str| LookPart { strands: is_strand_word(item_word(&drawable)), slot, drawable, item: String::new(), guid: None, tint: None, colour: None, colour_tag: None, hair_preset: None, preset_colours: vec![], preset: None, tex_remap: vec![], skins: vec![], found_by };
+    let plain = |slot: String, drawable: String, found_by: &'static str| LookPart { strands: is_strand_word(item_word(&drawable)), slot, drawable, item: String::new(), guid: None, tint: None, colour: None, colour_tag: None, hair_preset: None, preset_colours: vec![], preset: None, tex_remap: vec![], skins: vec![], state: String::new(), decorations: vec![], found_by };
     for o in opts.iter().filter(|o| o.default || is_strand_word(item_word(&o.name))) {
         let slot = slot_of(&o.name);
         // one hair, one beard …: the first of each
@@ -1153,7 +1162,7 @@ fn own_look(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str) -> Option<Look> {
         }
     }
     let main: Vec<String> = parts.iter().filter(|p| ["full", "outer", "top", "bottom"].contains(&p.slot.as_str())).map(|p| pretty(item_word(&p.drawable))).collect();
-    Some(Look { model: model.to_string(), resource: format!("{} (own parts: the outfit data does not cover this model)", a.id), fit, outfits: vec![Outfit { id: String::new(), outfit_type: String::new(), scale: 0.0, label: format!("own parts: {}", main.join(", ")), body_shape: None, parts, unresolved: vec![] }], note: Some("The outfit data does not cover this model: it is shown in its own parts.".into()) })
+    Some(Look { model: model.to_string(), resource: format!("{} (own parts: the outfit data does not cover this model)", a.id), fit, outfits: vec![Outfit { tattoos: vec![], id: String::new(), outfit_type: String::new(), scale: 0.0, label: format!("own parts: {}", main.join(", ")), body_shape: None, parts, unresolved: vec![] }], note: Some("The outfit data does not cover this model: it is shown in its own parts.".into()) })
 }
 
 /// The outfits of one model row. `own_head`: keep only the outfits whose
@@ -1170,6 +1179,11 @@ fn look_row(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str, row: &ModelRow, own
     let by_id: HashMap<&str, &Variation> = vars.iter().map(|v| (v.id.as_str(), v)).collect();
     let names: HashSet<String> = ix.entries.iter().filter(|e| e.rtype.as_deref() == Some("dr")).filter_map(|e| e.name.as_ref().map(|n| n.to_ascii_lowercase())).collect();
     let exists = |n: &str| names.contains(n);
+    // Vice City Studio: an item's GUID is the id of its model's name, so where the archive has that model it is known, not chosen
+    static BY_ID: OnceLock<HashMap<u64, String>> = OnceLock::new();
+    let by_guid = BY_ID.get_or_init(|| names.iter().map(|n| (crate::meta7a::asset_id(n), n.clone())).collect());
+    // but for a head: the item has the one all of its body share, which the game gives this character's shape; that is stored beside it
+    let known = |p: &Part| by_guid.get(&u64::from_str_radix(p.guid.as_deref()?, 16).ok()?).filter(|n| !n.contains("head_")).map(|n| (n.clone(), "id"));
     // an outfit with everything it includes (head set, body set, brows …)
     fn collect<'a>(v: &'a Variation, by_id: &HashMap<&str, &'a Variation>, seen: &mut HashSet<String>, out: &mut Vec<&'a Variation>) {
         if !seen.insert(v.id.clone()) {
@@ -1208,20 +1222,22 @@ fn look_row(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str, row: &ModelRow, own
     let presets = PRESETS.get_or_init(|| crate::matlib::Index::load_or_build(&crate::export::Workspace::new(crate::export::game_root(a), &work)).ok()).as_ref();
     // Items whose own textures find no model: the answer of another
     // wardrobe's item with the same asset GUID. Built only when needed.
-    let needs_assets = flat.iter().flat_map(|(_, vs)| vs.iter()).flat_map(|v| &v.parts).any(|p| p.guid.is_some() && choose(p, fit.as_deref(), &exists).is_none());
+    let needs_assets = flat.iter().flat_map(|(_, vs)| vs.iter()).flat_map(|v| &v.parts).any(|p| p.guid.is_some() && known(p).is_none() && choose(p, fit.as_deref(), &exists).is_none());
     let assets = if needs_assets { asset_drawables(a, ix).ok() } else { None };
     let mut outfits = Vec::new();
     for (o, vs) in flat {
         let mut parts: Vec<LookPart> = Vec::new();
         let mut unresolved = Vec::new();
         let mut body_shape = None;
+        // the outfit's own colours for kinds of hair; what comes later goes before
+        let dyes: HashMap<u32, u32> = vs.iter().flat_map(|v| &v.parts).filter_map(|p| p.dye).collect();
         for v in &vs {
             if v.tags.values().flatten().any(|w| w == "BodyShapePreset") {
                 body_shape = v.tags.iter().filter(|(_, w)| !w.iter().any(|x| x == "BodyShapePreset")).flat_map(|(_, w)| w.first()).next().cloned();
             }
             for p in &v.parts {
                 let by_asset = || Some((assets?.pick(p.guid.as_deref()?, fit.as_deref(), &exists)?, "asset id"));
-                let Some((drawable, found_by)) = choose(p, fit.as_deref(), &exists).or_else(by_asset) else {
+                let Some((drawable, found_by)) = known(p).or_else(|| choose(p, fit.as_deref(), &exists)).or_else(by_asset) else {
                     // items without textures or names are settings, not parts;
                     // a garment that names a model by GUID is a part whose
                     // model was not found
@@ -1252,10 +1268,10 @@ fn look_row(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str, row: &ModelRow, own
                 if slot == "eyecaps" || slot.contains("hiddenpoly") || parts.iter().any(|x| x.drawable == drawable) {
                     continue;
                 }
-                parts.push(LookPart { strands: is_strand_word(item_word(&drawable)), slot, drawable, item: p.item.clone(), guid: p.guid.clone(), tint: p.tint.clone(), colour: p.colour, colour_tag: p.colour_tag, hair_preset: p.hair_preset.clone(), preset: p.preset.clone(), preset_colours: p.preset.as_deref().and_then(|h| presets?.colours(h)).map(|v| v.into_iter().map(|c| c.map(|c| [c[0], c[1], c[2]])).collect()).unwrap_or_default(), tex_remap, skins: p.skins.clone(), found_by });
+                parts.push(LookPart { strands: is_strand_word(item_word(&drawable)), slot, drawable, item: p.item.clone(), guid: p.guid.clone(), tint: p.tint.clone(), colour: p.colour, colour_tag: p.colour_tag, hair_preset: p.hair_preset.clone(), preset: p.preset.clone(), preset_colours: p.preset.as_deref().and_then(|h| presets?.colours(h)).map(|v| v.into_iter().map(|c| c.map(|c| [c[0], c[1], c[2]])).collect()).unwrap_or_default(), tex_remap, skins: p.skins.clone(), state: p.state.clone(), decorations: p.decorations.clone(), found_by });
             }
         }
-        let plain = |slot: &str, drawable: String, found_by: &'static str| LookPart { slot: slot.into(), drawable, item: String::new(), strands: false, guid: None, tint: None, colour: None, colour_tag: None, hair_preset: None, preset_colours: vec![], preset: None, tex_remap: vec![], skins: vec![], found_by };
+        let plain = |slot: &str, drawable: String, found_by: &'static str| LookPart { slot: slot.into(), drawable, item: String::new(), strands: false, guid: None, tint: None, colour: None, colour_tag: None, hair_preset: None, preset_colours: vec![], preset: None, tex_remap: vec![], skins: vec![], state: String::new(), decorations: vec![], found_by };
         if let (false, Some(h)) = (parts.iter().any(|p| p.slot == "head"), &self_head) {
             parts.push(plain("head", h.clone(), "own"));
         }
@@ -1287,6 +1303,13 @@ fn look_row(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str, row: &ModelRow, own
                 }
             }
         }
+        for p in parts.iter_mut().filter(|p| p.strands) {
+            let kind = crate::meta7a::joaat(&p.slot.replace(' ', ""));
+            if let Some(preset) = dyes.get(&kind) {
+                p.hair_preset = Some(format!("{preset:08x}"));
+            }
+        }
+        let tattoos: Vec<u32> = vs.iter().flat_map(|v| &v.parts).filter(|p| p.guid.is_none()).flat_map(|p| p.decorations.iter().copied()).collect();
         let main: Vec<String> = parts.iter().filter(|p| ["full", "outer", "top", "bottom"].contains(&p.slot.as_str())).map(|p| pretty(item_word(&p.drawable))).collect();
         outfits.push(Outfit {
             id: format!("{:08x}", o.0),
@@ -1294,7 +1317,7 @@ fn look_row(a: &ArchiveInfo, ix: &ArchiveIndex, model: &str, row: &ModelRow, own
             scale: o.2,
             label: if main.is_empty() { format!("outfit {}", outfits.len() + 1) } else { main.join(", ") },
             body_shape,
-            parts,
+            parts, tattoos,
             unresolved,
         });
     }
@@ -1369,7 +1392,7 @@ mod tests {
 
     #[test]
     fn choose_prefers_name_then_fit() {
-        let mut p = Part { item: "1".into(), category: None, name: None, drawable: None, tex_remap: vec![], tags: Default::default(), tint: None, named: None, guid: None, colour: None, colour_tag: None, hair_preset: None, preset: None, state: String::new(), skins: vec![], candidates: Default::default(), sets: vec![] };
+        let mut p = Part { dye: None, decorations: vec![], item: "1".into(), category: None, name: None, drawable: None, tex_remap: vec![], tags: Default::default(), tint: None, named: None, guid: None, colour: None, colour_tag: None, hair_preset: None, preset: None, state: String::new(), skins: vec![], candidates: Default::default(), sets: vec![] };
         p.candidates.insert("hand_fc1_000_full".into(), 3);
         p.candidates.insert("hand_fr1_000_full".into(), 3);
         p.candidates.insert("hand_fr1_000_nude_cull".into(), 3);

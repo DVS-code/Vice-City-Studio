@@ -37,14 +37,19 @@
                     <RowDefinition Height="3*"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="2*"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search animations" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search animations" QueryIcon="Find" TextChanged="SearchBox_TextChanged"/>
+                    <DropDownButton x:Name="OftenButton" Grid.Column="1" Content="Often used" IsEnabled="False"><DropDownButton.Flyout><MenuFlyout x:Name="OftenMenu"/></DropDownButton.Flyout></DropDownButton>
+                </Grid>
                 <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
                     <Grid>
                         <ListView x:Name="DictionaryList" SelectionMode="Single" SelectionChanged="DictionaryList_SelectionChanged">
                             <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="x:String">
-                                    <TextBlock Text="{x:Bind}" TextWrapping="Wrap" FontSize="13" Padding="0,6"/>
+                                <DataTemplate x:DataType="services:ClipGroup">
+                                    <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" FontSize="13" Padding="0,6"/>
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
@@ -68,7 +73,7 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
+                                        <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Name}"/>
                                         <TextBlock Grid.Column="1" Text="{x:Bind Length}" Opacity="0.6"/>
                                     </Grid>
                                 </DataTemplate>
@@ -77,6 +82,11 @@
                         <TextBlock x:Name="ClipsHint" Text="No clips" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12" Opacity="0.65"/>
                     </Grid>
                 </Border>
+                <Grid Grid.Row="4" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Button x:Name="NewButton" Content="New clip from this…" HorizontalAlignment="Stretch" IsEnabled="False" Click="New_Click" ToolTipService.ToolTip="Beside the game's own, for scripts to play"/>
+                    <Button x:Name="LineButton" Grid.Column="1" Content="Copy for a script" HorizontalAlignment="Stretch" IsEnabled="False" Click="Line_Click" ToolTipService.ToolTip="The line of a script that plays this clip"/>
+                </Grid>
             </Grid>
 
             <Grid Grid.Column="1" RowSpacing="8">
@@ -85,24 +95,29 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Grid x:Name="ViewportHost" CornerRadius="8" Background="#2E3136">
+                    <Canvas x:Name="JointLayer" IsHitTestVisible="False"/>
                     <Border x:Name="InputSurface" Background="Transparent"/>
                     <TextBlock x:Name="EmptyText" Text="Choose an animation" Foreground="White" Opacity="0.7" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     <ProgressRing x:Name="PreviewBusy" IsActive="False" Width="42" Height="42"/>
                     <TextBlock x:Name="PreviewText" Foreground="White" Opacity="0.85" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12" TextWrapping="Wrap" TextAlignment="Center"/>
                 </Grid>
-                <Grid Grid.Row="1" ColumnSpacing="10">
+                <Grid Grid.Row="1" ColumnSpacing="10" RowSpacing="6">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <Button x:Name="PlayButton" Click="Play_Click" IsEnabled="False" AutomationProperties.Name="Play or pause"><FontIcon x:Name="PlayIcon" Glyph="&#xE769;" FontSize="16"/></Button>
-                    <Slider x:Name="TimeSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.001" IsEnabled="False" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="TimeSlider_ValueChanged" AutomationProperties.Name="Time"/>
+                    <Grid Grid.Column="1">
+                        <Slider x:Name="TimeSlider" Minimum="0" Maximum="1" StepFrequency="0.001" IsEnabled="False" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="TimeSlider_ValueChanged" AutomationProperties.Name="Time"/>
+                        <Canvas x:Name="KeyLayer" Height="12" VerticalAlignment="Top" SizeChanged="KeyLayer_SizeChanged"/>
+                    </Grid>
                     <TextBlock x:Name="TimeText" Grid.Column="2" VerticalAlignment="Center" MinWidth="92" TextAlignment="Right"/>
-                    <ToggleButton x:Name="GroundButton" Grid.Column="3" Content="Move over the ground" Click="Ground_Click"/>
-                    <ComboBox x:Name="CharacterBox" Grid.Column="4" Width="150" DisplayMemberPath="Display" SelectionChanged="CharacterBox_SelectionChanged" AutomationProperties.Name="Character"/>
+                    <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                        <ToggleButton x:Name="GroundButton" Content="Move over the ground" Click="Ground_Click"/>
+                        <ComboBox x:Name="CharacterBox" Width="150" DisplayMemberPath="Display" SelectionChanged="CharacterBox_SelectionChanged" AutomationProperties.Name="Character"/>
+                    </StackPanel>
                 </Grid>
             </Grid>
 
@@ -132,7 +147,33 @@
                             </Grid>
                             <NumberBox x:Name="SpeedBox" Header="Speed (%)" Minimum="5" Maximum="2000" SmallChange="5" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged"/>
                             <NumberBox x:Name="LoopBox" Header="Blend end into start (s)" Minimum="0" SmallChange="0.1" SpinButtonPlacementMode="Compact" ValueChanged="Number_ValueChanged" ToolTipService.ToolTip="So that it loops without a jump"/>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="MirrorButton" Content="Mirror" HorizontalAlignment="Stretch" Click="Mirror_Click" ToolTipService.ToolTip="Left and right change places"/>
+                                <ToggleButton x:Name="ReverseButton" Grid.Column="1" Content="Backwards" HorizontalAlignment="Stretch" Click="Reverse_Click" ToolTipService.ToolTip="Plays from the end to the start"/>
+                            </Grid>
                             <ToggleSwitch x:Name="PlaceSwitch" Header="Stay in place" Toggled="Place_Toggled"/>
+                            <ToggleSwitch x:Name="PoseSwitch" Header="Pose by hand" Toggled="Pose_Toggled"/>
+                            <StackPanel x:Name="PosePanel" Spacing="8" Visibility="Collapsed">
+                                <ComboBox x:Name="PartBox" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="PartBox_SelectionChanged" PlaceholderText="Click a joint" AutomationProperties.Name="Part of the body"/>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="TurnButton" Content="Turn" IsChecked="True" HorizontalAlignment="Stretch" Click="Turn_Click"/>
+                                    <ToggleButton x:Name="MoveButton" Grid.Column="1" Content="Move" HorizontalAlignment="Stretch" Click="Move_Click" ToolTipService.ToolTip="The whole body, a hand or a foot"/>
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Button x:Name="BeforeButton" Click="Before_Click" ToolTipService.ToolTip="Key before" AutomationProperties.Name="Key before"><FontIcon Glyph="&#xE76B;" FontSize="14"/></Button>
+                                    <Button x:Name="KeyButton" Grid.Column="1" Content="Set key" HorizontalAlignment="Stretch" Click="Key_Click"/>
+                                    <Button x:Name="AfterButton" Grid.Column="2" Click="After_Click" ToolTipService.ToolTip="Key after" AutomationProperties.Name="Key after"><FontIcon Glyph="&#xE76C;" FontSize="14"/></Button>
+                                </Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Button x:Name="ClearPartButton" Content="Clear this part" HorizontalAlignment="Stretch" Click="ClearPart_Click"/>
+                                    <Button x:Name="ClearPoseButton" Grid.Column="1" Content="Clear pose" HorizontalAlignment="Stretch" Click="ClearPose_Click"/>
+                                </Grid>
+                            </StackPanel>
+                            <Button x:Name="AllButton" Content="Do the same to all clips here" HorizontalAlignment="Stretch" Click="All_Click" ToolTipService.ToolTip="Every clip of this group that can be changed"/>
                             <Button x:Name="ResetButton" Content="Back to the game's" HorizontalAlignment="Stretch" Click="Reset_Click"/>
                         </StackPanel>
                         <StackPanel x:Name="ChangedPanel" Spacing="4" Visibility="Collapsed">

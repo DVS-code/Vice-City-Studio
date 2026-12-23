@@ -7,7 +7,7 @@
 //! which file of the game holds an object (`who`), which is what editing needs. Positions in answers are the game's (Z
 //! up) unless something else is said.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -796,61 +796,6 @@ fn set_texture(d: &mut [u8], virt: usize, param: &str, hash: u64) -> Result<()> 
         d[x + 8..x + 16].copy_from_slice(&hash.to_le_bytes());
     }
     Ok(())
-}
-
-/// Base colour maps (their hashes) that only props no map places use, of the archives under `under` (a folder of
-/// levels.rpf, `levels.rpf/levels/americas/props/`), each with one such prop: the game never loads those props (runs
-/// g14 to g16), so what such a map shows is seen there nowhere, and an own model's picture can take its place (a
-/// store's textures can be replaced, not added to). A map any other model there uses is left out. Read once, then
-/// kept in the work folder.
-pub fn texture_donors(game: &Path, work: &Path, names: Option<PathBuf>, under: &str) -> Result<Value> {
-    use rayon::prelude::*;
-    #[derive(Serialize, serde::Deserialize)]
-    struct Free(Vec<(String, String)>);
-    let key = format!("texture_donors_{:08x}_", meta7a::joaat(under));
-    let free: Free = crate::wear::kept(game, work, &key, || {
-        eprintln!("{}", json!({ "status": "Looking for textures no one sees (once)" }));
-        let reader = toc::Reader::new(game, names)?;
-        let index = ovf::map::map_index(game, work, |_, _, _| {}, |_, _| {})?;
-        let placed: HashSet<u32> = index.models.iter().map(|m| match u32::from_str_radix(m, 16) {
-            Ok(h) if m.len() == 8 => h,
-            _ => meta7a::joaat(m),
-        }).chain(index.placed_otherwise.iter().copied()).collect();
-        let zdrs: Vec<(String, bool)> = toc::list(&reader, &game.join(LEVELS), LEVELS)?
-            .into_iter()
-            .map(|(e, _)| e)
-            .filter(|e| e.ext.as_deref() == Some("zdr") && e.path.starts_with(under))
-            .map(|e| (e.path.clone(), e.named))
-            .collect();
-        let read: Vec<(bool, String, Vec<String>)> = zdrs
-            .par_iter()
-            .filter_map(|(path, named)| {
-                let inner = path.strip_prefix("levels.rpf/")?;
-                let (d, virt) = toc::read_resource(&reader, &game.join(LEVELS), inner).ok()?;
-                let r = Resource { sys: d[..virt.min(d.len())].to_vec(), gfx: Vec::new(), gfx_base: 0 };
-                let maps = sixng_core::drawable::find_shaders(&r).into_iter().flat_map(|s| s.textures).filter(|t| t.param_hash == DIFFUSE && t.hash64 != NO_TEXTURE).map(|t| t.hash64).collect();
-                let stem = path.rsplit('/').next()?.trim_end_matches(".zdr").to_string();
-                let unseen = *named && !placed.contains(&meta7a::joaat(&stem));
-                Some((unseen, stem, maps))
-            })
-            .collect();
-        let used: HashSet<&String> = read.iter().filter(|r| !r.0).flat_map(|r| &r.2).collect();
-        let mut seen = HashSet::new();
-        Ok(Free(read.iter().filter(|r| r.0).flat_map(|r| r.2.iter().map(move |m| (m.clone(), r.1.clone()))).filter(|(m, _)| !used.contains(m) && seen.insert(m.clone())).collect()))
-    })?;
-    // where each is, and its size and form: a cut-out's picture needs one that keeps alpha (BC2, BC3, BC7, RGBA)
-    let set = sixng_core::ttpf::global(game);
-    let list: Vec<Value> = free
-        .0
-        .iter()
-        .map(|(m, p)| {
-            let found = u64::from_str_radix(m, 16).ok().and_then(|h| set.get(h));
-            let store = found.and_then(|(s, _)| s.path.strip_prefix(game).ok()).map(|r| r.to_string_lossy().replace('\\', "/"));
-            let (w, h, f) = found.map_or((0, 0, 0), |(_, t)| (t.width, t.height, t.dxgi_format));
-            json!({ "texture": m, "prop": p, "store": store, "width": w, "height": h, "format": f, "alpha": matches!(f, 27..=32 | 73..=78 | 97..=99) })
-        })
-        .collect();
-    Ok(json!({ "under": under, "textures": list }))
 }
 
 /// Makes the carrier's collision a box about the model (`min`, `max`, in the drawable's space, metres). A prop's

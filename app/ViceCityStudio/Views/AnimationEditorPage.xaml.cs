@@ -18,7 +18,7 @@ public sealed partial class AnimationEditorPage : Page
 {
     private const string Lucia = "player_story000_00", Jason = "player_story000_01";
 
-    private static List<string>? _all;
+    private static List<ClipGroup>? _all;
     private readonly AnimationEdits _edits = new();
     private readonly OrbitCamera _orbit;
     private Viewport3DX? _viewport;
@@ -33,13 +33,17 @@ public sealed partial class AnimationEditorPage : Page
     private float _time;
     private TimeSpan _last;
     private int _version, _frames;
+    /// <summary>The game's clips of the dictionary that is open.</summary>
+    private List<GameClip> _own = new();
+    /// <summary>What the player was made of.</summary>
+    private (ClipChange, string, bool)? _shown;
 
     public AnimationEditorPage()
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        _orbit = new OrbitCamera(InputSurface);
-        _orbit.FrameRequested += () => { if (_player != null) _orbit.Frame(_bounds); };
+        _orbit = new OrbitCamera(InputSurface) { Lens = OrbitCamera.Portrait };
+        _orbit.FrameRequested += () => { if (_player != null) { _orbit.Frame(_bounds, true); _followed = null; } };
         foreach (var box in new[] { StartBox, EndBox, SpeedBox, LoopBox })
             box.NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter { FractionDigits = 0, NumberRounder = new Windows.Globalization.NumberFormatting.IncrementNumberRounder { Increment = 0.001 } };
         CharacterBox.ItemsSource = new[] { new CharacterInfo { Name = Jason, Display = "Jason" }, new CharacterInfo { Name = Lucia, Display = "Lucia" } };
@@ -48,6 +52,15 @@ public sealed partial class AnimationEditorPage : Page
         _filling = false;
         Loaded += (_, _) => { EnsureViewport(); Hook(true); };
         Unloaded += (_, _) => { if (!IsLoaded) { Hook(false); ReleaseViewport(); } };
+        foreach (var known in KnownClip.All)
+        {
+            // his, hers, and everyone's
+            if (known.Title is "Lucia stands" or "Hands up") OftenMenu.Items.Add(new MenuFlyoutSeparator());
+            var item = new MenuFlyoutItem { Text = known.Title };
+            item.Click += async (_, _) => await OftenAsync(known);
+            OftenMenu.Items.Add(item);
+        }
+        StartPosing();
         Mod.Bind(this, SaveAsync, ReloadAsync);
         _edits.Load(EditMod.Folder);
         Refresh();
@@ -63,6 +76,7 @@ public sealed partial class AnimationEditorPage : Page
         try
         {
             _all ??= await Animations.DictionariesAsync(new Progress<ScanProgress>(p => LoadingText.Text = p.Total > 0 ? $"Reading the animations… {p.Done * 100 / p.Total}%" : "Reading the animations…"));
+            OftenButton.IsEnabled = true;
             Filter();
         }
         catch (Exception ex) { await App.ShowMessageAsync("Could not list the animations", ex.Message); }
@@ -76,18 +90,50 @@ public sealed partial class AnimationEditorPage : Page
     private void Filter()
     {
         if (_all == null) return;
-        var words = SearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var list = _all.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
+        var words = Words;
+        // those with the words in their own name first
+        static bool In(string text, string word) => text.Contains(word, StringComparison.OrdinalIgnoreCase);
+        var list = _all.Where(g => words.All(w => In(g.Name, w) || In(g.Clips, w))).OrderByDescending(g => words.Count(w => In(g.Name, w))).ToList();
         _filling = true;
         DictionaryList.ItemsSource = list;
-        DictionaryList.SelectedItem = list.Contains(_dictionary!) ? _dictionary : null;
+        DictionaryList.SelectedItem = list.Find(g => g.Name == _dictionary);
         _filling = false;
         CountText.Text = $"{list.Count:N0} groups of clips";
     }
 
+    private string[] Words => SearchBox.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
     private async void DictionaryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_filling && DictionaryList.SelectedItem is string name && name != _dictionary) await OpenAsync(name, null);
+        if (!_filling && DictionaryList.SelectedItem is ClipGroup group && group.Name != _dictionary) await OpenAsync(group.Name, null);
+    }
+
+    private async Task OftenAsync(KnownClip known)
+    {
+        _filling = true;
+        CharacterBox.SelectedIndex = known.Lucia ? 1 : 0;
+        _filling = false;
+        SearchBox.Text = "";
+        Filter();
+        await GoToAsync(known.Dictionary, known.Clip);
+    }
+
+    /// <summary>Chooses a clip, in the lists too.</summary>
+    private async Task GoToAsync(string dictionary, string clip)
+    {
+        if (dictionary == _dictionary && ClipList.ItemsSource is List<GameClip> clips)
+        {
+            var wanted = clips.Find(x => x.Name == clip);
+            if (wanted == _clip) _ = ShowAsync();
+            else ClipList.SelectedItem = wanted;
+            return;
+        }
+        _filling = true;
+        DictionaryList.SelectedItem = (DictionaryList.ItemsSource as List<ClipGroup>)?.Find(g => g.Name == dictionary);
+        // the list lays itself out first when the search changed
+        if (DictionaryList.SelectedItem is { } chosen) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => DictionaryList.ScrollIntoView(chosen, ScrollIntoViewAlignment.Leading));
+        _filling = false;
+        await OpenAsync(dictionary, clip);
     }
 
     /// <summary>Shows a dictionary's clips, with <paramref name="clip"/> or its first one chosen.</summary>
@@ -102,15 +148,41 @@ public sealed partial class AnimationEditorPage : Page
         {
             var clips = await Animations.ClipsAsync(dictionary);
             if (_dictionary != dictionary) return;
-            ClipList.ItemsSource = clips;
+            _own = clips;
+            ShowClips();
+            clips = Clips;
             ClipsHint.Text = clips.Count > 0 ? "" : "No clips";
-            ClipList.SelectedItem = clips.Find(c => c.Name == _wanted) ?? clips.FirstOrDefault();
+            // the one that was searched for
+            var sought = Words.Where(w => !dictionary.Contains(w, StringComparison.OrdinalIgnoreCase)).ToList();
+            ClipList.SelectedItem = clips.Find(c => c.Name == _wanted) ?? clips.Find(c => sought.Count > 0 && sought.All(w => c.Label.Contains(w, StringComparison.OrdinalIgnoreCase))) ?? clips.FirstOrDefault();
+            if (ClipList.SelectedItem is { } chosen) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (Clips.Contains(chosen)) ClipList.ScrollIntoView(chosen); });
         }
         catch (Exception ex) { if (_dictionary == dictionary) ClipsHint.Text = ex.Message; }
     }
 
+    private List<GameClip> Clips => ClipList.ItemsSource as List<GameClip> ?? new();
+
+    /// <summary>The clips of the dictionary: the ones the mod adds, then the game's.</summary>
+    private void ShowClips()
+    {
+        var added = _edits.Changes.Where(c => c.Dictionary == _dictionary && c.From != null).Select(c =>
+        {
+            var from = _own.Find(o => o.Name == c.From);
+            return new GameClip { Name = c.Clip, Label = c.Clip, From = c.From, Group = from?.Group ?? "", Seconds = from?.Seconds, RootMotion = from?.RootMotion == true, CannotChange = from == null ? "the clip it is made from isn't there" : from.CannotChange };
+        });
+        var all = added.Concat(_own).ToList();
+        if (ClipList.ItemsSource != null && Clips.Select(c => (c.Name, c.From)).SequenceEqual(all.Select(c => (c.Name, c.From)))) return;
+        bool filling = _filling;
+        _filling = true;
+        ClipList.ItemsSource = all;
+        ClipList.SelectedItem = all.Find(c => c.Name == _clip?.Name);
+        if (ClipList.SelectedItem is GameClip same) _clip = same;
+        _filling = filling;
+    }
+
     private void ClipList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_filling) return;
         if (ClipList.SelectedItem is GameClip clip && clip != _clip) Choose(clip);
     }
 
@@ -126,12 +198,7 @@ public sealed partial class AnimationEditorPage : Page
     private async void Changed_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not ClipChange c) return;
-        if (c.Dictionary == _dictionary && ClipList.ItemsSource is List<GameClip> clips) { ClipList.SelectedItem = clips.Find(x => x.Name == c.Clip); return; }
-        _filling = true;
-        DictionaryList.SelectedItem = (DictionaryList.ItemsSource as List<string>)?.Contains(c.Dictionary) == true ? c.Dictionary : null;
-        if (DictionaryList.SelectedItem != null) DictionaryList.ScrollIntoView(c.Dictionary);
-        _filling = false;
-        await OpenAsync(c.Dictionary, c.Clip);
+        await GoToAsync(c.Dictionary, c.Clip);
     }
 
     // ---- the changes ----
@@ -146,7 +213,7 @@ public sealed partial class AnimationEditorPage : Page
         if (_filling || Now is not { } now || _clip!.CannotChange != null) return;
         var next = how(now);
         if (next == now) return;
-        _edits.Set(next);
+        _edits.Set(next with { Female = CharacterName == Lucia });
         Refresh();
         _ = ShowAsync();
     }
@@ -156,11 +223,12 @@ public sealed partial class AnimationEditorPage : Page
     {
         _filling = true;
         var now = Now;
-        ClipTitle.Text = _clip?.Name ?? "No clip chosen";
+        ClipTitle.Text = _clip?.Label ?? "No clip chosen";
         ClipText.Text = _clip?.CannotChange is { } why ? $"Can't be changed: {why}." : "";
         ClipText.Visibility = ClipText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         EditPanel.Visibility = _clip != null && _clip.CannotChange == null ? Visibility.Visible : Visibility.Collapsed;
-        ExportButton.IsEnabled = _clip != null;
+        ExportButton.IsEnabled = LineButton.IsEnabled = _clip != null;
+        NewButton.IsEnabled = _clip != null && _clip.CannotChange == null;
         if (now != null)
         {
             StartBox.Maximum = EndBox.Maximum = Whole;
@@ -170,7 +238,11 @@ public sealed partial class AnimationEditorPage : Page
             LoopBox.Value = now.LoopBlend;
             PlaceSwitch.IsOn = now.InPlace;
             PlaceSwitch.IsEnabled = _clip!.RootMotion;
+            MirrorButton.IsChecked = now.Mirror;
+            ReverseButton.IsChecked = now.Reverse;
             ResetButton.IsEnabled = !now.Empty;
+            ResetButton.Content = now.From != null ? "Delete this clip" : "Back to the game's";
+            AllButton.IsEnabled = !now.Empty && now.From == null && _own.Count(c => c.CannotChange == null) > 1;
             ImportPanel.Visibility = now.Import != null ? Visibility.Visible : Visibility.Collapsed;
             ImportText.Text = now.Import?.Title ?? "";
             var names = _file != null && _file.File == now.Import?.File ? _file.Animations.Select(a => a.Name).ToList() : now.Import is { } i ? new() { i.Animation } : new();
@@ -178,6 +250,7 @@ public sealed partial class AnimationEditorPage : Page
             ImportBox.SelectedItem = now.Import?.Animation;
             ImportBox.Visibility = names.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         }
+        RefreshPose();
         ChangedList.ItemsSource = _edits.Changes.ToList();
         ChangedPanel.Visibility = _edits.Changes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UndoButton.IsEnabled = _edits.CanUndo;
@@ -200,11 +273,90 @@ public sealed partial class AnimationEditorPage : Page
     }
 
     private void Place_Toggled(object sender, RoutedEventArgs e) => Change(c => c with { InPlace = PlaceSwitch.IsOn });
-    private void Reset_Click(object sender, RoutedEventArgs e) => Change(c => new(c.Dictionary, c.Clip));
+    private void Mirror_Click(object sender, RoutedEventArgs e) => Change(c => c with { Mirror = MirrorButton.IsChecked == true });
+    private void Reverse_Click(object sender, RoutedEventArgs e) => Change(c => c with { Reverse = ReverseButton.IsChecked == true });
+
+    private void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        if (Now is not { } now) return;
+        if (now.From == null) { Change(c => new(c.Dictionary, c.Clip)); return; }
+        _edits.Set(new ClipChange(now.Dictionary, now.Clip));
+        ShowClips();
+        ClipList.SelectedItem = Clips.Find(c => c.Name == now.From);
+    }
+
+    /// <summary>The same changes to the other clips of the dictionary; times go by how long each is.</summary>
+    private void All_Click(object sender, RoutedEventArgs e)
+    {
+        if (Now is not { Empty: false } now || _clip?.Seconds is not > 0) return;
+        var all = new List<ClipChange>();
+        foreach (var clip in _own.Where(c => c.CannotChange == null && c.Seconds > 0))
+        {
+            double k = now.Import != null ? 1 : clip.Seconds!.Value / _clip.Seconds!.Value;
+            all.Add(clip.Name == now.Clip ? now : now with
+            {
+                Clip = clip.Name, Start = now.Start * k, End = now.End * k, LoopBlend = now.LoopBlend * k,
+                InPlace = now.InPlace && clip.RootMotion, Pose = now.Pose.Count == 0 ? now.Pose : now.Pose.Select(p => p with { At = Math.Round(p.At * k, 4) }).ToList()
+            });
+        }
+        _edits.Set(all);
+        Refresh();
+        Mod.Show(InfoBarSeverity.Success, $"{all.Count} clips changed", "");
+    }
+
+    private async void New_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clip == null) return;
+        var box = new TextBox { Header = "Name", Text = "my_" + _clip.Label.Split(' ')[0], MaxLength = 60 };
+        var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "New clip", Content = box, PrimaryButtonText = "Add", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
+        void Check() => dialog.IsPrimaryButtonEnabled = NameFits(box.Text);
+        box.TextChanged += (_, _) => Check();
+        Check();
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) AddClip(box.Text);
+    }
+
+    private bool NameFits(string name) => name.Length > 0 && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+        && !Clips.Any(c => c.Name.Split('/')[^1].Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A new clip beside the game's own, with what is changed on the one shown, which goes back to the game's.</summary>
+    private void AddClip(string name)
+    {
+        if (Now is not { } now || _clip!.CannotChange != null) return;
+        var made = now with { Clip = name.ToLowerInvariant(), From = now.From ?? now.Clip, Female = CharacterName == Lucia };
+        _edits.Set(now.From == null ? new[] { made, new ClipChange(now.Dictionary, now.Clip) } : new[] { made });
+        ShowClips();
+        ClipList.SelectedItem = Clips.Find(c => c.Name == made.Clip);
+    }
+
+    /// <summary>What a script says to play the clip (docs/09-scripts.md).</summary>
+    private string ScriptLine() => $"player.animation(\"{_clip!.Group}\", \"{_clip.Name.Split('/')[^1]}\")";
+
+    private void Line_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clip == null) return;
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(ScriptLine());
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+        Mod.Show(InfoBarSeverity.Success, "Copied", "");
+    }
+
     private void RemoveImport_Click(object sender, RoutedEventArgs e) => Change(c => c with { Import = null, Start = null, End = null });
 
-    private void Undo_Click(object sender, RoutedEventArgs e) { _edits.Undo(); Refresh(); _ = ShowAsync(); }
-    private void Redo_Click(object sender, RoutedEventArgs e) { _edits.Redo(); Refresh(); _ = ShowAsync(); }
+    private void Undo_Click(object sender, RoutedEventArgs e) { _edits.Undo(); Stepped(); }
+    private void Redo_Click(object sender, RoutedEventArgs e) { _edits.Redo(); Stepped(); }
+
+    /// <summary>Shows the changes as they are after a step back or a reload: the clip shown may have been a new one that is gone.</summary>
+    private void Stepped()
+    {
+        if (_dictionary != null && ClipList.ItemsSource != null) ShowClips();
+        if (_clip != null && ClipList.SelectedItem == null && Clips.Count > 0)
+        {
+            ClipList.SelectedItem = Clips.Find(c => c.Name == _clip.From) ?? Clips[0];
+            return;
+        }
+        Refresh();
+        _ = ShowAsync();
+    }
 
     private async void Import_Click(object sender, RoutedEventArgs e)
     {
@@ -262,8 +414,7 @@ public sealed partial class AnimationEditorPage : Page
     {
         _edits.Load(EditMod.Folder);
         _file = null;
-        Refresh();
-        _ = ShowAsync();
+        Stepped();
         return Task.CompletedTask;
     }
 
@@ -284,8 +435,22 @@ public sealed partial class AnimationEditorPage : Page
             PreviewBusy.IsActive = false;
             _player = null;
             _scene = null;
+            _shown = null;
+            ShowJoints();
             _view?.Clear();
             ShowTime();
+            return;
+        }
+        // the view adds the pose itself, to follow the pointer. Over the ground the body turns with the way it goes: there the backend adds it
+        bool ground = GroundButton.IsChecked == true;
+        var now = Now!;
+        var what = (ground ? now : now with { Pose = Array.Empty<PoseKey>() }, CharacterName, ground);
+        PoseLayer? Layer() => ground || Now is not { } c ? null : new PoseLayer(c, Whole);
+        if (_player is { } same && _shown == what)
+        {
+            same.Layer = Layer();
+            PreviewBusy.IsActive = false;
+            await PoseAgainAsync();
             return;
         }
         PreviewBusy.IsActive = true;
@@ -294,24 +459,27 @@ public sealed partial class AnimationEditorPage : Page
         {
             await Task.Delay(150);   // a number being turned up
             if (version != _version) return;
-            await Animations.GlbAsync(_dictionary, _clip.Name, Now, CharacterName, GroundButton.IsChecked == true, file);
+            await Animations.GlbAsync(_dictionary, _clip.Name, what.Item1, CharacterName, ground, file);
             if (version != _version) return;
+            var layer = Layer();
             var (scene, player) = await Task.Run(() =>
             {
                 var doc = GltfDocument.Load(file);
                 var s = SceneBuilder.Build(doc);
-                var p = new ClipPlayer(doc, s);
+                var p = new ClipPlayer(doc, s) { Layer = layer };
                 p.Pose(0);
                 return (s, p);
             });
             if (version != _version) return;
             bool first = _scene == null;
-            (_scene, _player, _bounds) = (scene, player, scene.Bounds);
+            (_scene, _player, _bounds, _shown) = (scene, player, scene.Bounds, what);
             _time = Math.Min(_time, player.Seconds);
             _view?.Show(scene);
-            if (first) _orbit.Frame(_bounds);
+            if (first) _orbit.Frame(_bounds, true);
+            _followed = null;
             ShowTime();
-            await PoseAsync();
+            RefreshPose();
+            await PoseAgainAsync();
         }
         catch (Exception ex) { if (version == _version) PreviewText.Text = ex.Message; }
         finally
@@ -350,7 +518,13 @@ public sealed partial class AnimationEditorPage : Page
         {
             var t = _time;
             await Task.Run(() => player.Pose(t));
-            if (player == _player && _view is { Shown: true } view) { player.Apply(view); _frames++; }
+            if (player == _player && _view is { Shown: true } view) 
+            {
+                player.Apply(view);
+                _frames++;
+                Follow(player);
+                ShowJoints();
+            }
         }
         catch (Exception ex)
         {
@@ -361,6 +535,16 @@ public sealed partial class AnimationEditorPage : Page
         finally { _posing = false; }
     }
 
+    private System.Numerics.Vector3? _followed;
+
+    /// <summary>Keeps someone who walks over the ground in the view.</summary>
+    private void Follow(ClipPlayer player)
+    {
+        if (GroundButton.IsChecked != true || player.Bone(Posing.Body)?.At is not { } at) { _followed = null; return; }
+        if (_followed is { } from) _orbit.Follow(new(at.X - from.X, 0, at.Z - from.Z));
+        _followed = at;
+    }
+
     private void ShowTime()
     {
         _filling = true;
@@ -368,12 +552,18 @@ public sealed partial class AnimationEditorPage : Page
         PlayButton.IsEnabled = TimeSlider.IsEnabled = length > 0;
         TimeSlider.Maximum = Math.Max(length, 0.001);
         TimeSlider.Value = _time;
+        ShowKeys();
         TimeText.Text = length > 0 ? $"{_time:0.00} / {length:0.00} s" : "";
         PlayIcon.Glyph = _playing ? "\uE769" : "\uE768";
         _filling = false;
     }
 
-    private void Play_Click(object sender, RoutedEventArgs e) { _playing = !_playing; ShowTime(); }
+    private void Play_Click(object sender, RoutedEventArgs e)
+    {
+        _playing = !_playing;
+        ShowTime();
+        ShowJoints();
+    }
 
     private async void TimeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -394,6 +584,8 @@ public sealed partial class AnimationEditorPage : Page
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
         _view = new PersonView(_viewport, grid);
+        _gizmo = new TransformGizmo { Mode = GizmoMode.Turn };
+        _viewport.Items.Add(_gizmo.Root);
         // the view went with the page that was left
         if (_scene != null) { _view.Show(_scene); _ = PoseAsync(); }
     }
@@ -404,6 +596,7 @@ public sealed partial class AnimationEditorPage : Page
         var viewport = _viewport;
         _viewport = null;
         _view = null;
+        _gizmo = null;
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);
@@ -430,7 +623,7 @@ public sealed partial class AnimationEditorPage : Page
             case "find":
                 SearchBox.Text = a[1];
                 Filter();
-                return $"{CountText.Text}; {DictionaryList.Items.FirstOrDefault()}";
+                return $"{CountText.Text}; {(DictionaryList.Items.FirstOrDefault() as ClipGroup)?.Name}";
             case "open": await OpenAsync(a[1], a.Length > 2 ? a[2] : null); break;
             case "clip": ClipList.SelectedItem = ((List<GameClip>)ClipList.ItemsSource).Find(c => c.Name == a[1]); break;
             case "start": StartBox.Value = D(a[1]); break;
@@ -447,6 +640,17 @@ public sealed partial class AnimationEditorPage : Page
             case "undo": Undo_Click(this, null!); break;
             case "redo": Redo_Click(this, null!); break;
             case "who": CharacterBox.SelectedIndex = (int)D(a[1]); break;
+            case "mirror": MirrorButton.IsChecked = a[1] == "on"; Mirror_Click(this, null!); break;
+            case "reverse": ReverseButton.IsChecked = a[1] == "on"; Reverse_Click(this, null!); break;
+            case "often": await OftenAsync(KnownClip.All.First(k => k.Title == a[1])); break;
+            case "all": All_Click(this, null!); break;
+            case "new":
+                if (!NameFits(a[1])) return "the name doesn't fit";
+                AddClip(a[1]);
+                break;
+            case "line": return ScriptLine();
+            case "clips": return string.Join("; ", Clips.Select(c => $"{c.Label} {c.Length}"));
+            case "pose": return await TestPoseAsync(a);
             case "ground": GroundButton.IsChecked = GroundButton.IsChecked != true; Ground_Click(this, null!); break;
             case "at":
                 await Settled();

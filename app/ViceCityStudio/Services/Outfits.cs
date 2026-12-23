@@ -103,6 +103,8 @@ public sealed record OwnGarment
     public string Replaces { get; init; } = "";
     public List<int>? Parts { get; init; }
     public int Colours { get; init; } = 4;
+    /// <summary>The file's own picture lies over its front and back, instead of only its colours. Off in mods made before 0.6.5.</summary>
+    public bool KeepPicture { get; init; }
     public float Size { get; init; } = 1;
     public float Width { get; init; } = 1;
     public float Depth { get; init; } = 1;
@@ -224,12 +226,12 @@ public static class Outfits
     /// </summary>
     public static int Room(string fit, string model) => Places.TryGetValue(fit, out var good) && good.TryGetValue(model, out var room) ? room : 0;
 
-    /// <summary>Someone wearing some pieces, as a GLB.</summary>
-    public static async Task<string> LookAsync(string name, IEnumerable<Wear> pieces, IReadOnlyDictionary<string, string> garments, IReadOnlyDictionary<string, List<GarmentSheet>> prints, Action<string>? status)
+    /// <summary>Someone wearing some pieces of outfit <paramref name="outfit"/>, as a GLB.</summary>
+    public static async Task<string> LookAsync(string name, string outfit, IEnumerable<Wear> pieces, IReadOnlyDictionary<string, string> garments, IReadOnlyDictionary<string, List<GarmentSheet>> prints, Action<string>? status)
     {
         Directory.CreateDirectory(Folder);
         var plan = System.IO.Path.Combine(Folder, $"look-{Guid.NewGuid():N}.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { name, pieces, garments, prints }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { name, outfit, pieces, garments, prints }, Json));
         try { return Backend.NormalizePath((await RunAsync("Dressing", status, "outfit-look", "--plan", plan))["glb"]!.GetValue<string>()); }
         finally { File.Delete(plan); }
     }
@@ -279,7 +281,7 @@ public static class Outfits
         var pictures = g.Pictures.Where(p => p.Enabled && File.Exists(p.File)).ToList();
         var plan = new
         {
-            source, replaces = g.Replaces, parts = g.Parts, colours = g.Colours, pictures, inPlace = g.InPlace, shown,
+            source, replaces = g.Replaces, parts = g.Parts, colours = g.Colours, pictures, inPlace = g.InPlace, keepPicture = g.KeepPicture, shown,
             scale = new[] { g.Size * g.Width, g.Size, g.Size * g.Depth }, move = new[] { g.Side, g.Up, g.Forward }, turn = g.Turn
         };
         var text = JsonSerializer.Serialize(plan, Json);
@@ -297,7 +299,7 @@ public static class Outfits
             catch (Exception) { /* this one tries for itself */ }
             if (Done(out made)) return made;
         }
-        var build = BuildAsync(g, files, status, text, key, pictures.Count > 0);
+        var build = BuildAsync(g, files, status, text, key, pictures.Count > 0 || g.KeepPicture);
         lock (Making) Making[key] = build;
         try { return await build; }
         finally { lock (Making) if (Making.TryGetValue(key, out var b) && b == build) Making.Remove(key); }

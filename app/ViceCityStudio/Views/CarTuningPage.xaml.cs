@@ -557,6 +557,11 @@ public sealed partial class CarTuningPage : Page
             EditMod.Raise();
             saved.Add("the backfire");
         }
+        if (TunesChanged)
+        {
+            await SaveTunesAsync();
+            saved.Add("the turbo");
+        }
         UpdateButtons();
         if (saved.Count > 0) Mod.Show(InfoBarSeverity.Success, "Saved", string.Join("; ", saved));
     }
@@ -567,13 +572,14 @@ public sealed partial class CarTuningPage : Page
         _drafts.Clear();
         _projects.Clear();
         _slotsChanged = false;
+        _tunes.Clear();
         if (App.Settings.GameFolderValid) ReadBackfire();
         if (_vehicle != null) await OpenVehicleAsync(_vehicle);
     }
 
     private void UpdateButtons()
     {
-        bool changed = HandlingChanged || _slotsChanged || BackfireChanged || _drafts.Keys.Any(k => k != _vehicle?.Name) || _projects.Keys.Any(k => k != _vehicle?.Name);
+        bool changed = HandlingChanged || _slotsChanged || BackfireChanged || TunesChanged || _drafts.Keys.Any(k => k != _vehicle?.Name) || _projects.Keys.Any(k => k != _vehicle?.Name);
         var phase = _run?.Phase ?? DynoPhase.Idle;
         bool going = phase is not (DynoPhase.Idle or DynoPhase.SpinDown);
         RunText.Text = going ? "Stop" : _live.Count > 1 ? "Run again" : "Start run";
@@ -634,6 +640,7 @@ public sealed partial class CarTuningPage : Page
             _ = LoadVoiceAsync(show, vehicle, car);
             (_carFolder, _carPops) = (car?.Folder, null);
             _ = LoadPopsAsync();
+            _ = LoadTuneAsync(vehicle);
             var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car));
             if (show != _shows || _vehicle?.Name != vehicle.Name) return;
             var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
@@ -713,6 +720,7 @@ public sealed partial class CarTuningPage : Page
             case "look": _orbit!.TestLook(_room!.Bounds, float.Parse(a[2], CultureInfo.InvariantCulture), float.Parse(a[3], CultureInfo.InvariantCulture)); await Task.Delay(400); break;
             case "save": await SaveAsync(); break;
             case "backfire": return await BackfireTestAsync(a);
+            case "turbo": return await TurboTestAsync(a);
         }
         await Task.Delay(200);
         if (_handling is not { } h) return $"{_vehicle?.Name ?? "none"}: no handling; {_problem}";

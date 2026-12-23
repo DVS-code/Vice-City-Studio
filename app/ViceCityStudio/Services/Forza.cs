@@ -30,7 +30,7 @@ public static partial class Forza
     private const string CarsInGame = @"media\Cars";
 
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 9;
+    private const int Version = 10;
 
     /// <summary>Cars whose steering wheel stays on the right; the cabin of any other with it there is mirrored, as the game has no such car.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> OnTheRight = new(StringComparer.OrdinalIgnoreCase);

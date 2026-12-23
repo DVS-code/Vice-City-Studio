@@ -252,6 +252,12 @@ fn settled((bytes, virt): (Vec<u8>, Option<u64>), stock: Option<u64>) -> Result<
     }
 }
 
+/// The entry a new resource says it is like (`write::LIKE_TAG`), its virtual tag taken off.
+fn like_of(bytes: &[u8]) -> Option<u64> {
+    let n = bytes.len().checked_sub(16)?;
+    (&bytes[n..n + 8] == write::LIKE_TAG).then(|| u64::from_le_bytes(bytes[n + 8..].try_into().unwrap()))
+}
+
 /// What `rebuild` puts into `a`: the changes of its own entries (each with the file it came from), the
 /// archives nested in it built (`built`) or only checked, and how many files went in.
 fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built: bool, r: &mut Report) -> Result<(usize, Vec<(String, write::Change)>)> {
@@ -293,7 +299,10 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
                 // a new resource says where its virtual block ends, as a replacing one may
-                let (bytes, virt) = settled(write::virtual_tag(read(&file)?), None)?;
+                // (one like an entry that is here, a new car's model like its donor's, is held against that one)
+                let (bytes, virt) = write::virtual_tag(read(&file)?);
+                let stock = like_of(&bytes).and_then(|l| a.entries.iter().find(|e| e.name == l && e.ty == ty && e.virt > 0)).map(|e| e.virt);
+                let (bytes, virt) = settled((bytes, virt), stock)?;
                 changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -911,6 +920,14 @@ pub(crate) mod tests {
         assert_eq!(settled((g.clone(), Some(gv)), Some(gv)).unwrap(), (g.clone(), Some(gv)));
         assert_eq!(settled((g.clone(), None), Some(gv)).unwrap(), (g.clone(), None));
         assert_eq!(settled((vec![1; 48], Some(32)), Some(16)).unwrap().1, Some(0x1_0000));
+        // a new car's model, longer than its donor's: the tag that names the donor stays at the end
+        let mut new = vec![1; 48];
+        new.extend(write::LIKE_TAG);
+        new.extend(7u64.to_le_bytes());
+        assert_eq!(like_of(&new), Some(7));
+        let (new, v) = settled((new, Some(32)), Some(16)).unwrap();
+        assert_eq!((v, new.len(), like_of(&new)), (Some(0x1_0000), 0x1_0000 + 32, Some(7)));
+        assert_eq!(like_of(&[0; 8]), None);
         assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
         assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
     }

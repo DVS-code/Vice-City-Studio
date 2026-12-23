@@ -19,8 +19,17 @@
 //! - `vehicles_<class>.zmt.vcsadd`: copies of the donor's two records in its class's manifest (0x06B510A2 and the
 //!   LOD set 0x35113883), named for the new model, the LOD set naming the new fragments.
 //!
+//! - `lights_and_vehicleinfo.zmt.vcsadd`: every record of the new vehicleinfo put into the game's list of all vehicles
+//!   (pso/items.rs, `records`), which the garages and the phone's car app go by;
+//! - with a name of its own (`title`): the 13 languages' `global` texts of the new car's name, maker and both together, under
+//!   labels of its own (pso/handling.rs, `labels`).
+//!
 //! - `vehiclehandling.zmt.vcsadd`: a copy of the donor's handling under the new name, which the new vehicleinfo names
 //!   (member 0xEC41BD9C, and 0xFB1F80FF of its upgrades' records: the engine), so that the two can be tuned apart (pso/handling.rs).
+//!
+//! - `gameconfig.zmt.vcsadd`: room for the new models. The game keeps what it knows of its vehicles' models in five pools
+//!   (`POOLS`), nearly full as they are: with two new cars made of dominator9, 37 models each, it stopped while loading
+//!   (2026-12-23, the check at image+0x37730DE).
 //!
 //! A LOD set also holds the points of light the game draws on the model's lamps when they are on (one per bulb or LED
 //! of it), by the lamps' bones. They are no part of the fragments: a car with another body shows them where the lamps
@@ -37,6 +46,9 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write;
 
+/// The game's languages, as their archives in data.rpf/data/lang are named.
+const LANGUAGES: [&str; 13] = ["american", "brazilian", "chinesesimp", "chinesetrad", "french", "german", "italian", "japanese", "korean", "mexican", "polish", "russian", "spanish"];
+
 /// The converted form's extension: `<entry>.vcsadd`.
 pub const EXT: &str = "vcsadd";
 
@@ -44,6 +56,13 @@ const METADATA: &str = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf"
 const CLASSES: &str = "levels/americas/vehicles/vehicles_";
 /// The handling of every vehicle.
 const HANDLING: &str = "data.rpf/data/vehiclehandling.zmt";
+/// The game's settings, the sizes of its pools among them.
+const CONFIG: &str = "data.rpf/data/gameconfig.zmt";
+/// The pools of what a vehicle's model carries with it, filled where image+0x37711B0 makes one: 472, 64, 24, 16 and 24 bytes each, with
+/// room for 100, 50, 11, 120 and 50.
+const POOLS: [u32; 5] = [0x5659_2A7C, 0x1686_7620, 0xF9E0_C186, 0xE160_FB58, 0x1C65_2231];
+/// How many vehicles' models they are to have room for: 2.4 MB in all.
+const MODELS: u32 = 4000;
 /// The vehicle index's root struct (vehiclecontent.zmt) and its list of root files.
 const INDEX_ROOT: u32 = 0x3021_E8C0;
 const ROOT_FILES: usize = 0x80;
@@ -578,7 +597,7 @@ pub fn check_name(name: &str, donor: &str) -> Result<()> {
 /// `changes`: a `.vcsadd` file of what the new car has otherwise than its donor (wheels, lamps), by the names the donor's
 /// vehicleinfo has (`pso::items::apply`). `info_only`: only the vehicleinfo is made, for a new car that is in `out` already.
 #[allow(clippy::too_many_arguments)]
-pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, changes: Option<&Path>, info_only: bool, sound: Option<&str>, out: &Path) -> Result<Vec<String>> {
+pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path>, changes: Option<&Path>, info_only: bool, sound: Option<&str>, title: Option<(&str, &str)>, out: &Path) -> Result<Vec<String>> {
     let like = like.to_ascii_lowercase();
     check_name(name, &like)?;
     let g = game.to_string_lossy().replace('\\', "/");
@@ -629,11 +648,11 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
         for f in std::fs::read_dir(m).with_context(|| format!("reading {}", m.display()))? {
             let p = f?.path();
             let stem = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zft")) || !stem.starts_with(&format!("{like}_")) {
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zft") || x.eq_ignore_ascii_case("zdr")) || !stem.starts_with(&format!("{like}_")) {
                 continue;
             }
             let base = stem.strip_suffix("_hi").or(stem.strip_suffix("_mid")).unwrap_or(&stem).to_string();
-            if !parts.contains(&base) {
+            if base != like && !parts.contains(&base) {
                 parts.push(base);
             }
         }
@@ -658,10 +677,11 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     new_s.resize(old_s.len(), 0);
     let mut strings = 0;
     let mut i = 0;
-    while let Some(k) = v[i..].windows(old_s.len()).position(|w| w == old_s.as_slice()) {
+    // the game has some names in capitals (DOMINATOR9, Willard)
+    while let Some(k) = v[i..].windows(old_s.len()).position(|w| w.eq_ignore_ascii_case(&old_s)) {
         let at = i + k;
-        // a whole string: at a block's start or after another's end
-        if at == 0 || v[at - 1] == 0 {
+        // a whole string: at a block's start (16 bytes each) or after another's end
+        if at % 16 == 0 || v[at - 1] == 0 {
             v[at..at + old_s.len()].copy_from_slice(&new_s);
             strings += 1;
         }
@@ -687,15 +707,32 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     }
     // whose sound it has: the one asked for, else the one it had
     let info = out.join(format!("{METADATA}/{name}/vehicleinfo.zmt"));
-    let sound = match sound {
-        Some(s) => Some(crate::pso::handling::id(s)?),
-        None if info_only => {
-            let (had, virt) = write::virtual_tag(std::fs::read(&info).with_context(|| format!("reading {}", info.display()))?);
-            let (had, _) = write::like_tag(had);
-            virt.map(|virt| crate::pso::handling::sound(&had, virt)).transpose()?.flatten().map(|s| s.1)
-        }
-        None => None,
+    let had = if info_only {
+        let (had, virt) = write::virtual_tag(std::fs::read(&info).with_context(|| format!("reading {}", info.display()))?);
+        virt.map(|virt| (write::like_tag(had).0, virt))
+    } else {
+        None
     };
+    let sound = match (sound, &had) {
+        (Some(s), _) => Some(crate::pso::handling::id(s)?),
+        (None, Some((had, virt))) => crate::pso::handling::sound(had, *virt)?.map(|s| s.1),
+        _ => None,
+    };
+    // its names: the title's, else those it had
+    let label = ["maker", "full", "name"].map(|k| joaat(&format!("vcs_{k}_{name}")));
+    let had_labels = had.as_ref().map(|(had, virt)| crate::pso::handling::labels(had, *virt)).transpose()?;
+    let texts_now: [Option<String>; 3] = match title {
+        Some((maker, model)) => [Some(maker.to_owned()).filter(|m| !m.is_empty()), Some(format!("{maker} {model}").trim().to_owned()), Some(model.to_owned())],
+        None => Default::default(),
+    };
+    for (k, place) in crate::pso::handling::labels(&v, vi_virt)?.into_iter().enumerate() {
+        let keep = title.is_none() && had_labels.is_some_and(|h| h[k].is_some_and(|h| h.1 == label[k]));
+        match place {
+            Some((at, _)) if keep || texts_now[k].is_some() => v[at..at + 4].copy_from_slice(&label[k].to_le_bytes()),
+            None if k == 2 && title.is_some() => bail!("{like}'s vehicleinfo names no text for its name"),
+            _ => {}
+        }
+    }
     if let (Some(s), Some((at, _))) = (sound, crate::pso::handling::sound(&v, vi_virt)?) {
         v[at..at + 4].copy_from_slice(&s.to_le_bytes());
     }
@@ -715,8 +752,42 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
         }
     }
     put(format!("{METADATA}/{name}/vehicleinfo.zmt"), &tagged(v, name64(&format!("{like}/vehicleinfo")), vi_virt))?;
+    // the game's list of all vehicles, for what goes by it; what the mod changes of other vehicles there stays
+    let rel = format!("{METADATA}/lights_and_vehicleinfo.zmt.{EXT}");
+    let mut list: serde_json::Value = match std::fs::read(out.join(&rel)) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("reading {rel}"))?,
+        Err(_) => serde_json::json!({}),
+    };
+    list["records"] = serde_json::json!([format!("{name}/vehicleinfo.zmt")]);
+    put(rel, &serde_json::to_vec_pretty(&list).unwrap())?;
+    // written anew whenever a car is made; what only changes its numbers leaves its names
+    if title.is_some() || !info_only {
+        for l in LANGUAGES {
+            // beside what else the mod says there; a name it no longer has goes
+            let rel = format!("data.rpf/data/lang/{l}_final.rpf/global.zldbmt.json");
+            let mut texts: serde_json::Map<String, serde_json::Value> = match std::fs::read(out.join(&rel)) {
+                Ok(b) => serde_json::from_slice(&b).with_context(|| format!("reading {rel}"))?,
+                Err(_) => Default::default(),
+            };
+            let had = label.iter().filter(|l| texts.remove(&format!("0x{l:08X}")).is_some()).count() > 0;
+            for (l, text) in label.iter().zip(&texts_now) {
+                if let Some(text) = text {
+                    texts.insert(format!("0x{l:08X}"), text.as_str().into());
+                }
+            }
+            if title.is_some() || had {
+                put(rel, &serde_json::to_vec_pretty(&texts).unwrap())?;
+            }
+        }
+    }
     if info_only {
         return Ok(written);
+    }
+    if let Some((config, _)) = read(&format!("{g}/{CONFIG}"))? {
+        let words: Vec<_> = pools(&config).into_iter().map(|(at, was)| (at, was, MODELS)).collect();
+        if !words.is_empty() {
+            put(format!("{CONFIG}.{EXT}"), &serde_json::to_vec(&serde_json::json!({ "words": words })).unwrap())?;
+        }
     }
 
     // the vehicle's other files
@@ -728,12 +799,12 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
         put(format!("{METADATA}/{name}/{f}.zmt"), &tagged(b, name64(&format!("{like}/{f}")), virt))?;
     }
 
-    // fragments: each detail the game has of the model, built or the game's own
+    // fragments (a part can be a plain model, .zdr): each detail the game has of the model, built or the game's own
     let mut fragments = |from: &str, to: &str| -> Result<()> {
         let mut any = false;
-        for d in DETAILS {
-            let stock = read(&format!("{g}/{class_dir}/{from}{d}.zft"))?;
-            let built = models.map(|m| m.join(format!("{from}{d}.zft"))).filter(|p| p.is_file());
+        for (d, x) in DETAILS.iter().flat_map(|d| [(d, "zft"), (d, "zdr")]) {
+            let stock = read(&format!("{g}/{class_dir}/{from}{d}.{x}"))?;
+            let built = models.map(|m| m.join(format!("{from}{d}.{x}"))).filter(|p| p.is_file());
             let (bytes, virt) = match (built, stock) {
                 (Some(p), Some((_, stock_virt))) => {
                     let (b, virt) = write::virtual_tag(std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
@@ -741,10 +812,10 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
                     (b, virt.unwrap_or(stock_virt))
                 }
                 (None, Some(s)) => s,
-                (Some(p), None) => bail!("{}: the game has no {from}{d}.zft in {class} for it to stand in for", p.display()),
+                (Some(p), None) => bail!("{}: the game has no {from}{d}.{x} in {class} for it to stand in for", p.display()),
                 (None, None) => continue,
             };
-            put(format!("{class_dir}/{to}{d}.zft"), &tagged(bytes, name64(&format!("{from}{d}")), virt))?;
+            put(format!("{class_dir}/{to}{d}.{x}"), &tagged(bytes, name64(&format!("{from}{d}")), virt))?;
             any = true;
         }
         ensure!(any, "the game has no {from}.zft in {class}");
@@ -761,6 +832,16 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
     put(format!("{METADATA}/vehiclecontent.zmt.{EXT}"), &json(serde_json::json!({ "root_files": [format!("{name}/vehicleinfo")] })))?;
     put(format!("{class_dir}/{class_name}.zmt.{EXT}"), &json(serde_json::json!({ "models": models_added })))?;
     Ok(written)
+}
+
+/// Where the game's settings have the sizes of `POOLS`, and what they are, of those smaller than `MODELS`.
+fn pools(config: &[u8]) -> Vec<(usize, u32)> {
+    let one = |key: [u8; 4]| {
+        let at = config.windows(4).position(|w| w == key)? + 4;
+        let was = u32_at(config, at).ok()?;
+        (count(config, &key) == 1 && (1..MODELS).contains(&was)).then_some((at, was))
+    };
+    POOLS.iter().filter_map(|k| one(k.to_le_bytes())).collect()
 }
 
 /// The vehicle archive (`levels/americas/vehicles/vehicles_<class>`) that holds `like.zft`.
@@ -804,6 +885,16 @@ fn record_names(d: &[u8], virt: u64) -> Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pools_of_models_are_found_once() {
+        let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(pools(&words(&[7, 0x5659_2A7C, 100, 9, 0x1C65_2231, 50])), [(8, 100), (20, 50)]);
+        // big enough, there twice, or not there: left as it is
+        assert_eq!(pools(&words(&[0x5659_2A7C, 9000])), []);
+        assert_eq!(pools(&words(&[0x5659_2A7C, 100, 0x5659_2A7C, 100])), []);
+        assert_eq!(pools(&words(&[1, 2])), []);
+    }
 
     /// A small vehicle index: block 1 strings (two root files), block 2 chars, block 3 the root.
     fn index() -> Vec<u8> {

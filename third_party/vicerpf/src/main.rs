@@ -82,9 +82,6 @@ enum Cmd {
         /// The JSON file to write
         #[arg(short, long)]
         out: PathBuf,
-        /// The textures there are to put new pictures in: a file with 16 hex digits a line; the JSON says which the stores have
-        #[arg(long, value_name = "FILE")]
-        free: Option<PathBuf>,
         /// Also write the stickers' pictures (PNG) into this folder
         #[arg(long, value_name = "FOLDER")]
         pictures: Option<PathBuf>,
@@ -472,6 +469,12 @@ enum ModCmd {
         /// The car whose sound the new car has, by its hash (0x632797FF); without it the donor's, or with --info-only the one it has
         #[arg(long)]
         sound: Option<String>,
+        /// The new car's name in the game's texts, with --sound: the sound has to be one no other car has
+        #[arg(long)]
+        title: Option<String>,
+        /// Its maker's name, with --title; without it the donor's
+        #[arg(long, requires = "title", default_value = "")]
+        maker: String,
         /// The mod folder to write into
         #[arg(short, long)]
         out: PathBuf,
@@ -825,7 +828,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             std::fs::write(&out, serde_json::to_vec(&v)?).with_context(|| format!("writing {}", out.display()))
         }
-        Cmd::Stickers { game, out, free, pictures, with } => stickers(&ctx, &game, &out, free.as_deref(), pictures.as_deref(), with.as_deref()),
+        Cmd::Stickers { game, out, pictures, with } => stickers(&ctx, &game, &out, pictures.as_deref(), with.as_deref()),
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
@@ -892,8 +895,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
-        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, changes, info_only, sound, out } } => {
-            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), changes.as_deref(), info_only, sound.as_deref(), &out)?;
+        Cmd::Mod { cmd: ModCmd::Addon { game, like, name, models, changes, info_only, sound, title, maker, out } } => {
+            let files = addon::make(&ctx, &game, &like, &name, models.as_deref(), changes.as_deref(), info_only, sound.as_deref(), title.as_deref().map(|t| (maker.as_str(), t)), &out)?;
             for f in &files {
                 if ctx.json { emit(&mut std::io::stdout(), serde_json::json!({ "file": f }))? } else { println!("{f}") }
             }
@@ -1373,16 +1376,14 @@ fn data_with(ctx: &Ctx, game: &Path, entry: &str, with: Option<&Path>) -> Result
 }
 
 /// `vicerpf stickers`: the tables' part of it, and where each picture is (store, width, height, DXGI format).
-fn stickers(ctx: &Ctx, game: &Path, out: &Path, free: Option<&Path>, pictures: Option<&Path>, with: Option<&Path>) -> Result<()> {
+fn stickers(ctx: &Ctx, game: &Path, out: &Path, pictures: Option<&Path>, with: Option<&Path>) -> Result<()> {
     let read = |entry: &str| data_with(ctx, game, entry, with);
     let of_all = |entry: &str| read(&format!("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/{entry}"));
     let (lights, common, layouts) = (of_all("lights_and_vehicleinfo.zmt")?, of_all("common_vehicle.zmt")?, read("data.rpf/data/sticker_layout_presets.zmt")?);
     let mut v = pso::stickers::dump((&lights.0, lights.1), (&common.0, common.1), (&layouts.0, layouts.1))?;
     let hash = |s: &str| u64::from_str_radix(s.trim(), 16).ok();
     let used: BTreeSet<u64> = v["stickers"].as_object().into_iter().flatten().filter_map(|s| hash(s.1["picture"].as_str()?)).collect();
-    let spare: BTreeSet<u64> = free.map(std::fs::read_to_string).transpose().context("reading the list of free textures")?.iter().flat_map(|t| t.lines()).filter_map(hash).filter(|h| !used.contains(h)).collect();
     let mut where_ = serde_json::Map::new();
-    let mut have = Vec::new();
     let dir = game.join("data/ttdb/vehicles");
     let mut stores: Vec<PathBuf> = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|f| f.ok().map(|f| f.path())).filter(|p| p.extension().is_some_and(|x| x == "ttpf")).collect();
     stores.sort();
@@ -1394,11 +1395,8 @@ fn stickers(ctx: &Ctx, game: &Path, out: &Path, free: Option<&Path>, pictures: O
         let name = format!("data/ttdb/vehicles/{}", path.file_name().unwrap_or_default().to_string_lossy());
         for t in &st.textures {
             let key = format!("{:016x}", t.hash);
-            if !(used.contains(&t.hash) || spare.contains(&t.hash)) || where_.contains_key(&key) {
+            if !used.contains(&t.hash) || where_.contains_key(&key) {
                 continue;
-            }
-            if spare.contains(&t.hash) {
-                have.push(key.clone());
             }
             where_.insert(key, serde_json::json!([name, t.width, t.height, t.dxgi]));
         }
@@ -1413,7 +1411,6 @@ fn stickers(ctx: &Ctx, game: &Path, out: &Path, free: Option<&Path>, pictures: O
         }
     }
     v["pictures"] = where_.into();
-    v["free"] = have.into();
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }

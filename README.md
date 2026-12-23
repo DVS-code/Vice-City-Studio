@@ -22,7 +22,7 @@
 | **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
 | **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
 | **Car Tuning Shop** | Simulates a dyno pull from the car's handling data; changes torque and gearing |
-| **Animation Editor** | Plays the game's animations, changes them, or puts your own from Blender or Mixamo in their place |
+| **Animation Editor** | Plays the game's animations, poses and changes them, adds your own, or puts movement from Blender or Mixamo in their place |
 | **Map Editor** | Shows the whole map with its roads, lights, collision and navigation, at any time of day; moves, copies, removes and adds objects; changes where people walk and what is solid |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
@@ -60,7 +60,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - [Car Converter](docs/07-cars.md): preparing a car model of your own
 - [Car Tuning Shop](docs/09-tuning.md): change a car's handling and compare dyno runs
 - [Backfire](docs/09-tuning.md#backfire), in the Car Tuning Shop: the flame's colour and size, and Forza's backfire sounds, seen and heard on the dyno
-- [Animation Editor](docs/11-animations.md): play and change clips, or import an animation
+- [Animation Editor](docs/11-animations.md): play, pose and change clips, add your own, or import an animation
 - [Map Editor](docs/09-map.md): edit pedestrian navigation and collision
 - [Outfit Editor](docs/11-outfits.md): put your own pictures on clothes
 - [Character Editor](docs/11-characters.md): change face pictures and add tattoos

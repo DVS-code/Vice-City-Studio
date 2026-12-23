@@ -136,7 +136,9 @@ public sealed class DataChanges
     public SortedDictionary<string, (string[] Was, string[] Now)> Lists { get; } = new(StringComparer.Ordinal);
     public SortedDictionary<string, (string Was, string Now)> Values { get; } = new(StringComparer.Ordinal);
     public List<Copy> Copies { get; } = new();
-    public bool IsEmpty => Lists.Count == 0 && Values.Count == 0 && Copies.Count == 0;
+    /// <summary>A new car's own file, whose records go into the game's list of vehicles (vicerpf writes it).</summary>
+    private JsonNode? _records;
+    public bool IsEmpty => _records == null && Lists.Count == 0 && Values.Count == 0 && Copies.Count == 0;
 
     public static string FileIn(string mod, string entry) => Path.Combine(mod, entry.Replace('/', Path.DirectorySeparatorChar)) + ".vcsadd";
     public static string Hash(uint h) => $"0x{h:X8}";
@@ -152,6 +154,7 @@ public sealed class DataChanges
         try
         {
             var d = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            c._records = d["records"]?.DeepClone();
             foreach (var l in d["lists"]?.AsArray() ?? new()) c.Lists[l!["at"]!.GetValue<string>()] = (Texts(l["was"]), Texts(l["now"]));
             foreach (var v in d["values"]?.AsArray() ?? new()) c.Values[v!["at"]!.GetValue<string>()] = (v["was"]!.GetValue<string>(), v["now"]!.GetValue<string>());
             foreach (var x in d["copies"]?.AsArray() ?? new())
@@ -174,6 +177,7 @@ public sealed class DataChanges
         if (IsEmpty) { if (File.Exists(file)) File.Delete(file); return; }
         static JsonArray Texts(IEnumerable<string> t) => new(t.Select(x => (JsonNode)x).ToArray());
         var d = new JsonObject();
+        if (_records != null) d["records"] = _records.DeepClone();
         if (Copies.Count > 0)
             d["copies"] = new JsonArray(Copies.Select(c =>
             {

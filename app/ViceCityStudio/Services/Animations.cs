@@ -7,13 +7,45 @@ namespace GTA6TechStudio.Services;
 /// <summary>A clip of one of the game's clip dictionaries.</summary>
 public sealed class GameClip
 {
+    /// <summary>What it goes by: its short name, or the whole one where a dictionary has several of that name.</summary>
     public string Name { get; set; } = "";
+    public string Label { get; set; } = "";
+    /// <summary>The dictionary a script asks for it by.</summary>
+    public string Group { get; set; } = "";
+    /// <summary>For a clip the mod adds: the clip it is made from.</summary>
+    public string? From { get; set; }
     public double? Seconds { get; set; }
     public bool RootMotion { get; set; }
     /// <summary>Why it can't be changed, if it can't.</summary>
     public string? CannotChange { get; set; }
 
-    public string Length => Seconds is { } s ? s.ToString("0.00", CultureInfo.CurrentCulture) + " s" : "";
+    public string Length => From != null ? "new" : Seconds is { } s ? s.ToString("0.00", CultureInfo.CurrentCulture) + " s" : "";
+}
+
+/// <summary>A clip dictionary, with the short names of its clips between spaces.</summary>
+public sealed record ClipGroup(string Name, string Clips);
+
+/// <summary>A clip that is changed often, by what it is in the game.</summary>
+public sealed record KnownClip(string Title, string Dictionary, string Clip, bool Lucia = false)
+{
+    private const string Him = "gameplay@locomotion@male_character@jason@normal@standing@", Her = "gameplay@locomotion@female_character@lucia@normal@standing@";
+    private const string MegaHim = "mega_male_character@jason@normal@standing@", MegaHer = "mega_female_character@lucia@normal@standing@";
+
+    // which of the thousands play when he stands, walks and runs was seen in the game (KNOWLEDGE.md, "Animations")
+    public static readonly KnownClip[] All =
+    {
+        new("Jason stands", MegaHim + "idle", Him + "idle@stance_left/idle"),
+        new("Jason walks", MegaHim + "pa@walk@neutral", Him + "walk@stance_neutral/move"),
+        new("Jason runs", MegaHim + "pa@run@neutral", Him + "run@stance_neutral/move"),
+        new("Jason sprints", MegaHim + "pa@sprint@neutral", Him + "sprint@stance_neutral/move"),
+        new("Jason dances", "mega_male_character@jason@special@dance@solo", "idle"),
+        new("Lucia stands", MegaHer + "idle", Her + "idle@stance_left/idle", true),
+        new("Lucia walks", MegaHer + "pa@walk@neutral", Her + "walk@stance_neutral/move", true),
+        new("Lucia runs", MegaHer + "pa@run@neutral", Her + "run@stance_neutral/move", true),
+        new("Lucia sprints", MegaHer + "pa@sprint@neutral", Her + "sprint@stance_neutral/move", true),
+        new("Lucia dances", "mega_female_character@lucia@special@dance@solo", "gameplay@locomotion@female_character@lucia@special@dance@rock@solo@standing@idle@stance_neutral/idle", true),
+        new("Hands up", "gameplay@locomotion@male_type@arrest@handsup@unarmed@normal", "loop"),
+    };
 }
 
 /// <summary>An animation from a file that takes a clip's place.</summary>
@@ -23,9 +55,22 @@ public sealed record ClipImport(string File, string Animation, double Seconds, D
     public string Title => Path.GetFileName(File);
 }
 
+/// <summary>How far a bone is turned (and the body moved) from where the movement has it, at one time. The turn is in the bone's own axes, the way in
+/// its parent's.</summary>
+/// <param name="At">seconds of the clip or of the imported animation, as <see cref="ClipChange.Start"/></param>
+/// <param name="Turn">x, y, z, w</param>
+public sealed record PoseKey(string Bone, double At, float[] Turn, float[] Move);
+
 /// <summary>What is changed on one clip. Seconds are the clip's, or the imported animation's.</summary>
 public sealed record ClipChange(string Dictionary, string Clip)
 {
+    /// <summary>The clip is a new one, made from this one of the dictionary.</summary>
+    public string? From { get; init; }
+    public bool Mirror { get; init; }
+    public bool Reverse { get; init; }
+    /// <summary>It was made on Lucia.</summary>
+    public bool Female { get; init; }
+    public IReadOnlyList<PoseKey> Pose { get; init; } = Array.Empty<PoseKey>();
     public double? Start { get; init; }
     public double? End { get; init; }
     public double Speed { get; init; } = 1;
@@ -33,7 +78,8 @@ public sealed record ClipChange(string Dictionary, string Clip)
     public bool InPlace { get; init; }
     public ClipImport? Import { get; init; }
 
-    public bool Empty => Start == null && End == null && Speed == 1 && LoopBlend == 0 && !InPlace && Import == null;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Empty => Start == null && End == null && Speed == 1 && LoopBlend == 0 && !InPlace && Import == null && From == null && !Mirror && !Reverse && Pose.Count == 0;
     public bool Is(string dictionary, string clip) => Dictionary == dictionary && Clip == clip;
 }
 
@@ -45,7 +91,7 @@ public static class Animations
 {
     private const string Exe = "gta6ts-core.exe";
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
-    private static List<string>? _names;
+    private static List<ClipGroup>? _groups;
 
     private static AppSettings S => App.Settings;
 
@@ -57,12 +103,12 @@ public static class Animations
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, all, onStdErrLine: Backend.ProgressSink(progress)), what);
     }
 
-    /// <summary>The names of all clip dictionaries. The first time reads anim.rpf, which takes a while.</summary>
-    public static async Task<List<string>> DictionariesAsync(IProgress<ScanProgress>? progress)
+    /// <summary>All clip dictionaries that have clips. The first time reads anim.rpf, which takes a while.</summary>
+    public static async Task<List<ClipGroup>> DictionariesAsync(IProgress<ScanProgress>? progress)
     {
-        if (_names != null) return _names;
+        if (_groups != null) return _groups;
         var node = await RunAsync("Listing the animations", "anim-dicts", new[] { "--limit", "1000000" }, progress: progress);
-        return _names = node["dictionaries"]!.AsArray().Select(d => d!["name"]!.GetValue<string>()).Order(StringComparer.Ordinal).ToList();
+        return _groups = node["dictionaries"]!.AsArray().Select(d => new ClipGroup(d!["name"]!.GetValue<string>(), d["clips"]!.GetValue<string>())).OrderBy(g => g.Name, StringComparer.Ordinal).ToList();
     }
 
     public static async Task<List<GameClip>> ClipsAsync(string dictionary) =>
@@ -91,12 +137,15 @@ public static class Animations
         finally { File.Delete(plan); }
     }
 
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+
     private static async Task<string> PlanAsync(string dictionary, IEnumerable<ClipChange> changes)
     {
         var clips = new JsonArray();
         foreach (var c in changes)
         {
-            var clip = new JsonObject { ["clip"] = c.Clip, ["start"] = c.Start, ["end"] = c.End, ["speed"] = c.Speed, ["loopBlend"] = c.LoopBlend, ["inPlace"] = c.InPlace };
+            var clip = new JsonObject { ["clip"] = c.Clip, ["start"] = c.Start, ["end"] = c.End, ["speed"] = c.Speed, ["loopBlend"] = c.LoopBlend, ["inPlace"] = c.InPlace,
+                ["from"] = c.From, ["mirror"] = c.Mirror, ["reverse"] = c.Reverse, ["female"] = c.Female, ["pose"] = JsonSerializer.SerializeToNode(c.Pose, Web) };
             if (c.Import is { } i)
                 clip["import"] = new JsonObject { ["file"] = i.File, ["animation"] = i.Animation, ["bones"] = JsonSerializer.SerializeToNode(i.Bones), ["female"] = i.Female };
             clips.Add(clip);
@@ -139,10 +188,15 @@ public sealed class AnimationEdits
 
     public void Set(ClipChange change)
     {
-        if (Of(change.Dictionary, change.Clip) == change) return;
+        if (Of(change.Dictionary, change.Clip) != change) Set(new[] { change });
+    }
+
+    /// <summary>Several clips in one step.</summary>
+    public void Set(IReadOnlyList<ClipChange> changes)
+    {
         _undo.Push(_now);
         _redo.Clear();
-        _now = _now.Where(c => !c.Is(change.Dictionary, change.Clip)).Concat(change.Empty ? Array.Empty<ClipChange>() : new[] { change }).ToList();
+        _now = _now.Where(c => !changes.Any(n => c.Is(n.Dictionary, n.Clip))).Concat(changes.Where(c => !c.Empty)).ToList();
         Unsaved = true;
     }
 

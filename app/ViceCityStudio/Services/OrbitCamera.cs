@@ -92,8 +92,15 @@ public sealed class OrbitCamera : IViewCamera
     {
         _animation.Stop();
         _target = (bounds.Minimum + bounds.Maximum) / 2f;
-        _distance = Math.Max((bounds.Maximum - bounds.Minimum).Length() / 2f, 0.05f) / (float)Math.Tan(Math.PI * 45 / 360) * room
+        _distance = Math.Max((bounds.Maximum - bounds.Minimum).Length() / 2f, 0.05f) / Spread * room
             * Math.Clamp(Height / Math.Max(Width, 1f), 1f, 3f);   // a view taller than wide sees less to the sides
+        Apply();
+    }
+
+    /// <summary>Goes along with something that moves.</summary>
+    public void Follow(System.Numerics.Vector3 by)
+    {
+        _target += new Vector3(by.X, by.Y, by.Z);
         Apply();
     }
 
@@ -114,10 +121,17 @@ public sealed class OrbitCamera : IViewCamera
     }
 #endif
 
-    // ---------- for picking (the camera has 45 degrees from top to bottom) ----------
+    /// <summary>What the camera sees from top to bottom, in degrees. A wide view from near by stretches a face: people are looked at with
+    /// <see cref="Portrait"/>.</summary>
+    public float Lens { get; set; } = 45;
+    public const float Portrait = 20;
+    private float Spread => (float)Math.Tan(Lens * Math.PI / 360);
+    public float Narrowness => Spread / (float)Math.Tan(Math.PI / 8);
+
+    // ---------- for picking ----------
 
     private static System.Numerics.Vector3 N(Vector3 v) => new(v.X, v.Y, v.Z);
-    private float PerPixel => 2f * (float)Math.Tan(Math.PI / 8) / Math.Max(Height, 1f);
+    private float PerPixel => 2f * Spread / Math.Max(Height, 1f);
 
     public System.Numerics.Vector3 Position => N(_target + Outward * _distance);
     public System.Numerics.Vector3 Forward => N(-Outward);
@@ -159,6 +173,7 @@ public sealed class OrbitCamera : IViewCamera
     {
         if (_viewport?.Camera is not PerspectiveCamera camera) return;
         var outward = Outward;
+        camera.FieldOfView = Lens;
         camera.Position = _target + outward * _distance;
         camera.LookDirection = outward * -_distance;
         camera.UpDirection = new Vector3(0, 1, 0);
@@ -214,8 +229,8 @@ public sealed class OrbitCamera : IViewCamera
         }
         else
         {
-            // One pixel of drag moves the target by one pixel's worth of world at the target's depth (45 degrees, top to bottom).
-            float perPixel = 2f * _distance * (float)Math.Tan(Math.PI / 8) / Math.Max(Height, 1f);
+            // One pixel of drag moves the target by one pixel's worth of world at the target's depth.
+            float perPixel = 2f * _distance * Spread / Math.Max(Height, 1f);
             _target += Right * (-dx * perPixel) + Up * (dy * perPixel);
         }
         Apply();

@@ -28,7 +28,8 @@ If you have Forza Horizon 6 on this PC, its cars can be put into GTA VI directly
 
 - You get the car as it is sold, with its whole engine bay and interior, each piece in a fitting finish: leather, fabric, carpet, plastic, metal and so on.
 - Doors, hood and trunk open if they do in Forza.
-- A car with a livery of its own in Forza (race and drift cars: numbers, sponsors, window banners) keeps it, on the paint and on the windows. It shows up close and from a few metres; far off the car is plain. It needs a donor whose models have the game's sticker material: on some cars only the closest model has it, and then the livery shows only with the camera right at the car (the build's notes say so). Badges and stitching are still left out.
+- A car with a livery of its own in Forza (race and drift cars: numbers, sponsors, window banners) keeps it, on the paint and on the windows. It shows up close and from a few metres; far off the car is plain. It needs a donor whose models have the game's sticker material: on some cars only the closest model has it, and then the livery shows only with the camera right at the car (the build's notes say so).
+- **Badges**: the marks on its hood, trunk, fenders and bumpers come along, with their own colours, outline and relief. They are printed like a livery, so what is said there goes for them too. Badges inside the car and stitching are left out.
 - Its lamps are lamps: the glass of headlights, tail lights, brake lights, indicators and side markers gets the game car's lamp glass in its own colour, and the lights shine from where this car has them, in its own colours. The bright dots the game draws on a lit lamp's bulbs and LEDs are on this car's own. You can change them: see [Lights](06-parts.md#lights).
 - Its upgrades come with it: see **Its upgrades** below. So can its engine: see **The engine's sound**.
 - Forza keeps the size of the tyres elsewhere. It is worked out from the wheel arches; if a car stands too high or too low, choose **To the wheels, same proportions**.
@@ -74,6 +75,7 @@ Choose the pack as you downloaded it (`.zip`, `.rar` or `.7z`) in the Import ste
 - The wheels, brakes, handling, seats and sound are those of the game car you choose, not the pack's. Badges and number plates are left out.
 - The pack's scripts are never run, and its files are only read.
 - **It can't be read?** Some makers lock their cars for FiveM (asset escrow), and those can't be converted. Packs for GTA V's story mode (a `dlc.rpf`) and for GTA V Enhanced aren't read either: look for the car's FiveM version for the older game.
+- **The engine's sound**: keep a sound pack's `.awc` beside the car, or give the card **Engine sound** a folder with them. This has only been tried with recordings made for the test.
 - The cars belong to their makers: ask before you share a converted one.
 - This converter has not been tested in the game yet.
 
@@ -97,7 +99,7 @@ Export the car as a **`.glb`**, exterior and interior together, **broken down in
 
 A car joined into one mesh (what an `.obj` export usually is) still converts, but:
 
-- **nothing on it opens**: doors, hood and trunk stay shut, because there is no door to hang on the car's hinges;
+- **its doors, hood and trunk are cut out of it**, along the gaps between its panels, where the game car has its own. That works best on a car about the size of the donor. Look at them in the Part Editor: the report says which were cut;
 - **its paint can come out patchy**, with dirt-like blotches, because body, glass and trim can't be told apart.
 
 The same car exported as a `.glb` in parts comes out right. The Car Converter warns you when a model is an `.obj`, is one single part, or has no door, hood or trunk.
@@ -105,7 +107,7 @@ The same car exported as a `.glb` in parts comes out right. The Car Converter wa
 Collections in Blender make no difference, but names do:
 
 - **Names say what a thing is.** The app looks for words in the names of materials and objects: `paint` or `body`, `glass` or `window`, `wheel`, `tyre` or `rim`, `headlight`, `taillight`, `interior`, `chrome`, `rubber` and so on. What a material's name says counts most.
-- **What should open** has to be an object of its own: each door with `door` in its name, the hood with `hood` or `bonnet`, the trunk with `trunk`, `tailgate` or `bootlid`. A car that is one single mesh works too, but nothing on it opens.
+- **What should open** has to be an object of its own: each door with `door` in its name, the hood with `hood` or `bonnet`, the trunk with `trunk`, `tailgate` or `bootlid`. What isn't, is cut out of the body as well as it can be.
 - **Leave the wheels in.** They are used to find the car's size and place, and are then exchanged for the donor's.
 - **Only one level of detail.** Delete the simpler copies that game models often bring along (`LOD1`, `LOD2`).
 - **FBX** has to be saved as `.glb` first, with Blender for example. Only the parts of Need for Speed cars are read as they are.
@@ -121,7 +123,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 ## What stays the donor's
 
 - the rims and tyres
-- handling, where people sit, sound (except an engine from Forza) and the look of the gauges
+- handling, sound (except an engine from Forza or GTA V) and the look of the gauges
 - the license plate, until you choose another on the Part Editor's [License plates](06-parts.md#license-plates) tab
 - what you bump into
 
@@ -129,8 +131,9 @@ The donor's own spoilers, skirts, splitters and other add-ons are emptied, becau
 
 A converted car comes out with **Clean paint** on (beside the mod's name in the Part Editor): the game car's rust, dirt and mud stay off the new body, and the game can't paint one door or the hood in another colour, as it sometimes spawns the '97 Penumbra FF and the Tailgater S. Turn it off to keep the donor's wear and spawn looks.
 
+**A low roof**: when the heads of the people inside would go through it, their seats are lowered, by 10 cm at most. The report says by how much.
+
 Known problems:
-- A Forza car whose mod put the whole body into one model (a body shell, such as one BMW M4 GTS pack) keeps its trunk lid in the body: the hood and doors open, the trunk lid doesn't.
 - On the '85 Futo the converted car's door skins and trunk lid are not drawn in the game, though the Part Editor shows them. Choose another donor for now.
 
 The textures of the model aren't carried over. Its paint, glass and the rest are plain, in the donor's finishes. The one exception is a livery: a material whose name has "livery" in it and that has UVs and a picture (the base colour texture of a .glb) gets the finish **livery** and is printed with that picture. A car has one livery picture.

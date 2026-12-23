@@ -48,7 +48,7 @@ public sealed partial class CharacterEditorPage : Page
     {
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
-        _orbit = new OrbitCamera(InputSurface);
+        _orbit = new OrbitCamera(InputSurface) { Lens = OrbitCamera.Portrait };
         _orbit.FrameRequested += () => { if (_view?.Shown == true) _orbit.Frame(_bounds); };
         Loaded += (_, _) => EnsureViewport();
         Unloaded += (_, _) => { if (!IsLoaded) ReleaseViewport(); };
@@ -790,6 +790,16 @@ public sealed partial class CharacterEditorPage : Page
             case "look": LookBox.SelectedIndex = int.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); break;
             case "delete": DeleteLook_Click(this, null!); break;
             case "view": View_Click(this, null!); await Task.Delay(1500); return "opened";
+            case "lens":
+            {
+                // lens|yaw|metres|degrees|down from the top: the face as a long lens sees it, like the game's pictures (rigs/faces.lua)
+                static float D(string t) => float.Parse(t, System.Globalization.CultureInfo.InvariantCulture);
+                var (low, high) = (_bounds.Minimum, _bounds.Maximum);
+                _orbit.Lens = D(a[3]);
+                _orbit.Look(D(a[1]), 2, D(a[2]), new SharpDX.Vector3((low.X + high.X) / 2, high.Y - D(a[4]), (low.Z + high.Z) / 2));
+                await Task.Delay(600);
+                return "through a long lens";
+            }
             case "frame": _orbit.TestLook(_bounds, float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture), float.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture)); await Task.Delay(400); return "looked";
             case "head":
             {

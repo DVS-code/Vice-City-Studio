@@ -205,6 +205,7 @@ public sealed partial class PartsPage : Page
         _pendingAddOn = null;
         if (!await MayLeaveAsync() || !await OpenAsync(vehicle, _pendingPaint, more: car != null) || car == null) return;
         await PutCarAsync(car.Value.Car, _pendingMods);
+        if (_project != null) _project.SeatsDown = car.Value.Car.SeatsDown;
         ConvertedCars.Unsaved = vehicle.Name;
         NameBox.Text = car.Value.Name;
         SetAddOn(addOn);
@@ -1431,9 +1432,10 @@ public sealed partial class PartsPage : Page
     /// <summary>The model name of the new car the mod makes (the vehicle staying as it is), or null when it changes the vehicle.</summary>
     private string? AddOnName => AddOnCheck.IsChecked == true ? AddOnBox.Text.Trim() : null;
 
-    private void SetAddOn(string? name)
+    private void SetAddOn(string? name, string? title = null)
     {
         AddOnBox.Text = name ?? "";
+        TitleBox.Text = title ?? "";
         AddOnCheck.IsChecked = name != null;
         ShowAddOn();
     }
@@ -1449,7 +1451,7 @@ public sealed partial class PartsPage : Page
     private void ShowAddOn()
     {
         bool on = AddOnCheck.IsChecked == true;
-        AddOnBox.Visibility = AddOnText.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        AddOnBox.Visibility = AddOnText.Visibility = TitleBox.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         if (on && _project != null)
         {
             var donor = _project.Vehicle;
@@ -1598,7 +1600,8 @@ public sealed partial class PartsPage : Page
             // a part that was moved turns about its middle
             foreach (var p in project.Parts.Where(p => p.Option != null && !p.Hidden && !p.IsSpare && !p.Pose.IsNone)) await ReadShapeAsync(p);
             project.Clean = CleanCheck.IsChecked == true;
-            var plan = project.Plan(Pivot, _vehicle!.Parts, _options);
+            project.Title = addOn != null && TitleBox.Text.Trim() is { Length: > 0 } title ? title : null;
+            var plan = project.Plan(Pivot, _vehicle!.Parts.Concat(_vehicle.Loose), _options);
             // a converted car's livery (its own pictures, from Forza) goes into a texture of its own
             if (project.Parts.Any(p => !p.IsStock && p.OnCar && !p.Hidden && p.Finish == LiveryFinish))
                 plan["livery"] = await Liveries.ConvertedPlanAsync(folder, build);
@@ -1613,7 +1616,7 @@ public sealed partial class PartsPage : Page
             if (addOn != null)
             {
                 Working($"Making it a new car, {addOn}…");
-                await Vehicles.MakeAddOnAsync(build, project.Vehicle, addOn);
+                await Vehicles.MakeAddOnAsync(build, project.Vehicle, addOn, title: project.Title);
             }
             if (project.IsConverted) await Task.Run(() => VehicleLamps.PutOutOldPoints(build, addOn ?? project.Vehicle, project.Vehicle, built.Points));
             if (project.Plate?.Picture is { } platePicture) await Plates.PutPictureAsync(build, platePicture, again ? folder : null);
@@ -1751,8 +1754,9 @@ public sealed partial class PartsPage : Page
             int missing = _project.Restore(parts.Where(p => p.IsStock || (p.Option == null ? _shapes.ContainsKey(KeyOf(p.Source!)) : p.Source!.FromGame || File.Exists(p.Source.From))).ToArray());
             if (missing > 0) lost.Add($"{missing} of the vehicle's parts were not found.");
             NameBox.Text = Path.GetFileName(folder);
-            SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)));
+            SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), PartProject.TitleOf(Path.Combine(folder, PartProject.FileName)));
             CleanCheck.IsChecked = PartProject.CleanOf(Path.Combine(folder, PartProject.FileName));
+            if (_project != null) _project.SeatsDown = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);
             FillBones();
             Sync();

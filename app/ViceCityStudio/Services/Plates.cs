@@ -222,7 +222,7 @@ public static class Plates
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
     }
 
-    /// <summary>Takes a picture for a plate: it is kept in the work folder, and one of the game's unused pictures is picked for it.</summary>
+    /// <summary>Takes a picture for a plate: it is kept in the work folder, and gets a texture of its own.</summary>
     /// <param name="was">the one before, whose place it takes</param>
     public static async Task<PlatePicture> PickedAsync(string file, PlatePicture? was, string? mod)
     {
@@ -232,13 +232,8 @@ public static class Plates
         File.Copy(file, Path.Combine(KeptIn, name), true);
         var title = Path.GetFileName(file);
         if (was != null) return was with { File = name, Title = title };
-        var game = await WindowStickers.GetAsync();
-        var taken = new HashSet<string>(Taken(mod).Concat(StickerProject.AllTaken()), StringComparer.OrdinalIgnoreCase);
-        var free = game.Free.Where(f => !taken.Contains(f.Texture) && f.Width == 2 * f.Height && f.Width is >= 512 and <= 2048).ToList();
-        if (free.Count == 0) free = game.Free.Where(f => !taken.Contains(f.Texture) && Math.Min(f.Width, f.Height) is >= 256 and <= 2048).OrderBy(f => Math.Abs(Math.Log2(f.Width / 2.0 / f.Height))).Take(3).ToList();
-        if (free.Count == 0) throw new ToolException("Your saved mods use all of the game's spare pictures. Delete a mod with window stickers or plates of its own first.");
-        var to = free[Random.Shared.Next(free.Count)];
-        return new(name, title, false, to.Texture, to.Store, to.Width, to.Height);
+        var (texture, store) = StoreTexture.New(StoreTexture.Vehicles);
+        return new(name, title, false, texture, store, 1024, 512);
     }
 
     /// <summary>The file of a picture: the work folder's, else the mod's.</summary>
@@ -280,7 +275,7 @@ public static class Plates
     public static async Task PutPictureAsync(string folder, PlatePicture p, string? saved)
     {
         var from = SourceOf(p, saved) ?? throw new ToolException($"The license plate's picture {p.Title} is gone. Pick it again on the License plates tab.");
-        var texture = Path.Combine(folder, p.Store.Replace('/', Path.DirectorySeparatorChar), p.Texture + ".png");
+        var texture = StoreTexture.FileIn(folder, p.Store, p.Texture);
         var own = Path.Combine(folder, p.InMod.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(texture)!);
         Directory.CreateDirectory(Path.GetDirectoryName(own)!);

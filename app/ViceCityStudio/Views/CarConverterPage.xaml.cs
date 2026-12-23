@@ -742,7 +742,7 @@ public sealed partial class CarConverterPage : Page
 
     private void ShowEngineCard()
     {
-        EngineCard.Visibility = Step == 1 && ForzaCar(ModelPath) ? Visibility.Visible : Visibility.Collapsed;
+        EngineCard.Visibility = Step == 1 && ModelChosen ? Visibility.Visible : Visibility.Collapsed;
         UpgradesCard.Visibility = Step == 1 && UpgradesText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -784,7 +784,7 @@ public sealed partial class CarConverterPage : Page
         ExhaustBox.Items.Clear();
         ShowEngineCard();
         var zip = ModelPath;
-        if (!ForzaCar(zip)) return;
+        if (!ModelChosen) return;
         EngineText.Text = "Looking for the car's engine sound…";
         try
         {
@@ -806,15 +806,15 @@ public sealed partial class CarConverterPage : Page
     private static void Fill(ComboBox box, EngineChannel? own, List<EnginePack> packs, string kind, string upgrades = "")
     {
         // an engine's place gets engines and an exhaust's exhausts, or whatever there is when there are none
-        if (packs.Where(p => p.Name.EndsWith(kind, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } fits) packs = fits;
+        if (packs.Where(p => p.GtaV || p.Name.EndsWith(kind, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } fits) packs = fits;
         box.Items.Add(new ComboBoxItem { Content = "The game car's own" });
         if (own?.File != null) box.Items.Add(new ComboBoxItem { Content = $"This car's own ({own.Name}{upgrades})", Tag = own.File });
         // those most like the car's own come first: the same engine, then the same maker's
         var words = (own?.Name ?? "").Split('_');
         foreach (var p in packs.Where(p => p.File != own?.File)
-                     .OrderByDescending(p => p.Name.Split('_').Zip(words).TakeWhile(w => w.First.Equals(w.Second, StringComparison.OrdinalIgnoreCase)).Count())
+                     .OrderByDescending(p => p.GtaV).ThenByDescending(p => p.Name.Split('_').Zip(words).TakeWhile(w => w.First.Equals(w.Second, StringComparison.OrdinalIgnoreCase)).Count())
                      .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
-            box.Items.Add(new ComboBoxItem { Content = p.Name, Tag = p.File });
+            box.Items.Add(new ComboBoxItem { Content = p.GtaV ? $"{p.Name} (GTA V)" : p.Name, Tag = p.File });
         box.SelectedIndex = own?.File != null ? 1 : 0;
     }
 
@@ -826,17 +826,17 @@ public sealed partial class CarConverterPage : Page
         // Forza's exhaust upgrades go on the game's: stock, then its three exhaust upgrades
         var levels = found.LevelFiles != null
             ? $" Its exhaust is Forza's Race exhaust, and with the game's exhaust upgrades it sounds as in Forza: stock {Short(0)}, then {Short(1)}, {Short(2)} and {Short(3)}."
-            : exhaust ? " Its exhaust is the one of Forza's most upgrade." : "";
+            : exhaust && !found.Packs.Any(p => p.GtaV && p.File == found.Exhaust!.File) ? " Its exhaust is the one of Forza's most upgrade." : "";
         string Short(int i) => found.ExhaustLevels![i].Name ?? "none";
         if (engine && exhaust) return $"The car's own engine and exhaust come with it.{levels}{room}";
-        if (found.Engine == null && found.Exhaust == null) return $"Forza has no engine sound for this car.{others}";
+        if (found.Engine == null && found.Exhaust == null) return found.Packs.Count == 0 ? "Choose a folder with engine sounds of Forza Horizon 6 or of GTA V cars (.awc)." : $"No engine sound came with this car.{others}";
         if (engine || exhaust) return $"The car's own {(engine ? "engine" : "exhaust")} comes with it, but Forza has no {(engine ? "exhaust" : "engine")} sound for it.{others}{room}";
         return $"The car's own sound isn't in Forza's folder. Choose the folder it is in.{others}";
     }
 
     private EngineSound? ChosenEngine()
     {
-        if (!ForzaCar(ModelPath)) return null;
+        if (!ModelChosen) return null;
         var (engine, exhaust) = ((EngineBox.SelectedItem as ComboBoxItem)?.Tag as string, (ExhaustBox.SelectedItem as ComboBoxItem)?.Tag as string);
         // the car's own exhaust comes with its upgrades; another pack is the same at every upgrade
         var levels = exhaust != null && exhaust == _engineFound?.Exhaust?.File ? _engineFound.LevelFiles : null;

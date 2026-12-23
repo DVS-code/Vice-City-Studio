@@ -11,11 +11,15 @@
 //! - 0xA8478889: the values, 16 bytes each, the second u64 = string offset << 20 | (4 + page);
 //! - 0x0101: a hash map (control bytes, 0x80 = empty, then 16-byte slots { u32 key, u32 0,
 //!   u64 value index << 24 | 1 }), one slot per value;
-//! - 0x99331089: 16 bytes, the second u32 = the number of values.
+//! - 0x99331089: 16 bytes, the map's number of groups, then the number of keys.
+//!
+//! The map is in groups of 272 bytes, 16 control bytes and 16 slots. A key's group is its bits from 7 up, or when that one is
+//! full the next with room, and its control byte its low 7 bits: so for all 36,888 of
+//! the American `global`.
 //!
 //! The keys are 32-bit hashes of the labels, which are not stored.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 
 fn rd32(d: &[u8], o: usize) -> Option<u32> {
@@ -35,7 +39,14 @@ pub fn is_table(d: &[u8]) -> bool {
 struct Layout {
     pages: Vec<(usize, usize, usize)>,
     keys: Vec<(u32, usize)>,
+    /// the values (region record, offset, size), the map (offset, size) and where the number of values is
+    values: (usize, usize, usize),
+    map: (usize, usize),
+    count: Option<usize>,
 }
+
+/// A group of the map: control bytes and slots.
+const GROUP: usize = 272;
 
 fn layout(d: &[u8]) -> Result<Option<Layout>> {
     ensure!(is_table(d), "not a text table");
@@ -46,19 +57,20 @@ fn layout(d: &[u8]) -> Result<Option<Layout>> {
     let regions = ptr(rd64(d, 0x38).context("short header")?)?;
     let n = u16::from_le_bytes(d.get(0x4C..0x4E).context("short header")?.try_into()?) as usize;
     ensure!(n < 64, "{n} regions");
-    let (mut pages, mut values, mut map) = (Vec::new(), None, None);
+    let (mut pages, mut values, mut map, mut count) = (Vec::new(), None, None, None);
     for i in 0..n {
         let o = regions + 16 * i;
         let (kind, size, at) = (rd32(d, o).context("short region")?, rd32(d, o + 4).context("short region")? as usize, ptr(rd64(d, o + 8).context("short region")?)?);
         ensure!(at + size <= d.len(), "region out of range");
         match kind {
             0x10 => pages.push((o, at, size)),
-            0xA847_8889 => values = Some((at, size)),
+            0xA847_8889 => values = Some((o, at, size)),
+            0x9933_1089 if size >= 8 => count = Some(at + 4),
             0x0101 => map = Some((at, size)),
             _ => {}
         }
     }
-    let (false, Some((v_at, v_len)), Some((m_at, m_len))) = (pages.is_empty(), values, map) else { return Ok(None) };
+    let (false, Some((v_o, v_at, v_len)), Some((m_at, m_len))) = (pages.is_empty(), values, map) else { return Ok(None) };
     // the slots: control bytes ahead of them hold no record of this shape (key, 0, index << 24 | 1)
     let mut keys = Vec::new();
     let mut o = m_at;
@@ -69,7 +81,7 @@ fn layout(d: &[u8]) -> Result<Option<Layout>> {
         }
         o += 16;
     }
-    Ok(Some(Layout { pages, keys }))
+    Ok(Some(Layout { pages, keys, values: (v_o, v_at, v_len), map: (m_at, m_len), count }))
 }
 
 impl Layout {
@@ -100,7 +112,7 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
 /// table's. New texts go at the end of the last string page, which moves to the end of the resource,
 /// and the resource is zero-padded to a multiple of 64 KiB (under 32 MiB); +0x4E becomes 0, so nothing
 /// is trimmed (the moved page lies past where a nonzero used size would cut). Every other byte stays.
-/// Keys must be the table's own (a new label would mean rehashing the map).
+/// A key the table doesn't have gets a value and a slot of its own.
 pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     let l = layout(d)?.context("this text table holds no strings")?;
     let slots: HashMap<u32, usize> = l.keys.iter().copied().collect();
@@ -113,22 +125,25 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     // last counts (a later mod's): an earlier text would stay in the page with nothing pointing at it.
     let mut last: HashMap<u32, usize> = HashMap::new();
     for (i, (key, text)) in edits.iter().enumerate() {
-        let Some(&w) = slots.get(key) else { bail!("label 0x{key:08X} is not in this table (adding labels is not supported)") };
-        if l.text(d, rd64(d, w).unwrap())? != Some(text.as_bytes()) {
+        if slots.get(key).map(|&w| l.text(d, rd64(d, w).unwrap())).transpose()?.flatten() != Some(text.as_bytes()) {
             last.insert(*key, i);
         }
     }
+    let mut new: Vec<(u32, u64)> = Vec::new();
     for (i, (key, text)) in edits.iter().enumerate() {
         if last.get(key) != Some(&i) {
             continue;
         }
-        let w = slots[key];
         ensure!(!text.as_bytes().contains(&0), "label 0x{key:08X}: the text holds a NUL");
-        words.push((w, (page.len() as u64) << 20 | kind));
+        let word = (page.len() as u64) << 20 | kind;
+        match slots.get(key) {
+            Some(&w) => words.push((w, word)),
+            None => new.push((*key, word)),
+        }
         page.extend_from_slice(text.as_bytes());
         page.push(0);
     }
-    if words.is_empty() {
+    if words.is_empty() && new.is_empty() {
         return Ok(d.to_vec());
     }
     ensure!(page.len() <= 0x10_0000, "the last string page would pass 1 MiB ({} bytes)", page.len());
@@ -136,6 +151,35 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
     out.extend_from_slice(&page);
+    let (v_record, v_at, v_len) = l.values;
+    let mut values = d[v_at..v_at + v_len].to_vec();
+    let mut values_at = v_at;
+    if !new.is_empty() {
+        let (m_at, m_len) = l.map;
+        let groups = m_len / GROUP;
+        // some languages have values of another kind too (0x956A9DF5, words with forms): the number is of all
+        let used = (0..groups).map(|g| d[m_at + GROUP * g..][..16].iter().filter(|b| **b < 0x80).count() as u32).sum::<u32>();
+        ensure!(m_len.is_multiple_of(GROUP) && groups.is_power_of_two() && l.count.is_some_and(|c| rd32(d, c) == Some(used) && rd32(d, c - 4) == Some(groups as u32)), "this text table is laid out in another way: no label can be added");
+        for &(key, word) in &new {
+            let free = (0..groups).map(|n| (key as usize >> 7) + n).map(|g| m_at + GROUP * (g % groups)).find_map(|g| (0..16).find(|&i| out[g + i] == 0x80).map(|i| (g, i)));
+            let (g, i) = free.context("the text table is full")?;
+            out[g + i] = key as u8 & 0x7F;
+            let s = g + 16 + 16 * i;
+            out[s..s + 8].copy_from_slice(&(key as u64).to_le_bytes());
+            out[s + 8..s + 16].copy_from_slice(&((values.len() as u64 / 16) << 24 | 1).to_le_bytes());
+            // a value as the others are, with its own string
+            let like: [u8; 8] = values[..8].try_into().unwrap();
+            values.extend_from_slice(&like);
+            values.extend_from_slice(&word.to_le_bytes());
+        }
+        let c = l.count.unwrap();
+        out[c..c + 4].copy_from_slice(&(used + new.len() as u32).to_le_bytes());
+        out.resize(out.len().next_multiple_of(16), 0);
+        values_at = out.len();
+        out.extend_from_slice(&values);
+        out[v_record + 4..v_record + 8].copy_from_slice(&(values.len() as u32).to_le_bytes());
+        out[v_record + 8..v_record + 16].copy_from_slice(&(0x5000_0000 + values_at as u64).to_le_bytes());
+    }
     // The game pours the chunks into the resource's blocks, and a block is stored as its whole 64 KiB
     // part and the rest (core/src/write.rs): nothing may cross the end of that part. A whole number of
     // 64 KiB is one chunk, so the grown table is padded to that.
@@ -145,6 +189,7 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     out[record + 4..record + 8].copy_from_slice(&(page.len() as u32).to_le_bytes());
     out[record + 8..record + 16].copy_from_slice(&(0x5000_0000 + at as u64).to_le_bytes());
     for (w, word) in words {
+        let w = values_at + w - v_at;
         out[w..w + 8].copy_from_slice(&word.to_le_bytes());
     }
     Ok(out)
@@ -196,6 +241,21 @@ pub mod tests {
         assert_eq!(entries(&table()).unwrap().unwrap(), vec![(0x7C40_7083, "Cash".to_string())]);
     }
 
+    /// Labels added to the game's own table (VICERPF_TEXT_TABLE: `cat` of american_final.rpf/global): all it had stay.
+    #[test]
+    #[ignore]
+    fn labels_are_added_to_the_games_table() {
+        let d = std::fs::read(std::env::var("VICERPF_TEXT_TABLE").unwrap()).unwrap();
+        let was = entries(&d).unwrap().unwrap();
+        let new: Vec<(u32, String)> = (0..500u32).map(|i| (0x1234_5678u32.wrapping_mul(2 * i + 1), format!("Label {i}"))).filter(|n| !was.iter().any(|w| w.0 == n.0)).collect();
+        let mut edits = new.clone();
+        edits.push((was[7].0, "Changed".into()));
+        let now: HashMap<u32, String> = entries(&apply(&d, &edits).unwrap()).unwrap().unwrap().into_iter().collect();
+        assert_eq!(now.len(), was.len() + new.len());
+        assert!(new.iter().all(|(k, t)| now[k] == *t) && now[&was[7].0] == "Changed");
+        assert!(was.iter().enumerate().all(|(i, (k, t))| i == 7 || now[k] == *t));
+    }
+
     #[test]
     fn edits_round_trip() {
         let d = table();
@@ -211,7 +271,7 @@ pub mod tests {
         // a later file that holds the table's own text for the label (a whole table with another label
         // changed) does not undo the edit
         assert_eq!(apply(&d, &[(0x7C40_7083, "Money money".into()), (0x7C40_7083, "Cash".into())]).unwrap(), e);
-        assert!(apply(&d, &[(1, "x".into())]).is_err(), "a label the table does not have");
+        assert!(apply(&d, &[(1, "x".into())]).is_err(), "a label added to a table without a whole map");
         // a grown table is not trimmed: its used size (+0x4E) is 0; one left alone keeps it
         let mut used = d.clone();
         used[0x4E..0x50].copy_from_slice(&1u16.to_le_bytes());

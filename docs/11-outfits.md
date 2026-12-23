@@ -15,12 +15,14 @@ A piece you **Take off** leaves its place empty: when the character puts on that
 ## Your own clothes
 
 - **Forza Horizon 6…** lists the clothes of your own copy of the game.
+- **GTA V or FiveM clothes…** lists the clothes of a folder or a `.zip` (`.ydd` with its `.ytd` beside it), with their colours. Locked ones (asset escrow) can't be read. This has only been tried with clothes made for the test.
 - **Model file** takes a `.glb`, `.gltf` or `.obj`, or a `.zip` with one, from Blender or the web. Pick what it is: a top, trousers, shoes and so on.
 
 The new piece is fitted to the character's body. Then, on the right:
 
 - **Takes the place of**: the piece of the game whose model it replaces.
 - **Fit**: size, width, depth, place and turn, if it sits wrong.
+- **Keep its own picture**: prints the piece's own texture on it, so its pattern, logos and seams stay. It is on for clothes that come with one. Without it, the piece gets plain colours.
 - **Meshes**: leave out parts of the model that don't belong, such as the mannequin.
 - **Picture layers**: your own pictures on its front or back. See below.
 
@@ -42,14 +44,12 @@ On a piece of the game, only the outfit you changed gets the pictures. They take
 
 A picture is as sharp as its file: use one at least 500 pixels wide. All pictures of one side share 1024 by 1024 pixels, so a small logo beside a large picture is less sharp.
 
-The pictures are saved in the mod, with it. Each side with pictures uses one of the game's unused pictures, or one of the small pictures its shops show of their goods, so a shop may show yours there. Two mods that both print on clothes can't be used together.
-
-This hasn't been tested in the game yet, so please report how it looks.
+The pictures are saved in the mod, with it, as new pictures of their own: no picture of the game goes, and mods that print on clothes can be used together.
 
 ## What to know
 
 - Your own clothes replace a model of the game. Everyone who wears that model gets the new one, not only your character. Pick a piece that few people wear.
 - A model made for a body in a similar pose, arms down or a little out, fits best.
 - The clothes move with the body but don't flutter like the game's loose ones.
-- The game colours clothes by up to eight materials, with no picture of their colours. Your own clothes get the colours of their textures that way, triangle by triangle. For a logo or a photo, use **Picture layers**.
+- The game colours clothes by up to eight materials, with no picture of their colours. Your own clothes get the colours of their textures that way, triangle by triangle. To keep the texture itself, tick **Keep its own picture**. For a logo or a photo, use **Picture layers**.
 - An outfit you changed is seen when the character wears it. To put it on from a [script](09-scripts.md), right-click it in the list and copy its id: `player.outfit("3ba7edf3")`.

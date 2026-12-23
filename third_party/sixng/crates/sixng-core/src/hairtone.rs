@@ -129,12 +129,17 @@ pub fn path(ws: &crate::export::Workspace) -> PathBuf {
 }
 
 /// A stored colour as a viewer without a hair light-scattering model can
-/// show it (sRGB): the square root of each channel. A display choice, not
-/// the game's shading: the stored values are the dark colours a scattering
-/// hair shader takes (brown hair is about 19, 13, 10), and drawn as they
-/// are every natural colour is close to black.
+/// show it (sRGB). A display choice, not the game's shading: the stored
+/// values are the dark colours a scattering hair shader takes (brown hair is
+/// about 19, 13, 10), and drawn as they are every natural colour is close to
+/// black. Vice City Studio: the power is fitted to the game's own picture of
+/// Lucia's ponytail (preset 334a2af8, noon), her hair against her skin.
 pub fn display(c: [u8; 3]) -> [u8; 3] {
-    c.map(|x| ((x as f32 / 255.0).sqrt() * 255.0 + 0.5) as u8)
+    c.map(|x| {
+        let l = (x as f32 / 255.0).powf(0.7);
+        let s = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0 + 0.5) as u8
+    })
 }
 
 /// A noise texture of the presets: one grey value per pixel.
@@ -211,7 +216,7 @@ mod tests {
     #[test]
     fn strands_mix_the_two_colours_and_show_brighter_than_stored() {
         let p = Preset { a: [19, 13, 10], b: [1, 1, 1], texture: 0, flag: false, values: Default::default() };
-        assert_eq!(display([255, 0, 64]), [255, 0, 128]);
+        assert_eq!(display([255, 0, 64]), [255, 0, 166]);
         assert_eq!(strand(&p, 1.0), display(p.a));
         assert_eq!(strand(&p, 0.0), display(p.b));
         let m = strand(&p, 0.5);

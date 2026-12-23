@@ -16,4 +16,12 @@ An item's normal map is the second texture of its colour parameter (field `d689b
 
 `KfProp::values_at` and `PtfxParticle::offset`: where each key's value and each particle rule start in the system page (not serialized), so Vice City Studio's backfire editor can write new colours, sizes and flame textures into the game's `veh_core` effect list (`crates/sixng-core/src/ptfx.rs`).
 
+`hairlink::exact` links a hairstyle to its grooms by the game's own ids: a hair asset's GUID is the 64-bit name hash of its placeholder drawable, and the ids in its piece table are those of its groom files. `CONTENTS` is a hook through which Vice City Studio gives it the names' hashes. The walk by order and shape stays as the fallback, and is not cached. The cache is `hair_links_exact.json` (`cache_name`; `crates/sixng-core/src/hairlink.rs`).
+
+`pedlook` finds an item's model by its id (the hash of the model's name), except for heads, whose items name the shared base head; `LookPart::state` keeps the item's state (`crates/sixng-core/src/pedlook.rs`).
+
+`wardrobe::Part` also has `dye` (tag `b28c2b3f`) and `decorations` (tag `d9f1087b`), and `pedlook` gives an outfit's dyes to its hair, its prints to `LookPart::decorations` and its tattoos to `Outfit::tattoos`.
+
+`hairtone::display` uses the power 0.7, fitted to the game's own picture of Lucia's hair (`crates/sixng-core/src/hairtone.rs`).
+
 Its `.git` folder is left out.

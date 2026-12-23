@@ -1,3 +1,71 @@
+## 0.6.5 - 2026-12-23
+
+Badges on converted cars, doors for one-piece models, clothes and engine sounds from GTA V, characters that look like they do in the game, and an Animation Editor you can pose in. **Save a car you converted again** in the Part Editor and install it to get them.
+
+**Part Editor and Car Converter**
+
+- **One paint on every panel**: a door could be another shade than the car, and its window trim white. When the body's own meshes were full, what came last went onto whatever material was left. It now gets the body's material.
+- **No more vanishing doors and mirrors**: a mirror or a door in a mesh of the game car's cabin wasn't drawn from the side, as the game leaves the cabin out when it can't be seen. Outside parts stay out of those meshes now.
+- **The exhaust is heard**: a Forza engine with exhaust upgrades could be too large for the room the game has for a car's sounds, and then its exhaust was silent. The sounds are made to fit now.
+- **The backfire comes out of your exhaust with upgrades on too**: the game's exhaust upgrades brought their own place for it, where the game car's pipe was.
+- **Wipers are black**: they could have the colour and the chips of the car's engine paint. For cars converted from now on.
+- **Badges**: Forza cars keep the marks on their hood, trunk, fenders and bumpers. See [Cars from Forza Horizon 6](docs/07-cars.md#cars-from-forza-horizon-6)
+- **Doors on one-piece models**: doors, hood and trunk are cut out of a car whose body is one mesh, so they open.
+- **Heads under the roof**: the seats go down, by 10 cm at most, when a car is too low for the people in it.
+- Dark layers just behind the paint no longer show through it, badges stay sharp when a model is made lighter, and small loose parts of the game car, such as an air filter, no longer stay on a converted one.
+- **GTA V engine sounds**: the card **Engine sound** takes `.awc` files of GTA V and FiveM cars too. So far only tried with recordings made for the test.
+
+**New cars**
+
+- **Several new cars at once**: two cars made of a game car with many add-on parts, such as the Dominator GT, could keep the game from starting. Save one of them again in the Part Editor and install it.
+- **A new car could crash the game when it appeared**, by bad luck with the size of its model. The Mod Manager offers **Build again** for the mods you have, which fixes it.
+- **Name in the game**: give an add-on car its own maker and name, shown when you get in. See [Add-on vehicles](docs/18-add-on-vehicles.md#its-name-in-the-game)
+- New cars are in the game's list of all cars, which garages and the phone's car app go by. Whether they show up there hasn't been checked.
+
+**Liveries, plates, stickers, prints and own models**
+
+- **Your pictures are new textures now**: until now each took the place of one of the game's, two mods could pick the same one, and there were only so many. Liveries are twice as sharp, 2048 by 2048 pixels.
+- Your own window stickers are checked in the game.
+
+**Outfit Editor**
+
+- **Clothes from GTA V and FiveM**: **GTA V or FiveM clothes…** reads `.ydd` and `.ytd` files from a folder or a `.zip`. So far only tried with clothes made for the test. See [Your own clothes](docs/11-outfits.md#your-own-clothes)
+- **Keep its own picture**: clothes you bring in keep their pattern, logos and seams.
+
+**Car Tuning Shop**
+
+- **Turbo**: a new card sets how loud the car's turbo is in the game, and **Clear** takes off the filter that muffles it. A car with a Forza engine sound is clear from the start. See [Turbo](docs/09-tuning.md#turbo)
+
+**Characters, in every character tool**
+
+- **The right hair**: a hairstyle was matched to its strands by guesswork, and more than half of them got another's. Lucia wore the fur of a mask. The game's own link is used now, for 836 styles.
+- **Faces in proportion**: the view was as wide as for cars, which stretches a face seen from near by.
+- **Fabrics and prints**: clothes show the game's cloth, such as the camouflage of Jason's shorts, where they had one flat colour.
+- **Skin, hair and eyes** are as light as in the game, measured beside it. Jason's eyes are blue again.
+- **Everyone else too**: 17 other characters were put beside themselves in the game.
+  - Hair has the game's own colours, from root to tip: Billy's is crimson and Andrea's goes red at its ends. Most people had the same grey-brown.
+  - Prints on clothes and tattoos are shown, and make-up is.
+  - Patterned clothes have their pattern, such as striped tops and camouflage.
+  - Chains are gold or silver as they should be, and glasses have dark or clear lenses.
+- No white socks in shoes that are worn without, no underwear showing through a top, and no shirt through the sleeves of a jacket.
+
+**Animation Editor**
+
+- **Changed animations play in the game**: checked for the first time, with Jason's way of standing and walking and with clips that a script plays.
+- **Pose by hand**: click a joint and drag it. A hand or a foot takes its arm or leg along, and keys on the time line move the pose from one to the next. See [Posing by hand](docs/11-animations.md#posing-by-hand)
+- **New clip from this…** adds a clip of your own beside the game's, and **Copy for a script** gives the line that plays it.
+- **Often used** opens what Jason and Lucia do when they stand, walk, run, sprint and dance. The game keeps those under names nobody would search for.
+- **Mirror**, **Backwards**, and **Do the same to all clips here**.
+- The search finds clips by their own names too, and leaves out some 8,500 groups that have no clips.
+- Fixed: where a group has several clips of one name, such as the four speeds of Jason's walk, only the first could be opened and changed.
+- Fixed: 728 groups, such as the poses in a car's seats, opened without their clips.
+- **Move over the ground** keeps the character in view.
+
+**Script Editor**
+
+- `ped.outfit` dresses a Jason or Lucia that you put there.
+- `player.animation` and `ped.animation` play a clip. See [Scripts](docs/09-scripts.md#functions)
+
 ## 0.6.4 - 2026-12-22
 
 Backfires that work again, louder pops, a more detailed dyno with the game's own flame, Forza's exhaust upgrades on the game's, lights as they look at night, and better hair.

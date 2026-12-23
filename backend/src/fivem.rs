@@ -25,6 +25,8 @@ use sixng_core::texture::{Fmt, to_rgba};
 use crate::car_convert::{Group, IDENTITY, Mat4, Picture, apply, bbox, mul, names_place, names_say, normal_matrix, normalize, smooth_normals, write_glb_lit};
 use crate::shine::{self, Shine};
 
+pub mod clothes;
+
 /// No car comes near these; a broken file would ask for more.
 const LARGEST: usize = 1 << 30;
 const MOST_TRIANGLES: usize = 10_000_000;
@@ -305,6 +307,60 @@ fn half(b: &[u8]) -> f32 {
     sign * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
 }
 
+/// A geometry as the file has it: normals and UVs only when all its vertices have them, and the bones each hangs on.
+#[derive(Default)]
+struct Geometry {
+    pos: Vec<[f32; 3]>,
+    nrm: Vec<[f32; 3]>,
+    uv: [Vec<[f32; 2]>; 2],
+    skin: Vec<Vec<(u16, f32)>>,
+    idx: Vec<u32>,
+}
+
+fn geometry(r: &Res, at: u64) -> Result<Geometry> {
+    let (vb, ib) = (r.ptr(at + 0x18)?, r.ptr(at + 0x38)?);
+    let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
+    let made = r.ptr(vb + 0x30)?;
+    let kinds = u64::from_le_bytes(r.at(made + 8, 8)?.try_into().unwrap());
+    let (at_of, size) = layout(r.u32(made)?, kinds)?;
+    ensure!(size <= stride, "vertices of {stride} bytes that need {size}");
+    let points = r.at(r.ptr(vb + 0x10)?, n.checked_mul(stride).context("too many vertices")?)?;
+    let count = r.u32(ib + 8)? as usize / 3 * 3;
+    ensure!(count / 3 <= MOST_TRIANGLES, "more than {MOST_TRIANGLES} triangles");
+    let idx: Vec<u32> = r.at(r.ptr(ib + 0x10)?, count * 2)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect();
+    ensure!(idx.iter().all(|&i| (i as usize) < n), "a triangle on a vertex that isn't there");
+    let palette: Vec<u16> = match (r.ptr(at + 0x68)?, r.u16(at + 0x72)? as u64) {
+        (p, n) if p != 0 => (0..n).map(|i| r.u16(p + 2 * i)).collect::<Result<_>>()?,
+        _ => Vec::new(),
+    };
+    let Some(&(place, 6)) = at_of.get(&0) else { bail!("vertices without a place") };
+    let f3 = |v: &[u8], o: usize| -> [f32; 3] { std::array::from_fn(|k| f32_at(v, o + 4 * k)) };
+    let uv = |v: &[u8], set: u32| -> Option<[f32; 2]> {
+        let (o, kind) = *at_of.get(&set)?;
+        match kind {
+            5..=7 => Some([f32_at(v, o), f32_at(v, o + 4)]),
+            1 | 3 => Some([half(&v[o..]), half(&v[o + 2..])]),
+            _ => None,
+        }
+    };
+    let mut g = Geometry { idx, ..Geometry::default() };
+    for v in points.chunks_exact(stride.max(1)).take(n) {
+        g.pos.push(f3(v, place));
+        match at_of.get(&3) {
+            Some(&(o, 6 | 7)) => g.nrm.push(normalize(f3(v, o))),
+            Some(&(o, 10)) => g.nrm.push(normalize(std::array::from_fn(|k| v[o + k] as i8 as f32 / 127.0))),
+            _ => {}
+        }
+        for (k, set) in [6, 7].into_iter().enumerate() {
+            g.uv[k].extend(uv(v, set));
+        }
+        if let (Some(&(w, _)), Some(&(b, _))) = (at_of.get(&1), at_of.get(&2)) {
+            g.skin.push((0..4).filter(|k| v[w + k] > 0).map(|k| (palette.get(v[b + k] as usize).map_or(v[b + k] as u16, |b| *b), v[w + k] as f32 / 255.0)).collect());
+        }
+    }
+    Ok(g)
+}
+
 fn chunks(r: &Res, drawable: u64, bones: &[Bone]) -> Result<Vec<Chunk>> {
     let mut out = Vec::new();
     let mut triangles = 0;
@@ -317,54 +373,22 @@ fn chunks(r: &Res, drawable: u64, bones: &[Bone]) -> Result<Vec<Chunk>> {
         let (skinned, own) = (binding >> 8 & 0xff != 0, (binding >> 24) as usize);
         for (g, at) in geometries.into_iter().enumerate() {
             let shader = r.u16(shader_of + 2 * g as u64)? as usize;
-            let (vb, ib) = (r.ptr(at + 0x18)?, r.ptr(at + 0x38)?);
-            let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
-            let made = r.ptr(vb + 0x30)?;
-            let kinds = u64::from_le_bytes(r.at(made + 8, 8)?.try_into().unwrap());
-            let (at_of, size) = layout(r.u32(made)?, kinds)?;
-            ensure!(size <= stride, "vertices of {stride} bytes that need {size}");
-            let points = r.at(r.ptr(vb + 0x10)?, n.checked_mul(stride).context("too many vertices")?)?;
-            let count = r.u32(ib + 8)? as usize / 3 * 3;
-            triangles += count / 3;
+            let read = geometry(r, at)?;
+            triangles += read.idx.len() / 3;
             ensure!(triangles <= MOST_TRIANGLES, "more than {MOST_TRIANGLES} triangles");
-            let idx: Vec<u16> = r.at(r.ptr(ib + 0x10)?, count * 2)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            ensure!(idx.iter().all(|&i| (i as usize) < n), "a triangle on a vertex that isn't there");
-            let palette: Vec<u16> = match (r.ptr(at + 0x68)?, r.u16(at + 0x72)? as u64) {
-                (p, n) if p != 0 => (0..n).map(|i| r.u16(p + 2 * i)).collect::<Result<_>>()?,
-                _ => Vec::new(),
-            };
-            let Some(&(place, 6)) = at_of.get(&0) else { bail!("vertices without a place") };
-            let f3 = |v: &[u8], o: usize| -> [f32; 3] { std::array::from_fn(|k| f32_at(v, o + 4 * k)) };
-            let uv = |v: &[u8], set: u32| -> Option<[f32; 2]> {
-                let (o, kind) = *at_of.get(&set)?;
-                match kind {
-                    5..=7 => Some([f32_at(v, o), f32_at(v, o + 4)]),
-                    1 | 3 => Some([half(&v[o..]), half(&v[o + 2..])]),
-                    _ => None,
-                }
-            };
             // the bone with the most weight; a car's triangles are on one each
-            let bone_of = |v: &[u8]| -> usize {
-                let (Some(&(w, _)), Some(&(b, _))) = (at_of.get(&1), at_of.get(&2)) else { return own };
-                let k = (0..4).rev().max_by_key(|&k| v[w + k]).unwrap();
-                let b = v[b + k] as usize;
-                palette.get(b).map_or(b, |&b| b as usize)
-            };
-            let mut by: BTreeMap<usize, (Chunk, HashMap<u16, u32>)> = BTreeMap::new();
-            for t in idx.chunks_exact(3) {
-                let bone = if skinned { bone_of(&points[t[0] as usize * stride..]) } else { own };
+            let bone_of = |v: u32| -> usize { read.skin.get(v as usize).map_or(own, |w| w.iter().fold((own, -1.0), |m, w| if w.1 > m.1 { (w.0 as usize, w.1) } else { m }).0) };
+            let mut by: BTreeMap<usize, (Chunk, HashMap<u32, u32>)> = BTreeMap::new();
+            for t in read.idx.chunks_exact(3) {
+                let bone = if skinned { bone_of(t[0]) } else { own };
                 let (c, seen) = by.entry(bone).or_insert_with(|| (Chunk { shader, bone, ..Chunk::default() }, HashMap::new()));
                 for &i in t {
                     let k = *seen.entry(i).or_insert_with(|| {
-                        let v = &points[i as usize * stride..][..stride];
-                        c.pos.push(f3(v, place));
-                        match at_of.get(&3) {
-                            Some(&(o, 6 | 7)) => c.nrm.push(normalize(f3(v, o))),
-                            Some(&(o, 10)) => c.nrm.push(normalize(std::array::from_fn(|k| v[o + k] as i8 as f32 / 127.0))),
-                            _ => {}
-                        }
-                        for (k, set) in [6, 7].into_iter().enumerate() {
-                            c.uv[k].extend(uv(v, set));
+                        let i = i as usize;
+                        c.pos.push(read.pos[i]);
+                        c.nrm.extend(read.nrm.get(i));
+                        for k in 0..2 {
+                            c.uv[k].extend(read.uv[k].get(i));
                         }
                         c.pos.len() as u32 - 1
                     });

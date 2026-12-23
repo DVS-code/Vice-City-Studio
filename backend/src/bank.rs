@@ -124,6 +124,11 @@ impl Bank {
         self.tags.iter().find(|t| t.0 == name)?.1.iter().find(|t| t.0 == ty).copied()
     }
 
+    /// The bytes of a recording's tag, as they are in the file.
+    pub fn raw(&self, name: u32, ty: u8) -> Option<&[u8]> {
+        self.bytes(name, ty)
+    }
+
     /// How large the bank was, before any change.
     pub fn size(&self) -> usize {
         self.data.len()

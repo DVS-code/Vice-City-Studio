@@ -40,7 +40,6 @@ public sealed class WindowStickers
     public IReadOnlyDictionary<uint, WindowSticker> Parts { get; private set; } = new Dictionary<uint, WindowSticker>();
     public IReadOnlyDictionary<string, StickerSpot> Spots { get; private init; } = new Dictionary<string, StickerSpot>();
     /// <summary>The pictures nothing in the game uses, which own ones go into: their store and size.</summary>
-    public IReadOnlyList<(string Texture, string Store, int Width, int Height)> Free { get; private init; } = Array.Empty<(string, string, int, int)>();
 
     private static string Dir => Path.Combine(App.Settings.WorkFolder, "stickers");
     private static Task<WindowStickers>? _one;
@@ -66,7 +65,7 @@ public sealed class WindowStickers
             var part = file + ".part";
             var pictures = Path.Combine(Dir, "pictures");
             if (Directory.Exists(pictures)) Directory.Delete(pictures, true);
-            var result = await Vicerpf.StickersAsync(game, part, Path.Combine(AppContext.BaseDirectory, "data", "free-sticker-pictures.txt"), pictures);
+            var result = await Vicerpf.StickersAsync(game, part, pictures);
             if (!result.Ok || !File.Exists(part)) throw new ToolException($"The game's window stickers could not be read.\n{result.Combined}");
             File.Move(part, file, true);
         }
@@ -88,7 +87,6 @@ public sealed class WindowStickers
             Kits = d["kits"]?.AsObject().ToDictionary(c => Key(c.Key), c => c.Value!.AsArray().Select(k => (VehicleData.Hex(k!["kit"]), Hashes(k["offers"]))).ToArray())
                 ?? new Dictionary<uint, (uint, uint[])[]>(),
             Spots = d["layouts"]!.AsObject().ToDictionary(l => l.Key, l => new StickerSpot(Floats(l.Value!["at"]), Floats(l.Value["size"]))),
-            Free = d["free"]!.AsArray().Select(f => f!.GetValue<string>()).Select(f => (f, p: pictures[f]!.AsArray())).Select(f => (f.f, f.p[0]!.GetValue<string>(), f.p[1]!.GetValue<int>(), f.p[2]!.GetValue<int>())).ToList(),
         };
         // the same number in every vehicle's list: counted over the longest lists first
         var parts = d["parts"]!.AsObject().ToDictionary(p => Key(p.Key), p => p.Value!);
@@ -226,31 +224,17 @@ public sealed class StickerProject
         else Stickers.Add(change);
     }
 
-    /// <summary>The game's unused pictures that the stickers of the saved mods have.</summary>
-    public static IEnumerable<string> AllTaken()
-    {
-        try { return Directory.EnumerateDirectories(App.Settings.ProjectsFolder).Where(m => File.Exists(FileIn(m))).SelectMany(m => Load(m).Stickers).Select(c => c.Texture).OfType<string>().ToList(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
-    }
+    /// <summary>The sizes own pictures have: those that both of the vehicles' stores have, by their shape.</summary>
+    private static readonly (int Width, int Height)[] Sizes = { (1024, 128), (1024, 256), (1024, 512), (1024, 1024), (512, 1024) };
 
-    /// <summary>
-    /// One of the game's unused pictures for an own one: of the shape of its place where there is one left, and 512 pixels or more. Null when
-    /// all are taken. Any of those that do as well, as mods made on two PCs would else take the same ones; a sticker that has one keeps it.
-    /// </summary>
+    /// <summary>The change with a texture for its picture, of the shape of its place. One that has it keeps it.</summary>
     /// <param name="aspect">its width by its height</param>
-    public StickerChange? WithRoom(WindowStickers game, StickerChange change, double aspect)
+    public static StickerChange WithRoom(StickerChange change, double aspect)
     {
-        var taken = Stickers.Where(c => c.Key != change.Key).Select(c => c.Texture).OfType<string>().Concat(Plates.Taken()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var mod in Directory.EnumerateDirectories(App.Settings.ProjectsFolder).Where(m => File.Exists(FileIn(m)) && !Path.GetFileName(m).Equals(EditMod.Name, StringComparison.OrdinalIgnoreCase)))
-                taken.UnionWith(Load(mod).Stickers.Select(c => c.Texture).OfType<string>());
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        var best = game.Free.Where(f => !taken.Contains(f.Texture) && Math.Max(f.Width, f.Height) is >= 128 and <= 2048)
-            .OrderBy(f => Math.Round(Math.Abs(Math.Log2((double)f.Width / f.Height / aspect)), 1))
-            .ThenByDescending(f => Math.Min(Math.Max(f.Width, f.Height), 512)).ThenByDescending(f => f.Texture.Equals(change.Texture, StringComparison.OrdinalIgnoreCase)).ThenBy(_ => Random.Shared.Next()).FirstOrDefault();
-        return best.Texture == null ? null : change with { Texture = best.Texture, Store = best.Store, Width = best.Width, Height = best.Height };
+        var (w, h) = Sizes.MinBy(s => Math.Abs(Math.Log2((double)s.Width / s.Height / aspect)));
+        if (change.Texture != null && (change.Width, change.Height) == (w, h)) return change;
+        var (texture, store) = StoreTexture.New(StoreTexture.Vehicles);
+        return change with { Texture = texture, Store = store, Width = w, Height = h };
     }
 
     /// <summary>Writes the stickers into the mod: the project, the pictures and what is changed in the game's data.</summary>
@@ -259,7 +243,7 @@ public sealed class StickerProject
     {
         var before = Load(folder);
         if (Stickers.Count == 0 && before.Stickers.Count == 0 && Offered.Count == 0 && before.Offered.Count == 0) return;
-        string InMod(StickerChange c) => Path.Combine(folder, c.Store!.Replace('/', Path.DirectorySeparatorChar), c.Texture + ".png");
+        string InMod(StickerChange c) => StoreTexture.FileIn(folder, c.Store!, c.Texture!);
         var own = Path.Combine(folder, "vcs-sources", "stickers");
         for (int i = 0; i < Stickers.Count; i++)
         {

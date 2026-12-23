@@ -132,15 +132,16 @@ public static class Studio
     private static Vector3 Soft(Vector3 d)
     {
         float up = d.Y * 0.5f + 0.5f, front = d.Z * 0.5f + 0.5f;
-        return Vector3.Lerp(new Vector3(0.36f, 0.345f, 0.33f), new Vector3(0.60f, 0.61f, 0.63f), up) + new Vector3(0.07f, 0.066f, 0.06f) * front;
+        // as the game's people are lit under an overcast sky (13:00, 2026-12-22): bright all round, a little less from below
+        return Vector3.Lerp(new Vector3(0.70f, 0.685f, 0.67f), new Vector3(0.74f, 0.745f, 0.755f), up) + new Vector3(0.10f, 0.097f, 0.092f) * front;
     }
 
     /// <summary>What shiny things mirror of that room: a soft box over the camera, one to the side and a strip behind.</summary>
     private static Vector3 SoftSky(Vector3 d)
     {
         static float Lobe(Vector3 d, Vector3 at, float power) => MathF.Pow(Math.Max(0, Vector3.Dot(d, Vector3.Normalize(at))), power);
-        return Soft(d) * 0.55f + new Vector3(1.15f, 1.12f, 1.06f) * Lobe(d, new(0.5f, 0.75f, 0.8f), 10) + new Vector3(0.55f, 0.6f, 0.7f) * Lobe(d, new(-0.9f, 0.4f, 0.3f), 8)
-            + new Vector3(0.8f, 0.82f, 0.9f) * Lobe(d, new(-0.5f, 0.5f, -1), 10);
+        return Soft(d) * 0.45f + new Vector3(0.7f, 0.69f, 0.66f) * Lobe(d, new(0.5f, 0.75f, 0.8f), 8) + new Vector3(0.35f, 0.38f, 0.44f) * Lobe(d, new(-0.9f, 0.4f, 0.3f), 8)
+            + new Vector3(0.6f, 0.62f, 0.68f) * Lobe(d, new(-0.5f, 0.5f, -1), 10);
     }
 
     private static readonly Lazy<byte[]> PeopleReflections = new(() => Cube(Size, 8, (d, level) => Vector3.Lerp(SoftSky(d), Soft(d), MathF.Pow(level / 7f, 1.5f))));
@@ -154,12 +155,14 @@ public static class Studio
         var way = new SDX.Vector3(-0.55f, -0.85f, -0.85f);
         way.Normalize();
         rig.Key.Direction = way;
-        rig.Key.Color = Color.FromArgb(255, 122, 116, 106);
-        rig.Shadow.Intensity = 0.9;
+        rig.Key.Color = Color.FromArgb(255, 50, 48, 45);
+        rig.Shadow.Intensity = 0.2;
         var back = new SDX.Vector3(0.6f, -0.45f, 1f);
         back.Normalize();
-        viewport.Items.Add(new DirectionalLight3D { Direction = back, Color = Color.FromArgb(255, 52, 55, 62) });   // parts hair and shoulders from the background
-        viewport.SSAOIntensity = 0.9;
+        viewport.Items.Add(new DirectionalLight3D { Direction = back, Color = Color.FromArgb(255, 44, 46, 52) });   // parts hair and shoulders from the background
+        // the sky, which a crop catches on its top
+        viewport.Items.Add(new DirectionalLight3D { Direction = new SDX.Vector3(0.05f, -1, -0.12f), Color = Color.FromArgb(255, 50, 51, 54) });
+        viewport.SSAOIntensity = 0.35;
         Smooth(viewport);
         Aim(rig, centre, reach);
         return rig;
@@ -250,16 +253,21 @@ public static class Studio
 
     private const float Sheen = 0.1f;
 
+    // Measured on the game's faces at 13:00 under clouds beside this view (2026-12-22), as the screen shows them. The game's exposure lifts skin
+    // and takes some of its colour out, where white cloth is at its limit already; and hair of any colour has the sky on it.
+    private static readonly SDX.Color4 Lifted = new(1.22f, 1.26f, 1.27f, 1);
+
     /// <summary>
     /// Drawn hair in the light of <see cref="LightPeople"/>: matt, as a strand seen from its edge gets a blinding highlight from the physical
-    /// material. <paramref name="tone"/>: its middling colour, for the light from all around.
+    /// material. <paramref name="tone"/>: its middling colour, for the light from all around. <paramref name="sky"/>: how much of the sky it has on it all
+    /// over (<see cref="PersonView"/> puts more on top).
     /// </summary>
-    public static PhongMaterial Hair(SDX.Color4 tone, bool coloured) => new()
+    public static PhongMaterial Hair(SDX.Color4 tone, bool coloured, float sky) => new()
     {
         DiffuseColor = tone, VertexColorBlendingFactor = coloured ? 1 : 0, AmbientColor = new SDX.Color4(0, 0, 0, 1),
         // the sheen: broad, and tinted as light that went into the strand is
         SpecularColor = new SDX.Color4(Sheen + tone.Red * Sheen * 5, Sheen + tone.Green * Sheen * 5, Sheen + tone.Blue * Sheen * 5, 1), SpecularShininess = 14,
-        EmissiveColor = new SDX.Color4(tone.Red * 0.6f, tone.Green * 0.6f, tone.Blue * 0.6f, 1), RenderShadowMap = true,
+        EmissiveColor = new SDX.Color4(tone.Red * 0.58f + sky, tone.Green * 0.58f + sky * 0.96f, tone.Blue * 0.58f + sky * 0.88f, 1), RenderShadowMap = true,
     };
 
     /// <summary>A person's material as their file describes it, roughness and metal too. <paramref name="all"/>: one colour for all of it.</summary>
@@ -268,9 +276,12 @@ public static class Studio
         static float On(float v) => SceneBuilder.LinearToScreen(v);
         // the mesh's own colours have the factor in them
         var colour = all ?? (coloured ? new SDX.Color4(1, 1, 1, 1) : new SDX.Color4(On(m.Factor.Red), On(m.Factor.Green), On(m.Factor.Blue), m.Factor.Alpha));
+        // a gold one has its colour beside the picture
+        if (m.Silver && Math.Abs(colour.Red - colour.Blue) < 0.05f) colour = new SDX.Color4(colour.Red * 1.7f, colour.Green * 1.7f, colour.Blue * 1.7f, colour.Alpha);
+        if (m.Skin) colour = new SDX.Color4(colour.Red * Lifted.Red, colour.Green * Lifted.Green, colour.Blue * Lifted.Blue, colour.Alpha);
         var made = ForPeople(colour, m.Roughness, m.Metal);
         made.VertexColorBlendingFactor = coloured ? 1 : 0;
-        made.ReflectanceFactor = 0.35;
+        made.ReflectanceFactor = 0.3;
         if (m.BaseColorImage != null) { made.AlbedoMap = Texture(m.BaseColorImage); made.RenderAlbedoMap = true; }
         if (m.NormalImage != null) { made.NormalMap = Texture(m.NormalImage); made.RenderNormalMap = true; }
         if (m.RoughImage != null) { made.RoughnessMetallicMap = Texture(m.RoughImage); made.RenderRoughnessMetallicMap = true; }

@@ -13,9 +13,8 @@ public static class Liveries
 {
     private static AppSettings S => App.Settings;
     private const string Core = Vehicles.Core;
-    /// <summary>The picture's size: the donor textures are this size.</summary>
-    public const int Size = 1024;
-    private static readonly string[] PropStores = Enumerable.Range(0, 4).Select(k => $"data/ttdb/props/ttdb_props_{k}_3.ttpf").ToArray();
+    /// <summary>The picture's size: of a texture of its own, and of one of the game's that liveries took before 0.6.5.</summary>
+    private const int Size = 2048, OldSize = 1024;
 
     private static string WorkDir => Path.Combine(S.WorkFolder, "liveries");
 
@@ -76,7 +75,7 @@ public static class Liveries
         var plan = new JsonObject
         {
             ["entries"] = new JsonArray(vehicle.Models.Select(m => (JsonNode)m).ToArray()),
-            ["size"] = Size,
+            ["size"] = project.Texture is { } t && !StoreTexture.IsNew(t) ? OldSize : Size,
             ["layers"] = new JsonArray(project.Layers.Select(l => (JsonNode)new JsonObject
             {
                 ["file"] = LiveryProject.PathOf(folder, l), ["view"] = l.View, ["x"] = l.X, ["y"] = l.Y, ["size"] = l.Size,
@@ -109,12 +108,8 @@ public static class Liveries
                 throw new InvalidOperationException($"This mod also changes {vehicle.Title}'s parts in the Part Editor, and both write the same model files. Pick its converted model under Model, or make the livery in another mod.");
         }
         if (project.Texture == null || project.Store == null)
-        {
-            var donor = await FreeTextureAsync(folder, vehicle.Name) ?? throw new InvalidOperationException("No texture is left for a livery's picture.");
-            project.Texture = donor.Texture;
-            project.Store = donor.Store;
-        }
-        var picture = Path.Combine(folder, project.Store.Replace('/', Path.DirectorySeparatorChar), project.Texture + ".png");
+            (project.Texture, project.Store) = StoreTexture.New(StoreTexture.Vehicles);
+        var picture = StoreTexture.FileIn(folder, project.Store, project.Texture);
         var plan = Plan(vehicle, project, folder, (project.Texture, picture));
         var file = Path.Combine(WorkDir, $"{NameOf(vehicle, own)}-build.json");
         Directory.CreateDirectory(WorkDir);
@@ -182,10 +177,6 @@ public static class Liveries
         }
     }
 
-    /// <summary>The store textures the liveries of a mod's folder take: the Livery Editor's and a converted car's.</summary>
-    public static IEnumerable<string> TexturesIn(string folder) =>
-        LiveryProject.AllIn(folder).Select(p => p.Texture).OfType<string>().Concat(ConvertedIn(folder) is { } d ? new[] { d.Texture } : Array.Empty<string>());
-
     /// <summary>Where a mod keeps the texture its converted car's livery picture (the car's own, from Forza) went into.</summary>
     private static string ConvertedFile(string folder) => Path.Combine(folder, "vcs-sources", "livery.json");
 
@@ -197,12 +188,17 @@ public static class Liveries
     }
 
     /// <summary>
-    /// The plan part of a converted car's livery (parts.rs <c>livery</c>): the texture the mod had for it, or a free
+    /// The plan part of a converted car's livery (parts.rs <c>livery</c>): the texture the mod had for it, or a new
     /// one, with its picture's file in <paramref name="build"/>, which is kept there too.
     /// </summary>
     public static async Task<JsonObject> ConvertedPlanAsync(string folder, string build)
     {
-        var donor = ConvertedIn(folder) ?? await FreeTextureAsync(folder, "") ?? throw new InvalidOperationException("No texture is left for the car's livery picture.");
+        var donor = ConvertedIn(folder);
+        if (donor == null)
+        {
+            var (texture, store) = StoreTexture.New(StoreTexture.Vehicles);
+            donor = new(texture, store, Size, Size, 99);
+        }
         var file = ConvertedFile(build);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, JsonSerializer.Serialize(donor, Json));
@@ -210,95 +206,12 @@ public static class Liveries
         {
             ["texture"] = donor.Texture,
             ["size"] = donor.Width,
-            ["textureOut"] = Path.Combine(build, donor.Store.Replace('/', Path.DirectorySeparatorChar), donor.Texture + ".png"),
+            ["textureOut"] = StoreTexture.FileIn(build, donor.Store, donor.Texture),
         };
     }
 
-    private static Dictionary<string, Donor?>? _donors;
-
     /// <summary>A store texture's store, size and format (DXGI).</summary>
     public sealed record Donor(string Texture, string Store, int Width, int Height, int Format);
-
-    /// <summary>
-    /// A texture for a livery's picture: a base colour map only props no map places use (the game never shows it), in a
-    /// props store, <see cref="Size"/> square, in a format with alpha (BC3 or BC7), taken by no other livery or own
-    /// model of the mods in the projects folder. Any of them: the first would be the same one in mods made on two PCs.
-    /// Null when there is none left.
-    /// </summary>
-    public static async Task<Donor?> FreeTextureAsync(string folder, string vehicle)
-    {
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var mod in Directory.EnumerateDirectories(S.ProjectsFolder).Append(folder))
-            {
-                taken.UnionWith(OwnModels.TexturesIn(mod));
-                if (ConvertedIn(mod) is { } converted) taken.Add(converted.Texture);
-                foreach (var p in LiveryProject.AllIn(mod))
-                    if (!(Path.GetFullPath(mod).Equals(Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase) && p.Vehicle == vehicle) && p.Texture != null)
-                        taken.Add(p.Texture);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        var known = Path.Combine(WorkDir, "donors.json");
-        if (_donors == null)
-        {
-            try { _donors = File.Exists(known) ? JsonSerializer.Deserialize<Dictionary<string, Donor?>>(await File.ReadAllTextAsync(known)) : null; }
-            catch (JsonException) { }
-            _donors ??= new();
-        }
-        Dictionary<string, Donor?> read = _donors;
-        var unseen = (await Backend.MapTexturesAsync("levels.rpf/levels/americas/props/")).Select(t => t.Texture).Where(t => !taken.Contains(t)).ToArray();
-        var mixed = unseen.ToArray();
-        Random.Shared.Shuffle(mixed);
-        async Task<Donor?> FirstAsync(string[] textures, int tries)
-        {
-            foreach (var texture in textures)
-            {
-                if (!read.TryGetValue(texture, out var donor))
-                {
-                    if (--tries < 0) break;
-                    donor = await ReadDonorAsync(texture);
-                    read[texture] = donor;
-                }
-                if (donor is { Width: Size, Height: Size, Format: 77 or 78 or 98 or 99 }) return donor;
-            }
-            return null;
-        }
-        try
-        {
-            // should none of those tried at random do, then in the list's order
-            return await FirstAsync(mixed, 60) ?? await FirstAsync(unseen, 200);
-        }
-        finally
-        {
-            Directory.CreateDirectory(WorkDir);
-            await File.WriteAllTextAsync(known, JsonSerializer.Serialize(read));
-        }
-    }
-
-    /// <summary>A store texture's size and format, from vicerpf's DDS of it.</summary>
-    private static async Task<Donor?> ReadDonorAsync(string texture)
-    {
-        var tmp = Path.Combine(WorkDir, "dds");
-        foreach (var store in PropStores)
-        {
-            var full = Path.Combine(S.GameFolder, store.Replace('/', Path.DirectorySeparatorChar));
-            await Vicerpf.ConvertDdsAsync(full + "/" + texture, tmp);
-            var dds = Path.Combine(tmp, Path.GetFileName(store), texture + ".dds");
-            if (!File.Exists(dds)) continue;
-            try
-            {
-                var b = new byte[148];
-                await using (var f = File.OpenRead(dds)) _ = await f.ReadAsync(b);
-                int h = BitConverter.ToInt32(b, 12), w = BitConverter.ToInt32(b, 16);
-                int format = b[84] == 'D' && b[85] == 'X' && b[86] == '1' && b[87] == '0' ? BitConverter.ToInt32(b, 128) : 0;
-                return new Donor(texture, store, w, h, format);
-            }
-            finally { File.Delete(dds); }
-        }
-        return null;
-    }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 }

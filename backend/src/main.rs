@@ -84,6 +84,8 @@ mod bank;
 mod car_convert;
 mod collision;
 mod decor;
+mod fabric;
+mod hairdye;
 mod fitted;
 mod fivem;
 mod forza;
@@ -93,6 +95,7 @@ mod forza_sound;
 mod fsb5;
 mod garment;
 mod garment_source;
+mod gtav_sound;
 mod geometry_edit;
 mod grains;
 mod index;
@@ -121,6 +124,8 @@ mod xma;
 mod xma_tables;
 
 fn main() {
+    // which strands a hair style is made of stands in the archive's table of contents
+    let _ = sixng_core::hairlink::CONTENTS.set(toc::hashes);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(value) => {
@@ -655,12 +660,6 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             wheel::build(&args.path("game")?, names, &args.path("model")?, args.opt("as")?, args.flag("tyre"), args.flag("flip"), face, args.opts.get("mesh").map(String::as_str), &args.path("out")?)?
         }
 
-        // Base colour maps that only unplaced props use: an own model's picture can take one's place.
-        "map-textures" => {
-            let names = args.opts.get("names").map(PathBuf::from);
-            map::texture_donors(&args.path("game")?, &args.path("work")?, names, args.opt("under")?)?
-        }
-
         // Props of an archive that no map places, which an own model can take the place of (see map-own --as).
         "map-donors" => {
             let names = args.opts.get("names").map(PathBuf::from);
@@ -735,7 +734,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             json!({ "cars": rows.len() })
         }
         // The engine of a Forza car (forza_sound.rs): what it is heard with, and the changes that give it to a game car.
-        "forza-engine" => forza_sound::look(Path::new(args.word(0, "car.zip")?), args.opts.get("packs").map(Path::new), args.opts.get("stock").map(Path::new))?,
+        "forza-engine" => forza_sound::look(Path::new(args.word(0, "car.zip")?), args.opts.get("packs").map(Path::new), args.opts.get("stock").map(Path::new), args.opts.get("beside").map(Path::new))?,
         "forza-engine-plan" => {
             let ctx = Ctx::from(&args)?;
             let names = args.opts.get("names").map(PathBuf::from);
@@ -991,6 +990,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                     let clip = args.word(1, "clip")?;
                     let (parsed, report) = if args.opts.contains_key("plan") {
                         let p = plan()?;
+                        let d = anim::with_new_clips(d, &p.clips)?;
                         let (bytes, report) = anim::apply(&ctx.game, &d, &p.clips)?;
                         (anim::Dict::from_bytes(&d.id, bytes)?.parsed, json!(report))
                     } else {
@@ -1012,6 +1012,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 _ => anim::build(&ctx.game, &ctx.work, args.opts.get("names").map(PathBuf::from), &plan()?, &args.path("out")?)?,
             }
         }
+
+        // GTA V clothes in a folder (fivem/clothes.rs)
+        "fivem-clothes" => fivem::clothes::list(Path::new(args.word(0, "folder")?))?,
 
         // Clothes from outside the game (garment.rs): what is in a file, which of the game's can be replaced, and the
         // new one, as a picture and as files for a mod.
@@ -1060,7 +1063,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
 
         // The Sound Editor's (sounds.rs).
         "sound-look" => sounds::look(&args.path("file")?)?,
-        "sound-index" | "sound-wav" | "sound-try" | "sound-build" | "sound-engine" => {
+        "sound-index" | "sound-wav" | "sound-try" | "sound-build" | "sound-engine" | "sound-set-up" => {
             let ctx = Ctx::from(&args)?;
             let names = args.opts.get("names").map(PathBuf::from);
             let plan = || -> Result<Vec<u8>> {
@@ -1070,6 +1073,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             match command.as_str() {
                 "sound-index" => sounds::index(&ctx.game, names, &ctx.index_dir())?,
                 "sound-wav" => sounds::wav(&ctx.game, names, args.opt("bank")?, args.opt("id")?, &args.path("out")?)?,
+                "sound-set-up" => sounds::set_up(&ctx.game, names, args.opt("car")?)?,
                 "sound-engine" => sounds::engine(&ctx.game, names, &ctx.index_dir(), args.opt("car")?, args.opts.get("mod").map(Path::new), &args.path("out")?)?,
                 "sound-try" => sounds::attempt(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
                 _ => sounds::build(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,

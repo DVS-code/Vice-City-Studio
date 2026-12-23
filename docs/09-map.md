@@ -83,7 +83,7 @@ The .glb is copied into the mod's folder (for an .obj, the .glb made of it). Whe
 
 What to know:
 
-- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, at the size of the game texture it takes the place of (one that only objects no map places use), so keep the important detail large. A material with no picture or colour is drawn in the game's grey concrete. Up to 63 materials a model.
+- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, 1024 by 1024 pixels, and is a new one of its own. A material with no picture or colour is drawn in the game's grey concrete. Up to 63 materials a model.
 - **Cut-outs**: where a picture's alpha is see-through (leaves, fences, a truss drawn on a flat card), the game leaves that part out, when its material isn't set to Opaque (in Blender: Alpha Clip or Alpha Blend). Half see-through parts are drawn either solid or not at all, not as glass.
 - Each material is built as a model of its own, all placed together: the game draws one picture per model.
 - Export with the faces pointing out (Blender's default). A face turned inward is drawn dark.

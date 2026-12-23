@@ -204,6 +204,36 @@ pub fn find(x: &[f32], speeds: Speeds, was: &Grains) -> Result<Grains> {
     finish(x, &follow(x, speeds), was)
 }
 
+/// A recording and its turns with only as many of them, evenly picked, as `seconds` hold: the same engine through the same speeds,
+/// sooner. Each turn that follows one it didn't is faded in from what did (3 ms at most). None: it is no longer than that, or
+/// would have too few left.
+pub fn thin(x: &[f32], g: &Grains, seconds: f32) -> Option<(Vec<f32>, Grains)> {
+    let n = g.grains.len();
+    let keep = (n as f32 * seconds * RATE / x.len().max(1) as f32) as usize;
+    if keep >= n || keep < 8 {
+        return None;
+    }
+    let start = |i: usize| (g.grains[i].at as usize).min(x.len());
+    // the last turn stays: what comes after it is its end
+    let picked: Vec<usize> = (0..keep).map(|k| k * (n - 1) / (keep - 1)).collect();
+    let mut out: Vec<f32> = x[..start(picked[0])].to_vec();
+    let mut turns = Vec::with_capacity(keep);
+    for (k, &i) in picked.iter().enumerate() {
+        let (from, to) = (start(i), if i + 1 < n { start(i + 1) } else { x.len() });
+        turns.push((out.len() as u32, g.grains[i].pitch));
+        out.extend_from_slice(&x[from..to]);
+        let Some(before) = k.checked_sub(1).map(|k| picked[k] + 1).filter(|b| *b != i) else { continue };
+        let (was, len) = (start(before), (to - from).min(4 * 96) / 4);
+        let at = out.len() - (to - from);
+        for m in 0..len {
+            let w = (m + 1) as f32 / (len + 1) as f32;
+            out[at + m] = out[at + m] * w + x.get(was + m).copied().unwrap_or(0.0) * (1.0 - w);
+        }
+    }
+    let grains = known(&out, &turns, g).ok()?;
+    Some((out, grains))
+}
+
 /// Makes a recording that goes through `speeds` in `seconds` from one that stays at `steady`.
 pub fn sweep(x: &[f32], steady: f32, speeds: Speeds, seconds: f32, was: &Grains) -> Result<(Vec<f32>, Grains)> {
     ensure!(x.len() > RATE as usize / 2, "the recording is too short for an engine: it needs half a second at least");
@@ -238,6 +268,17 @@ pub fn sweep(x: &[f32], steady: f32, speeds: Speeds, seconds: f32, was: &Grains)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thinned_engine_goes_through_the_same_speeds() {
+        let turns: Vec<(u32, f32)> = (0..400).map(|i| (i * 1000, 10.0 + i as f32 * 0.1)).collect();
+        let x: Vec<f32> = (0..404_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let g = Grains { grains: turns.iter().map(|t| Grain { at: t.0, pitch: t.1, peak: 0.5, around: 0.5 }).collect(), loops: vec![vec![0, 1]] };
+        let (y, h) = thin(&x, &g, 5.0).unwrap();
+        assert!((y.len() as f32 / RATE - 5.0).abs() < 0.3, "{} s", y.len() as f32 / RATE);
+        assert!((h.grains[0].pitch, h.grains[h.grains.len() - 1].pitch) == (10.0, turns[399].1) && h.grains.windows(2).all(|w| w[0].at < w[1].at && w[0].pitch < w[1].pitch));
+        assert!(h.loops.len() == 1 && thin(&x, &g, 60.0).is_none());
+    }
 
     /// Eight cylinders, none quite like the next, through a pipe.
     fn engine(seconds: f32, from: f32, to: f32) -> (Vec<f32>, Vec<f32>) {

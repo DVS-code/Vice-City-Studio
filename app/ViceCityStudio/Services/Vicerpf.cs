@@ -76,9 +76,8 @@ public static class Vicerpf
         ToolRunner.RunAsync(Exe, WithExe("vehicles", game, "-o", json), S.GameFolder);
 
     /// <summary>Writes what WindowStickers reads, and the stickers' pictures (PNG).</summary>
-    /// <param name="free">the list of the pictures there are for own ones</param>
-    public static Task<ToolResult> StickersAsync(string game, string json, string free, string pictures) =>
-        ToolRunner.RunAsync(Exe, WithExe("stickers", game, "-o", json, "--free", free, "--pictures", pictures), S.GameFolder);
+    public static Task<ToolResult> StickersAsync(string game, string json, string pictures) =>
+        ToolRunner.RunAsync(Exe, WithExe("stickers", game, "-o", json, "--pictures", pictures), S.GameFolder);
 
     /// <summary>Joins a ped's parts into one rigged glTF on the bones of <paramref name="skeleton"/>.</summary>
     public static Task<ToolResult> ConvertJoinAsync(string archive, IEnumerable<string> patterns, string skeleton, string outFolder,
@@ -123,14 +122,21 @@ public static class Vicerpf
         ToolRunner.RunAsync(Exe, WithExe("mod", "init", modFolder, "--name", name, "--game", S.GameFolder), S.GameFolder, Tidy(log), Tidy(log));
 
     /// <summary>vicerpf <c>mod addon</c>: an add-on car <paramref name="name"/>, a copy of <paramref name="donor"/>, written into
-    /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own. <paramref name="sound"/>: the car whose sound it has (0x...).</summary>
-    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, string? changes = null, bool infoOnly = false, string? sound = null, Action<string>? log = null)
+    /// <paramref name="modFolder"/>; <paramref name="models"/>: built models of the donor to use in place of its own. <paramref name="sound"/>: the car whose sound it has (0x...).
+    /// <paramref name="title"/>: its name in the game, the maker first.</summary>
+    public static Task<ToolResult> ModAddonAsync(string modFolder, string donor, string name, string? models, string? changes = null, bool infoOnly = false, string? sound = null, string? title = null, Action<string>? log = null)
     {
         var args = WithExe("mod", "addon", S.GameFolder, "--like", donor, "--name", name, "-o", modFolder);
         if (models != null) args.AddRange(new[] { "--models", models });
         if (changes != null) args.AddRange(new[] { "--changes", changes });
         if (infoOnly) args.Add("--info-only");
         if (sound != null) args.AddRange(new[] { "--sound", sound });
+        if (title != null)
+        {
+            var words = title.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            args.AddRange(new[] { "--title", words[^1] });
+            if (words.Length > 1) args.AddRange(new[] { "--maker", words[0] });
+        }
         return ToolRunner.RunAsync(Exe, args, S.GameFolder, Tidy(log), Tidy(log));
     }
 
@@ -161,7 +167,7 @@ public static class Vicerpf
 
     /// <summary>What vicerpf writes from the same mods, as it says in mods.json (<c>WRITER</c> in third_party/vicerpf/src/mods.rs; the two go up
     /// together). Archives of a lower one are built again: up to 1, the game crashed on records added to its data files.</summary>
-    private const int Writer = 3;
+    private const int Writer = 4;
 
     private static bool OfThisWriter(JsonObject state) => state["writer"]?.GetValue<int>() >= Writer;
 

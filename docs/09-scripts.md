@@ -61,6 +61,8 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 - `player.outfit("3ba7edf3")`: puts an outfit on; the [Outfit Editor](11-outfits.md) shows its id
 - `player.vehicle()`, `player.enter(car)`: the car you are in, or puts you into one
 - `player.walk_in(car)`: walks to the car and gets in by the door
+- `player.animation(group, clip)`: plays an animation once. `true` after them repeats it, a second `true` moves only the arms and chest, and a number
+  after that is the speed. `player.animation()` stops it. **Copy for a script** in the [Animation Editor](11-animations.md) gives the names
 
 **Vehicles and other things**
 
@@ -81,6 +83,8 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
   middle of a thing (metres to the side, forward, up). `r, g, b` after the size (0 to 1) colour it, if the effect takes
   a colour. `fx.play` does the same for effects that scripts have loaded, and `fx.list()` lists those
 - `ped.spawn("player_story000_00", x, y, z, heading)`: puts a person there. It gives back `false` while the model loads: ask again
+- `ped.outfit(person, id)`: puts an outfit on Jason (`player_story000_01`) or Lucia (`player_story000_00`) after `ped.spawn`; they are invisible until they have one. Without an id they get a look of the game's own. Other people stay invisible: the game doesn't load their clothes
+- `ped.animation(person, group, clip)`: the same as `player.animation`, for somebody else
 - `entity.position(car)`, `entity.move(car, x, y, z)`, `entity.turn(car, 90)`, `entity.heading(car)`, `entity.delete(car)`: where a thing is
 - `model.info("prop_am_utilitypole_02a")`: whether the game has that model, whether it is loaded, and its kind
 - `object.spawn("prop_am_utilitypole_02a", x, y, z, heading)`: puts a prop there. It works only while a prop of that
@@ -99,6 +103,6 @@ A loop needs a `wait`, or the game stands still. A script that never waits is st
 ## What to know
 
 - The functions of the game work with version 1.0.2.1 of the Xbox build. With another, scripts run without them, and the log says so.
-- `camera.look`, `camera.off`, `vehicle.speed`, `vehicle.shop`, `vehicle.item`, `fx.fire` and `ped.spawn` have been checked in the game.
+- `camera.look`, `camera.off`, `vehicle.speed`, `vehicle.shop`, `vehicle.item`, `fx.fire`, `ped.spawn` and `player.animation` have been checked in the game.
 - Scripts can't read or write files of the PC, or start programs.
 - Story mode only.

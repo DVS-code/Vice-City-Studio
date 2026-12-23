@@ -6,17 +6,16 @@
 //!
 //! So a picture of the user's needs no change to the garment's model: its place on the cloth, said in centimetres on
 //! the front or the back, becomes a matrix; the pictures of a side become one sheet; a preset is added that is
-//! LEONIDA's with that matrix and sheet; and the item gets the tag. The sheet goes in the place of a picture of the
-//! stores that no preset names (`Spare`; a store's textures can be replaced, not added to).
+//! LEONIDA's with that matrix and sheet; and the item gets the tag. The sheet is added to the
+//! decorations' texture stores (`own_texture`).
 //!
 //! Checked offline only: the matrix of LEONIDA, worked out here, puts it where a screenshot of the game has it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sixng_core::meta7a::joaat;
 
 use crate::presets::{ARCHIVE, Blocks, u32_at, u64_at};
 use crate::toc;
@@ -89,6 +88,13 @@ pub struct Sheet {
     /// `x = a u + c v + e`, `y = b u + d v + f`: from the garment's UVs to the picture, (0, 0) its top left corner
     pub matrix: [f32; 6],
     pub picture: PathBuf,
+    /// The set of UVs it is laid by: clothes have the second for it.
+    #[serde(default = "second")]
+    pub set: usize,
+}
+
+fn second() -> usize {
+    1
 }
 
 /// Where a matrix puts a place of the UVs.
@@ -109,7 +115,7 @@ pub struct Cloth {
 }
 
 /// A picture as it lies on a side. Places are as one looks at that side: x to the right, y up, in metres.
-struct Layer {
+pub struct Layer {
     picture: image::RgbaImage,
     centre: V2,
     size: V2,
@@ -120,6 +126,11 @@ struct Layer {
 }
 
 impl Layer {
+    /// All of a picture, straight, about `centre`.
+    pub fn flat(picture: image::RgbaImage, centre: V2, size: V2) -> Self {
+        Layer { picture, centre, size, sin: 0.0, cos: 1.0, mirror: false, strength: 1.0 }
+    }
+
     /// The picture's colour at a place, its alpha multiplied in.
     fn at(&self, p: V2) -> [f32; 4] {
         let d = [p[0] - self.centre[0], p[1] - self.centre[1]];
@@ -253,18 +264,20 @@ fn fit(pairs: &[(V2, V2)]) -> Option<([f64; 6], f64)> {
     best
 }
 
-/// The pictures on each side of `cloth` as sheets, written into `folder`.
-pub fn sheets(cloth: &Cloth, prints: &[Print], folder: &Path) -> Result<Vec<Sheet>> {
+/// The pictures on each side of `cloth` as sheets, written into `folder`. `own`: what it has there of its own, under them.
+pub fn sheets(cloth: &Cloth, own: &[(&str, Layer)], prints: &[Print], folder: &Path) -> Result<Vec<Sheet>> {
     let mut out = Vec::new();
     for (side, sign) in [("Front", 1.0f32), ("Back", -1.0)] {
         let mine: Vec<&Print> = prints.iter().filter(|p| p.enabled && p.side.eq_ignore_ascii_case(side)).collect();
-        if mine.is_empty() {
+        let under = own.iter().find(|o| o.0 == side).map(|o| &o.1);
+        if mine.is_empty() && under.is_none() {
             continue;
         }
         let places = cloth.visible(sign);
         ensure!(places.len() >= 6, "the garment has no {}", side.to_lowercase());
         let (lo, hi) = places.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), (p, _)| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
-        let layers = mine.iter().map(|p| layer(p, lo, hi)).collect::<Result<Vec<_>>>()?;
+        let made = mine.iter().map(|p| layer(p, lo, hi)).collect::<Result<Vec<_>>>()?;
+        let layers: Vec<&Layer> = under.into_iter().chain(&made).collect();
 
         // the sheet: about all of them, with an edge that stays clear, for what lies past it repeats it
         let (mut from, mut to) = ([f32::MAX; 2], [f32::MIN; 2]);
@@ -288,11 +301,11 @@ pub fn sheets(cloth: &Cloth, prints: &[Print], folder: &Path) -> Result<Vec<Shee
         let (w, h) = (size[0] as f64, size[1] as f64);
         let matrix = [m[0] / w, -m[1] / h, m[2] / w, -m[3] / h, (m[4] - corner[0] as f64) / w, (corner[1] as f64 - m[5]) / h].map(|v| v as f32);
 
-        let picture = draw(&layers, corner, size);
+        let picture = draw(&layers, corner, size, if under.is_some() { 2 * SHEET } else { SHEET });
         std::fs::create_dir_all(folder)?;
         let at = folder.join(format!("{}.png", side.to_lowercase()));
         picture.save(&at).with_context(|| format!("writing {}", at.display()))?;
-        out.push(Sheet { side: side.to_owned(), matrix, picture: at });
+        out.push(Sheet { side: side.to_owned(), matrix, picture: at, set: second() });
     }
     Ok(out)
 }
@@ -313,9 +326,9 @@ fn layer(p: &Print, lo: V2, hi: V2) -> Result<Layer> {
 }
 
 /// The layers over each other, the first underneath.
-fn draw(layers: &[Layer], corner: V2, size: V2) -> image::RgbaImage {
+fn draw(layers: &[&Layer], corner: V2, size: V2, pixels: u32) -> image::RgbaImage {
     use rayon::prelude::*;
-    let n = SHEET as usize;
+    let n = pixels as usize;
     // enough samples a pixel that a large picture made small isn't rough
     let finest = layers.iter().map(|l| l.picture.width() as f32 / l.size[0] * size[0] / n as f32).fold(1.0, f32::max);
     let side = (finest.ceil() as usize).clamp(2, 4);
@@ -376,6 +389,8 @@ const LIKE: u32 = 0x5dfe_a7f7;
 /// A preset, and where its things are.
 const PRESET: usize = 224;
 const NAME: usize = 4;
+const KIND: usize = 8;
+const SET: usize = 12;
 const MATRIX: usize = 32;
 const ZONE: usize = 108;
 const SIZES: usize = 150;
@@ -384,6 +399,8 @@ const NAMES: usize = 176;
 /// A layer of one, the same.
 const LAYER: usize = 320;
 const PICTURES: usize = 8;
+const INKS: usize = 68;
+const FLAGS: usize = 208;
 const OPACITY: usize = 212;
 const LAYER_MATRIX: usize = 224;
 const NAMED: usize = 32;
@@ -395,7 +412,6 @@ pub struct Decorations {
     b: Blocks,
     /// where the root's list of presets is said
     list: usize,
-    used: HashSet<u64>,
 }
 
 impl Decorations {
@@ -407,23 +423,10 @@ impl Decorations {
     pub fn read(d: Vec<u8>) -> Result<Self> {
         let b = Blocks::read(d)?;
         let root = b.kinds.iter().position(|k| *k == ROOT).context("the decorations have no root")?;
-        let mut new = Self { list: b.blocks[root].0 + LIST, b, used: HashSet::new() };
+        let new = Self { list: b.blocks[root].0 + LIST, b };
         let like = new.find(LIKE)?.context("the decorations don't have the one that new ones are made from")?;
         let layer = new.b.place(u64_at(&new.b.d, like + LAYERS + 8)?)?.1;
         ensure!(u32_at(&new.b.d, like + LAYERS)? >= 1 && u64_at(&new.b.d, layer + PICTURES)? != 0, "the decorations are laid out in another way");
-        for i in 0..new.count()? {
-            let p = new.preset(i)?;
-            let n = u32_at(&new.b.d, p + LAYERS)? as usize;
-            if n == 0 {
-                continue;
-            }
-            let at = new.b.place(u64_at(&new.b.d, p + LAYERS + 8)?)?.1;
-            for k in 0..n {
-                for t in 0..5 {
-                    new.used.insert(u64_at(&new.b.d, at + k * LAYER + PICTURES + 8 * t)?);
-                }
-            }
-        }
         Ok(new)
     }
 
@@ -443,11 +446,6 @@ impl Decorations {
             }
         }
         Ok(None)
-    }
-
-    /// Is a picture one of some preset's?
-    pub fn shows(&self, picture: u64) -> bool {
-        self.used.contains(&picture)
     }
 
     /// Adds preset `new`: `picture` on clothes of `zone`, laid by `matrix`.
@@ -492,7 +490,6 @@ impl Decorations {
         self.grow(block, &preset)?;
         self.b.d[self.list..self.list + 4].copy_from_slice(&(n as u32 + 1).to_le_bytes());
         self.b.d[self.list + 4..self.list + 8].copy_from_slice(&(n as u32 + 1).to_le_bytes());
-        self.used.insert(picture);
         Ok(())
     }
 
@@ -510,56 +507,156 @@ impl Decorations {
     }
 }
 
-// ---- where the sheets go ----
+/// A preset as it is shown: where on the UVs its pictures lie, how much each covers, and what it is for.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Shown {
+    pub zone: u32,
+    /// which of the model's sets of UVs its matrices take
+    set: usize,
+    /// drawn into the skin, and not on it as make-up is
+    ink: bool,
+    pub layers: Vec<Laid>,
+}
 
-/// What names pictures of the decorations' stores besides the decorations: the fabrics of clothes, which need them, and
-/// the small pictures of goods in the shops, which can spare one.
-const FABRICS: &str = "data/pedgarmentpresets_v2.zmt";
-const SWATCHES: &str = "data/dynamic_art/shop_swatches.zmt";
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Laid {
+    matrix: [f32; 6],
+    picture: u64,
+    strength: f32,
+    /// Three colours for a picture that is a mask, as opacity, value, saturation and hue; the picture has colours of its own where the first
+    /// one's opacity is 0.
+    inks: [u32; 3],
+    /// Which of them are the garment's own colour in place of that.
+    own: [bool; 3],
+}
 
-/// Pictures of the decorations' stores that no decoration names, of a sheet's size: store (as a mod names it) and
-/// hash. First those nothing names at all, then those of the shops. `index` is the folder of the models' texture index.
-pub struct Spare(Vec<(String, u64)>, Vec<(String, u64)>);
+/// The colour of a mask's place, as the screen shows it: the first ink, and by its red and its blue the second and the third; its green is
+/// the shade, with 128 for none. Its alpha says how much of it there is.
+fn inked(px: [u8; 4], inks: &[[f32; 4]; 3]) -> [u8; 4] {
+    let [r, g, b] = [px[0], px[1], px[2]].map(|v| f32::from(v) / 255.0);
+    let mixed = |k: usize| {
+        let c = inks[0][k] + (inks[1][k] - inks[0][k]) * r;
+        c + (inks[2][k] - c) * b
+    };
+    let shade = |k: usize| (mixed(k) * g * 2.0 * 255.0).round().clamp(0.0, 255.0) as u8;
+    [shade(0), shade(1), shade(2), (mixed(3) * f32::from(px[3])).round().clamp(0.0, 255.0) as u8]
+}
 
-impl Spare {
-    pub fn open(game: &Path, names: Option<PathBuf>, index: &Path, presets: &Decorations) -> Result<Self> {
-        let models = sixng_core::texusers::TexUsers::load(&index.join("texture_users.jsonl.gz")).map_err(|e| anyhow::anyhow!("the textures' index: {e}"))?;
-        let reader = toc::Reader::new(game, names)?;
-        let named = |file: &str| -> Result<HashSet<u64>> {
-            let d = toc::read(&reader, &game.join(ARCHIVE), file)?;
-            Ok((0..d.len().saturating_sub(7)).step_by(4).filter_map(|at| u64_at(&d, at).ok()).collect())
+/// A colour as the presets have it (0xAAVVSSHH).
+fn ink(c: u32) -> [f32; 4] {
+    let [a, v, s, h] = c.to_be_bytes().map(|b| f32::from(b) / 255.0);
+    let part = |n: f32| {
+        let k = (n + h * 6.0) % 6.0;
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    [part(5.0), part(3.0), part(1.0), a]
+}
+
+/// The zones of a person's skin; those of clothes are kinds of them ("tshirts", "pants").
+pub const UPPER_BODY: u32 = 0x3817_131d;
+pub const LOWER_BODY: u32 = 0x4492_5bfd;
+pub const HEADS: u32 = 0x378a_d10c;
+
+impl Decorations {
+    fn shown(&self) -> Result<BTreeMap<u32, Shown>> {
+        let d = &self.b.d;
+        let flat = |at: usize| -> Result<[f32; 6]> {
+            let v = |k: usize| Ok::<f32, anyhow::Error>(f32::from_bits(u32_at(d, at + 4 * k)?));
+            Ok([v(0)?, v(1)?, v(4)?, v(5)?, v(8)?, v(9)?])
         };
-        let (fabrics, swatches) = (named(FABRICS)?, named(SWATCHES)?);
-        let folder = game.join("data").join("ttdb").join("peds");
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?.filter_map(|e| Some(e.ok()?.path())).collect();
-        files.sort();
-        let (mut free, mut shops) = (Vec::new(), Vec::new());
-        for f in files {
-            let name = f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            if !name.starts_with("decorations_") || !name.ends_with(".ttpf") {
-                continue;
-            }
-            let store = sixng_core::ttpf::Ttpf::open(&f).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            for t in &store.textures {
-                // BC3 (as the game's own prints) or BC7, both in sRGB and with an alpha
-                let fits = (t.width, t.height) == (SHEET, SHEET) && [78, 99].contains(&t.dxgi_format);
-                if fits && !presets.shows(t.hash) && !fabrics.contains(&t.hash) && !models.by_texture.contains_key(&t.hash) {
-                    if swatches.contains(&t.hash) { &mut shops } else { &mut free }.push((format!("data/ttdb/peds/{name}"), t.hash));
+        let mut out = BTreeMap::new();
+        for i in 0..self.count()? {
+            let p = self.preset(i)?;
+            let n = u32_at(d, p + LAYERS)? as usize;
+            let mut layers = Vec::new();
+            if n > 0 {
+                let at = self.b.place(u64_at(d, p + LAYERS + 8)?)?.1;
+                let all = flat(p + MATRIX)?;
+                for l in (0..n).map(|k| at + k * LAYER) {
+                    let picture = u64_at(d, l + PICTURES)?;
+                    if picture != 0 {
+                        let flags = u32_at(d, l + FLAGS)?;
+                        let inks = [u32_at(d, l + INKS)?, u32_at(d, l + INKS + 4)?, u32_at(d, l + INKS + 8)?];
+                        layers.push(Laid { matrix: after(&all, &flat(l + LAYER_MATRIX)?), picture, strength: f32::from_bits(u32_at(d, l + OPACITY)?), inks, own: [0, 1, 2].map(|k| flags & 4 << k != 0) });
+                    }
                 }
             }
+            let zone = u32_at(d, p + ZONE)?;
+            let skin = [UPPER_BODY, LOWER_BODY, HEADS].contains(&zone);
+            out.insert(u32_at(d, p + NAME)?, Shown { zone, set: u32_at(d, p + SET)? as usize & 0xFF, ink: skin && u32_at(d, p + KIND)? & 0xFF == 1, layers });
         }
-        ensure!(free.len() + shops.len() > 0, "the game has no picture to put yours in the place of");
-        free.sort_by_key(|o| o.1);
-        shops.sort_by_key(|o| o.1);
-        Ok(Self(free, shops))
+        Ok(out)
     }
+}
 
-    /// One for what is called `key`, not given out before.
-    pub fn take(&mut self, key: &str) -> Result<(String, u64)> {
-        let from = if self.0.is_empty() { &mut self.1 } else { &mut self.0 };
-        ensure!(!from.is_empty(), "a mod can't have more pictures on clothes than this");
-        Ok(from.remove(joaat(key) as usize % from.len()))
+/// First `a`, then `b`.
+fn after(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
+    let turn = |x: f32, y: f32| [b[0] * x + b[2] * y, b[1] * x + b[3] * y];
+    let (u, v, e) = (turn(a[0], a[1]), turn(a[2], a[3]), place(b, [a[4], a[5]]));
+    [u[0], u[1], v[0], v[1], e[0], e[1]]
+}
+
+/// The game's own decorations by name, kept in the work folder.
+pub fn known(game: &Path, work: &Path) -> Option<&'static BTreeMap<u32, Shown>> {
+    static ALL: std::sync::OnceLock<Option<BTreeMap<u32, Shown>>> = std::sync::OnceLock::new();
+    let make = || crate::wear::kept(game, work, "decorations4_", || Decorations::open(game, None)?.shown());
+    ALL.get_or_init(|| make().inspect_err(|e| eprintln!("the decorations: {e:#}")).ok()).as_ref()
+}
+
+impl Shown {
+    /// Its pictures as files under the work folder, for `Glb::print`, the lowest first. `cloth`: the colours of the garment's materials.
+    pub fn sheets(&self, game: &Path, work: &Path, cloth: &[Option<[u8; 3]>]) -> Vec<Sheet> {
+        let folder = work.join("prints");
+        let file = |l: &Laid| -> Option<PathBuf> {
+            let (picture, strength) = (l.picture, l.strength.clamp(0.0, 1.0));
+            let mask = l.own.contains(&true) || l.inks.iter().any(|c| c >> 24 != 0);
+            // that the first ink is the first material's colour, and so on, is a guess
+            let of_cloth = |k: usize| cloth.get(k).copied().flatten().or_else(|| cloth.iter().flatten().next().copied()).unwrap_or([170; 3]);
+            let inks: [[f32; 4]; 3] = [0, 1, 2].map(|k| {
+                if l.own[k] {
+                    let [r, g, b] = of_cloth(k).map(|v| f32::from(v) / 255.0);
+                    [r, g, b, 1.0]
+                } else {
+                    ink(l.inks[k])
+                }
+            });
+            let mark = inks.iter().flatten().fold(0u32, |h, v| h.wrapping_mul(16_777_619) ^ (v * 255.0) as u32);
+            let of = if mask { format!("_{mark:08x}{}", if self.ink { "_ink" } else { "" }) } else { String::new() };
+            let at = folder.join(format!("{picture:016x}_{:02}{of}.png", (strength * 100.0).round()));
+            if !at.is_file() {
+                let (store, t) = sixng_core::ttpf::global(game).get(picture)?;
+                // a finer one than is seen is only slow
+                let level = (t.width.max(t.height) / SHEET).max(1).ilog2().min(3);
+                let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t).ok()?, level).ok()?;
+                let mut px = image::RgbaImage::from_raw(w, h, rgba)?;
+                for p in px.pixels_mut() {
+                    if mask {
+                        // the skin's colour goes through ink
+                        let there = if self.ink { 0.55 } else { 1.0 };
+                        let [r, g, b, a] = inked(p.0, &inks);
+                        p.0 = [(f32::from(r) * there) as u8, (f32::from(g) * there) as u8, (f32::from(b) * there) as u8, a];
+                    }
+                    p.0[3] = (f32::from(p.0[3]) * strength).round() as u8;
+                }
+                std::fs::create_dir_all(&folder).ok()?;
+                let aside = at.with_extension(format!("{}.part.png", std::process::id()));
+                px.save(&aside).ok()?;
+                std::fs::rename(&aside, &at).ok()?;
+            }
+            Some(at)
+        };
+        self.layers.iter().filter_map(|l| Some(Sheet { side: String::new(), matrix: l.matrix, picture: file(l)?, set: self.set })).collect()
     }
+}
+
+// ---- where the sheets go ----
+
+/// The store and key of a picture of a mod's own among the decorations: the key starts with "VCS", which none of the
+/// game's does, and goes on with the picture's own mark, so two mods only share one when it is the same picture. The
+/// store is the one the key's last bits say, as the game looks for it there only.
+pub fn own_texture(bytes: &[u8]) -> (String, u64) {
+    let key = 0x56_4353 << 40 | mark(bytes) & 0xFF_FFFF_FFFF;
+    (format!("data/ttdb/peds/decorations_{}_3.ttpf", key & 3), key)
 }
 
 /// Tells one picture from another.
@@ -607,10 +704,23 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_is_drawn_in_the_inks_of_its_preset() {
+        let near = |a: [f32; 4], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+        // grey, as BLAQUEURS on a jumper, and the blue-green of a tattoo
+        assert!(near(ink(0xffd0_0000), [0.816; 3]), "{:?}", ink(0xffd0_0000));
+        let [r, g, b, _] = ink(0xff65_977d);
+        assert!(r < 0.17 && g > 0.39 && b > 0.35, "{r} {g} {b}");
+        // the third isn't there: nothing is drawn where it would be
+        let inks = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]];
+        assert_eq!((inked([0, 128, 0, 9], &inks), inked([255, 128, 0, 9], &inks), inked([0, 64, 255, 9], &inks)), ([255, 0, 0, 9], [0, 255, 0, 9], [0, 0, 128, 0]));
+        assert_eq!(after(&[2.0, 0.0, 0.0, 2.0, 1.0, 0.0], &[1.0, 0.0, 0.0, 3.0, 0.0, 1.0]), [2.0, 0.0, 0.0, 6.0, 1.0, 1.0]);
+    }
+
+    #[test]
     fn a_picture_lies_where_it_is_put_and_the_right_way_round() {
         let at = picture("place");
         let c = shirt();
-        let all = sheets(&c, &[print(at.join("p.png"), "Front"), print(at.join("p.png"), "Back")], &at).unwrap();
+        let all = sheets(&c, &[], &[print(at.join("p.png"), "Front"), print(at.join("p.png"), "Back")], &at).unwrap();
         assert_eq!(all.len(), 2);
         for (s, sign, middle) in [(&all[0], 1.0, 0.487), (&all[1], -1.0, 0.62)] {
             let img = image::open(&s.picture).unwrap().to_rgba8();
@@ -631,7 +741,7 @@ mod tests {
     #[test]
     fn what_is_clear_has_the_colour_beside_it() {
         let at = picture("edge");
-        let all = sheets(&shirt(), &[print(at.join("p.png"), "Front")], &at).unwrap();
+        let all = sheets(&shirt(), &[], &[print(at.join("p.png"), "Front")], &at).unwrap();
         let img = image::open(&all[0].picture).unwrap().to_rgba8();
         assert_eq!(img.get_pixel(200, 1000).0, [255, 0, 0, 0]);
         std::fs::remove_dir_all(&at).unwrap();
@@ -679,10 +789,5 @@ mod tests {
                 assert_eq!(old[a..a + layers], d.b.d[b..b + layers]);
             }
         }
-        let index = PathBuf::from(std::env::var("VCS_INDEX").expect("VCS_INDEX"));
-        let mut spare = Spare::open(&game, Some(PathBuf::from("../data/names.txt")), &index, &before).unwrap();
-        println!("{} pictures nothing names, {} of the shops", spare.0.len(), spare.1.len());
-        let (a, b) = (spare.take("a").unwrap(), spare.take("a").unwrap());
-        assert!(a != b && !before.shows(a.1) && !before.shows(b.1));
     }
 }

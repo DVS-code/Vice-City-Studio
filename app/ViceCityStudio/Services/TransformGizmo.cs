@@ -23,6 +23,8 @@ public interface IViewCamera
     Vector2? Project(Vector3 point);
     Vector3 Position { get; }
     Vector3 Forward { get; }
+    /// <summary>How much less it sees than the usual 45 degrees: 1 for those.</summary>
+    float Narrowness => 1;
 }
 
 public sealed class TransformGizmo
@@ -65,7 +67,7 @@ public sealed class TransformGizmo
         bool show = pivot != null && _mode != GizmoMode.None;
         Root.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) { Paint?.Clear(); _built = false; return; }
-        float scale = MathF.Max(0.001f, Vector3.Distance(camera.Position, pivot!.Value) * 0.24f);
+        float scale = MathF.Max(0.001f, Vector3.Distance(camera.Position, pivot!.Value) * 0.24f * camera.Narrowness);
         if (_built && Vector3.DistanceSquared(pivot.Value, _pivot) < 1e-10f && MathF.Abs(scale / _scale - 1) < 1e-3f) return;
         _pivot = pivot.Value;
         _scale = scale;

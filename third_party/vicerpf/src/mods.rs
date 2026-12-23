@@ -513,8 +513,8 @@ const CACHE_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// What is written from the same mods: raised when that changes, so an archive an earlier vicerpf built isn't taken for
 /// one that is as it should be. 2: what is added to a PSO resource starts where a struct would (`Doc::unit`; before, the
-/// game crashed on it). The app's own check before an install reads it from mods.json (`Vicerpf.Writer`).
-const WRITER: u32 = 3;
+/// game crashed on it). 4: a new car's model that is longer than its donor's is padded too (it could crash the game). The app's own check before an install reads it from mods.json (`Vicerpf.Writer`).
+const WRITER: u32 = 4;
 
 fn file_fingerprint(path: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Result<bool> {
     let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;

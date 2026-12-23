@@ -225,6 +225,28 @@ impl Riding for zrox::Player<'_> {
     }
 }
 
+/// Puts the outfit that is value `i` on somebody: its id as text or number.
+fn wear(g: &Game<'_>, who: &zrox::Ped<'_>, v: &In<'_>, i: usize) -> Result<(), String> {
+    let outfit = match v.at(i).kind {
+        TEXT => u32::from_str_radix(v.text(i)?, 16).map_err(|_| "an outfit is given by its id, like 3ba7edf3".to_string())?,
+        _ => v.int(i)? as u32,
+    };
+    // the game's list of ready-made outfits of this model, else its clothing commands
+    if who.wear_outfit(outfit).map_err(e)? {
+        return Ok(());
+    }
+    // it holds the whole look: the body, the hair and the clothes
+    let look = zrox::appearance::Outfit::new(g).map_err(e)?;
+    if look.add(g, zrox::appearance::Item { hash: outfit, variant: 0 }).is_err() {
+        look.release(g);
+        return Err(format!("this character has no outfit {outfit:08x}"));
+    }
+    for item in look.items(g) {
+        zrox::log!("outfit {outfit:08x}: {:08x} {:08x} {:?}", item.hash, item.variant, g.prepare_item(item));
+    }
+    look.apply_whole(g, who, move |_, r| Ok(zrox::log!("outfit {outfit:08x}: {r:?}"))).map_err(e)
+}
+
 fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
     let none = Ok(Vec::new());
     Ok(match name {
@@ -290,30 +312,19 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
             g.player().map_err(e)?.give_weapon(w, if v.has(1) { v.int(1)? as u32 } else { 250 }).map_err(e)?;
             return none;
         }
-        "player_outfit" => {
-            let outfit = match v.at(0).kind {
-                TEXT => u32::from_str_radix(v.text(0)?, 16).map_err(|_| "an outfit is given by its id, like 3ba7edf3".to_string())?,
-                _ => v.int(0)? as u32,
-            };
-            let me = g.player().map_err(e)?;
-            // the game's list of ready-made outfits of this model, else its clothing commands
-            if me.wear_outfit(outfit).map_err(e)? {
-                return none;
-            }
-            // it holds the whole look: the body, the hair and the clothes
-            let look = zrox::appearance::Outfit::new(g).map_err(e)?;
-            if look.add(g, zrox::appearance::Item { hash: outfit, variant: 0 }).is_err() {
-                look.release(g);
-                return Err(format!("this character has no outfit {outfit:08x}"));
-            }
-            for item in look.items(g) {
-                zrox::log!("outfit {outfit:08x}: {:08x} {:08x} {:?}", item.hash, item.variant, g.prepare_item(item));
-            }
-            look.apply_whole(g, &me, move |_, r| Ok(zrox::log!("outfit {outfit:08x}: {r:?}"))).map_err(e)?;
+        "player_outfit" => { wear(g, &*g.player().map_err(e)?, v, 0)?; return none }
+        // the same for a person: entity, outfit; without one, a look of the game's own for that model (one that was just spawned has none)
+        "ped_outfit" => {
+            let who = g.ped_from_handle(v.entity(0)?).ok_or("that person is gone")?;
+            if v.has(1) { wear(g, &who, v, 1)? } else { who.random_look().map_err(e)? }
             return none;
         }
         "player_wears" => {
-            let look = zrox::appearance::Outfit::of(g, &*g.player().map_err(e)?).map_err(e)?;
+            // the player, or a person
+            let who = if v.has(0) { Some(g.ped_from_handle(v.entity(0)?).ok_or("that person is gone")?) } else { None };
+            let me = if who.is_none() { Some(g.player().map_err(e)?) } else { None };
+            let worn: &zrox::Ped<'_> = match (&who, &me) { (Some(p), _) => p, (_, Some(p)) => p, _ => return none };
+            let look = zrox::appearance::Outfit::of(g, worn).map_err(e)?;
             let items: Vec<String> = look.items(g).iter().map(|i| format!("{:08x} {:08x}", i.hash, i.variant)).collect();
             look.release(g);
             alloc::vec![Out::Text(items.join("\n"))]
@@ -464,6 +475,23 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
             Err(zrox::Error::ModelStreaming) => alloc::vec![Out::Bool(false)],
             Err(error) => return Err(e(error)),
         },
+        // a clip on a person: entity, clip dictionary and clip (names or hashes), again and again, arms and chest only, speed.
+        // False while the dictionary loads (ask again). Without a dictionary the person stops what they do
+        "ped_animation" => {
+            let who = g.ped_from_handle(v.entity(0)?).ok_or("that person is gone")?;
+            if !v.has(1) {
+                who.stop_now().map_err(e)?;
+                return none;
+            }
+            let hash = |i: usize| Ok::<u32, String>(if v.at(i).kind == INT { v.int(i)? as u32 } else { zrox::hash::joaat(&v.text(i)?.to_ascii_lowercase()) });
+            let mut play = zrox::extra::PlayAnim::new(hash(1)?, hash(2)?, v.on(3), v.on(4), false);
+            // seconds, not GTA V's weight a second: 8 faded in over 8 s (game run an0)
+            (play.blend_in, play.blend_out, play.blend_out_alt) = (0.25, 0.25, 0.25);
+            if v.has(5) {
+                play.rate = v.num(5)?.clamp(0.05, 20.0);
+            }
+            alloc::vec![Out::Bool(who.play_anim(&play).map_err(e)?)]
+        }
         // the mod shop's categories and options (engine, exhaust, turbo too): lines "item category fitted"; From VITrainer
         "vehicle_shop" => {
             let lines: Vec<String> = vehicle(g, v, 0)?.shop_items().map_err(e)?.iter().map(|i| format!("{:08x} {:08x} {}", i.hash, i.slot, i.installed as u8)).collect();

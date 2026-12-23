@@ -160,19 +160,6 @@ public static class Backend
         return node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true)).ToList();
     }
 
-    /// <summary>A store texture no one sees: its hash, store (under the game folder), size, and whether it keeps alpha.</summary>
-    public sealed record UnseenTexture(string Texture, string? Store, uint Width, uint Height, bool Alpha);
-
-    /// <summary>Base colour maps only props no map places use (see <c>map-textures</c>): own models' pictures go there.</summary>
-    public static async Task<List<UnseenTexture>> MapTexturesAsync(string under)
-    {
-        var args = Common("map-textures");
-        args.AddRange(new[] { "--under", under });
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), "Finding textures no one sees");
-        return node["textures"]!.AsArray().Select(t => new UnseenTexture(t!["texture"]!.GetValue<string>(), t["store"]?.GetValue<string>(),
-            t["width"]?.GetValue<uint>() ?? 0, t["height"]?.GetValue<uint>() ?? 0, t["alpha"]?.GetValue<bool>() ?? false)).ToList();
-    }
-
     /// <summary>The props of an archive in levels.rpf placed a few times, with their placements (see <c>map-donors</c>).</summary>
     public static async Task<JsonNode> MapDonorsAsync(string archive)
     {
