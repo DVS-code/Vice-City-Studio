@@ -29,7 +29,7 @@ public static class Community
         "https://vicecitymodz.com";
 
     /// <summary>The site's categories, as it names them and as they are shown.</summary>
-    public static readonly (string Id, string Label)[] Categories = { ("cars", "Cars"), ("parts", "Parts"), ("liveries", "Liveries"), ("menus", "Menus"), ("other", "Other") };
+    public static readonly (string Id, string Label)[] Categories = { ("cars", "Cars"), ("parts", "Parts"), ("liveries", "Liveries"), ("menus", "Menus"), ("characters", "Characters"), ("animations", "Animations"), ("other", "Other") };
 
     private static readonly HttpClient Http = Client();
 
