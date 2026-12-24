@@ -681,7 +681,7 @@ pub(crate) fn colour(look: &str) -> [f32; 4] {
 /// How far in from an end of the car its lamps reach, in metres.
 const LAMP_DEEP: f32 = 1.0;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Shape {
     pos: Vec<[f32; 3]>,
     nrm: Vec<[f32; 3]>,
@@ -698,6 +698,48 @@ impl Shape {
     fn mirror(&mut self) {
         self.pos.iter_mut().chain(&mut self.nrm).for_each(|v| v[0] = -v[0]);
         self.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
+
+    /// Its triangles that `first` says so of, by their number, and the others.
+    fn split(&self, first: impl Fn(usize) -> bool) -> [Shape; 2] {
+        let of = |want: bool| {
+            let mut to = Shape::default();
+            let mut at: HashMap<u32, u32> = HashMap::new();
+            for (_, t) in self.idx.chunks_exact(3).enumerate().filter(|(n, _)| first(*n) == want) {
+                for &i in t {
+                    let v = *at.entry(i).or_insert_with(|| {
+                        to.pos.push(self.pos[i as usize]);
+                        to.nrm.push(self.nrm[i as usize]);
+                        to.uv.extend(self.uv.get(i as usize));
+                        to.pic.extend(self.pic.get(i as usize));
+                        to.pos.len() as u32 - 1
+                    });
+                    to.idx.push(v);
+                }
+            }
+            to
+        };
+        [of(true), of(false)]
+    }
+
+    /// Which of its pieces each triangle is of: triangles that share a corner are of one.
+    fn pieces(&self) -> Vec<u32> {
+        fn root(of: &mut [u32], mut i: u32) -> u32 {
+            while of[i as usize] != i {
+                of[i as usize] = of[of[i as usize] as usize];
+                i = of[i as usize];
+            }
+            i
+        }
+        let mut of: Vec<u32> = (0..self.pos.len() as u32).collect();
+        for t in self.idx.chunks_exact(3) {
+            let a = root(&mut of, t[0]);
+            for &i in &t[1..] {
+                let b = root(&mut of, i);
+                of[b as usize] = a;
+            }
+        }
+        self.idx.chunks_exact(3).map(|t| root(&mut of, t[0])).collect()
     }
 
     /// Its triangles in front of `front` on the car `m` puts it on, those between, and those behind `rear`.
@@ -814,6 +856,86 @@ impl Scene {
             })
             .collect()
     }
+}
+
+/// The squares a hood is looked at in from above, in metres, and how far under and over it what lies on it may be.
+const SQUARE: f32 = 0.03;
+const UNDER: f32 = 0.06;
+const OVER: f32 = 0.15;
+
+/// The top of some shapes in each square, seen from above.
+fn tops<'a>(shapes: impl Iterator<Item = &'a Shape>) -> HashMap<(i32, i32), f32> {
+    let mut map: HashMap<(i32, i32), f32> = HashMap::new();
+    for s in shapes {
+        for t in s.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| s.pos[t[k] as usize]);
+            let far = |p: [f32; 3], q: [f32; 3]| (p[0] - q[0]).abs().max((p[2] - q[2]).abs());
+            // close enough that no square is missed
+            let n = (far(a, b).max(far(b, c)).max(far(c, a)) / SQUARE * 1.5).ceil().clamp(1.0, 200.0) as usize;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let p: [f32; 3] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u + (c[k] - a[k]) * v);
+                    let top = map.entry(((p[0] / SQUARE).floor() as i32, (p[2] / SQUARE).floor() as i32)).or_insert(f32::MIN);
+                    *top = top.max(p[1]);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// The hoods that come in the file of another upgrade: a mod's front bumper can be its whole kit. Such a hood is made one of its
+/// own (`Tag::Upgrade(n, "bonnet")`), so that it opens and the car's own goes for it, instead of both being on the car.
+/// `kind`: what each upgrade is of. Returns the upgrades that have one.
+fn hoods_of(sets: &mut BTreeMap<Option<Tag>, Shapes>, kind: &[&str], original: &[bool]) -> Vec<usize> {
+    let body = |s: &Shapes| s.iter().filter(|(k, _)| matches!(k.1, "Paint" | "Carbon")).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+    let of = |want: &dyn Fn(&Tag) -> bool| sets.iter().filter(|s| s.0.as_ref().is_some_and(want)).flat_map(|s| body(s.1)).collect::<Vec<_>>();
+    // the hood on the car, or the one a mod took off it
+    let mut hood = tops(of(&|t| *t == Tag::Unit("bonnet".into(), false)).iter());
+    if hood.is_empty() {
+        hood = tops(of(&|t| matches!(t, Tag::Upgrade(n, k) if k == "bonnet" && original[*n])).iter());
+    }
+    if hood.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (n, kind) in kind.iter().enumerate().filter(|(_, k)| !matches!(**k, "kit" | "bonnet" | "body")) {
+        let tag = Some(Tag::Upgrade(n, kind.to_string()));
+        let Some(shapes) = sets.get(&tag) else { continue };
+        let mut on: Shapes = BTreeMap::new();
+        let mut off: Shapes = BTreeMap::new();
+        for (key, s) in shapes {
+            let pieces = s.pieces();
+            let mut areas: HashMap<u32, (f32, f32)> = HashMap::new();
+            for (t, piece) in s.idx.chunks_exact(3).zip(&pieces) {
+                let [a, b, c] = [0, 1, 2].map(|k| s.pos[t[k] as usize]);
+                let (u, v): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+                let x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                let area = x.iter().map(|x| x * x).sum::<f32>().sqrt();
+                let mid: [f32; 3] = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0);
+                let there = hood.get(&((mid[0] / SQUARE).floor() as i32, (mid[2] / SQUARE).floor() as i32)).is_some_and(|top| (top - UNDER..top + OVER).contains(&mid[1]));
+                let sum = areas.entry(*piece).or_default();
+                *sum = (sum.0 + area, sum.1 + if there { area } else { 0.0 });
+            }
+            let [mine, rest] = s.split(|t| areas[&pieces[t]].1 > areas[&pieces[t]].0 * 0.85);
+            if !mine.idx.is_empty() {
+                on.entry(("Hood".into(), key.1)).or_default().add(&mine, &IDENTITY);
+            }
+            if !rest.idx.is_empty() {
+                off.insert(key.clone(), rest);
+            }
+        }
+        // a scoop or a badge on the hood is none
+        let over = tops(body(&on).iter());
+        if hood.keys().filter(|k| over.contains_key(k)).count() * 10 < hood.len() * 7 {
+            continue;
+        }
+        sets.insert(tag, off);
+        sets.insert(Some(Tag::Upgrade(n, "bonnet".into())), on);
+        found.push(n);
+    }
+    found
 }
 
 impl Model {
@@ -973,6 +1095,14 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
     }
     told["printed"] = json!(printed);
     sets.values_mut().for_each(|s| s.retain(|_, s| !s.idx.is_empty()));
+
+    // a mod's bumper can bring its own hood
+    for n in hoods_of(&mut sets, &up.list.iter().map(|u| u.kind).collect::<Vec<_>>(), &up.list.iter().map(|u| u.original).collect::<Vec<_>>()) {
+        if let Some(takes) = told["upgrades"][n]["takes"].as_array_mut().filter(|t| !t.contains(&json!("bonnet"))) {
+            takes.push(json!("bonnet"));
+        }
+        told["upgrades"][n]["hood"] = json!(true);
+    }
 
     // an upgrade has the detail of one part, whatever a mod brings
     let mut totals: HashMap<usize, usize> = HashMap::new();
@@ -1558,6 +1688,24 @@ mod tests {
         assert!((b.1[1] - 0.33).abs() < 1e-4 && (b.1[0] - 0.24).abs() < 1e-4 && b.0[0].abs() < 1e-4);
         let top = pos.iter().position(|p| (p[1] - 0.33).abs() < 1e-5 && p[2].abs() < 1e-5).unwrap();
         assert!(nrm[top][1] > 0.8, "{:?}", nrm[top]);
+    }
+
+    /// A mod's kit in one file: its hood is told from its bumper by where it lies, and a scoop alone is no hood.
+    #[test]
+    fn a_kits_hood_is_its_own() {
+        let plate = |x: f32, y: f32, (z0, z1): (f32, f32)| Shape { pos: vec![[-x, y, z0], [x, y, z0], [x, y, z1], [-x, y, z1]], nrm: vec![[0.0, 1.0, 0.0]; 4], idx: vec![0, 2, 1, 0, 3, 2], ..Default::default() };
+        let key = || ("Body".to_string(), "Paint");
+        let mut kit = plate(0.75, 0.52, (0.8, 2.1));
+        kit.add(&plate(0.9, 0.1, (2.0, 2.3)), &IDENTITY);
+        let mut sets: BTreeMap<Option<Tag>, Shapes> = BTreeMap::new();
+        sets.insert(Some(Tag::Unit("bonnet".into(), false)), [(key(), plate(0.75, 0.5, (0.8, 2.1)))].into());
+        sets.insert(Some(Tag::Upgrade(0, "bumper_f".into())), [(key(), kit)].into());
+        sets.insert(Some(Tag::Upgrade(1, "bumper_f".into())), [(key(), plate(0.2, 0.55, (1.2, 1.6)))].into());
+        assert_eq!(hoods_of(&mut sets, &["bumper_f", "bumper_f"], &[false, false]), [0]);
+        let (hood, bumper) = (&sets[&Some(Tag::Upgrade(0, "bonnet".into()))], &sets[&Some(Tag::Upgrade(0, "bumper_f".into()))]);
+        assert_eq!((hood.len(), hood[&("Hood".to_string(), "Paint")].idx.len(), hood[&("Hood".to_string(), "Paint")].pos[0][1]), (1, 6, 0.52));
+        assert_eq!((bumper[&key()].idx.len(), bumper[&key()].pos[0][1]), (6, 0.1));
+        assert_eq!(sets[&Some(Tag::Upgrade(1, "bumper_f".into()))][&key()].idx.len(), 6);
     }
 
     #[test]

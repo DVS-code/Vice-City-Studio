@@ -42,7 +42,9 @@
 //!   model-uv        <in> --virt N --before <glb> --gltf <glb> --out <file>   (the model with the UVs of a changed glTF)
 //!   model-uv-read   <in> --virt N --before <glb> --out <glb>           (the UVs of a changed model, in its glTF)
 //!   name-hash       <name>..                                   (name64, as part-scene names the add-on models)
-//!   wheel-build     --game G --model wheel.glb --as rim_street_035|tyre_car_001 [--tyre] [--flip] [--mesh WheelLF] [--face low|high]
+//!   livery-guide    <entry> --game G --car car.glb --out layout.png [--from a.zft] [--hide 1,2] [--windows]: the picture liveries are laid out on
+//!   livery-template --over layout.png --out template.png: the same, large, to paint on
+//!   wheel-build     --game G --model wheel.glb --as rim_street_035|tyre_car_001 [--tyre] [--flip] [--mesh WheelLF] [--face low|high] [--paints 246,244,237]
 //!                   --out <mod folder>
 //!                   (a rim, or with --tyre the tyre, of a glTF in the place of that wheel model: wheel.rs)
 //!   forza-wheel     <wheel.zip|car.zip> --out <glb>            (a Forza wheel, one group a material: forza.rs `wheel`)
@@ -163,7 +165,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car", "original"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car", "original", "windows"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -678,7 +680,14 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 Some("low") => Some(false),
                 Some(other) => bail!("--face is low or high, not {other}"),
             };
-            wheel::build(&args.path("game")?, names, &args.path("model")?, args.opt("as")?, args.flag("tyre"), args.flag("flip"), face, args.opts.get("mesh").map(String::as_str), &args.path("out")?)?
+            let colours = match args.opts.get("paints") {
+                None => None,
+                Some(list) => {
+                    let n: Vec<u8> = list.split(',').map(str::parse).collect::<std::result::Result<_, _>>().context("--paints takes three numbers")?;
+                    Some(<[u8; 3]>::try_from(n).map_err(|_| anyhow::anyhow!("--paints takes three numbers"))?)
+                }
+            };
+            wheel::build(&args.path("game")?, names, &args.path("model")?, args.opt("as")?, args.flag("tyre"), args.flag("flip"), face, args.opts.get("mesh").map(String::as_str), colours, &args.path("out")?)?
         }
 
         // Props of an archive that no map places, which an own model can take the place of (see map-own --as).
@@ -927,13 +936,14 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let game = args.path("game")?;
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;
             let hide = args.list("hide").iter().map(|b| b.parse::<u32>()).collect::<Result<Vec<_>, _>>().context("--hide: bones by their number")?;
-            livery::guide(&reader, &game, args.word(0, "entry")?, args.opts.get("from").map(Path::new), &args.path("car")?, &hide, &args.path("out")?)?
+            livery::guide(&reader, &game, args.word(0, "entry")?, args.opts.get("from").map(Path::new), &args.path("car")?, &hide, args.flag("windows"), &args.path("out")?)?
         }
         "livery-compose" => {
             let plan = args.path("plan")?;
             let plan: livery::Plan = serde_json::from_slice(&std::fs::read(&plan).with_context(|| format!("reading {}", plan.display()))?).context("--plan")?;
             livery::preview(&plan, &args.path("over")?, &args.path("out")?, args.opts.get("picture").map(PathBuf::from).as_deref())?
         }
+        "livery-template" => livery::template(&args.path("over")?, &args.path("out")?)?,
         "livery-build" => {
             let game = args.path("game")?;
             let reader = toc::Reader::new(&game, args.opts.get("names").map(PathBuf::from))?;

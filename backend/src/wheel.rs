@@ -218,6 +218,20 @@ fn paints_of(d: &[u8], virt: usize, g: usize, m: &GeomMesh, of: &[usize]) -> Res
     Ok(votes.into_iter().filter_map(|(mat, v)| v.into_iter().max_by_key(|e| (e.1, e.0)).map(|e| (mat, e.0))).collect())
 }
 
+/// With the paint numbers a vehicle has for its rims' three colours: the material with the most area takes the first, the
+/// next one the second, the others the third.
+fn by_area(m: &GeomMesh, of: &[usize], colours: [u8; 3]) -> HashMap<usize, u8> {
+    let mut area: HashMap<usize, f64> = of.iter().map(|&o| (o, 0.0)).collect();
+    for t in m.idx.chunks_exact(3) {
+        let p = [t[0], t[1], t[2]].map(|v| m.pos[v as usize]);
+        let c = ms::cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        *area.entry(of[t[0] as usize]).or_default() += c.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+    }
+    let mut order: Vec<(usize, f64)> = area.into_iter().collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    order.into_iter().enumerate().map(|(i, (mat, _))| (mat, colours[i.min(2)])).collect()
+}
+
 /// `m` with at most `want` triangles (and what fits in a geometry).
 fn lighter(m: &GeomMesh, want: usize) -> GeomMesh {
     let used = m.pos.len();
@@ -240,9 +254,9 @@ fn lighter(m: &GeomMesh, want: usize) -> GeomMesh {
 /// Puts the rim (or with `tyre` the tyre) of `glb_path` in the place of the wheel model `slot` (as `rim_street_035`,
 /// its three files), written into the mod folder `out` under levels.rpf. `flip` turns it the other way along its axle,
 /// for a rim whose face was not told right. With `mesh`, only the meshes of that name are read (a converted Forza car's
-/// `WheelLF`).
+/// `WheelLF`). `colours`: see `by_area`; without, each material takes the paint of the old rim's part nearest to it.
 #[allow(clippy::too_many_arguments)]
-pub fn build(game: &Path, names: Option<PathBuf>, glb_path: &Path, slot: &str, tyre: bool, flip: bool, face: Option<bool>, mesh: Option<&str>, out: &Path) -> Result<Value> {
+pub fn build(game: &Path, names: Option<PathBuf>, glb_path: &Path, slot: &str, tyre: bool, flip: bool, face: Option<bool>, mesh: Option<&str>, colours: Option<[u8; 3]>, out: &Path) -> Result<Value> {
     ensure!(!slot.is_empty() && slot.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--as names a wheel model, as rim_street_035");
     ensure!(slot.starts_with(if tyre { "tyre_" } else { "rim_" }), "a {} goes in the place of a {} model", if tyre { "tyre" } else { "rim" }, if tyre { "tyre_" } else { "rim_" });
     let glb = std::fs::read(glb_path).with_context(|| format!("reading {}", glb_path.display()))?;
@@ -279,7 +293,10 @@ pub fn build(game: &Path, names: Option<PathBuf>, glb_path: &Path, slot: &str, t
             let Some(&main) = geoms.iter().max_by_key(|&&g| tris(&l, g)) else { continue };
             let stock = tris(&l, main);
             if paints.is_none() && !tyre {
-                let p = paints_of(&d, virt, l.buffers[main].g, full, of)?;
+                let p = match colours {
+                    Some(c) => by_area(full, of, c),
+                    None => paints_of(&d, virt, l.buffers[main].g, full, of)?,
+                };
                 full.paint = of.iter().map(|m| p.get(m).copied()).collect();
                 paints = Some(p);
             }
@@ -399,6 +416,20 @@ mod tests {
         assert!(format!("{err}").contains("isn't one wheel"), "{err}");
     }
 
+    #[test]
+    fn the_largest_material_takes_the_first_colour() {
+        // four triangles of the materials 0 to 3, each larger than the one before
+        let mut m = GeomMesh::default();
+        let mut of = Vec::new();
+        for i in 0..4u32 {
+            let s = (i + 1) as f32;
+            m.pos.extend([[0.0; 3], [0.0, s, 0.0], [0.0, 0.0, s]]);
+            m.idx.extend([3 * i, 3 * i + 1, 3 * i + 2]);
+            of.extend([i as usize; 3]);
+        }
+        assert_eq!(by_area(&m, &of, [246, 244, 237]), HashMap::from([(3, 246), (2, 244), (1, 237), (0, 237)]));
+    }
+
     /// UNVERIFIED in the game here: the game's own rim_street_035 put in its own place (VCS_WHEEL_TEST = the game folder;
     /// the glTF vicerpf wrote of rim_street_035_hi in VCS_WHEEL_GLB).
     #[test]
@@ -407,7 +438,7 @@ mod tests {
         let (Ok(game), Ok(glb)) = (std::env::var("VCS_WHEEL_TEST"), std::env::var("VCS_WHEEL_GLB")) else { return };
         let out = std::env::temp_dir().join("vcs-wheel-test");
         let _ = std::fs::remove_dir_all(&out);
-        let r = build(Path::new(&game), None, Path::new(&glb), "rim_street_035", false, false, None, None, &out).unwrap();
+        let r = build(Path::new(&game), None, Path::new(&glb), "rim_street_035", false, false, None, None, None, &out).unwrap();
         println!("{}", serde_json::to_string_pretty(&r).unwrap());
         assert_eq!(r["entries"].as_array().unwrap().len(), 3);
     }

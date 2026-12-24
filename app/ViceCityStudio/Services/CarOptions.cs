@@ -92,6 +92,7 @@ public static class CarOptions
     {
         var kind = u.Slot != null && SlotOf(SlotNamed(u.Slot)) is var slot && slot != Other ? slot.Name : KindName(u.Kind);
         if (u.Original) return $"Forza's own {kind.ToLowerInvariant()}";
+        if (u.Kind is not ("bonnet" or "kit") && u.Takes.Contains("bonnet")) kind += " and hood";   // the mod's kit is in one file
         var own = u.Label.Replace("__slod", "");
         foreach (var stem in new[] { "hood", "bumperf", "bumperr", "bumper", "skirtl", "skirtr", "skirt", "wing", "spoiler", "rollcage", "splitter", "diffuser", "canards", "canard", "exhaust", "fenders", "fender" })
             if (own.Equals(stem, StringComparison.OrdinalIgnoreCase)) { own = ""; break; }

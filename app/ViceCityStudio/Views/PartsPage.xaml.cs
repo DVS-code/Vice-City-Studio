@@ -562,6 +562,7 @@ public sealed partial class PartsPage : Page
             NameBox.Text = $"{vehicle.Name}-parts";
             SetAddOn(null);
             CleanCheck.IsChecked = false;
+            ShowPaint();
             _engine = null;
             ResultBar.IsOpen = false;
             FillBones();
@@ -726,6 +727,11 @@ public sealed partial class PartsPage : Page
         if (p.Finish == GaugesFinish) return new SDX.Color4(0.02f, 0.02f, 0.022f, 1);
         var finish = p.Option != null && p.Finish is null or LiveryFinish ? PaintFinish : p.Finish ?? p.Replaces.FirstOrDefault() ?? p.Bone;
         if (LampFinishes.FirstOrDefault(f => f.Ids[0] == finish) is { } lamp) return lamp.Colour;
+        if (finish == PaintFinish && _project?.Colour is { } colour)
+        {
+            var (r, g, b) = VehiclePaint.Bytes(colour);
+            return new SDX.Color4(r / 255f, g / 255f, b / 255f, 1);
+        }
         if (finish.StartsWith('#') && finish != PaintFinish)
             return PartFinishes.Of(finish) is { } known ? Rgb(known.Colour) : new SDX.Color4(0.09f, 0.09f, 0.09f, 1);
         if (PartNames.Group(finish) == "Glass") return new SDX.Color4(0.08f, 0.1f, 0.12f, 0.5f);
@@ -827,7 +833,7 @@ public sealed partial class PartsPage : Page
         RedoButton.IsEnabled = ready && _project!.CanRedo;
         ResetAllButton.IsEnabled = ready && (OnPlates ? !Look.IsStock : OnLights ? _project!.Parts.Any(p => p.Light && p.IsEdited)
             : OnUpgrades ? !_project!.IsConverted && _project.Parts.Any(p => p.Option != null && p.IsChanged) : _project!.IsChanged);
-        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
+        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null || _project.Colour != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
             && (AddOnName is not { } addOn || Vehicles.AddOnProblem(addOn, _project.Vehicle) == null);
         ModeBar.Visibility = _project != null && !OnPlates && !OnAnims ? Visibility.Visible : Visibility.Collapsed;
         HintText.Text = _project == null ? "" : OnPlates ? "Drag: look around  ·  Shift+drag: pan" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
@@ -1528,6 +1534,46 @@ public sealed partial class PartsPage : Page
 
     private void Clean_Click(object sender, RoutedEventArgs e) => SavedAs = null;
 
+    // ---------- the colour the game paints the car ----------
+
+    private bool _paintFilling;
+
+    private void Paint_Opening(object? sender, object e)
+    {
+        var (r, g, b) = _project?.Colour is { } own ? VehiclePaint.Bytes(own) : VehiclePaint.Screen(_paint ?? "808080");
+        _paintFilling = true;
+        PaintPicker.Color = Windows.UI.Color.FromArgb(255, r, g, b);
+        _paintFilling = false;
+    }
+
+    private void Paint_Changed(ColorPicker sender, ColorChangedEventArgs a)
+    {
+        if (!_paintFilling) SetPaint($"{a.NewColor.R:X2}{a.NewColor.G:X2}{a.NewColor.B:X2}");
+    }
+
+    private void PaintReset_Click(object sender, RoutedEventArgs e) => SetPaint(null);
+
+    /// <summary>Every one of these cars in the game is of this colour (RRGGBB as on the screen), or of the game's.</summary>
+    private void SetPaint(string? colour)
+    {
+        if (_project == null || _working) return;
+        _paint = colour == null ? null : VehiclePaint.Linear(colour);
+        _project.Colour = colour;
+        SavedAs = null;
+        ShowPaint();
+        Sync();
+        UpdateButtons();
+    }
+
+    private void ShowPaint()
+    {
+        var own = _project?.Colour;
+        PaintResetButton.IsEnabled = own != null;
+        var (r, g, b) = VehiclePaint.Bytes(own ?? "000000");
+        PaintSwatch.Background = own != null ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b)) : null;
+        PaintText.Text = own != null ? $"Paint colour: #{own}" : "Paint colour: the game's";
+    }
+
     private void AddOn_Changed(object sender, RoutedEventArgs e)
     {
         // the boxes tell late of what was put in when the mod was opened
@@ -1732,6 +1778,7 @@ public sealed partial class PartsPage : Page
             await CarOptions.WriteAsync(changes, project.Vehicle, _options, project.HidesOf,
                 project.Parts.Where(p => project.IsConverted && !p.IsStock && p.OnCar && !p.Hidden).Select(p => p.Bone).ToHashSet());
             await Plates.WriteAsync(build, changes, project.Vehicle, project.Plate, PlatePlaces().Any(p => p.Bone == "plate_r"), PlatePlaces().Any(p => p.Bone == "plate_f"));
+            await VehiclePaint.WriteAsync(build, changes, project.Vehicle, project.Colour);
             await changes.SaveAsync();
             _engineSaid = null;
             if (_engine != null || again)
@@ -1865,6 +1912,8 @@ public sealed partial class PartsPage : Page
             NameBox.Text = Path.GetFileName(folder);
             SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), PartProject.TitleOf(Path.Combine(folder, PartProject.FileName)));
             CleanCheck.IsChecked = PartProject.CleanOf(Path.Combine(folder, PartProject.FileName));
+            _project!.Colour = PartProject.ColourOf(Path.Combine(folder, PartProject.FileName));
+            ShowPaint();
             if (_project != null) _project.SeatsDown = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);
             FillBones();

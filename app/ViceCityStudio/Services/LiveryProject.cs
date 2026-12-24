@@ -25,17 +25,23 @@ public sealed record LiveryLayer
     public float Turn { get; init; }
     public float Strength { get; init; } = 1;
 
+    /// <summary>Of a picture painted on the template (<see cref="Whole"/>): where each view's paint is on it, in shares of its width and height.</summary>
+    public float[][]? Sheet { get; init; }
+
+    /// <summary>The view of a picture that is the whole layout, painted on the template.</summary>
+    public const string Whole = "sheet";
+
     public static readonly (string Key, string Title)[] Views =
     {
         ("sides", "Both sides"), ("left", "Left side"), ("right", "Right side"), ("top", "Top"),
-        ("front", "Front"), ("back", "Back"), ("ends", "Front and back"),
+        ("front", "Front"), ("back", "Back"), ("ends", "Front and back"), (Whole, "Whole car (template)"),
     };
 
     [JsonIgnore]
     public string Name => Title.Length > 0 ? Title : System.IO.Path.GetFileName(File);
 
     [JsonIgnore]
-    public string Where => $"{Views.FirstOrDefault(v => v.Key == View).Title ?? View}{(Cover ? ", covers it" : $", {Size:0.##} m wide")}{(Enabled ? "" : ", hidden")}";
+    public string Where => $"{Views.FirstOrDefault(v => v.Key == View).Title ?? View}{(View == Whole ? "" : Cover ? ", covers it" : $", {Size:0.##} m wide")}{(Enabled ? "" : ", hidden")}";
 }
 
 /// <summary>
@@ -48,6 +54,8 @@ public sealed class LiveryProject
     public int Version { get; init; } = CurrentVersion;
     public string Vehicle { get; init; } = "";
     public List<LiveryLayer> Layers { get; init; } = new();
+    /// <summary>The pictures go on the windows' glass too.</summary>
+    public bool Windows { get; set; }
     /// <summary>The store texture the picture goes into (16 hex digits) and its store, once built.</summary>
     public string? Texture { get; set; }
     public string? Store { get; set; }

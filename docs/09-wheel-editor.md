@@ -42,11 +42,11 @@ picture shows the car at its new height.
 - **From a file** takes a `.glb` file with one wheel, or a Forza rim's or car's `.zip`.
 - **From Forza Horizon 6** lists Forza's aftermarket rims, then its cars: pick a rim, or a car for its own wheel.
   The Studio finds the game where Steam or the Xbox app put it; otherwise pick its folder in the list. Forza's rims
-  keep their pieces (spokes, lip, centre cap, nuts), and each piece takes the paint of the part of the game's rim
-  nearest to it. Forza's tyres can't be taken.
+  keep their pieces (spokes, lip, centre cap, nuts). Forza's tyres can't be taken.
+- **Colour**, **Second colour** and **Third colour** go by the rim's materials: the largest one takes the first, the next the second, the rest the third.
 - In a file with rim and tyre together, the parts named tyre, tire, rubber or tread are the tyre; without such names, the
   outer ring is. Brakes, calipers and discs are left out.
-- The model is turned so that its face points out and fitted to the game's wheel size. Its colour is the rim colour above.
+- The model is turned so that its face points out and fitted to the game's wheel size.
 - Your wheel takes the place of one of the game's rims or tyres, which goes into the mod. The Studio picks one that no
   vehicle has, or as few as it can. When other vehicles have it too, it asks first and names them: they get your wheel as well.
 - Your wheels come first in the list, as **Yours**. Right-click one for **Turn it round** (when the face came out

@@ -15,6 +15,8 @@
             <local:PageTitle Text="Livery Editor" Topic="livery"/>
             <CommandBar HorizontalAlignment="Right" DefaultLabelPosition="Right" Background="Transparent">
                 <AppBarButton Label="Add picture" Icon="Add" Click="AddPicture_Click" IsEnabled="False" x:Name="AddButton"/>
+                <AppBarButton Label="Save template" Icon="Save" Click="Template_Click" IsEnabled="False" x:Name="TemplateButton"
+                              ToolTipService.ToolTip="Save this layout as a picture to paint a livery on, then add it with Add picture."/>
                 <AppBarSeparator x:Name="BuildSeparator"/>
                 <AppBarButton Label="Build into mod" Icon="Repair" Click="Build_Click" IsEnabled="False" x:Name="BuildButton"/>
                 <AppBarButton Label="Remove from mod" Icon="Delete" Click="RemoveLivery_Click" IsEnabled="False" x:Name="RemoveButton"/>
@@ -151,6 +153,8 @@
                                     <Button x:Name="DownButton" Click="Down_Click" ToolTipService.ToolTip="Draw it lower"><FontIcon Glyph="&#xE70D;" FontSize="12"/></Button>
                                     <Button x:Name="DeleteButton" Click="DeleteLayer_Click" Content="Delete"/>
                                 </StackPanel>
+                                <CheckBox x:Name="WindowsBox" Content="On the windows too" Click="Windows_Click" IsEnabled="False"
+                                          ToolTipService.ToolTip="Pictures also go on the glass where they lie over it, as a banner on the windscreen does."/>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12" x:Name="LayerCard">

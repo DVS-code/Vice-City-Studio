@@ -19,22 +19,32 @@ public static class Liveries
     private static string WorkDir => Path.Combine(S.WorkFolder, "liveries");
 
     /// <summary>A view in the layout: its name and its car's box in the layout's pixels.</summary>
-    public sealed record View(string Name, float[] Car);
+    /// <param name="Paint">its paint's box</param>
+    public sealed record View(string Name, float[] Car, float[] Paint);
 
     /// <summary>What a livery is laid on: the car's solid picture from its five sides, and the painted surfaces as a
     /// model of their own (<see cref="Skin"/>), which shows the livery's picture on the car in 3D.</summary>
     /// <param name="Own">the 3D model's materials that are a converted car's own livery, which a new one takes the place of</param>
     /// <param name="Glass">the car's windows, a mesh for each pane, for the window stickers</param>
-    public sealed record Guide(string Png, string Skin, string Glass, int Width, int Height, List<View> Views, List<string> Own);
+    public sealed record Guide(string Png, string Skin, string Glass, int Width, int Height, List<View> Views, List<string> Own)
+    {
+        /// <summary>Where each view's paint is on a picture of the whole layout (<see cref="LiveryLayer.Sheet"/>).</summary>
+        public float[][] Sheet => Views.Select(v => new[] { v.Paint[0] / Width, v.Paint[1] / Height, v.Paint[2] / Width, v.Paint[3] / Height }).ToArray();
+    }
+
+    /// <summary>The layout as a picture to paint a livery on.</summary>
+    public static async Task TemplateAsync(Guide guide, string file) =>
+        ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-template", "--over", guide.Png, "--out", file }), "Saving the template");
 
     /// <summary>The car from its five sides, kept until the game, the backend or the car's model is newer.</summary>
     /// <param name="own">a converted car saved on the vehicle, in place of the game's own</param>
-    public static async Task<Guide> GuideAsync(VehicleInfo vehicle, SavedPartsMod? own = null)
+    /// <param name="windows">the livery goes on the windows too</param>
+    public static async Task<Guide> GuideAsync(VehicleInfo vehicle, SavedPartsMod? own = null, bool windows = false)
     {
         var look = await CarLook.OfAsync(vehicle, own);
         var scene = await Vehicles.SceneAsync(vehicle, null, own, look);
         Directory.CreateDirectory(WorkDir);
-        var png = Path.Combine(WorkDir, $"{NameOf(vehicle, own)}-layout.png");
+        var png = Path.Combine(WorkDir, $"{NameOf(vehicle, own)}{(windows ? "+windows" : "")}-layout.png");
         string json = Path.ChangeExtension(png, ".json"), skin = Path.ChangeExtension(png, ".skin.glb"), glass = Path.ChangeExtension(png, ".glass.glb");
         var newest = new[] { scene.Glb, ToolRunner.ToolPath(Core) }.Max(File.GetLastWriteTimeUtc);
         // the .json is written last; what the car was drawn with is beside it
@@ -45,6 +55,7 @@ public static class Liveries
             await File.WriteAllTextAsync(drawn, look.Key);
             var args = new List<string> { "livery-guide", vehicle.Models[0], "--game", S.GameFolder, "--car", scene.Glb, "--out", png };
             if (own?.PlainFileOf(vehicle.Models[0]) is { } file) args.AddRange(new[] { "--from", file });
+            if (windows) args.Add("--windows");
             if (look.Upgrades is { Hide.Length: > 0 } on) args.AddRange(new[] { "--hide", string.Join(",", on.Hide) });
             ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Drawing {vehicle.Title}");
         }
@@ -57,7 +68,7 @@ public static class Liveries
     /// <summary>The livery's layers over the car's layout, and the livery's own picture as the build prints it.</summary>
     public static async Task<(Guide Guide, string Png, string Picture)> PreviewAsync(VehicleInfo vehicle, LiveryProject project, string folder, SavedPartsMod? own = null)
     {
-        var guide = await GuideAsync(vehicle, own);
+        var guide = await GuideAsync(vehicle, own, project.Windows);
         var plan = Plan(vehicle, project, folder, null);
         var name = NameOf(vehicle, own);
         var file = Path.Combine(WorkDir, $"{name}-plan.json");
@@ -76,10 +87,12 @@ public static class Liveries
         {
             ["entries"] = new JsonArray(vehicle.Models.Select(m => (JsonNode)m).ToArray()),
             ["size"] = project.Texture is { } t && !StoreTexture.IsNew(t) ? OldSize : Size,
+            ["windows"] = project.Windows,
             ["layers"] = new JsonArray(project.Layers.Select(l => (JsonNode)new JsonObject
             {
                 ["file"] = LiveryProject.PathOf(folder, l), ["view"] = l.View, ["x"] = l.X, ["y"] = l.Y, ["size"] = l.Size,
                 ["turn"] = l.Turn, ["strength"] = l.Strength, ["mirror"] = l.Mirror, ["cover"] = l.Cover, ["enabled"] = l.Enabled,
+                ["sheet"] = JsonSerializer.SerializeToNode(l.Sheet ?? Array.Empty<float[]>()),
             }).ToArray()),
         };
         if (into is { } i) { plan["texture"] = i.Texture; plan["textureOut"] = i.Out; }

@@ -98,6 +98,9 @@ The **Animations** tab opens the car's doors, hood and trunk in the view, to see
 
 Give the mod a name, press **Save mod**, then **Install in game**. **Open saved** at the top brings a saved mod or a converted car back later, the newest first. All levels of detail are changed, so the part is also there from far away.
 
+**Paint colour** paints every one of this car in the game in the colour you choose, in place of the game's own mix of colours. The colour
+is seen from any distance, so it is a good base under a [livery](09-livery.md).
+
 **Clean paint** keeps the game car's rust, dirt and mud off the parts you put on, and stops the game painting one door or
 the hood in another colour. It is on for a converted car.
 

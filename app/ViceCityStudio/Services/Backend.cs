@@ -140,13 +140,14 @@ public static class Backend
     /// <summary>The rim (or the tyre) of a model in the place of the game's wheel model <paramref name="model"/>, written into the mod <paramref name="folder"/> (see <c>wheel-build</c>).</summary>
     /// <param name="mesh">only the meshes of this name (a converted Forza car's WheelLF)</param>
     /// <param name="face">"low" or "high": the end of the model's axle its face is at, when that is known (Forza's: high); null finds it</param>
-    public static async Task<JsonNode> WheelBuildAsync(string glb, string model, bool tyre, string? mesh, bool flip, string folder, string? face = null)
+    public static async Task<JsonNode> WheelBuildAsync(string glb, string model, bool tyre, string? mesh, bool flip, string folder, string? face = null, int[]? paints = null)
     {
         var args = new List<string> { "wheel-build", "--game", S.GameFolder, "--model", glb, "--as", model, "--out", folder };
         if (tyre) args.Add("--tyre");
         if (flip) args.Add("--flip");
         if (mesh != null) args.AddRange(new[] { "--mesh", mesh });
         if (face != null) args.AddRange(new[] { "--face", face });
+        if (paints != null) args.AddRange(new[] { "--paints", string.Join(',', paints) });
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), tyre ? "Building the tyre" : "Building the rim");
     }
 

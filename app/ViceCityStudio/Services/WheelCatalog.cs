@@ -97,7 +97,23 @@ public sealed class WheelCatalog
     /// <summary>Where the options of a recipe put the rim's colours: the numbers of the rim's pieces, and the colour of the three (-1: another of the vehicle's paints).</summary>
     public Dictionary<uint, List<(int[] Pieces, int Layer)>> PaintPlaces { get; } = new();
 
+    /// <summary>The numbers an imported rim's materials have, for the first, second and third colour: each is in one slot of a recipe only.</summary>
+    public static readonly int[] ColourPieces = { 240, 244, 246 };
+
+    /// <summary>The options that give <see cref="ColourPieces"/> their colours.</summary>
+    public uint[] ColourPlaces { get; private set; } = Array.Empty<uint>();
+
     public bool IsPaint(uint part) => _paintSlots.ContainsKey(part) || PaintSets.ContainsKey(part);
+
+    /// <summary>Gives a recipe without sets <see cref="ColourPlaces"/> in place of its own.</summary>
+    public void PutPlaces(List<uint> parts)
+    {
+        foreach (var part in ColourPlaces)
+        {
+            int at = parts.FindIndex(p => _paintSlots.TryGetValue(p, out var s) && s == _paintSlots[part]);
+            if (at >= 0) parts[at] = part; else parts.Add(part);
+        }
+    }
 
     /// <summary>A recipe's parts with those of its sets in place of the sets.</summary>
     public List<uint> Unpacked(uint[] parts)
@@ -277,6 +293,7 @@ public sealed class WheelCatalog
             if (TypeOf(part) == PartType)
                 PaintPlaces[hash] = Of(part, Features, options, "_0x501FF112").Where(f => pieces.ContainsKey(f.Element("_0x662D9B79")?.Value ?? ""))
                     .Select(f => (pieces[f.Element("_0x662D9B79")!.Value], Array.IndexOf(groups, Hash(f.Element("_0x178CC382")?.Value ?? "")) is var g && g >= 0 ? g / 2 : -1)).ToList();
+        ColourPlaces = ColourPieces.Select((n, l) => PaintPlaces.Where(p => p.Value.Count == 2 && p.Value.All(x => x.Layer == l && x.Pieces.Length == 1 && x.Pieces[0] == n)).Select(p => p.Key).FirstOrDefault()).Where(p => p != 0).ToArray();
         foreach (var table in new[] { sets, await TableAsync("manufacturer_wheel_colourways") })
             foreach (var (hash, part) in table.Where(p => TypeOf(p.Value) == PartType))
                 PaintSets[hash] = Of(part, Features, table, "_0xF5E9D7DF").SelectMany(f => f.Element("_0xBF340AAB")?.Elements("Item") ?? Array.Empty<XElement>()).Select(p => Hash(p.Value)).ToArray();

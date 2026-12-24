@@ -130,6 +130,7 @@ public sealed partial class LiveryEditorPage : Page
             var car = await ModelBox.ShowAsync(vehicle);
             if (open != _opens) return;
             _car = car;
+            _guide = null;
             if (_car != null && _car.Name != EditMod.Name)
             {
                 // its livery is printed on the models in its own mod; nothing is open meanwhile, so the switch reads nothing again
@@ -192,6 +193,7 @@ public sealed partial class LiveryEditorPage : Page
                 Busy.IsActive = true;
                 var (guide, png, picture) = await Liveries.PreviewAsync(vehicle, _project, EditMod.Folder, _car);
                 if (vehicle != _vehicle) return;
+                _guide = guide;
                 ShowLayout(guide, png);
                 _picture = picture;
                 PaintSkin();
@@ -232,7 +234,7 @@ public sealed partial class LiveryEditorPage : Page
         LayoutHost.Visibility = car ? Visibility.Collapsed : Visibility.Visible;
         PreviewHost.Visibility = car ? Visibility.Visible : Visibility.Collapsed;
         StickerPanel.Visibility = stickers ? Visibility.Visible : Visibility.Collapsed;
-        PicturesCard.Visibility = BuildButton.Visibility = RemoveButton.Visibility = BuildSeparator.Visibility = stickers ? Visibility.Collapsed : Visibility.Visible;
+        PicturesCard.Visibility = TemplateButton.Visibility = BuildButton.Visibility = RemoveButton.Visibility = BuildSeparator.Visibility = stickers ? Visibility.Collapsed : Visibility.Visible;
         StickerCard.Visibility = Visibility.Collapsed;
         if (stickers) LayerCard.Visibility = BuildCard.Visibility = Visibility.Collapsed;
         else FillLayerCard();
@@ -253,7 +255,7 @@ public sealed partial class LiveryEditorPage : Page
             EnsureViewport();
             var vehicle = _vehicle;
             var look = await CarLook.OfAsync(vehicle, _car);
-            var (scene, guide) = (await Vehicles.SceneAsync(vehicle, null, _car, look), await Liveries.GuideAsync(vehicle, _car));
+            var (scene, guide) = (await Vehicles.SceneAsync(vehicle, null, _car, look), await Liveries.GuideAsync(vehicle, _car, _project?.Windows == true));
             var (car, skin, glass) = await Task.Run(() => (SceneBuilder.Build(GltfDocument.Load(scene.Glb)), SceneBuilder.Build(GltfDocument.Load(guide.Skin)), File.Exists(guide.Glass) ? SceneBuilder.Build(GltfDocument.Load(guide.Glass)) : null));
             if (vehicle != _vehicle) return;
             Render(car, skin, guide.Own);
@@ -369,7 +371,8 @@ public sealed partial class LiveryEditorPage : Page
         StrengthSlider.Value = l.Strength * 100;
         MirrorBox.IsChecked = l.Mirror;
         ShowBox.IsChecked = l.Enabled;
-        foreach (var s in new[] { XSlider, YSlider, SizeSlider, TurnSlider }) s.IsEnabled = !l.Cover;
+        foreach (var s in new[] { XSlider, YSlider, SizeSlider, TurnSlider }) s.IsEnabled = !l.Cover && l.View != LiveryLayer.Whole;
+        CoverSwitch.IsEnabled = MirrorBox.IsEnabled = l.View != LiveryLayer.Whole;
         Headers();
         _filling = false;
     }
@@ -397,6 +400,8 @@ public sealed partial class LiveryEditorPage : Page
             Turn = (float)TurnSlider.Value, Strength = (float)(StrengthSlider.Value / 100),
             Mirror = MirrorBox.IsChecked == true, Enabled = ShowBox.IsChecked == true,
         };
+        // where the views are on it, as the car is now
+        if (now.View == LiveryLayer.Whole && now.Sheet == null) now = now with { Sheet = _guide?.Sheet };
         if (now == l) return;
         _project.Layers[_project.Layers.FindIndex(x => x.Id == l.Id)] = now;
         _dirty = true;
@@ -413,7 +418,50 @@ public sealed partial class LiveryEditorPage : Page
     {
         if (_project == null || await Pictures.PickAsync() is not { } file) return;
         if (ShowsStickers) { await AddStickerAsync(file); return; }
-        AddLayer(new LiveryLayer { File = file, Title = Path.GetFileName(file) });
+        await AddPictureAsync(file);
+    }
+
+    /// <summary>Adds a picture: for the whole car if it has the template's shape, else for the sides.</summary>
+    private async Task AddPictureAsync(string file)
+    {
+        var layer = new LiveryLayer { File = file, Title = Path.GetFileName(file) };
+        try
+        {
+            var (w, h) = await Pictures.SizeAsync(file);
+            // the layout may still be being drawn: without it a template would be taken for any picture
+            if (_guide == null) await _drawing;
+            if (_guide == null) await DrawAsync();
+            if (_guide is { } g && w >= g.Width && Math.Abs(w * (double)g.Height / (h * (double)g.Width) - 1) < 0.002)
+                layer = layer with { View = LiveryLayer.Whole, Sheet = g.Sheet };
+        }
+        catch (Exception ex) { App.Log($"livery: {file}: {ex.Message}"); }   // the drawing says what is wrong with it
+        if (_project != null) AddLayer(layer);
+    }
+
+    /// <summary>The layout that is shown, of the car that is open.</summary>
+    private Liveries.Guide? _guide;
+
+    private async void Template_Click(object sender, RoutedEventArgs e)
+    {
+        if (_guide is not { } guide || _vehicle is not { } vehicle) return;
+        var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = $"{_car?.Name ?? vehicle.Name}-livery" };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        picker.FileTypeChoices.Add("PNG picture", new List<string> { ".png" });
+        if (await picker.PickSaveFileAsync() is { } file) await SaveTemplateAsync(guide, file.Path);
+    }
+
+    private async Task SaveTemplateAsync(Liveries.Guide guide, string file)
+    {
+        try
+        {
+            await Liveries.TemplateAsync(guide, file);
+            Mod.Show(InfoBarSeverity.Success, "Template saved", "Paint on it and add it with Add picture.");
+        }
+        catch (Exception ex)
+        {
+            App.Log($"livery: {ex}");
+            Mod.Show(InfoBarSeverity.Error, "Template not saved", ex.Message);
+        }
     }
 
     private void AddLayer(LiveryLayer layer)
@@ -436,6 +484,17 @@ public sealed partial class LiveryEditorPage : Page
 
     private void Up_Click(object sender, RoutedEventArgs e) => Move(1);
     private void Down_Click(object sender, RoutedEventArgs e) => Move(-1);
+
+    private async void Windows_Click(object sender, RoutedEventArgs e)
+    {
+        if (_project == null) return;
+        _project.Windows = WindowsBox.IsChecked == true;
+        _dirty = true;
+        UpdateButtons();
+        // the surfaces that show it are others now
+        if (LayoutMode.IsChecked != true) await ShowCarAsync();
+        await DrawAsync();
+    }
 
     /// <summary>Moves the selected picture over (+1) or under (-1) its neighbour.</summary>
     private void Move(int by)
@@ -540,6 +599,9 @@ public sealed partial class LiveryEditorPage : Page
     {
         bool open = _project != null;
         AddButton.IsEnabled = open && (!ShowsStickers || _game != null && WindowBar.Items.Count > 0);
+        TemplateButton.IsEnabled = open && _guide != null;
+        WindowsBox.IsEnabled = open;
+        WindowsBox.IsChecked = _project?.Windows == true;
         BuildButton.IsEnabled = open && !_building && _project!.Layers.Any(l => l.Enabled);
         RemoveButton.IsEnabled = open && (_project!.Built.Count > 0 || File.Exists(LiveryProject.FileOf(EditMod.Folder, _project.Vehicle)));
         UpButton.IsEnabled = Selected != null && _project!.Layers.FindIndex(x => x.Id == Selected.Id) < _project.Layers.Count - 1;
@@ -561,6 +623,15 @@ public sealed partial class LiveryEditorPage : Page
                 await _drawing;
                 return $"{_vehicle?.Name}: {_project?.Layers.Count} pictures, models {string.Join(", ", v.Models)}";
             }
+            case "template":   // livery|template|<file to write>
+                await _drawing;
+                await SaveTemplateAsync(_guide!, a[2]);
+                return string.Join(" ", _guide!.Sheet.Select(b => string.Join(",", b.Select(v => v.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture)))));
+            case "pick":   // livery|pick|<file>: as Add picture does
+                await AddPictureAsync(a[2]);
+                await Task.Delay(900);
+                await _drawing;
+                return $"{_project!.Layers.Count} pictures; selected {Selected?.Where}";
             case "add":
             {
                 // add|file|view|x|y|size cm|turn|cover|strength|mirror
@@ -588,6 +659,7 @@ public sealed partial class LiveryEditorPage : Page
             case "down": Move(-1); return string.Join(", ", _project!.Layers.Select(l => l.Name));
             case "delete": DeleteLayer_Click(this, null!); return $"{_project!.Layers.Count} pictures";
             case "hide": ShowBox.IsChecked = false; TakeCard(); return Selected?.Where ?? "none";
+            case "windows": WindowsBox.IsChecked = a[2] == "1"; Windows_Click(this, null!); await Task.Delay(300); await _drawing; return $"windows {_project!.Windows}";
             case "layout": await Task.Delay(800); await _drawing; return LayoutImage.Source is BitmapImage b ? b.UriSource.LocalPath : "no layout";
             case "3d": CarMode.IsChecked = true; for (int i = 0; i < 100 && _skin == null; i++) await Task.Delay(100); await Task.Delay(1500); return $"{_meshes.Count} meshes, livery {_skin?.Visibility}, {_skin?.Geometry.Indices.Count / 3} triangles";
             case "turn": _orbit.TestLook(_bounds, float.Parse(a[2], System.Globalization.CultureInfo.InvariantCulture), 1.05f); await Task.Delay(500); return "turned";

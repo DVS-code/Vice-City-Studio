@@ -63,6 +63,9 @@ public sealed partial class PartsPage
                 _orbit.Look(v[0], v[1], v[2], new(v[3], v[4], v[5]));
                 break;
             }
+            case "colour":   // colour | <RRGGBB on the screen, or nothing for the game's>
+                SetPaint(a.Length > 1 && a[1].Length == 6 ? a[1] : null);
+                return PaintText.Text;
             case "hide":   // hide | <bone>,<bone>: what hangs on them, in the view only until undone
                 var gone = _project!.Parts.Where(p => !p.Hidden && a[1].Split(',').Contains(p.Bone)).Select(p => p.Id).ToList();
                 Change(gone, p => p with { Hidden = true });

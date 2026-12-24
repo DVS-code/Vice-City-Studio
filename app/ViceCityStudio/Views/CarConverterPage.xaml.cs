@@ -245,6 +245,7 @@ public sealed partial class CarConverterPage : Page
             if (a.Length > 2) { KeepSideBox.IsChecked = a[2] == "keep"; while (PreviewBusy.IsActive) await Task.Delay(100); }
             return $"{SidePanel.Visibility} keep {KeepSideBox.IsChecked} {Path.GetFileName(Path.GetDirectoryName(ModelFile.Open(ModelPath)))}";
         }
+        if (a[1] == "mods") { ModsBox.SelectedIndex = int.Parse(a[2]); return $"{ModsBox.Visibility} {(ModsBox.SelectedItem as ComboBoxItem)?.Content ?? ModsBox.SelectedItem}; {UpgradesText.Text}"; }   // workshop|mods|<0 Forza's own parts, 1 the mod's>
         if (a[1] == "mode") { ViewModeBox.SelectedItem = a[2]; await Task.Delay(500); return "ok"; }
         if (a[1] == "addon")   // workshop|addon|<model name>, or workshop|addon|- to replace the donor
         {
@@ -775,7 +776,7 @@ public sealed partial class CarConverterPage : Page
         var said = new List<string>();
         if (own.Count > 0) said.Add($"{own.Count} upgrade{(own.Count == 1 ? " comes" : "s come")} with it for the tuning shops: {Counted(own)}.");
         if (mods.Count > 0) said.Add($"From a mod: {Counted(mods)}.");
-        if (swaps.Count > 0) said.Add($"A mod changed the car's {Counted(swaps)}; Forza's own {(swaps.Count == 1 ? "is" : "are")} kept as well.");
+        if (swaps.Count > 0) said.Add($"A mod changed the car's {Counted(swaps)}; Forza's own {(swaps.Count == 1 ? "is" : "are")} kept too. If the car lacks one, put one on it in the Part Editor's Upgrades tab.");
         UpgradesText.Text = string.Join(" ", said);
         ModsBox.Visibility = swaps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ModsBox.SelectedIndex = (bool?)forza?["shell"] == true ? 1 : 0;

@@ -4,8 +4,131 @@ using System.Text.Json.Nodes;
 
 namespace GTA6TechStudio.Services;
 
-/// <summary>A version the game builds of a vehicle: the list of its parts.</summary>
-public sealed record VehicleRecipe(uint Name, uint Vehicle, uint[] Parts);
+/// <summary>A version the game builds of a vehicle: the list of its parts, and the colour that stands for its paint (red, green, blue, 255 from the lowest byte up, linear).</summary>
+public sealed record VehicleRecipe(uint Name, uint Vehicle, uint[] Parts, uint Colour);
+
+/// <summary>The colour the game paints a vehicle: one a mod gives all its recipes in place of theirs.</summary>
+public static class VehiclePaint
+{
+    private static double ToLinear(double s) => s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+    private static double ToScreen(double l) => l <= 0.0031308 ? l * 12.92 : 1.055 * Math.Pow(l, 1 / 2.4) - 0.055;
+
+    public static (byte R, byte G, byte B) Bytes(string c) => (Convert.ToByte(c[..2], 16), Convert.ToByte(c[2..4], 16), Convert.ToByte(c[4..6], 16));
+
+    /// <summary>A colour of the screen (RRGGBB) as the backend has it, linear.</summary>
+    public static string Linear(string c) => string.Concat(new[] { Bytes(c).R, Bytes(c).G, Bytes(c).B }.Select(v => ((int)Math.Round(ToLinear(v / 255.0) * 255)).ToString("X2")));
+
+    /// <summary>What a linear RRGGBB is on the screen.</summary>
+    public static (byte R, byte G, byte B) Screen(string linear)
+    {
+        byte Of(int at) => (byte)Math.Round(ToScreen(Convert.ToByte(linear.Substring(at, 2), 16) / 255.0) * 255);
+        return (Of(0), Of(2), Of(4));
+    }
+
+    private const string Items = "B411FA7E", Kit = "E89B8540", Colour = "5BDC13E3", Puts = "61E1E572", PaletteOf = "C8D27281", Palette = "F1379639", PutKind = "C328E66E";
+
+    private static uint Packed(int r, int g, int b) => 0xFF000000 | (uint)(b << 16 | g << 8 | r);
+
+    /// <summary>The copies <paramref name="common"/> has of a paint of a mod's own: its palette, what puts that on, and the parts.</summary>
+    public static HashSet<DataChanges.Copy> MadeIn(DataChanges common)
+    {
+        var made = common.Copies.Where(c => c.In == Items && (c.Of.EndsWith(":" + Palette) || c.Of.EndsWith(":" + PutKind))).ToHashSet();
+        var puts = made.Where(c => c.Of.EndsWith(":" + PutKind)).Select(c => "0x" + c.As).ToHashSet();
+        made.UnionWith(common.Copies.Where(c => c.In == Items && c.Lists.TryGetValue(Puts, out var on) && on.Any(puts.Contains)));
+        return made;
+    }
+
+    /// <summary>
+    /// Every version of the vehicle in this colour (RRGGBB as on the screen), or in its own (null). A version has a part for the colour of each of
+    /// the body's three layers of paint, which names a palette: the mod gets a palette of its own with three such parts, made after the
+    /// game's paint that is nearest, and the tint of that paint's shine.
+    /// </summary>
+    public static async Task WriteAsync(string folder, VehicleChanges changes, string vehicle, string? colour)
+    {
+        uint of = Vehicles.Joaat(vehicle);
+        var to = changes.Of(of);
+        var common = DataChanges.Read(folder, VehicleData.Common);
+        var before = MadeIn(common);
+        bool had = common.Copies.RemoveAll(before.Contains) > 0;
+        if (colour == null && !had && !to.Values.Keys.Any(k => k.EndsWith("/" + Colour))) return;
+        var data = await VehicleData.GetAsync();
+        var mine = before.Select(c => Convert.ToUInt32(c.As, 16)).ToHashSet();
+        var put = new Dictionary<uint, uint>();
+        uint seen = 0;
+        if (colour != null)
+        {
+            var (r, g, b) = Bytes(colour);
+            double Far(uint c) => Math.Pow((c & 255) - r, 2) + Math.Pow((c >> 8 & 255) - g, 2) + Math.Pow((c >> 16 & 255) - b, 2);
+            uint Name(string what) => Vehicles.Joaat($"vcs_paint_{what}_{colour}".ToLowerInvariant());
+            var near = data.Paints.Where(p => !p.Tint && p.Colour != null && data.Paints.Any(t => t.Tint && t.Palette == p.Palette)).MinBy(p => Far(p.Colour!.Value))
+                ?? throw new ToolException("The game's car paints were not found. A game update may have changed them.");
+            common.Copies.Add(new(Items, $"{near.Palette:X8}:{Palette}", $"{Name("palette"):X8}", new(StringComparer.Ordinal) { [Colour] = $"{Packed(r, g, b)}" }, new(StringComparer.Ordinal)));
+            foreach (var layer in data.Paints.GroupBy(p => p.Layer))
+            {
+                var like = layer.FirstOrDefault(p => !p.Tint && p.Palette == near.Palette) ?? layer.First(p => !p.Tint);
+                var (puts, part) = (Name($"put{layer.Key}"), Name($"part{layer.Key}"));
+                common.Copies.Add(new(Items, $"{like.Puts:X8}:{PutKind}", $"{puts:X8}", new(StringComparer.Ordinal) { [PaletteOf] = DataChanges.Hash(Name("palette")) }, new(StringComparer.Ordinal)));
+                common.Copies.Add(new(Items, $"{like.Part:X8}", $"{part:X8}", new(StringComparer.Ordinal), new(StringComparer.Ordinal) { [Puts] = new[] { DataChanges.Hash(puts) } }));
+                foreach (var p in layer.Where(p => !p.Tint).Select(p => p.Slot).Distinct()) put[p] = part;
+                if (layer.FirstOrDefault(p => p.Tint && p.Palette == near.Palette) is { } tint) put[tint.Slot] = tint.Part;
+            }
+            // what stands for a bright paint in the game's own versions is darker than the paint
+            var l = new[] { r, g, b }.Select(v => ToLinear(v / 255.0)).ToArray();
+            double less = 255 / (1 + 4.5 * (0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]));
+            seen = Packed((int)Math.Round(l[0] * less), (int)Math.Round(l[1] * less), (int)Math.Round(l[2] * less));
+        }
+        foreach (var r in data.Recipes.Where(r => r.Vehicle == of))
+        {
+            var (at, value) = ($"{Items}[{r.Name:X8}]/{Kit}", $"{Items}[{r.Name:X8}]/{Colour}");
+            to.Values.Remove(value);
+            if (colour != null && seen != r.Colour) to.Values[value] = ($"{r.Colour}", $"{seen}");
+            var now = to.Lists.TryGetValue(at, out var list) ? list.Now.Select(h => Convert.ToUInt32(h[2..], 16)).ToArray() : r.Parts;
+            if (colour == null && !now.Any(mine.Contains)) continue;
+            var parts = Apply(data, r.Parts, now.Where(p => !mine.Contains(p)).ToArray(), put);
+            to.Lists.Remove(at);
+            if (!parts.SequenceEqual(r.Parts)) to.Lists[at] = (DataChanges.Hashes(r.Parts), DataChanges.Hashes(parts));
+        }
+        common.Write(folder, VehicleData.Common);
+    }
+
+    /// <summary>A version's parts with the paint <paramref name="put"/> (the part for each slot), or the paint it has in the game where that is empty.</summary>
+    private static List<uint> Apply(VehicleData data, uint[] stock, uint[] now, Dictionary<uint, uint> put)
+    {
+        var slots = data.PaintSlots;
+        var list = now.ToList();
+        void Put(uint slot, uint part)
+        {
+            int at = list.FindIndex(p => slots.GetValueOrDefault(p) == slot);
+            if (at >= 0) list[at] = part; else list.Add(part);
+        }
+        if (put.Count == 0)
+        {
+            // back to the game's: a set comes back too, and what it brings goes
+            foreach (var p in stock.Where(p => slots.ContainsKey(p))) Put(slots[p], p);
+            foreach (var p in stock.Where(p => data.PaintSets.ContainsKey(p) && !list.Contains(p)))
+            {
+                list.RemoveAll(x => data.PaintSets[p].Any(s => s.Part == x) && !stock.Contains(x));
+                list.Add(p);
+            }
+            list.RemoveAll(p => slots.ContainsKey(p) && !stock.Contains(p));
+            return list.ToHashSet().SetEquals(stock) ? stock.ToList() : list;
+        }
+        // a set brings paint of its own: its parts go on by themselves, in place of others in their slots
+        var known = data.PaintSets.Values.SelectMany(s => s).Concat(data.Paints.Select(p => (p.Part, p.Slot))).DistinctBy(p => p.Part).ToDictionary(p => p.Part, p => p.Slot);
+        foreach (var (part, slot) in list.Where(data.PaintSets.ContainsKey).ToList().SelectMany(s => data.PaintSets[s]))
+        {
+            list.RemoveAll(p => p == part || slot != 0 && known.GetValueOrDefault(p) == slot);
+            list.Add(part);
+        }
+        list.RemoveAll(data.PaintSets.ContainsKey);
+        foreach (var (slot, part) in put) Put(slot, part);
+        return list;
+    }
+}
+
+/// <summary>A paint for a vehicle's body: the part, its slot and layer (0 to 2), what it puts on, and the palette that names. A <paramref name="Tint"/> is that of its shine.</summary>
+/// <param name="Colour">red, green, blue from the lowest byte up, as on the screen</param>
+public sealed record BodyPaint(uint Part, uint Slot, int Layer, bool Tint, uint Puts, uint Palette, uint? Colour);
 
 /// <summary>What lights a vehicle up: its groups of lamps. <paramref name="Also"/>: the other vehicles that have the same one.</summary>
 /// <param name="Common">in the file of what the vehicles share, not the one of the vehicles</param>
@@ -60,6 +183,12 @@ public sealed class VehicleData
 
     public PlateParts Plates { get; private init; } = new(new Dictionary<uint, PlateStyle>(), new HashSet<uint>(), new HashSet<uint>(), new Dictionary<uint, string>(), new HashSet<uint>());
 
+    public IReadOnlyList<BodyPaint> Paints { get; private init; } = Array.Empty<BodyPaint>();
+    /// <summary>The slot of each part that is a paint of a body.</summary>
+    public IReadOnlyDictionary<uint, uint> PaintSlots { get; private init; } = new Dictionary<uint, uint>();
+    /// <summary>The parts that are sets with paint in them: the parts of each, with their slots.</summary>
+    public IReadOnlyDictionary<uint, (uint Part, uint Slot)[]> PaintSets { get; private init; } = new Dictionary<uint, (uint, uint)[]>();
+
     /// <summary>The steps of ride height: what a part lifts the front (axle 0) or the rear (1) by, in metres.</summary>
     public IReadOnlyDictionary<uint, (int Axle, double Metres)> Heights { get; private init; } = new Dictionary<uint, (int, double)>();
     /// <summary>The vehicles whose kits have them.</summary>
@@ -96,9 +225,13 @@ public sealed class VehicleData
     private static VehicleData Read(JsonObject d)
     {
         float[] Floats(JsonNode? n) => n?.AsArray().Select(v => (float)v!.GetValue<double>()).ToArray() ?? Array.Empty<float>();
+        var paints = d["paints"]!["parts"]!.AsArray().Select(p => new BodyPaint(Hex(p![0]), Hex(p[1]), p[2]!.GetValue<int>(), p[3]!.GetValue<bool>(), Hex(p[4]), Hex(p[5]), p[6]?.GetValue<uint>())).ToList();
         var data = new VehicleData
         {
-            Recipes = d["recipes"]!.AsArray().Select(r => new VehicleRecipe(Hex(r![0]), Hex(r[1]), Hashes(r[2]))).ToList(),
+            Paints = paints,
+            PaintSlots = paints.ToDictionary(p => p.Part, p => p.Slot),
+            PaintSets = d["paints"]!["sets"]!.AsObject().ToDictionary(s => Hex(JsonValue.Create(s.Key)), s => s.Value!.AsArray().Select(p => (Hex(p![0]), Hex(p[1]))).ToArray()),
+            Recipes = d["recipes"]!.AsArray().Select(r => new VehicleRecipe(Hex(r![0]), Hex(r[1]), Hashes(r[2]), r[3]!.GetValue<uint>())).ToList(),
             Rims = Hashes(d["rims"]).ToHashSet(),
             Tyres = Hashes(d["tyres"]).ToHashSet(),
             Heights = d["heights"]!.AsArray().ToDictionary(h => Hex(h![0]), h => (h![1]!.GetValue<int>(), h[2]!.GetValue<double>())),

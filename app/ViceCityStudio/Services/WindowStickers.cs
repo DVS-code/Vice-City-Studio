@@ -282,7 +282,8 @@ public sealed class StickerProject
     /// <summary>The stickers in the place of those <paramref name="common"/> had; what other editors changed in it stays.</summary>
     private void Put(DataChanges common, WindowStickers game)
     {
-        common.Copies.RemoveAll(c => c.In == Items && !Plates.Owns(c) && (c.Values.ContainsKey("54EC9205") || c.Values.Keys.Any(Colours.Contains) || c.Values.ContainsKey(StickerOf) || c.Lists.ContainsKey(Puts)));
+        var paint = VehiclePaint.MadeIn(common);
+        common.Copies.RemoveAll(c => c.In == Items && !Plates.Owns(c) && !paint.Contains(c) && (c.Values.ContainsKey("54EC9205") || c.Values.Keys.Any(Colours.Contains) || c.Values.ContainsKey(StickerOf) || c.Lists.ContainsKey(Puts)));
         foreach (var v in common.Values.Keys.Where(k => k.EndsWith("/" + StickerOf)).ToList()) common.Values.Remove(v);
         foreach (var l in common.Lists.Keys.Where(k => k.EndsWith("/" + Parts)).ToList()) common.Lists.Remove(l);
         // a list the shop has no menu for: it gets one while the mod offers it or puts stickers on that window

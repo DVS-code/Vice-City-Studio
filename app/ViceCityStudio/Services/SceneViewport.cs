@@ -8,6 +8,13 @@ namespace GTA6TechStudio.Services;
 /// <summary>The 3D view the pages share: camera, lights and grid. An <see cref="OrbitCamera"/> above it takes the mouse.</summary>
 public static class SceneViewport
 {
+    /// <summary>The corner cube's faces. Helix has the front at +z; that of cars and people here is at -z, so B and F are the other way round.</summary>
+    private static readonly Lazy<TextureModel?> Cube = new(() =>
+    {
+        try { return TextureModel.Create(new MemoryStream(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Assets", "viewcube.png")))); }
+        catch (Exception ex) { App.Log($"viewer: the corner cube: {ex.Message}"); return null; }
+    });
+
     public static Viewport3DX Create(bool grid, out LineGeometryModel3D gridLines)
     {
         var viewport = new Viewport3DX
@@ -28,6 +35,7 @@ public static class SceneViewport
                 FieldOfView = 45
             }
         };
+        if (Cube.Value is { } cube) viewport.ViewCubeTexture = cube;
         viewport.RenderExceptionOccurred += (_, e) => App.Log($"viewport render error: {e.Exception}");
         viewport.Items.Add(new DirectionalLight3D { Direction = new SDX.Vector3(-1, -1, -1), Color = Microsoft.UI.Colors.White });
         viewport.Items.Add(new DirectionalLight3D { Direction = new SDX.Vector3(1, -0.5f, 1), Color = Color.FromArgb(255, 170, 170, 170) });

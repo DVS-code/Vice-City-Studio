@@ -36,7 +36,8 @@ public sealed record WheelLook(uint? Rim, uint? Tyre, uint[] Paints, uint[] Fini
 /// <param name="From">the name of the file it was made from</param>
 /// <param name="Source">that file's full path, to build it again turned round (null in mods made before)</param>
 /// <param name="Flip">whether it was built turned round</param>
-public sealed record ImportedWheel(string Model, bool Tyre, string From, string? Source = null, bool Flip = false);
+/// <param name="Colours">whether its materials have the rim's three colours (not in mods made before 0.6.8)</param>
+public sealed record ImportedWheel(string Model, bool Tyre, string From, string? Source = null, bool Flip = false, bool Colours = false);
 
 /// <summary>
 /// The wheels of the vehicles. The game builds every vehicle from a recipe, a list of parts, among them its rim, its tyre and their sizes. Most vehicles
@@ -109,7 +110,7 @@ public sealed class WheelMod
 
     /// <summary>
     /// Builds the rim (or tyre) of <paramref name="file"/> into the mod being edited, in the place of <paramref name="slot"/>: a .glb, or the
-    /// zip of a Forza car (its left front wheel). The model is in the mod at once; the vehicles that take it are saved as other changes are.
+    /// zip of a Forza car (its left front wheel). A rim's materials take the three colours, the largest the first. The model is in the mod at once; the vehicles that take it are saved as other changes are.
     /// </summary>
     public async Task<(ImportedWheel Wheel, List<string> Notes)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say)
     {
@@ -124,10 +125,12 @@ public sealed class WheelMod
         }
         say(slot.Tyre ? "Building the tyre…" : "Building the rim…");
         var mod = Folder;
-        var r = await Backend.WheelBuildAsync(glb, slot.Model, slot.Tyre, null, flip, mod, face);
+        var r = await Backend.WheelBuildAsync(glb, slot.Model, slot.Tyre, null, flip, mod, face, slot.Tyre ? null : WheelCatalog.ColourPieces);
         var notes = r["notes"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
         foreach (var n in notes) App.Log($"wheel import {slot.Model}: {n}");
-        var w = new ImportedWheel(slot.Model, slot.Tyre, Path.GetFileName(file), file, flip);
+        var w = new ImportedWheel(slot.Model, slot.Tyre, Path.GetFileName(file), file, flip, !slot.Tyre);
+        // a rim built again over one of before 0.6.8 has other places for its colours: to be saved
+        if (ImportOf(slot.Model) is { } before && before.Colours != w.Colours) (_saved, _again) = (-1, slot.Model);
         Imported = Imported.Where(i => i.Model != slot.Model).Append(w).ToList();
         WriteImports(mod, Imported);
         return (w, notes);
@@ -176,6 +179,8 @@ public sealed class WheelMod
 
     private readonly List<(Dictionary<string, WheelLook> Looks, string Vehicle, string? Merge)> _steps = new() { (new(), "", null) };
     private int _at, _saved;
+    /// <summary>A rim whose colours have other places since it was built again: its vehicles are to be written though they look as before.</summary>
+    private string? _again;
     public bool Changed => _at != _saved;
     public bool CanUndo => _at > 0;
     public bool CanRedo => _at < _steps.Count - 1;
@@ -418,6 +423,12 @@ public sealed class WheelMod
         // a vehicle without wheels gets none
         if (look.Rim is { } rim) Put(IsRim, rim);
         if (look.Tyre is { } tyre) Put(IsTyre, tyre);
+        // the versions of a vehicle differ in what of a rim has which colour: an import's materials have the same on all
+        if (look.Rim is { } mine && list.Any(IsRim) && Catalog.ModelParts.GetValueOrDefault(mine) is { } model && ImportOf(model.Model) is { Colours: true })
+        {
+            list = Catalog.Unpacked(list.ToArray());
+            Catalog.PutPlaces(list);
+        }
         if (look.Paints.Concat(look.Finishes).Any(p => p != 0)) list = Catalog.Unpacked(list.ToArray());
         for (int l = 0; l < 3; l++)
         {
@@ -490,10 +501,12 @@ public sealed class WheelMod
         await changes.SaveAsync();
         _saved = ReferenceEquals(looks, Looks) ? _at : -1;
         _read = new(looks);
+        _again = null;
     }
 
     /// <summary>Whether a vehicle's wheels are changed and not saved so yet.</summary>
-    public bool IsUnsaved(string vehicle) => !LookOf(vehicle).Same(_read.GetValueOrDefault(vehicle) ?? WheelLook.Stock);
+    public bool IsUnsaved(string vehicle) => !LookOf(vehicle).Same(_read.GetValueOrDefault(vehicle) ?? WheelLook.Stock)
+        || _again != null && LookOf(vehicle).Rim is { } rim && Catalog.ModelParts.GetValueOrDefault(rim)?.Model == _again;
 
     /// <summary>Puts the wheels of <paramref name="vehicles"/> as they are here into the <paramref name="changes"/> of the mod <paramref name="folder"/>; the rest stays.</summary>
     private void Write(string folder, VehicleChanges changes, IEnumerable<string> vehicles)

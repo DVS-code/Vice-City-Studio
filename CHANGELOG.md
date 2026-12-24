@@ -1,3 +1,22 @@
+## Unreleased
+
+**Livery Editor**
+
+- **Save template**: paint one picture for the whole car in Photoshop or GIMP and add it, and every side is in its place. See [Livery Editor](docs/09-livery.md#painting-the-whole-car-at-once)
+- **On the windows too** puts pictures on the glass as well, for a banner on the windscreen.
+- Large pictures no longer come out jagged.
+
+**Part Editor**
+
+- **Paint colour**: choose the colour the game paints a car in, in place of its own mix.
+- An imported rim uses all three colours: its largest material takes the first, the next the second, the rest the third. Before, all of it had one colour. Import the rim again.
+- The cube in the corner of every 3D view had its front and back swapped.
+
+**Car Converter**
+
+- A mod's body kit with a hood of its own no longer lies over Forza's hood: its hood opens, and Forza's is off while the kit is on. Convert the car again.
+- When a mod has bumpers or a hood only as upgrades, it now says to put one on in the Part Editor's **Upgrades** tab.
+
 ## 0.6.7 - 2026-12-23
 
 Converted characters fit the game's body and can be worn from head to foot, and many fixes in Model Swap, the Character Editor and the Outfit Editor.

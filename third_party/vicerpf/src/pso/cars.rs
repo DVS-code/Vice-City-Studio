@@ -24,6 +24,13 @@ const SET: u32 = 0x6336_8D27;
 /// What a recipe says of a license plate, each in a slot of its own: how it looks, what holds it, the switch for one at the front,
 /// the text on it and what makes one up.
 const PLATE: [(&str, u32); 5] = [("styles", 0xA239_AC32), ("mounts", 0xE619_0438), ("fronts", 0x18AC_F659), ("texts", 0xA622_A940), ("controls", 0x5F2A_C772)];
+/// The slots of a body's paint, layer by layer: its colour, and the tint of its shine.
+const PAINT: [[u32; 2]; 3] = [[0xFDB5_08CB, 0xACE6_8306], [0x9685_3611, 0x7F52_0968], [0x5A3D_8325, 0x0527_1C29]];
+/// What such a part puts on (a colour, a tint), each with the member that names its palette; a palette's colour; and a set of parts.
+const COLOUR_ON: (u32, u32) = (0xC328_E66E, 0xC8D2_7281);
+const TINT_ON: (u32, u32) = (0x84F5_099B, 0xB2E1_5619);
+const PALETTE: u32 = 0xF137_9639;
+const PART_SET: u32 = 0xF5E9_D7DF;
 /// A plate's fixed text, and where a style names the set of its pictures.
 const PLATE_TEXT: u32 = 0x7E09_36DE;
 const PLATE_SET: u32 = 0x2711_8382;
@@ -126,6 +133,8 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
     let (mut parts, mut records, mut groups) = (HashMap::<u32, Vec<u32>>::new(), HashMap::<u32, (usize, (u32, usize))>::new(), Map::new());
     // the plates' parts by their slots, each with what it puts on; the texts, and the sets of pictures by the name a style has for them
     let (mut plates, mut texts, mut sets): ([BTreeMap<u32, Vec<u32>>; 5], _, _) = (Default::default(), HashMap::<u32, String>::new(), HashMap::<u32, u32>::new());
+    let (mut paints, mut palettes, mut packs, mut packed) = (BTreeMap::<u32, (usize, usize, Vec<u32>)>::new(), HashMap::<u32, u32>::new(), HashMap::<u32, Vec<u32>>::new(), Vec::<(u32, Vec<u32>)>::new());
+    let mut puts = HashMap::<u32, u32>::new();
     let items: Vec<Vec<(u32, usize)>> = files.iter().map(|f| f.list(f.root, ALL)).collect();
     for (k, f) in files.iter().enumerate() {
         for &s in &items[k] {
@@ -136,7 +145,8 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
                     if let Some(kit) = f.hash(s, 0x7204_A391).filter(|h| *h != 0) {
                         kits.entry(of).or_default().insert(kit);
                     }
-                    recipes.push((n, of, f.hashes_of(s, 0xE89B_8540)));
+                    // the colour that stands for its paint (the paint itself is of its parts): the bytes are red, green, blue (linear) and 255
+                    recipes.push((n, of, f.hashes_of(s, 0xE89B_8540), f.text(s, joaat("colour")).parse::<u32>().unwrap_or(0)));
                 }
                 KIT | COLLECTION | SET => {
                     holds.entry(n).or_insert_with(|| f.all_hashes(s));
@@ -155,7 +165,22 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
                     if let Some(i) = PLATE.iter().position(|p| p.1 == of) {
                         plates[i].entry(n).or_insert_with(|| f.hashes_of(s, 0x61E1_E572));
                     }
+                    let on = f.hashes_of(s, 0x61E1_E572);
+                    if let Some((layer, kind)) = PAINT.iter().enumerate().find_map(|(l, p)| p.iter().position(|x| *x == of).map(|k| (l, k))) {
+                        paints.entry(n).or_insert((layer, kind, on));
+                    } else if !on.is_empty() {
+                        packed.push((n, on));
+                    }
                     options.entry(n).or_insert_with(|| (of, f.hashes_of(s, joaat("elements"))));
+                }
+                PALETTE => {
+                    palettes.entry(n).or_insert_with(|| f.text(s, 0x5BDC_13E3).parse().unwrap_or(0));
+                }
+                PART_SET => {
+                    packs.entry(n).or_insert_with(|| f.hashes_of(s, 0xBF34_0AAB));
+                }
+                t if t == COLOUR_ON.0 || t == TINT_ON.0 => {
+                    puts.entry(n).or_insert(f.hash(s, if t == COLOUR_ON.0 { COLOUR_ON.1 } else { TINT_ON.1 }).unwrap_or(0));
                 }
                 PLATE_TEXT => {
                     texts.entry(n).or_insert_with(|| plate_text(&f.text(s, 0x3ACB_CE85)));
@@ -202,7 +227,7 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
 
     // each vehicle's light records, and which vehicles have each
     let (mut of, mut by) = (BTreeMap::<u32, BTreeMap<u32, usize>>::new(), HashMap::<u32, BTreeSet<u32>>::new());
-    for (_, v, list) in &recipes {
+    for (_, v, list, _) in &recipes {
         let its: HashSet<u32> = list.iter().filter_map(|p| parts.get(p)).flatten().copied().collect();
         for r in its {
             *of.entry(*v).or_default().entry(r).or_default() += 1;
@@ -261,6 +286,7 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
     let heights: Vec<Value> = heights.into_iter().map(|(n, (axle, m))| json!([hex(n), axle, (m as f64 * 1e4).round() / 1e4])).collect();
     // a part, its slot, and for each of its models: the element, the model's id, the bone it hangs on, the bones it hides, and whether
     // it is in the file of what the vehicles share
+    let slots: HashMap<u32, u32> = options.iter().map(|(n, o)| (*n, o.0)).collect();
     let options: Map<String, Value> = kits.into_iter()
         .filter_map(|(v, its)| {
             let mut seen = HashSet::new();
@@ -286,6 +312,21 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
         .collect();
     let texts: Map<String, Value> = texted.into_iter().map(|(n, on)| (hex(n), json!(on.iter().find_map(|o| texts.get(o))))).collect();
     let plates = json!({ "styles": styles, "mounts": names(mounts), "fronts": names(fronts), "texts": texts, "controls": names(controls) });
-    let recipes: Vec<Value> = recipes.into_iter().map(|(n, v, p)| json!([hex(n), hex(v), p.into_iter().map(hex).collect::<Vec<_>>()])).collect();
-    Ok(json!({ "recipes": recipes, "rims": own[0], "tyres": own[1], "cars": cars, "groups": groups, "models": lamps, "options": options, "heights": heights, "lifted": lifted, "plates": plates }))
+    // a paint part, its slot, its layer, whether it is the shine's tint, what it puts on, the palette that names, and that one's colour; and the
+    // parts that are sets with paint in them, with what is in each
+    let colours: Vec<Value> = paints.iter()
+        .filter_map(|(n, (layer, kind, on))| {
+            let (put, palette) = on.iter().find_map(|o| puts.get(o).map(|p| (*o, *p)))?;
+            Some(json!([hex(*n), hex(PAINT[*layer][*kind]), layer, *kind == 1, hex(put), hex(palette), palettes.get(&palette)]))
+        })
+        .collect();
+    let sets: Map<String, Value> = packed.into_iter()
+        .filter_map(|(n, on)| {
+            let its: Vec<u32> = on.iter().filter_map(|o| packs.get(o)).flatten().copied().collect();
+            its.iter().any(|p| paints.contains_key(p)).then(|| (hex(n), json!(its.into_iter().map(|p| json!([hex(p), hex(slots.get(&p).copied().unwrap_or(0))])).collect::<Vec<_>>())))
+        })
+        .collect();
+    let paints = json!({ "parts": colours, "sets": sets });
+    let recipes: Vec<Value> = recipes.into_iter().map(|(n, v, p, c)| json!([hex(n), hex(v), p.into_iter().map(hex).collect::<Vec<_>>(), c])).collect();
+    Ok(json!({ "recipes": recipes, "rims": own[0], "tyres": own[1], "cars": cars, "groups": groups, "models": lamps, "options": options, "heights": heights, "lifted": lifted, "plates": plates, "paints": paints }))
 }

@@ -487,7 +487,7 @@ public sealed class PartProject
     /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
     /// <param name="Forza">what the Forza car it was converted from had changed, and the upgrades it came with (backend/src/forza_parts.rs)</param>
     /// <param name="Clean">the new parts' paint takes no wear and is of one colour (<see cref="Clean"/>)</param>
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0);
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null);
 
     /// <summary>The new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car has them, and no
     /// panel (bonnet, door, bumper) that the game paints another colour. Mods saved before it was there have it off.</summary>
@@ -499,6 +499,13 @@ public sealed class PartProject
     /// <summary>A saved mod's <see cref="SeatsDown"/>.</summary>
     public static float SeatsOf(string path) =>
         (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).SeatsDown;
+
+    /// <summary>The colour the game paints every one of the vehicle in (RRGGBB as on the screen, <see cref="VehiclePaint"/>), or null for its own.</summary>
+    public string? Colour { get; set; }
+
+    /// <summary>A saved mod's <see cref="Colour"/>.</summary>
+    public static string? ColourOf(string path) =>
+        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).Colour is { Length: 6 } c && c.All(char.IsAsciiHexDigit) ? c : null;
 
     /// <summary>The new car's name in the game, or null for the vehicle's.</summary>
     public string? Title { get; set; }
@@ -543,7 +550,7 @@ public sealed class PartProject
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;
-        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown);
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour);
         File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
     }
 

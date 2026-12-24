@@ -54,6 +54,9 @@ fn is_paint(finish: u8, bone: &str) -> bool {
     (finish < 0x28 || panel) && !NOT_PAINT.contains(&finish) && !INSIDE.iter().any(|w| bone.contains(w))
 }
 
+/// The numbers of the windows' panes (see `panes`).
+const PANES: std::ops::RangeInclusive<u8> = 93..=108;
+
 /// The five views: name and place in the picture (u0, v0, u1, v1), v down.
 pub const VIEWS: [(&str, [f32; 4]); 5] = [
     ("left", [0.0, 0.0, 1.0, 0.3]),
@@ -135,10 +138,15 @@ impl Frame {
     }
 }
 
-/// The painted triangles of one detail level: (geometry, its three corners).
-fn painted(x: &Model, level: usize, meshes: &HashMap<usize, Mesh>) -> Vec<(usize, [u32; 3])> {
+/// The painted triangles of one detail level: (geometry, its three corners). `windows`: those of the glass as well.
+fn painted(x: &Model, level: usize, meshes: &HashMap<usize, Mesh>, windows: bool) -> Vec<(usize, [u32; 3])> {
     let mut out = Vec::new();
     for (g, shader) in x.level(level) {
+        // a geometry that follows one bone has its points where that bone is, not where they are on the car
+        if windows && shader == crate::parts::GLASS && meshes[&g].follows.is_none() {
+            let m = &meshes[&g];
+            out.extend(m.idx.chunks_exact(3).filter(|t| colours_of(m, t[0] as usize).is_some_and(|c| PANES.contains(&c[0]))).map(|t| (g, [t[0], t[1], t[2]])));
+        }
         if !BODY.contains(&shader) {
             continue;
         }
@@ -202,7 +210,7 @@ fn meshes_of(x: &Model, level: usize) -> Result<HashMap<usize, Mesh>> {
 /// The car's frame, from the paint of its most detailed model.
 pub fn frame(x: &Model) -> Result<Frame> {
     let meshes = meshes_of(x, 0)?;
-    let tris = painted(x, 0, &meshes);
+    let tris = painted(x, 0, &meshes, false);
     ensure!(!tris.is_empty(), "the model has no body paint to print on");
     let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
     for (g, t) in &tris {
@@ -236,7 +244,14 @@ fn views_json(f: &Frame) -> Value {
 const OFF_PAINT: f32 = 0.3;
 /// The layout's picture: its width in pixels, and the room about each view in metres.
 const LAYOUT: f32 = 1600.0;
-const ROOM: f32 = 0.22;
+const ROOM: f32 = 0.15;
+
+/// The room the layout has for what of the car is `by` metres past its paint: in steps, the first of them enough for
+/// most cars' mirrors and spoilers, or (`down`) for the wheels below the sills.
+fn beyond(by: f32, down: bool) -> f32 {
+    let first = if down { 0.35 } else { 0.1 };
+    if by <= first { first } else { first + ((by - first) / 0.2).ceil() * 0.2 }
+}
 
 /// How the layout picture is laid out: the whole car, solid, from its five sides at one scale. The livery's own
 /// picture (`VIEWS`) is packed for the texture; this one is for looking at.
@@ -261,6 +276,9 @@ pub struct Layout {
 pub struct LaidView {
     pub name: String,
     pub car: [f32; 4],
+    /// its paint's box, which a picture that covers the view fills
+    #[serde(default)]
+    pub paint: [f32; 4],
 }
 
 impl Layout {
@@ -276,7 +294,13 @@ impl Layout {
             .map(|k| {
                 let e = g.extent(k);
                 let [x, y] = places[k];
-                LaidView { name: VIEWS[k].0.into(), car: [x * scale, y * scale, (x + e[0]) * scale, (y + e[1]) * scale] }
+                let (a, b, p) = (f.across_down(k, [0.0; 3]), g.across_down(k, [0.0; 3]), f.extent(k));
+                let (px, py) = (x + b[0] - a[0], y + b[1] - a[1]);
+                LaidView {
+                    name: VIEWS[k].0.into(),
+                    car: [x * scale, y * scale, (x + e[0]) * scale, (y + e[1]) * scale],
+                    paint: [px * scale, py * scale, (px + p[0]) * scale, (py + p[1]) * scale],
+                }
             })
             .collect();
         Layout { front: f.front, paint_min: f.min, paint_max: f.max, car_min, car_max, scale, width: LAYOUT as u32, height: ((y2 + w + ROOM) * scale).ceil() as u32, views }
@@ -379,7 +403,7 @@ fn light(k: usize, n: [f32; 3]) -> f32 {
 /// Beside `out` (.png) go `.json` (its `Layout`), `.mask.png` (red: where paint takes the livery; green: how lit it
 /// is) and `.skin.glb` (the painted surfaces a livery is printed on, with its UVs, to show it on the car in 3D).
 /// `from`: a mod's file in place of the game's model (a converted car). `hide`: the bones an upgrade on the car hides.
-pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car: &Path, hide: &[u32], out: &Path) -> Result<Value> {
+pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car: &Path, hide: &[u32], windows: bool, out: &Path) -> Result<Value> {
     let x = Model::open_from(reader, game, entry, from)?.0;
     let f = frame(&x)?;
     let meshes = meshes_of(&x, 0)?;
@@ -396,7 +420,8 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car
     solids.retain(|s| !own.contains(&s.material));
     let (a, b) = crate::car_convert::bbox(solids.iter().flat_map(|s| s.idx.iter().map(|&i| &s.pos[i as usize]))).context("the car's model is empty")?;
     let (a, b) = (f.rsz(a), f.rsz(b));
-    let l = Layout::of(&f, std::array::from_fn(|k| a[k].min(b[k]).min(f.min[k])), std::array::from_fn(|k| a[k].max(b[k]).max(f.max[k])));
+    // other wheels or another ride height leave the layout as it is, so a picture painted on it still fits
+    let l = Layout::of(&f, std::array::from_fn(|k| f.min[k] - beyond(f.min[k] - a[k].min(b[k]), k == 2)), std::array::from_fn(|k| f.max[k] + beyond(a[k].max(b[k]) - f.max[k], false)));
 
     // drawn at twice the size, each view on its own piece of the canvas
     const AA: usize = 2;
@@ -456,7 +481,7 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car
     }
 
     // where paint is seen: each painted triangle in the view the build prints it from, where nothing is before it
-    let mut tris = painted(&x, 0, &meshes);
+    let mut tris = painted(&x, 0, &meshes, windows);
     let mut flat = in_views(&f, &tris, &meshes);
     let seen = Depth::of(&f, &flat);
     // what an upgrade hides has its livery, and isn't there to see; what is under that has none
@@ -607,6 +632,9 @@ pub struct Plan {
     pub picture: Option<PathBuf>,
     #[serde(default)]
     pub layers: Vec<Layer>,
+    /// the pictures go on the windows' glass too, where they lie over it
+    #[serde(default)]
+    pub windows: bool,
     /// the store texture it goes into (16 hex digits), its size, and where its picture goes in the mod
     #[serde(default)]
     pub texture: String,
@@ -637,7 +665,7 @@ fn sides() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
     pub file: PathBuf,
-    /// left, right, sides, top, front, back or ends
+    /// left, right, sides, top, front, back or ends; or sheet: painted on the layout (`template`), for all of the car at once
     #[serde(default = "sides")]
     pub view: String,
     /// where its middle is, across and down the car's box in the view, 0 to 1 (on the sides `x` counts from the nose)
@@ -661,6 +689,9 @@ pub struct Layer {
     pub cover: bool,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// of a sheet: where the paint's box of each view is on it, in shares of its width and height
+    #[serde(default)]
+    pub sheet: Vec<[f32; 4]>,
 }
 
 impl Layer {
@@ -674,7 +705,11 @@ impl Layer {
             "front" => vec![(3, false)],
             "back" => vec![(4, false)],
             "ends" => vec![(3, false), (4, false)],
-            v => anyhow::bail!("a layer's view is left, right, sides, top, front, back or ends, not {v}"),
+            "sheet" => {
+                ensure!(self.sheet.len() == VIEWS.len() && self.sheet.iter().all(|b| b[2] > b[0] && b[3] > b[1]), "a sheet needs the place of each view on it");
+                (0..VIEWS.len()).map(|k| (k, false)).collect()
+            }
+            v => anyhow::bail!("a layer's view is left, right, sides, top, front, back, ends or sheet, not {v}"),
         })
     }
 }
@@ -685,18 +720,32 @@ pub fn compose(f: &Frame, layers: &[Layer], size: u32) -> Result<image::RgbaImag
     let s = size as f32;
     for layer in layers.iter().filter(|l| l.enabled && l.strength > 0.0) {
         let mut src = image::open(&layer.file).with_context(|| format!("reading {}", layer.file.display()))?.to_rgba8();
-        if layer.mirror {
+        let whole = layer.view == "sheet";
+        if layer.mirror && !whole {
             src = image::imageops::flip_horizontal(&src);
         }
+        let views = layer.views()?;
+        // much larger than it is printed, its pixels are put together, or lines would break up
+        if let Some(&(k, _)) = views.first() {
+            let (scale, wide) = (f.fit(k).0 * s, f.extent(k)[0]);
+            let share = if whole { layer.sheet[k][2] - layer.sheet[k][0] } else { 1.0 };
+            let printed = if whole || layer.cover { wide * scale } else { layer.size * scale };
+            let n = (src.width() as f32 * share / printed.max(1.0)).round() as u32;
+            src = shrunk(src, n);
+        }
         let (iw, ih) = (src.width() as f32, src.height() as f32);
-        for (k, from_end) in layer.views()? {
+        for (k, from_end) in views {
             let (scale, at) = f.fit(k);
             let e = f.extent(k);
             let car = [at[0] * s, at[1] * s, (at[0] + e[0] * scale) * s, (at[1] + e[1] * scale) * s];
             let place = VIEWS[k].1.map(|v| v * s);
             let x = if from_end { 1.0 - layer.x } else { layer.x };
             // the picture's place: its middle, its size in pixels, its turn
-            let (mid, w, h) = if layer.cover {
+            let (mid, w, h) = if whole {
+                let b = layer.sheet[k];
+                let (w, h) = ((car[2] - car[0]) / (b[2] - b[0]), (car[3] - car[1]) / (b[3] - b[1]));
+                ([car[0] + (0.5 - b[0]) * w, car[1] + (0.5 - b[1]) * h], w, h)
+            } else if layer.cover {
                 ([(car[0] + car[2]) / 2.0, (car[1] + car[3]) / 2.0], car[2] - car[0], car[3] - car[1])
             } else {
                 let w = layer.size * scale * s;
@@ -705,13 +754,16 @@ pub fn compose(f: &Frame, layers: &[Layer], size: u32) -> Result<image::RgbaImag
             if !(w >= 1.0 && h >= 1.0) {
                 continue;
             }
-            let turn = if layer.cover { 0.0 } else { layer.turn.to_radians() };
+            let turn = if layer.cover || whole { 0.0 } else { layer.turn.to_radians() };
             let (sin, cos) = turn.sin_cos();
             let reach = (w * w + h * h).sqrt() / 2.0;
             let x0 = (mid[0] - reach).max(place[0]).max(0.0) as u32;
             let x1 = (mid[0] + reach).min(place[2]).min(s) as u32;
             let y0 = (mid[1] - reach).max(place[1]).max(0.0) as u32;
             let y1 = (mid[1] + reach).min(place[3]).min(s) as u32;
+            // on a sheet the next view is beside this one
+            let edge = |v: f32, d: f32| if whole { (v + d).max(0.0) as u32 } else if d < 0.0 { 0 } else { u32::MAX };
+            let (x0, y0, x1, y1) = (x0.max(edge(car[0], -4.0)), y0.max(edge(car[1], -4.0)), x1.min(edge(car[2], 4.0)), y1.min(edge(car[3], 4.0)));
             for py in y0..y1 {
                 for px in x0..x1 {
                     // back to the picture: turned the other way, then scaled
@@ -738,6 +790,32 @@ pub fn compose(f: &Frame, layers: &[Layer], size: u32) -> Result<image::RgbaImag
         }
     }
     Ok(img)
+}
+
+/// A picture with `n` by `n` of its pixels as one.
+fn shrunk(src: image::RgbaImage, n: u32) -> image::RgbaImage {
+    if n < 2 {
+        return src;
+    }
+    let (w, h) = (src.width().div_ceil(n), src.height().div_ceil(n));
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        let mut sum = [0u32; 4];
+        for (px, py) in (0..n * n).map(|i| (x * n + i % n, y * n + i / n)) {
+            let c = src.get_pixel(px.min(src.width() - 1), py.min(src.height() - 1)).0.map(u32::from);
+            (0..3).for_each(|i| sum[i] += c[i] * c[3]);
+            sum[3] += c[3];
+        }
+        let of = |v: u32, by: u32| ((v + by / 2) / by.max(1)) as u8;
+        image::Rgba([of(sum[0], sum[3]), of(sum[1], sum[3]), of(sum[2], sum[3]), of(sum[3], n * n)])
+    })
+}
+
+/// The layout of `guide` as a picture to paint a livery on: 4096 wide, clear but for the car.
+pub fn template(guide: &Path, out: &Path) -> Result<Value> {
+    let img = image::open(guide).with_context(|| format!("reading {}", guide.display()))?.to_rgba8();
+    let (w, h) = (4096, (img.height() as f32 * 4096.0 / img.width() as f32).round() as u32);
+    image::imageops::resize(&img, w, h, image::imageops::FilterType::CatmullRom).save(out).with_context(|| format!("writing {}", out.display()))?;
+    Ok(json!({ "picture": out, "width": w, "height": h }))
 }
 
 fn bilinear(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
@@ -925,7 +1003,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let mut made: HashMap<(usize, u32, usize), u32> = HashMap::new();
             let (mut added, mut skipped, mut hidden, mut retied) = (0usize, 0usize, 0usize, 0usize);
             let chassis = (0..x.bones.len()).find(|&b| x.bone_name(Some(b as u16)) == "chassis").unwrap_or(0) as u16;
-            let tris = painted(&x, level, &meshes);
+            let tris = painted(&x, level, &meshes, plan.windows);
             let depth = Depth::of(&f, &in_views(&f, &tris, &meshes));
             for (g, t) in tris {
                 let m = &meshes[&g];
@@ -1076,7 +1154,7 @@ mod tests {
         image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
         let f = car();
         // 1 m wide, a quarter of the way from the nose, at half strength
-        let layer = Layer { file: red.clone(), view: "sides".into(), x: 0.25, y: 0.5, size: 1.0, turn: 0.0, strength: 0.5, mirror: false, cover: false, enabled: true };
+        let layer = Layer { file: red.clone(), view: "sides".into(), x: 0.25, y: 0.5, size: 1.0, turn: 0.0, strength: 0.5, mirror: false, cover: false, enabled: true, sheet: Vec::new() };
         let img = compose(&f, &[layer], 1024).unwrap();
         // on the left the nose is on the left, on the right on the right
         let nose_quarter = f.uv(0, [-1.0, 2.4 - 0.25 * 4.8, 0.7]);
@@ -1092,13 +1170,48 @@ mod tests {
         let tail = f.uv(0, [-1.0, -2.3, 0.7]);
         assert_eq!(img.get_pixel((tail[0] * 1024.0) as u32, (tail[1] * 1024.0) as u32)[3], 0);
         // a cover fills the car's box in its view and no further
-        let cover = Layer { file: red, view: "top".into(), x: 0.5, y: 0.5, size: 1.0, turn: 30.0, strength: 1.0, mirror: false, cover: true, enabled: true };
+        let cover = Layer { file: red, view: "top".into(), x: 0.5, y: 0.5, size: 1.0, turn: 30.0, strength: 1.0, mirror: false, cover: true, enabled: true, sheet: Vec::new() };
         let img = compose(&f, &[cover], 1024).unwrap();
         let mid = f.uv(2, [0.0, 0.0, 1.4]);
         assert_eq!(img.get_pixel((mid[0] * 1024.0) as u32, (mid[1] * 1024.0) as u32)[3], 255);
         let side = f.uv(0, [-1.0, 0.0, 0.7]);
         assert_eq!(img.get_pixel((side[0] * 1024.0) as u32, (side[1] * 1024.0) as u32)[3], 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A picture painted on the layout goes to each view's place, and a view takes nothing of the next one.
+    #[test]
+    fn a_sheet_covers_every_view() {
+        let f = car();
+        let l = Layout::of(&f, [-1.05, -2.5, -0.1], [1.05, 2.45, 1.4]);
+        let (w, h) = (l.width * 2, l.height * 2);
+        let colours = [[250, 0, 0, 255], [0, 250, 0, 255], [0, 0, 250, 255], [250, 250, 0, 255], [0, 250, 250, 255]];
+        let sheet = image::RgbaImage::from_fn(w, h, |x, y| {
+            let on = |b: &[f32; 4]| (b[0] * 2.0..b[2] * 2.0).contains(&(x as f32)) && (b[1] * 2.0..b[3] * 2.0).contains(&(y as f32));
+            l.views.iter().position(|v| on(&v.car)).map_or(image::Rgba([0; 4]), |k| image::Rgba(colours[k]))
+        });
+        let file = std::env::temp_dir().join(format!("vcs-livery-sheet-{}.png", std::process::id()));
+        sheet.save(&file).unwrap();
+        let boxes = l.views.iter().map(|v| [v.paint[0] / l.width as f32, v.paint[1] / l.height as f32, v.paint[2] / l.width as f32, v.paint[3] / l.height as f32]).collect();
+        let layer = Layer { file: file.clone(), view: "sheet".into(), x: 0.5, y: 0.5, size: 1.0, turn: 0.0, strength: 1.0, mirror: true, cover: false, enabled: true, sheet: boxes };
+        let img = compose(&f, &[layer], 1024).unwrap();
+        std::fs::remove_file(&file).ok();
+        // near both far corners of the paint in each view
+        for (k, (a, b)) in [([-1.0, 2.35, 1.35], [-1.0, -2.35, 0.05]), ([1.0, 2.35, 1.35], [1.0, -2.35, 0.05]), ([-0.95, 2.35, 1.4], [0.95, -2.35, 1.4]), ([-0.95, 2.4, 1.35], [0.95, 2.4, 0.05]), ([-0.95, -2.4, 1.35], [0.95, -2.4, 0.05])].into_iter().enumerate() {
+            for p in [a, b] {
+                let uv = f.uv(k, p);
+                assert_eq!(img.get_pixel((uv[0] * 1024.0) as u32, (uv[1] * 1024.0) as u32).0, colours[k], "view {k}");
+            }
+        }
+        // where a point of the paint is on the layout is where its box says
+        let at = l.at(0, [-1.0, 2.4, 1.4]);
+        assert!((at[0] - l.views[0].paint[0]).abs() < 0.1 && (at[1] - l.views[0].paint[1]).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_layout_stays_for_a_lower_car() {
+        assert_eq!((beyond(0.13, true), beyond(0.10, true), beyond(-0.02, false)), (0.35, 0.35, 0.1));
+        assert!((beyond(0.36, true) - 0.55).abs() < 1e-5 && (beyond(0.45, false) - 0.5).abs() < 1e-5);
     }
 
     #[test]

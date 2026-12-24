@@ -11,6 +11,14 @@ own models, so every car of that model in the game wears the livery.
    arrows move a picture over or under the next one.
 5. **Build into mod**, then **Install in game** below.
 
+## Painting the whole car at once
+
+**Save template** saves the layout as a large picture. Paint on it in Photoshop, GIMP or Krita, on a layer of its own over the car, and save
+only that layer as a PNG of the same size, clear where the car's paint should show. **Add picture** knows it by its shape and puts it on the whole car: each view of the
+layout on its own side, nothing to place. Change the PNG later, add it again and delete the old one.
+
+The hood, the roof and the trunk are seen from above, with the nose on the left: turn a word there so that it reads from where people stand.
+
 ## Settings
 
 - **On**: one side, both sides, the top, the front, the back, or the front and the back. On **Both sides** the picture
@@ -20,6 +28,11 @@ own models, so every car of that model in the game wears the livery.
 - **Up and down**: from the top of the car to the bottom.
 - **Width**: how wide the picture is on the car, in centimetres. Its height follows.
 - **Turn**, **Strength** (how much it shows), **Mirror** (flips it left to right) and **Show**.
+
+- **On the windows too** (under **Pictures**): pictures also go on the glass where they lie over it, for a banner on the windscreen.
+  The windscreen and the rear window are in the view from above. Windows that open on some cars stay clear.
+
+The rest of the car shows its paint. To choose that colour, open the car in the Part Editor: **Paint colour** above the mod's name.
 
 **The car in 3D** at the top shows the car with the livery on it. It follows every change, so you can turn the car and
 check how the pictures sit across doors, hood and bumpers before you build.

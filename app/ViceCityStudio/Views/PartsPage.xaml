@@ -422,6 +422,21 @@
                                  ToolTipService.ToolTip="The maker first."/>
                         <CheckBox x:Name="CleanCheck" Content="Clean paint" Click="Clean_Click"
                                   ToolTipService.ToolTip="The parts you put on get no rust, dirt or mud from the game car, and the game can't paint one door or the hood another colour. Takes effect when you save."/>
+                        <Button x:Name="PaintButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                ToolTipService.ToolTip="The game paints this car in one of its own colours unless you choose one here.">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Border x:Name="PaintSwatch" Width="20" Height="20" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"/>
+                                <TextBlock x:Name="PaintText" Text="Paint colour: the game's"/>
+                            </StackPanel>
+                            <Button.Flyout>
+                                <Flyout Opening="Paint_Opening">
+                                    <StackPanel Spacing="8">
+                                        <ColorPicker x:Name="PaintPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Paint_Changed"/>
+                                        <Button x:Name="PaintResetButton" Content="The game's colours" HorizontalAlignment="Stretch" Click="PaintReset_Click"/>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
                         <TextBox x:Name="NameBox" Header="Mod name" TextChanged="NameBox_TextChanged"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>

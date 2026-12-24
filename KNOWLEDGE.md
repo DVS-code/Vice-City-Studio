@@ -843,6 +843,24 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - Times on the owner's PC, the same mod before and after: first install 118 -> 13 s, a second wheel mod 6.5 s, `mod check` 110 -> 5 s. Saving
   the RX-7 (150 model files) 181 -> 15 s: `part-build` reads and writes its models in parallel, 157 -> 4.6 s, the same files byte for byte.
 
+### What a car is painted with, 2026-12-24
+
+- **The body's paint is parts of the recipe, as a rim's is.** Three layers, each with a slot for the colour (`FDB508CB`, `96853611`, `5A3D8325`), the
+  tint of its shine (`ACE68306`, `7F520968`, `05271C29`) and the finish (`C22B0BD3`, `1FD596CB`, `DD9E4400`). A colour part's `61E1E572` names a
+  `C328E66E`, whose `C8D27281` names a palette (`F1379639`), whose `5BDC13E3` is the colour, red the lowest byte, **as on the screen, not
+  linear**. A tint part names an `84F5099B`, whose `B2E15619` is a palette `E50EFCDE` of the same name. 3,636 of the 3,870 recipes have all three
+  directly, 134 have some in a set (`F5E9D7DF`, list `BF340AAB`) **[offline]**.
+- The recipe's own `5BDC13E3` only stands for that paint (linear, and darker for bright ones): with it changed alone zion2 stayed white **[game]**.
+- With the parts changed zion2 is navy in all nine of its recipes, near and at 20 m, by day and at night; a livery on the windscreen (a banner) shows too **[game]**.
+- The game has 250 body colours, none near #10142C (nearest 001029). `VehiclePaint` (Services/VehicleData.cs) copies the nearest one's palette, `C328E66E`
+  and parts under names of its own into `common_vehicle.zmt.vcsadd` and puts them on every recipe.
+- **Rims**: which piece number takes which colour differs between recipes of one car (`respray_wheel_options`, `respraylayouts`): 240 is the second
+  colour on zion2's 5C5447A2, the first on its others. An imported rim uses 240, 244 and 246, and its options go on every recipe (`PutPlaces`).
+- **A car made without its front right wheel (stock zion2: its wing as well) is the game's doing**: 2 of 16 untouched zion2 and 4 of 14 with a mod, the same recipe
+  with the wheel one time and without it another. Compare with the stock car before looking for the fault in a mod **[game]**.
+- **The Livery Editor's layout** kept its size only while nothing moved: a car 3 cm lower had another one, and a picture painted on the old no longer
+  fitted. Its room round the paint is in steps now (`beyond`, livery.rs).
+
 ### Fitted upgrades in every vehicle tool (0.6.1), 2026-12-20, **[offline]**
 
 - `Services/CarUpgrades.cs` keeps what each car has on (`FittedUpgrades`: the bones it hides, the models it adds, the paint), in memory for the
