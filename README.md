@@ -29,7 +29,7 @@
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |
 | **Backfire Editor** | Changes the colour and size of every car's backfire flame, and gives the pops Forza Horizon 6's backfire sounds |
 | **Sound Editor** (beta) | Changes what vehicles sound like: another vehicle's sounds or recordings of your own |
-| **Livery Editor** | Puts your own pictures on a car's paint, and changes or adds window stickers |
+| **Livery Editor** | Puts your own pictures on a car's paint and windows, or paints the whole car as one picture, and changes or adds window stickers |
 | **Wheel Editor** | The Part Editor's Wheels tab: other rims, tyres, rim colours, sizes, camber, stance and ride height |
 | **UV Editor** | Moves the parts of a model on its texture |
 | **File Editor** | Edits data (XML), texts and textures |

@@ -1,4 +1,6 @@
-## Unreleased
+## 0.6.8 - 2026-12-24
+
+Paint a car in any colour and its whole livery as one picture, put a banner on the windscreen, and use imported rims in three colours.
 
 **Livery Editor**
 
