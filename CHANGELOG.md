@@ -3,6 +3,7 @@
 **Character Converter**
 
 - **The model is put on the character's body**: in its pose, its size and its place, hands and fingers too. Before, only its bones were renamed: it kept its own pose and stood about a metre too high, so its parts didn't fit in Model Swap. Convert your models again.
+- **Put on an outfit** takes the converted character straight into the Outfit Editor, worn from head to foot. See [Character Converter](docs/12-character-converter.md#getting-it-into-the-game)
 - Many more skeletons are recognised: Blender's Rigify, Source (Valve), 3ds Max's Biped, VRoid, Character Creator, VRChat models, GTA V and the game's own.
 - Models made of several rigged pieces are no longer torn apart, and models that lie down or face the other way are turned.
 - The character to replace is loaded when you press **Convert model**, and animals are refused.
@@ -12,6 +13,8 @@
 
 - **Clothes and heads with a new mesh no longer fill the world with huge planes.** The game has room for only so many points in each; the mesh is now shared over all of the garment's pieces, and made lighter if it has to be. Make such a mod again.
 - Clothes also get the new shape at every distance their file covers.
+- **Near and far files too** swaps all three files of clothes and heads at once.
+- It says when a new mesh lies far from the old one, such as a longer sleeve, and may bend wrongly.
 
 **Character Editor**
 
@@ -23,6 +26,11 @@
 
 **Outfit Editor**
 
+- **A whole character as a full outfit**: its head, fingers and feet move with the character's, and the character's own head, hands, feet and hair come off with the clothes. **Reset** brings one back.
+- Your own clothes seen from far away: hands and forearms no longer follow the collarbone. Save such a mod again.
+- A model with a missing picture can be used; that part gets a plain colour.
+- An outfit of nothing but your own piece is shown; it gave an error.
+- **Install in game** right after **Save** no longer checks the mod a second time, which took up to half a minute with pictures in it.
 - Trying one kind of clothes after another in the list no longer leaves shoes, a top or trousers off. **Reset** brings back what a dress had taken off.
 - One **Undo** takes back a picture on your own clothes; it took two.
 - Moving a slider and quickly choosing another piece no longer gives that piece the wrong size.

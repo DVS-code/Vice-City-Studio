@@ -511,6 +511,20 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   that had 200 to 300. `geometry_edit::replace_prims` now shares a mesh over all geometries of its shader within their stock
   counts (`share`, `lighter`), for models that list their bones by hash (`listed_bones`: 2,581 of 2,581 metaped models sampled, none of
   3,153 of levels.rpf); drawn right in g4, but sleeves longer than the old ones follow the upper arm, as weights come from the old mesh.
+- **[game]** 2026-12-23 (h3, h4): whole converted characters (a soldier, two samples; on Jason, the soldier on Lucia too) as a Full outfit, with the person's own
+  head, eyes, teeth, brows, lashes, `body upper`, `body lower` and body hair unlinked: drawn whole, standing, walking, with a gesture, and from 14 m. The game copes with
+  a person without a head item.
+- **[game]** 2026-12-23 (h6): a head with a new mesh (Model Swap, `head_mr1_base_000_m_full`, all three files): drawn in place, turns with the head, no crash. Eyes, teeth, brows and
+  hair are items of their own and stay, so they stick out of a head of another shape.
+- A clothing model's list of bones (+0x28, hashes in order, count at +0x14) can be written anew at the same length: head, finger and foot bones that no Full outfit
+  of the game lists work in it **[game]**. In 2,067 files of men, `SKEL_L_Forearm` and `SKEL_R_Forearm` are in no list and `SKEL_L_UpperArm` in 3: a bone that a list has
+  no room for must go to the nearest listed one of its limb (`stand_in`), not to the one it hangs on, or a hand follows the collarbone.
+- Torn heads, hands and legs in the first run (h2) were a list of the points' own that `paint` did not put into the new order with the others. The app's preview draws
+  the shape alone and can't show such a thing: `filled_reads_back` (garment.rs, ignored test) reads a built file and says how far points lie from the bone they follow
+  (more than about 0.5 m is wrong).
+- Stream 33 of clothes (16 bytes; 8 in `+lo`): a half float, then pairs of signed bytes about 0x80, about one pair for each bone the vertex follows but the last, the largest of
+  them at the end of its range. Probably how the weights change along the surface, for the shading (read offline, not proven). No bone numbers in it.
+- One edited glTF fits all three files (`+hi`, plain, `+lo`) of clothes and heads: the same shader numbers and textures in 1,077 of 1,094 (`+hi`) and 1,082 of 1,092 (`+lo`).
 - Runner: a new copy holds back the controller until its pipelines are made, about 45 to 51 s after the start; presses before are lost (`start3.txt`).
 
 ### Animations (anim.rs, motion.rs)

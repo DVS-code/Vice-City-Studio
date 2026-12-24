@@ -121,6 +121,8 @@ public sealed record OwnGarment
     /// A garment of the game (<see cref="Replaces"/>) with pictures on it: no model is made, and only the piece worn gets them.
     /// </summary>
     public bool InPlace { get; init; }
+    /// <summary>What it hides whole of who wears it, when that is known: head, hands, feet (garment.rs).</summary>
+    public List<string>? Covers { get; init; }
 }
 
 /// <summary>A front/back picture layer in a garment project, in centimetres where noted.</summary>
@@ -153,7 +155,7 @@ public sealed class GarmentPart
 }
 
 /// <summary>What a converted garment looks like, and where its files are.</summary>
-public sealed record MadeGarment(string Preview, string Folder, List<string> Colours, bool Posed, List<GarmentSheet> Prints, string? Layout = null);
+public sealed record MadeGarment(string Preview, string Folder, List<string> Colours, bool Posed, List<GarmentSheet> Prints, string? Layout = null, List<string>? Covers = null);
 
 /// <summary>Who wears what, from gta6ts-core (wear.rs, garment.rs).</summary>
 public static class Outfits
@@ -285,7 +287,8 @@ public static class Outfits
         var plan = new
         {
             source, replaces = g.Replaces, parts = g.Parts, colours = g.Colours, pictures, inPlace = g.InPlace, keepPicture = g.KeepPicture, shown,
-            scale = new[] { g.Size * g.Width, g.Size, g.Size * g.Depth }, move = new[] { g.Side, g.Up, g.Forward }, turn = g.Turn
+            scale = new[] { g.Size * g.Width, g.Size, g.Size * g.Depth }, move = new[] { g.Side, g.Up, g.Forward }, turn = g.Turn,
+            whole = g.Slot == "full" ? true : (bool?)null
         };
         var text = JsonSerializer.Serialize(plan, Json);
         var core = new FileInfo(ToolRunner.ToolPath(Exe));
@@ -322,7 +325,7 @@ public static class Outfits
         if (files) args.AddRange(new[] { "--out", output });
         if (layout != null) args.AddRange(new[] { "--layout", layout, "--prints", output + "-prints" });
         var node = await RunAsync(g.InPlace ? $"Printing on {g.Title}" : $"Converting {g.Title}", status, args.ToArray());
-        return Made[key] = new(preview, output, node["colours"]!.AsArray().Select(c => c!.GetValue<string>()).ToList(), node["posed"]?.GetValue<bool>() ?? false, node["prints"].Deserialize<List<GarmentSheet>>(Json) ?? new(), layout);
+        return Made[key] = new(preview, output, node["colours"]!.AsArray().Select(c => c!.GetValue<string>()).ToList(), node["posed"]?.GetValue<bool>() ?? false, node["prints"].Deserialize<List<GarmentSheet>>(Json) ?? new(), layout, node["covers"].Deserialize<List<string>>(Json) is { Count: > 0 } covers ? covers : null);
     }
 
     /// <summary>

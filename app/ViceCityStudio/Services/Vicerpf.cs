@@ -199,8 +199,34 @@ public static class Vicerpf
         return ToolRunner.RunAsync(Exe, args, S.GameFolder, Tidy(log), Tidy(log));
     }
 
-    public static Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+    /// <summary>The mods that passed the check, each with what it was then: installing one that was just saved doesn't check it all over again.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string As, ToolResult Said)> Passed = new(StringComparer.OrdinalIgnoreCase);
+
+    public static async Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null)
+    {
+        var now = await Task.Run(() => AsItIs(modFolder));
+        if (now != null && Passed.TryGetValue(modFolder, out var passed) && passed.As == now) return passed.Said;
+        var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+        if (now != null && result.Ok) Passed[modFolder] = (now, result);
+        return result;
+    }
+
+    /// <summary>All that the check goes by: the mod's files, the installed mods and the game. Null when it can't be told.</summary>
+    private static string? AsItIs(string modFolder)
+    {
+        static string Of(FileInfo f) => $"{f.FullName}|{(f.Exists ? $"{f.Length}|{f.LastWriteTimeUtc.Ticks}" : "-")}\n";
+        try
+        {
+            var manifest = Path.Combine(modFolder, "vicerpf-mod.json");
+            var text = new System.Text.StringBuilder(File.Exists(manifest) ? File.ReadAllText(manifest) : "-");
+            // the list of files is written anew each time, mostly with the same in it
+            foreach (var f in new DirectoryInfo(modFolder).EnumerateFiles("*", SearchOption.AllDirectories).Where(f => !f.FullName.Equals(manifest, StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.FullName, StringComparer.Ordinal)) text.Append(Of(f));
+            text.Append(Of(new(Path.Combine(S.ModsFolder, "vicerpf", "mods.json"))));
+            foreach (var f in new DirectoryInfo(S.GameFolder).EnumerateFiles().OrderBy(f => f.FullName, StringComparer.Ordinal)) text.Append(Of(f));
+            return text.ToString();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
 
     private static int _changing;
     /// <summary>The installed archives are being changed: the app isn't closed meanwhile without asking.</summary>

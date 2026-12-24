@@ -98,7 +98,13 @@ public sealed partial class OutfitsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (_opened || !App.Settings.GameFolderValid) return;
+        if (!App.Settings.GameFolderValid) return;
+        if (_opened)
+        {
+            // still reading: it is put on after that
+            if (_people.Count > 0 && PersonBox.IsEnabled) await WearConvertedAsync();
+            return;
+        }
         _opened = true;
         Busy("Reading who has outfits…");
         try
@@ -106,7 +112,8 @@ public sealed partial class OutfitsPage : Page
             _people = await Outfits.PeopleAsync(Busy);
             PersonBox.IsEnabled = true;
             var first = _edits.People.Select(n => _people.FirstOrDefault(p => p.Name == n)).FirstOrDefault(p => p != null) ?? _people.FirstOrDefault();
-            if (first != null) await OpenAsync(first);
+            if (first != null && _converted == null) await OpenAsync(first);
+            await WearConvertedAsync();
         }
         catch (Exception ex)
         {
@@ -117,6 +124,22 @@ public sealed partial class OutfitsPage : Page
         {
             Busy(null);
         }
+    }
+
+    private static (string File, string Title, string Person)? _converted;
+
+    /// <summary>Set by the Character Converter: a whole character, to be worn by <paramref name="person"/> when this page opens.</summary>
+    public static void WearNext(string file, string title, string person) => _converted = (file, title, person);
+
+    private async Task WearConvertedAsync()
+    {
+        if (_converted is not { } c) return;
+        _converted = null;
+        Mod.Quiet();
+        if (_people.FirstOrDefault(p => p.Name.Equals(c.Person, StringComparison.OrdinalIgnoreCase)) is not { } person) return;
+        if (_person != person) await OpenAsync(person);
+        await AddOwnAsync(c.File, c.Title, "full");
+        if (!ViewError.IsOpen && Selected?.Now?.Own == true) Mod.Show(InfoBarSeverity.Success, $"{c.Title} is on outfit {Current?.Number}", "Wear in every outfit puts it on all of them.");
     }
 
     // ---------- kinds of clothes ----------
@@ -145,8 +168,24 @@ public sealed partial class OutfitsPage : Page
     private static (string Start, string Title, string Category) KindOf(string slot) =>
         Kinds.Where(k => slot.StartsWith(k.Start, StringComparison.Ordinal)).DefaultIfEmpty(("", "Accessory", "Other")).MaxBy(k => k.Item1.Length);
 
-    internal static string Title(string slot) => KindOf(slot).Title;
+    internal static string Title(string slot) => slot switch { "head" => "Own head", "body upper" => "Own hands", "body lower" => "Own feet", _ => KindOf(slot).Title };
     private static string Category(string slot) => KindOf(slot).Category;
+
+    private static readonly string[] Face = { "head", "eyes", "ears", "teeth", "brows", "lashes", "sceyes", "scmouth", "legacyhead" };
+    private static readonly string[] OnHead = { "hair", "beard", "mustache", "stubble", "chops", "hat", "shades", "specs", "goggles", "mask", "wrap", "bandana", "headphones", "fittedheadlamp", "piercing" };
+    private static readonly string[] OnHands = { "body upper", "gloves", "watch", "bracelet", "rings" };
+    private static readonly string[] OnFeet = { "body lower", "feet", "sock", "anklet", "leghair", "toenails" };
+
+    /// <summary>Does something that hides these parts of the body (head, hands, feet) hide a piece of this kind? All three: it hides everything.</summary>
+    private static bool Hides(List<string>? covers, string slot)
+    {
+        if (covers is not { Count: > 0 }) return false;
+        bool On(string[] starts) => starts.Any(s => slot.StartsWith(s, StringComparison.Ordinal));
+        if (covers.Contains("head") && covers.Contains("hands") && covers.Contains("feet")) return true;
+        return covers.Contains("head") && (On(Face) || On(OnHead)) || covers.Contains("feet") && On(OnFeet)
+            || covers.Contains("hands") && (On(OnHands) || slot.Contains("nails") && !On(OnFeet))
+            || covers.Contains("hands") && covers.Contains("feet") && slot.EndsWith("hairfull");   // chest and all, for one without a head
+    }
 
     internal static bool IsHair(string slot) => Category(slot) is "Hair" or "Beards";
 
@@ -276,8 +315,8 @@ public sealed partial class OutfitsPage : Page
         Show();
     }
 
-    private void Undo_Click(object sender, RoutedEventArgs e) => _edits.Undo();
-    private void Redo_Click(object sender, RoutedEventArgs e) => _edits.Redo();
+    private void Undo_Click(object sender, RoutedEventArgs e) { Mod.Quiet(); _edits.Undo(); }
+    private void Redo_Click(object sender, RoutedEventArgs e) { Mod.Quiet(); _edits.Redo(); }
 
     // ---------- what is worn ----------
 
@@ -314,7 +353,7 @@ public sealed partial class OutfitsPage : Page
 
     private void Fill(PieceRow? keep)
     {
-        _pieces = Current == null || _person == null ? new() : Worn(Current).Where(r => !IsBody(r.Slot)).OrderBy(r => Order(r.Slot)).ToList();
+        _pieces = Current == null || _person == null ? new() : Worn(Current).Where(r => !IsBody(r.Slot) || r.Now == null && r.Slot is "head" or "body upper" or "body lower").OrderBy(r => Order(r.Slot)).ToList();
         _filling = true;
         PieceList.ItemsSource = _pieces;
         PieceList.SelectedItem = keep == null
@@ -403,6 +442,8 @@ public sealed partial class OutfitsPage : Page
                 list = TakeOff(outfit, list, other, row, now);
         // what was added goes again: what it had taken the place of comes back
         else if (now == null && row.Stock == null && row.Now != null) list = PutBack(outfit, list, row.Now.Slot);
+        // a whole character hides the head, the hands or the feet of who wears it
+        if (row.Now?.Garment != now?.Garment) list = Hide(outfit, list, _edits.Garment(row.Now?.Garment)?.Covers, _edits.Garment(now?.Garment)?.Covers, now);
         _edits.Set(person, outfit.Id, list, step);
     }
 
@@ -431,6 +472,22 @@ public sealed partial class OutfitsPage : Page
     private static List<OutfitChange> PutBack(Outfit outfit, List<OutfitChange> list, string slot) =>
         list.Where(c => c.Now != null || !Instead(slot).Contains(outfit.Pieces.Find(p => p.Item == c.Was)?.Slot)).ToList();
 
+    /// <summary>The changes when something that hid these parts of the body is worn no more, and something that hides those is.</summary>
+    private static List<OutfitChange> Hide(Outfit outfit, List<OutfitChange> list, List<string>? was, List<string>? now, Wear? put)
+    {
+        if (was != null) list = list.Where(c => c.Now != null || outfit.Pieces.Find(p => p.Item == c.Was)?.Slot is not { } s || !Hides(was, s)).ToList();
+        if (now == null) return list;
+        // the piece itself stays, and what it is worn in the place of
+        var stays = list.FirstOrDefault(c => c.Now == put)?.Was;
+        list = list.Where(c => c.Now == put || !Hides(now, c.Now?.Slot ?? "")).ToList();
+        foreach (var p in outfit.Pieces.Where(p => p.Item != stays && Hides(now, p.Slot)))
+        {
+            list.RemoveAll(c => c.Was == p.Item);
+            list.Add(new(outfit.Id, p.Item, null));
+        }
+        return list;
+    }
+
     /// <param name="put">what all this makes room for</param>
     private static List<OutfitChange> TakeOff(Outfit outfit, List<OutfitChange> list, string slot, PieceRow? but, Wear? put = null)
     {
@@ -451,8 +508,11 @@ public sealed partial class OutfitsPage : Page
     private void Reset_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not { Stock: { } stock } row || Current is not { } outfit) return;
-        var list = _edits.Of(_person!.Name, outfit.Id).Where(c => c.Was != stock.Item).ToList();
+        // the head comes with its eyes, teeth and brows
+        bool Same(string? item) => item == stock.Item || stock.Slot == "head" && Face.Contains(outfit.Pieces.Find(p => p.Item == item)?.Slot);
+        var list = _edits.Of(_person!.Name, outfit.Id).Where(c => !Same(c.Was)).ToList();
         if (row.Now is { } now && now.Slot != stock.Slot) list = PutBack(outfit, list, now.Slot);
+        list = Hide(outfit, list, _edits.Garment(row.Now?.Garment)?.Covers, null, null);
         _edits.Set(_person.Name, outfit.Id, list);
     }
 
@@ -472,6 +532,7 @@ public sealed partial class OutfitsPage : Page
                 var was = at < 0 ? null : list[at].Was;
                 if (at >= 0) list.RemoveAt(at);
                 if (was == null || now with { Stock = null } != AsWorn(outfit.Pieces.First(p => p.Item == was)) with { Stock = null }) list.Add(new(outfit.Id, was, now));
+                if (_edits.Garment(now.Garment)?.Covers is { } covers) list = Hide(outfit, list, null, covers, now);
             }
             all[outfit.Id] = list;
         }
@@ -631,6 +692,7 @@ public sealed partial class OutfitsPage : Page
             Outfits.SetSource(own.Id, file);
             Busy($"Converting {title}…");
             var made = await Outfits.MakeAsync(own, false, Busy);
+            own = own with { Covers = made.Covers };
             if (!PutMade(person.Name, outfit, folder, own, row ?? new PieceRow(), OwnWear(own, target, made))) return;
             PieceList.SelectedItem = _pieces.FirstOrDefault(r => r.Now?.Garment == own.Id);
             if (!made.Posed) Mod.Show(InfoBarSeverity.Informational, "The file has no skeleton", "Fitted by its size only.");
@@ -977,12 +1039,18 @@ public sealed partial class OutfitsPage : Page
             var made = await Outfits.MakeAsync(now, false);
             if (change != _ownChange) return;
             _ = ShowLayoutAsync(now, made);
+            now = now with { Covers = made.Covers };
             _edits.Set(now, w =>
             {
                 var fresh = OwnWear(now, target, made);
                 // the colours chosen stay while there are as many of them
                 return w.Stock?.Count == made.Colours.Count ? fresh with { Colours = w.Colours?.Select((c, i) => c == w.Stock[i] ? made.Colours[i] : c).ToList() ?? fresh.Colours } : fresh;
             }, step);
+            // without its head, say, the character's own is wanted again
+            if (!(own.Covers ?? new()).SequenceEqual(made.Covers ?? new()) && _person != null && _wardrobe != null)
+                _edits.Set(_person.Name, _wardrobe.Outfits.Select(o => (Outfit: o, List: _edits.Of(_person.Name, o.Id).ToList()))
+                    .Where(x => x.List.Any(c => c.Now?.Garment == now.Id))
+                    .ToDictionary(x => x.Outfit.Id, x => (IEnumerable<OutfitChange>)Hide(x.Outfit, x.List, own.Covers, made.Covers, x.List.First(c => c.Now?.Garment == now.Id).Now)), step: false);
         }
         catch (Exception ex)
         {

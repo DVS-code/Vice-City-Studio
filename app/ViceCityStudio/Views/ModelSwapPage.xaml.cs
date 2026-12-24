@@ -16,6 +16,8 @@ public sealed partial class ModelSwapPage : Page
     public static ArchiveItem? Source { get; set; }
 
     private bool _built;
+    /// <summary>Points of the new mesh that lie far from the old one's.</summary>
+    private int _far;
 
     public ModelSwapPage()
     {
@@ -56,6 +58,7 @@ public sealed partial class ModelSwapPage : Page
         bool valid = TargetBox.Text.Contains(".rpf/", StringComparison.OrdinalIgnoreCase) && source && IsValidName(ModName)
                      && (!UsesGltf || IsModelPath(TargetBox.Text));
         BuildButton.IsEnabled = valid && App.Settings.GameFolderValid;
+        AllBox.Visibility = TargetBox.Text.Trim().EndsWith(".zdd", StringComparison.OrdinalIgnoreCase) && SourceKind.SelectedIndex != 1 ? Visibility.Visible : Visibility.Collapsed;
         _ = ShowFolderAsync();
     }
 
@@ -148,6 +151,7 @@ public sealed partial class ModelSwapPage : Page
             var targetFile = Path.Combine(ModFolder, target.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(targetFile)!);
 
+            _far = 0;
             if (UsesGltf)
             {
                 if (!await ImportGltfAsync(target, SourceFileBox.Text.Trim().Trim('"'), targetFile)) return;
@@ -158,27 +162,25 @@ public sealed partial class ModelSwapPage : Page
                 Log($"Copying {file}");
                 File.Copy(file, targetFile, overwrite: true);
             }
-            else
-            {
-                var source = SourceEntryBox.Text.Trim().Trim('/');
-                var temp = Path.Combine(App.Settings.WorkFolder, "swap-extract", Guid.NewGuid().ToString("N")[..8]);
-                Log($"Extracting {source}");
-                var extract = await Vicerpf.ExtractAsync(source, temp, log: Log);
-                var name = source.Split('/').Last();
-                var extracted = Directory.Exists(temp)
-                    ? Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories)
-                        .FirstOrDefault(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase))
-                      ?? Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories).FirstOrDefault()
-                    : null;
-                if (extracted == null)
-                {
-                    Show(InfoBarSeverity.Error, "Could not extract the replacement", extract.Combined);
-                    return;
-                }
-                File.Copy(extracted, targetFile, overwrite: true);
-                try { Directory.Delete(temp, true); } catch { }
-            }
+            else if (!await CopyEntryAsync(SourceEntryBox.Text.Trim().Trim('/'), targetFile)) return;
             Log($"Wrote {targetFile}");
+
+            // the same garment or head from near and from far
+            if (AllBox is { Visibility: Visibility.Visible, IsChecked: true })
+            {
+                foreach (var end in new[] { "", "+hi", "+lo" }.Where(end => Other(target, end) != target))
+                {
+                    var (other, from) = (Other(target, end), UsesGltf ? "" : Other(SourceEntryBox.Text.Trim().Trim('/'), end));
+                    if (await EntryAsync(other) == null || !UsesGltf && (!IsModelPath(from) || await EntryAsync(from) == null))
+                    {
+                        Log($"{other.Split('/').Last()} stays: there is no such file for both");
+                        continue;
+                    }
+                    var file = Path.Combine(ModFolder, other.Replace('/', Path.DirectorySeparatorChar));
+                    if (!(UsesGltf ? await ImportGltfAsync(other, SourceFileBox.Text.Trim().Trim('"'), file) : await CopyEntryAsync(from, file))) return;
+                    Log($"Wrote {file}");
+                }
+            }
 
             Log("vicerpf mod init");
             var init = await Vicerpf.ModInitAsync(ModFolder, ModName, Log);
@@ -196,7 +198,8 @@ public sealed partial class ModelSwapPage : Page
             }
             _built = true;
             InstallButton.IsEnabled = true;
-            Show(InfoBarSeverity.Success, "Mod built and checked", "Install it to rebuild the archives for the mod loader.");
+            if (_far > 0) Show(InfoBarSeverity.Warning, "Mod built, but parts of it may bend wrongly", "The Outfit Editor fits longer sleeves and whole characters.");
+            else Show(InfoBarSeverity.Success, "Mod built and checked", "Install it to rebuild the archives for the mod loader.");
         }
         catch (Exception ex)
         {
@@ -207,6 +210,36 @@ public sealed partial class ModelSwapPage : Page
             Busy.IsActive = false;
             BuildButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>A part's file for another distance: shirt.zdd, shirt+hi.zdd, shirt+lo.zdd.</summary>
+    private static string Other(string entry, string end)
+    {
+        var stem = entry[..^Path.GetExtension(entry).Length];
+        if (stem.EndsWith("+hi", StringComparison.OrdinalIgnoreCase) || stem.EndsWith("+lo", StringComparison.OrdinalIgnoreCase)) stem = stem[..^3];
+        return stem + end + Path.GetExtension(entry);
+    }
+
+    /// <summary>Copies an entry of the game as it is.</summary>
+    private async Task<bool> CopyEntryAsync(string source, string output)
+    {
+        var temp = Path.Combine(App.Settings.WorkFolder, "swap-extract", Guid.NewGuid().ToString("N")[..8]);
+        Log($"Extracting {source}");
+        var extract = await Vicerpf.ExtractAsync(source, temp, log: Log);
+        var name = source.Split('/').Last();
+        var extracted = Directory.Exists(temp)
+            ? Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories)
+                .FirstOrDefault(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase))
+              ?? Directory.EnumerateFiles(temp, "*", SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+        if (extracted == null)
+        {
+            Show(InfoBarSeverity.Error, "Could not extract the replacement", extract.Combined);
+            return false;
+        }
+        File.Copy(extracted, output, overwrite: true);
+        TryDelete(temp);
+        return true;
     }
 
     /// <summary>The entry's listing (its virtual block size), from its archive's table of contents.</summary>
@@ -260,7 +293,12 @@ public sealed partial class ModelSwapPage : Page
         if (r["unnamed"]?.GetValue<int>() is > 0 and var unnamed) Log($"  Pieces with a new material, given the one of the piece nearest to them: {unnamed}");
         if (r["lowerLods"]?.GetValue<int>() is > 0 and var lower) Log($"  Pieces for farther away, which keep their old shape: {lower}");
         if (r["lightened"]?.GetValue<int>() is { } before) Log($"  Made lighter, as the game has only so much room for it: {before} points before");
-        if (target.EndsWith(".zdd", StringComparison.OrdinalIgnoreCase)) Log("  Clothes and heads have three files, one for near (+hi) and one for far (+lo): swap all three, or the old one shows at a distance");
+        // a few points, a collar's say, do no harm, and all of a head turns with the head
+        if (!target.Split('/').Last().Contains("head_", StringComparison.OrdinalIgnoreCase) && r["far"]?.GetValue<int>() is { } far && far > r["vertices"]!.GetValue<int>() / 50)
+        {
+            _far += far;
+            Log($"  Far from the old mesh, whose nearest bones they follow: {far} points");
+        }
         var refused = r["refused"]?.AsArray().Select(w => w.S()).ToList() ?? new();
         foreach (var why in refused) Log($"  Refused: {why}");
         if (refused.Count == 0)

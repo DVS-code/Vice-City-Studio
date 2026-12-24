@@ -603,7 +603,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
             parts.push((*offset, worn));
         }
     }
-    ensure!(!parts.is_empty(), "nothing is worn");
+    ensure!(!parts.is_empty() || !new.is_empty(), "nothing is worn");
     let mut tattoos = Vec::new();
     if let Some(id) = plan.outfit.as_deref().map(unhex).transpose()? {
         let file = wear.file(&plan.name)?;
@@ -623,7 +623,7 @@ pub fn picture(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Dressed)
             }
         }
     }
-    let fit = parts.iter().filter(|p| p.1.slot == "head").chain(&parts).find_map(|p| fit_of(&p.1.drawable)).map(str::to_owned);
+    let fit = parts.iter().filter(|p| p.1.slot == "head").chain(&parts).map(|p| &p.1.drawable).chain(new.iter().map(|g| &g.name)).find_map(|d| fit_of(d)).map(str::to_owned);
     if plan.hair && parts.iter().any(|p| p.1.strands) {
         // strands that aren't known for sure would stand anywhere
         let links = people.hair()?;

@@ -3,7 +3,7 @@
 //! file has it, with the bones it hangs on and the picture on it, if any.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -233,12 +233,19 @@ fn read_zip(path: &Path) -> Result<Source> {
 // ---- glTF ----
 
 fn read_gltf(path: &Path) -> Result<Source> {
-    let (doc, buffers, images) = gltf::import(path).map_err(|e| {
+    // a picture that is gone, or in a form nobody here reads, leaves only the plain colour of what it was on
+    let all = || -> gltf::Result<_> {
+        let gltf::Gltf { document, blob } = gltf::Gltf::from_reader(BufReader::new(std::fs::File::open(path).map_err(gltf::Error::Io)?))?;
+        let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
+        let images: Vec<Option<gltf::image::Data>> = document.images().map(|i| gltf::image::Data::from_source(i.source(), path.parent(), &buffers).ok()).collect();
+        Ok((document, buffers, images))
+    };
+    let (doc, buffers, images) = all().map_err(|e| {
         let why = e.to_string();
         if why.contains("KHR_draco") || why.contains("meshopt") { anyhow::anyhow!("the model is compressed ({why}): open it in Blender and export it again") } else { anyhow::anyhow!("reading {}: {why}", path.display()) }
     })?;
     let mut out = Source::default();
-    let pictures: Vec<Option<Rc<Picture>>> = images.iter().map(|i| rgba(i).map(|b| Rc::new(Picture::new(i.width as usize, i.height as usize, &b)))).collect();
+    let pictures: Vec<Option<Rc<Picture>>> = images.iter().map(|i| i.as_ref().and_then(|i| Some(Rc::new(Picture::new(i.width as usize, i.height as usize, &rgba(i)?))))).collect();
 
     // every node's place
     let mut place: HashMap<usize, (Mat4, Option<usize>)> = HashMap::new();

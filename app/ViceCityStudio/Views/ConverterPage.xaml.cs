@@ -12,6 +12,8 @@ public sealed partial class ConverterPage : Page
     private static string? _targetName;
     private static string? _targetGlb;
     private ConversionResult? _result;
+    /// <summary>What was converted, and who it was made for.</summary>
+    private (string Title, string Person) _made;
 
     public ConverterPage()
     {
@@ -156,6 +158,7 @@ public sealed partial class ConverterPage : Page
             var map = string.IsNullOrWhiteSpace(mapPath) ? null : CharacterConverter.LoadBoneMap(mapPath);
             var target = await LoadTargetAsync();
             _result = await Task.Run(() => CharacterConverter.Convert(source, target.Glb, outFolder, $"{Path.GetFileNameWithoutExtension(source)}_{target.Name}", map));
+            _made = (Path.GetFileNameWithoutExtension(source), target.Name);
             MappingList.ItemsSource = _result.Mappings;
             MappingExpander.Visibility = Visibility.Visible;
             int folded = _result.Mappings.Count(m => m.Rule != "named");
@@ -163,12 +166,39 @@ public sealed partial class ConverterPage : Page
             Show(InfoBarSeverity.Success, "Converted",
                 $"{Path.GetFileName(_result.OutputGlb)}: {_result.Vertices:N0} vertices, {_result.Triangles:N0} triangles, scale {_result.Scale:0.###}, " +
                 $"{_result.Mappings.Count - folded} joints on GTA VI bones, {folded} folded into a parent.{notes}");
-            PoseButton.IsEnabled = OpenOutButton.IsEnabled = true;
+            WearButton.IsEnabled = PoseButton.IsEnabled = OpenOutButton.IsEnabled = true;
         }
         catch (Exception ex)
         {
             Show(InfoBarSeverity.Error, "Could not convert", ex.Message);
             OpenOutButton.IsEnabled = Directory.Exists(outFolder);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private async void Wear_Click(object sender, RoutedEventArgs e) => await WearAsync();
+
+    /// <summary>Into the Outfit Editor, worn by who it was made for.</summary>
+    private async Task WearAsync()
+    {
+        if (_result is not { } result || Busy.IsActive) return;
+        SetBusy(true);
+        try
+        {
+            if (!(await Outfits.PeopleAsync(null)).Any(p => p.Name.Equals(_made.Person, StringComparison.OrdinalIgnoreCase)))
+            {
+                Show(InfoBarSeverity.Warning, "Not put on", $"{_made.Person} has no outfits to change in the game.");
+                return;
+            }
+            OutfitsPage.WearNext(result.OutputGlb, _made.Title, _made.Person);
+            ShellPage.Current.Navigate(typeof(OutfitsPage));
+        }
+        catch (Exception ex)
+        {
+            Show(InfoBarSeverity.Error, "Not put on", ex.Message);
         }
         finally
         {
@@ -192,6 +222,12 @@ public sealed partial class ConverterPage : Page
     /// <summary>converter|TARGET|FILE|OUT[|MAP] converts, converter|pose shows the result.</summary>
     internal async Task<string> TestAsync(string[] a)
     {
+        if (a[1] == "wear")
+        {
+            if (!WearButton.IsEnabled) return "Put on an outfit is off";
+            await WearAsync();
+            return $"{ResultBar.Title}: {ResultBar.Message}";
+        }
         if (a[1] == "pose")
         {
             Pose_Click(this, null!);

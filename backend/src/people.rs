@@ -356,8 +356,16 @@ pub(crate) fn assemble(people: &People, game: &Path, work: &Path, name: &str, ch
         }
         pieces.push(Choice { offset, finish });
     }
-    ensure!(!pieces.is_empty(), "the game's files have no body or clothes for {name}");
-    let plain = outfits::outfit_glb(game, work, name, &pieces, &[])?;
+    ensure!(!pieces.is_empty() || !new.is_empty(), "the game's files have no body or clothes for {name}");
+    let plain = if pieces.is_empty() {
+        // someone else's body from head to foot, and nothing of the game's with it
+        let at = work.join("characters").join("alone").join(name).join("nobody.glb");
+        std::fs::create_dir_all(at.parent().unwrap())?;
+        std::fs::write(&at, Glb { json: json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [] }] }), bin: Vec::new() }.write()?)?;
+        at
+    } else {
+        outfits::outfit_glb(game, work, name, &pieces, &[])?
+    };
 
     // hair in the colour the outfits give that style
     let mut grown = Vec::new();

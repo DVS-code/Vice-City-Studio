@@ -59,6 +59,7 @@
                             <TextBox x:Name="SourceFileBox" PlaceholderText="A file of the same kind" TextChanged="Inputs_Changed"/>
                             <Button Grid.Column="1" Content="Browse…" Click="BrowseSource_Click"/>
                         </Grid>
+                        <CheckBox x:Name="AllBox" Content="Near and far files too (+hi, +lo)" IsChecked="True" Visibility="Collapsed" Click="Inputs_Changed" ToolTipService.ToolTip="Clothes and heads have three files"/>
                     </StackPanel>
                 </Grid>
             </Border>

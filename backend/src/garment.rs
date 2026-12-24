@@ -82,6 +82,9 @@ pub struct Plan {
     /// models of the body under it, to take weights from too
     #[serde(default)]
     pub body: Vec<String>,
+    /// it can be a whole person, with a head, hands and feet: they follow their own bones, and what it covers is told
+    #[serde(default)]
+    pub whole: bool,
     /// pictures printed on its front or back, the first underneath
     #[serde(default)]
     pub pictures: Vec<Print>,
@@ -293,6 +296,41 @@ fn joint(name: &str) -> Option<(Joint, Side)> {
     (paired == (side > 0)).then_some((found, side))
 }
 
+/// The bone of the game's hand that a finger's bone is, by its name: `LeftHandIndex1`, `f_index.01.L`, `J_Bip_L_Thumb2`,
+/// `leftMiddleProximal`, `Bip01 L Finger11`.
+fn finger(name: &str) -> Option<String> {
+    let name = name.rsplit([':', '|']).next()?;
+    let mut words: Vec<String> = vec![String::new()];
+    let mut before = ' ';
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && !before.is_ascii_uppercase()) || c.is_ascii_digit() != before.is_ascii_digit() {
+            words.push(String::new());
+        }
+        if c.is_ascii_alphanumeric() {
+            words.last_mut().unwrap().push(c.to_ascii_lowercase());
+        }
+        before = c;
+    }
+    let side = words.iter().find_map(|w| match w.as_str() { "l" | "left" => Some('L'), "r" | "right" => Some('R'), _ => None })?;
+    if words.iter().any(|w| w == "end" || w == "nub") {
+        return None;
+    }
+    let number = words.iter().rev().find_map(|w| w.parse::<usize>().ok());
+    if words.iter().any(|w| w == "finger") {
+        // 3ds Max's: the finger, then its joint, which the first has none of
+        let digits = words.iter().rev().find(|w| w.parse::<usize>().is_ok())?.as_bytes();
+        let (which, at) = match *digits { [f] => (f - b'0', 0), [f, j] => (f - b'0', j - b'0'), _ => return None };
+        return (which < 5 && at < 3).then(|| format!("SKEL_{side}_Finger{which}{}", if which == 0 { at } else { at + 1 }));
+    }
+    let which = words.iter().find_map(|w| match w.as_str() { "thumb" => Some(0), "index" => Some(1), "middle" | "mid" => Some(2), "ring" => Some(3), "pinky" | "little" => Some(4), _ => None })?;
+    let said = |w: &str| words.iter().any(|x| x == w);
+    let at = if said("metacarpal") { 0 } else if said("proximal") { 1 } else if said("intermediate") { 2 } else if said("distal") { if which == 0 { 2 } else { 3 } } else {
+        let n = number?;
+        if which == 0 { n.saturating_sub(1).min(2) } else { n.min(3) }
+    };
+    Some(format!("SKEL_{side}_Finger{which}{at}"))
+}
+
 type Joints = HashMap<(Joint, Side), V3>;
 
 fn mid(a: V3, b: V3) -> V3 {
@@ -470,6 +508,8 @@ pub struct Made {
     back: Vec<bool>,
     /// what its file's pictures show of it, front and back
     own: Vec<(&'static str, decor::Layer)>,
+    /// how much each vertex of a whole person follows the bones of its head, hands and feet, as its file says; empty: not known
+    ends: Vec<Vec<(u32, f32)>>,
 }
 
 fn boxed<'a>(ps: impl Iterator<Item = &'a V3>) -> (V3, V3) {
@@ -521,7 +561,37 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
     let known: Vec<(Joint, Side)> = (0..bones.len()).map(|i| known(i).unwrap_or((Spine, 0))).collect();
     let ways = if parts.iter().any(|p| !p.skin.is_empty()) { ways(&joints, &to) } else { None };
 
-    let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: Vec::new(), posed: ways.is_some(), back: Vec::new(), own: Vec::new() };
+    let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: Vec::new(), posed: ways.is_some(), back: Vec::new(), own: Vec::new(), ends: Vec::new() };
+    // the bones of the game's that the ends of the limbs follow: a hand only when the file has its fingers, for else the
+    // game's own hand knows better where they bend
+    let ends: Vec<Option<u32>> = if plan.whole && m.posed {
+        let has = |n: &str| Some(joaat(&n.to_lowercase())).filter(|h| skel.by_hash.contains_key(h));
+        let digits: Vec<Option<u32>> = bones.iter().map(|b| if b.name.starts_with("SKEL_") && b.name.contains("_Finger") { has(&b.name) } else { finger(&b.name).and_then(|n| has(&n)) }).collect();
+        let fingers = digits.iter().flatten().count() >= 10;
+        (0..bones.len())
+            .map(|i| {
+                let l = if known[i].1 == 1 { "L" } else { "R" };
+                match known[i].0 {
+                    Head => has("SKEL_Head"),
+                    Foot => has(&format!("SKEL_{l}_Foot")),
+                    Toe => has(&format!("SKEL_{l}_Toe0")),
+                    Hand if fingers => {
+                        let mut at = Some(i);
+                        while let Some(b) = at.filter(|&b| own[b].is_none()) {
+                            if digits[b].is_some() {
+                                return digits[b];
+                            }
+                            at = bones[b].parent;
+                        }
+                        has(&format!("SKEL_{l}_Hand"))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut shade = Vec::new();
     let any_uv = parts.iter().all(|p| p.uv.len() == p.pos.len());
     // each triangle's part and its corners there
@@ -565,6 +635,17 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
             m.pos.push(at);
             m.nrm.push(n);
             m.limb.push(mine);
+            if !ends.is_empty() {
+                let weights = p.skin.get(v).map_or(&[][..], |w| w);
+                let sum: f32 = weights.iter().map(|w| w.1).sum();
+                let mut of: BTreeMap<u32, f32> = BTreeMap::new();
+                for &(b, w) in weights {
+                    if let Some(bone) = ends[b as usize] {
+                        *of.entry(bone).or_default() += w / sum;
+                    }
+                }
+                m.ends.push(of.into_iter().collect());
+            }
             m.uv.push(if any_uv { p.uv[v] } else { [0.0; 2] });
         }
         m.idx.extend(p.idx.iter().map(|i| i + first));
@@ -866,7 +947,7 @@ fn paint(m: &mut Made, shade: &[[u8; 3]], want: usize) {
     let number: HashMap<usize, u8> = order.iter().enumerate().map(|(n, o)| (o.1, n as u8)).collect();
 
     let mut to: HashMap<(u32, u8, bool), u32> = HashMap::new();
-    let (mut pos, mut nrm, mut uv, mut lim) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut pos, mut nrm, mut uv, mut lim, mut ends) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     // it faces +z here
     let behind: Vec<bool> = m.idx.chunks_exact(3).map(|t| t.iter().map(|&v| m.nrm[v as usize][2]).sum::<f32>() < 0.0).collect();
     for (i, v) in m.idx.iter_mut().enumerate() {
@@ -874,10 +955,11 @@ fn paint(m: &mut Made, shade: &[[u8; 3]], want: usize) {
         *v = *to.entry((*v, c, back)).or_insert_with(|| {
             let o = *v as usize;
             (pos.push(m.pos[o]), nrm.push(m.nrm[o]), uv.push(m.uv[o]), lim.push(m.limb[o]), m.material.push(c), m.back.push(back));
+            ends.extend(m.ends.get(o).cloned());
             pos.len() as u32 - 1
         });
     }
-    (m.pos, m.nrm, m.uv, m.limb) = (pos, nrm, uv, lim);
+    (m.pos, m.nrm, m.uv, m.limb, m.ends) = (pos, nrm, uv, lim, ends);
 }
 
 // ---- pictures printed on it ----
@@ -999,6 +1081,19 @@ fn limbs(skel: &PedSkeleton) -> HashMap<u32, u8> {
     skel.by_hash.iter().map(|(h, i)| (*h, of(*i))).collect()
 }
 
+/// The bone of the skeleton itself that one of its helpers hangs on (`SKEL_Head` for a lip).
+fn plain(bone: u32, skel: &PedSkeleton) -> u32 {
+    let mut at = skel.by_hash.get(&bone).copied();
+    for _ in 0..skel.bones.len() {
+        let Some(i) = at else { break };
+        if skel.bones[i].name.starts_with("SKEL_") {
+            return joaat(&skel.bones[i].name.to_lowercase());
+        }
+        at = skel.bones[i].parent.map(|p| p as usize);
+    }
+    bone
+}
+
 fn gather(o: &Open, limbs: &HashMap<u32, u8>, body: bool, out: &mut Vec<Near>) -> Result<()> {
     for (_, m) in o.l.models.iter().filter(|m| m.0 == 0) {
         let Some(bones) = o.bones(m.at) else { continue };
@@ -1067,25 +1162,138 @@ fn weigh(m: &Made, near: &[Near]) -> Vec<Vec<(u32, f32)>> {
             let mut all: Vec<(u32, f32)> = sum.into_iter().collect();
             let total: f32 = all.iter().map(|w| w.1).sum();
             all.iter_mut().for_each(|w| w.1 /= total);
+            // the share of a whole person's head, hands and feet is as its file has it
+            if let Some(ends) = m.ends.get(v).filter(|e| !e.is_empty()) {
+                let rest = (1.0 - ends.iter().map(|e| e.1).sum::<f32>()).max(0.0);
+                all.iter_mut().for_each(|w| w.1 *= rest);
+                for &(bone, w) in ends {
+                    match all.iter_mut().find(|a| a.0 == bone) {
+                        Some(a) => a.1 += w,
+                        None => all.push((bone, w)),
+                    }
+                }
+                all.retain(|w| w.1 > 0.0);
+            }
             all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             all
         })
         .collect()
 }
 
+/// Is a surface to be met from `at` in nearly every direction but down?
+fn around(at: V3, pos: &[V3], idx: &[u32]) -> bool {
+    const RAYS: usize = 150;
+    let near: Vec<[V3; 3]> = idx.chunks_exact(3).map(|t| [0, 1, 2].map(|k| minus(pos[t[k] as usize], at))).filter(|t| t.iter().any(|p| length(*p) < 0.6)).collect();
+    let met = (0..RAYS)
+        .filter(|&i| {
+            let y = 1.0 - 1.4 * (i as f32 + 0.5) / RAYS as f32;
+            let (r, a) = ((1.0 - y * y).sqrt(), i as f32 * 2.399_963_2);
+            let d = [r * a.cos(), y, r * a.sin()];
+            near.iter().any(|[a, b, c]| {
+                // on the same side of its three edges as seen from here, and ahead
+                let (u, v, w) = (dot(d, cross(*a, *b)), dot(d, cross(*b, *c)), dot(d, cross(*c, *a)));
+                let sum = u + v + w;
+                sum.abs() > 1e-12 && u * sum >= 0.0 && v * sum >= 0.0 && w * sum >= 0.0 && dot(*a, cross(*b, *c)) / sum > 0.0
+            })
+        })
+        .count();
+    met * 100 >= RAYS * 95
+}
+
+/// The parts of the body that a garment hides whole, so that the character's own only show through: `head`, `hands`, `feet`.
+/// Told by where it is on the game's body at rest, not by its bones: a hood follows the head and hides none of it.
+fn covers(pos: &[V3], idx: &[u32], skel: &PedSkeleton) -> Vec<&'static str> {
+    let to = body_joints(skel);
+    let pos: Vec<V3> = pos.iter().map(|p| to_gltf(*p)).collect();
+    let mut out = Vec::new();
+    if let Some(h) = to.get(&(Head, 0)) {
+        // its nose and eyes, and the top of it
+        let face = pos.iter().filter(|p| (p[0] - h[0]).abs() < 0.05 && (0.03..0.13).contains(&(p[1] - h[1])) && (0.06..0.3).contains(&(p[2] - h[2]))).count();
+        let top = pos.iter().any(|p| (p[0] - h[0]).abs() < 0.08 && p[1] - h[1] > 0.13);
+        // or all around it, however few points it has
+        if face >= 3 && top || around(std::array::from_fn(|k| h[k] + [0.0, 0.08, 0.03][k]), &pos, idx) {
+            out.push("head");
+        }
+    }
+    // the ends of the fingers: along the forearm, past the hand
+    let hand = |s: Side| {
+        let (Some(&elbow), Some(&wrist)) = (to.get(&(Forearm, s)), to.get(&(Hand, s))) else { return false };
+        let along = unit(minus(wrist, elbow));
+        pos.iter().any(|p| { let d = minus(*p, wrist); let a = dot(d, along); (0.13..0.3).contains(&a) && length(std::array::from_fn(|k| d[k] - along[k] * a)) < 0.12 })
+    };
+    if hand(1) && hand(2) {
+        out.push("hands");
+    }
+    let foot = |s: Side| to.get(&(Toe, s)).is_some_and(|t| pos.iter().filter(|p| (p[0] - t[0]).abs() < 0.07 && p[1] < t[1] + 0.05 && p[2] - t[2] > -0.03).count() >= 3);
+    if foot(1) && foot(2) {
+        out.push("feet");
+    }
+    out
+}
+
+/// Which of `among` does for `bone` when a list hasn't got it: the one that lies nearest of the same limb, for the bones of the arms and
+/// legs themselves are in few lists and a hand would end up on the collarbone; or the one it hangs on.
+fn stand_in(bone: u32, among: &mut dyn Iterator<Item = u32>, limbs: &HashMap<u32, u8>, skel: &PedSkeleton) -> Option<u32> {
+    let of = |b: u32| skel.by_hash.get(&b).map(|&i| &skel.bones[i]);
+    let at = |b: u32| of(b).and_then(|b| b.bind_matrix).map(|m| [m[12], m[13], m[14]]);
+    let all: Vec<u32> = among.filter(|&b| b != bone).collect();
+    let here = at(bone);
+    // what swings or belongs to an ear moves by itself
+    let good = |b: u32| of(b).is_some_and(|b| !["SEC_", "EarRig", "EarJaw"].iter().any(|s| b.name.starts_with(s)));
+    let near = all.iter().copied().filter(|b| good(*b) && limbs.get(b) == limbs.get(&bone)).filter_map(|b| { let d = minus(at(b)?, here?); Some((dot(d, d), b)) });
+    if let Some((_, b)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
+        return Some(b);
+    }
+    let mut up = of(bone)?.parent;
+    for _ in 0..skel.bones.len() {
+        let b = &skel.bones[up? as usize];
+        let h = joaat(&b.name.to_lowercase());
+        if all.contains(&h) {
+            return Some(h);
+        }
+        up = b.parent;
+    }
+    None
+}
+
+/// The bones that `weights` need most, by their hashes in order, as many as `old` has: the ones left out give theirs to a neighbour.
+/// With fewer than that the list is filled from `old`.
+fn listed(weights: &[Vec<(u32, f32)>], old: &[u32], skel: &PedSkeleton) -> Vec<u32> {
+    let limbs = limbs(skel);
+    let mut need: BTreeMap<u32, f32> = BTreeMap::new();
+    for &(b, w) in weights.iter().flatten().filter(|w| skel.by_hash.contains_key(&w.0) || old.contains(&w.0)) {
+        *need.entry(b).or_default() += w;
+    }
+    while need.len() > old.len() {
+        let (&least, &w) = need.iter().min_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        need.remove(&least);
+        if let Some(b) = stand_in(least, &mut need.keys().copied(), &limbs, skel) {
+            *need.get_mut(&b).unwrap() += w;
+        }
+    }
+    for &b in old {
+        if need.len() == old.len() {
+            break;
+        }
+        need.entry(b).or_insert(0.0);
+    }
+    need.into_keys().collect()
+}
+
+/// For each bone of `weights` that `list` hasn't got, the one of it that does instead.
+fn instead(weights: &[Vec<(u32, f32)>], list: &[u32], skel: &PedSkeleton) -> HashMap<u32, u32> {
+    let limbs = limbs(skel);
+    let absent: HashSet<u32> = weights.iter().flatten().map(|w| w.0).filter(|b| list.binary_search(b).is_err()).collect();
+    absent.into_iter().filter_map(|b| Some((b, stand_in(b, &mut list.iter().copied(), &limbs, skel)?))).collect()
+}
+
 /// Weights by the numbers of a model's own list of bones, of 255, at most `most`; a bone it doesn't have gives its
-/// weight to the one it hangs on.
-fn numbered(weights: &[(u32, f32)], list: &[u32], skel: &PedSkeleton, most: usize) -> Vec<(u16, u8)> {
+/// weight to the one that does `instead`.
+fn numbered(weights: &[(u32, f32)], list: &[u32], instead: &HashMap<u32, u32>, most: usize) -> Vec<(u16, u8)> {
     let mut sum: BTreeMap<u16, f32> = BTreeMap::new();
-    for &(bone, w) in weights {
-        let mut b = bone;
-        for _ in 0..=skel.bones.len() {
-            if let Ok(i) = list.binary_search(&b) {
-                *sum.entry(i as u16).or_default() += w;
-                break;
-            }
-            let Some(up) = skel.by_hash.get(&b).and_then(|&i| skel.bones[i].parent) else { break };
-            b = joaat(&skel.bones[up as usize].name.to_lowercase());
+    for (bone, w) in weights {
+        if let Ok(i) = list.binary_search(instead.get(bone).unwrap_or(bone)) {
+            *sum.entry(i as u16).or_default() += w;
         }
     }
     let mut all: Vec<(u16, f32)> = sum.into_iter().collect();
@@ -1219,9 +1427,10 @@ fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel:
         }
     }
     let places = if old.stream(17).is_some() && old.stream(21).is_some() { 8 } else { 4 };
+    let instead = instead(weights, list, skel);
     for (i, &v) in keep.iter().enumerate() {
         new.set_normal(i, m.nrm[v]);
-        let w = numbered(&weights[v], list, skel, places);
+        let w = numbered(&weights[v], list, &instead, places);
         if !w.is_empty() {
             put_weights(&mut new, i, &w)?;
         }
@@ -1253,6 +1462,7 @@ struct Ready {
     made: Made,
     near: Vec<Near>,
     placed: bool,
+    whole: bool,
 }
 
 fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Result<Ready> {
@@ -1271,15 +1481,29 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
     let b = boxed(near.iter().map(|n| &n.pos));
     let (p, q) = (to_gltf(b.0), to_gltf(b.1));
     let old = (std::array::from_fn(|k| p[k].min(q[k])), std::array::from_fn(|k| p[k].max(q[k])));
-    for body in &plan.body {
-        if let Some(path) = places.0.get(&body.to_lowercase()) {
+    let mut body: Vec<String> = plan.body.iter().map(|b| b.to_lowercase()).collect();
+    if plan.whole {
+        for start in ["hand_", "feet_"] {
+            let all = ["nude_cull", "nude_full", "full"].map(|end| format!("{start}{fit}_000_{end}"));
+            body.extend(all.into_iter().find(|n| places.0.contains_key(n)));
+        }
+        let head = format!("head_{fit}_base_000_");
+        body.extend(places.0.keys().find(|n| n.starts_with(&head) && n.ends_with("_full") && !n.contains("eyes")).cloned());
+    }
+    for body in &body {
+        if let Some(path) = places.0.get(body) {
+            let first = near.len();
             gather(&Open::read(&reader, game, path)?, &limbs, true, &mut near)?;
+            // another head has no use for this one's cheeks and lips
+            if body.starts_with("head_") {
+                near[first..].iter_mut().for_each(|n| n.bones.iter_mut().for_each(|b| b.0 = plain(b.0, skel)));
+            }
         }
     }
     let source = gs::read(&plan.source)?;
     let placed = source.placed;
     let made = make(plan, source, skel, old)?;
-    Ok(Ready { reader, places, skel, made, near, placed })
+    Ok(Ready { reader, places, skel, made, near, placed, whole: plan.whole })
 }
 
 /// A garment of the game as it is seen nearest, and the number of each vertex's material.
@@ -1373,7 +1597,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
     }
     let b = boxed(m.pos.iter());
     Ok(json!({
-        "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed || r.placed, "keeps": !m.own.is_empty(), "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
+        "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed || r.placed, "keeps": !m.own.is_empty(), "covers": if plan.whole { covers(&m.pos, &m.idx, r.skel) } else { Vec::new() }, "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
         "size": minus(b.1, b.0), "prints": sheets,
     }))
 }
@@ -1413,7 +1637,7 @@ fn spread(m: &Made, weights: &[Vec<(u32, f32)>], caps: &[(usize, usize)]) -> Vec
     let mut next = 0;
     for &(most_triangles, most_vertices) in caps {
         let mut to: HashMap<usize, u32> = HashMap::new();
-        let mut piece = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: m.colours.clone(), posed: m.posed, back: Vec::new(), own: Vec::new() };
+        let mut piece = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: m.colours.clone(), posed: m.posed, back: Vec::new(), own: Vec::new(), ends: Vec::new() };
         let mut piece_weights = Vec::new();
         while next < tris.len() && piece.idx.len() / 3 < most_triangles {
             let t = tris[next];
@@ -1469,6 +1693,22 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
         // garment is spread over all of them, each up to its own counts.
         let caps: Vec<(usize, usize)> = takers.iter().zip(&olds).map(|(&k, old)| (sizes[k], old.pos.len())).collect();
         let pieces = spread(&r.made, weights, &caps);
+        // Clothes know no bones of the head and few of the hands, so a whole person's would not turn or bend. The list of a
+        // model stands by itself and each of its geometries is written anew here: it gets the bones this one needs, as many.
+        if r.whole {
+            for model in takers.iter().map(|&k| all[k].2).collect::<HashSet<_>>() {
+                let (Some(old), Some(at)) = (o.bones(model), o.ptr(model + 0x28)) else { continue };
+                let mine: Vec<Vec<(u32, f32)>> = takers.iter().zip(&pieces).filter(|(k, _)| all[**k].2 == model).flat_map(|(_, p)| p.1.iter().cloned()).collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                let new = listed(&mine, &old, r.skel);
+                ensure!(new.len() == old.len() && new.windows(2).all(|w| w[0] < w[1]), "its list of bones can't be written");
+                for (k, b) in new.iter().enumerate() {
+                    o.d[at + 4 * k..at + 4 * k + 4].copy_from_slice(&b.to_le_bytes());
+                }
+            }
+        }
         let mut done = HashSet::new();
         let mut made = 0;
         for ((&k, old), (piece, piece_weights)) in takers.iter().zip(&olds).zip(&pieces) {
@@ -1506,6 +1746,53 @@ mod tests {
         assert!(same_limb(Some(1), Some(0)));
         assert!(same_limb(Some(0), Some(2)));
         assert!(same_limb(Some(2), None));
+    }
+
+    #[test]
+    fn fingers_are_told_by_their_names() {
+        for (n, is) in [
+            ("mixamorig:LeftHandIndex1", "SKEL_L_Finger11"), ("mixamorig:RightHandThumb3", "SKEL_R_Finger02"), ("f_index.01.L", "SKEL_L_Finger11"), ("thumb.02.R", "SKEL_R_Finger01"),
+            ("J_Bip_L_Little3", "SKEL_L_Finger43"), ("leftMiddleProximal", "SKEL_L_Finger21"), ("leftThumbDistal", "SKEL_L_Finger02"), ("ring_metacarpal_r", "SKEL_R_Finger30"),
+            ("pinky_03_l", "SKEL_L_Finger43"), ("Bip01 L Finger1", "SKEL_L_Finger11"), ("Bip01 R Finger02", "SKEL_R_Finger02"), ("Bip01 L Finger42", "SKEL_L_Finger43"),
+        ] {
+            assert_eq!(finger(n).as_deref(), Some(is), "{n}");
+        }
+        for n in ["Spring1_L", "LeftHand", "index", "LeftHandIndex_end", "head", "middle_01"] {
+            assert_eq!(finger(n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_bones_keeps_its_length() {
+        let bone = |name: &str, parent: Option<u16>| drawable::Bone {
+            index: 0, name: name.into(), parent, next_sibling: None, flags: 0, hash16: 0, rotation: [0.0; 4], translation: [0.0; 3], scale: [1.0; 3], bind_matrix: None, pivot: None, parent_hash: None,
+        };
+        let bones = vec![bone("SKEL_Spine3", None), bone("SKEL_Neck0", Some(0)), bone("SKEL_Head", Some(1)), bone("BM_Chin", Some(2))];
+        let h = |n: &str| joaat(&n.to_lowercase());
+        let skel = PedSkeleton { source: String::new(), by_hash: bones.iter().enumerate().map(|(i, b)| (h(&b.name), i)).collect(), bones };
+        let sorted = |mut v: Vec<u32>| { v.sort_unstable(); v };
+        let weights = vec![vec![(h("SKEL_Head"), 1.0)], vec![(h("SKEL_Head"), 0.8), (h("BM_Chin"), 0.2)], vec![(h("SKEL_Spine3"), 1.0)]];
+        // one too many: the chin goes with the head
+        assert_eq!(listed(&weights, &sorted(vec![7, 9]), &skel), sorted(vec![h("SKEL_Head"), h("SKEL_Spine3")]));
+        // room for more than it needs
+        assert_eq!(listed(&weights, &sorted(vec![5, 7, 9, 11]), &skel).len(), 4);
+    }
+
+    #[test]
+    fn a_hand_without_its_bone_follows_its_wrist() {
+        let bone = |name: &str, parent: Option<u16>, x: f32| drawable::Bone {
+            index: 0, name: name.into(), parent, next_sibling: None, flags: 0, hash16: 0, rotation: [0.0; 4], translation: [0.0; 3], scale: [1.0; 3],
+            bind_matrix: Some([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 0.0, 0.0, 1.0]), pivot: None, parent_hash: None,
+        };
+        let bones = vec![
+            bone("SKEL_Spine3", None, 0.0), bone("SKEL_L_Clavicle", Some(0), 0.1), bone("SKEL_L_UpperArm", Some(1), 0.2), bone("SKEL_L_Forearm", Some(2), 0.5), bone("SKEL_L_Hand", Some(3), 0.8),
+            bone("RB_L_Wrist01", Some(3), 0.75), bone("BM_L_Bicep", Some(2), 0.3), bone("SKEL_R_UpperArm", Some(0), 0.79),
+        ];
+        let h = |n: &str| joaat(&n.to_lowercase());
+        let skel = PedSkeleton { source: String::new(), by_hash: bones.iter().enumerate().map(|(i, b)| (h(&b.name), i)).collect(), bones };
+        let mut list = ["SKEL_L_Clavicle", "RB_L_Wrist01", "BM_L_Bicep", "SKEL_R_UpperArm"].map(h);
+        list.sort_unstable();
+        assert_eq!(instead(&[vec![(h("SKEL_L_Hand"), 1.0)]], &list, &skel), HashMap::from([(h("SKEL_L_Hand"), h("RB_L_Wrist01"))]));
     }
 
     #[test]
@@ -1553,17 +1840,43 @@ mod tests {
         let m = Made {
             pos: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
             nrm: vec![[0.0, 0.0, 1.0], [0.0, 0.1, 1.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
-            uv: vec![[0.0; 2]; 4], idx: vec![0, 1, 2, 0, 1, 3], material: vec![0; 4], limb: vec![None; 4], colours: vec![[0; 3]], posed: false, back: vec![false; 4], own: Vec::new(),
+            uv: vec![[0.0; 2]; 4], idx: vec![0, 1, 2, 0, 1, 3], material: vec![0; 4], limb: vec![None; 4], colours: vec![[0; 3]], posed: false, back: vec![false; 4], own: Vec::new(), ends: Vec::new(),
         };
         let (keep, back, idx) = sided(&m, &[0, 1, 2, 3], &m.idx);
         assert_eq!((keep, back, idx), (vec![0, 1, 2, 0, 1, 3], vec![false, false, false, true, true, true], vec![0, 1, 2, 3, 4, 5]));
     }
 
     #[test]
+    fn a_box_is_all_around_and_an_open_one_is_not() {
+        let pos: Vec<V3> = (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 1 { 0.2 } else { -0.2 })).collect();
+        let sides: [[u32; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+        let idx = |n: &[usize]| n.iter().flat_map(|&s| { let [a, b, c, d] = sides[s]; [a, b, c, a, c, d] }).collect::<Vec<u32>>();
+        assert!(around([0.03, 0.0, 0.01], &pos, &idx(&[0, 1, 2, 3, 4, 5])));
+        // no bottom to it: as good, for that is where the neck is
+        assert!(around([0.03, 0.0, 0.01], &pos, &idx(&[0, 1, 3, 4, 5])));
+        // a hood: open in front
+        assert!(!around([0.03, 0.0, 0.01], &pos, &idx(&[0, 2, 3, 4, 5])));
+        assert!(!around([0.5, 0.0, 0.0], &pos, &idx(&[0, 1, 2, 3, 4, 5])));
+    }
+
+    #[test]
+    fn painted_points_keep_the_bones_they_follow() {
+        // two triangles that share an edge, of two colours: the shared points are there twice then, and all in another order
+        let pos = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [9.0, 9.0, 9.0]];
+        let mut m = Made {
+            nrm: vec![[0.0, 0.0, 1.0]; 5], uv: vec![[0.0; 2]; 5], idx: vec![3, 1, 2, 2, 1, 0], material: Vec::new(), limb: vec![None; 5], colours: Vec::new(), posed: true, back: Vec::new(), own: Vec::new(),
+            ends: pos.iter().enumerate().map(|(i, _)| vec![(i as u32, 1.0)]).collect(), pos: pos.clone(),
+        };
+        paint(&mut m, &[[250, 0, 0], [0, 0, 250]], 4);
+        assert_eq!((m.pos.len(), m.ends.len(), m.limb.len()), (6, 6, 6));
+        assert!(m.pos.iter().zip(&m.ends).all(|(p, e)| pos[e[0].0 as usize] == *p));
+    }
+
+    #[test]
     fn a_garment_is_spread_within_each_geometrys_room() {
         // a sheet of 40 x 40 squares standing up
         let n = 41;
-        let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: vec![[0; 3]], posed: false, back: Vec::new(), own: Vec::new() };
+        let mut m = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: vec![[0; 3]], posed: false, back: Vec::new(), own: Vec::new(), ends: Vec::new() };
         for i in 0..n {
             for j in 0..n {
                 m.pos.push([i as f32 * 0.01, 0.0, j as f32 * 0.01]);
@@ -1594,9 +1907,228 @@ mod tests {
 
     #[test]
     fn weights_add_up() {
-        let skel = PedSkeleton { source: String::new(), bones: Vec::new(), by_hash: HashMap::new() };
-        let w = numbered(&[(10, 0.5), (20, 0.3), (30, 0.15), (40, 0.05), (99, 0.4)], &[10, 20, 30, 40], &skel, 3);
+        let w = numbered(&[(10, 0.5), (20, 0.3), (30, 0.15), (40, 0.05), (99, 0.4)], &[10, 20, 30, 40], &HashMap::new(), 3);
         assert_eq!(w.iter().map(|w| w.1 as u32).sum::<u32>(), 255);
         assert_eq!(w.iter().map(|w| w.0).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    /// The garments with the most room of each slot, and which of the bones that matter their files list (VCS_GAME, VCS_WORK, VCS_NAMES,
+    /// VCS_FIT). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn room_and_bones() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let names = std::env::var("VCS_NAMES").ok().map(PathBuf::from);
+        let fit = std::env::var("VCS_FIT").unwrap();
+        let _people = People::open(&game, &work).unwrap();
+        let skel = pedskel::get(&game, fit.starts_with('f')).unwrap();
+        let room = places_for(&game, &work, names.clone(), &fit).unwrap();
+        let reader = toc::Reader::new(&game, names).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        let mut by: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+        for (n, r) in room["room"].as_object().unwrap() {
+            by.entry(sixng_core::pedlook::slot_of(n).to_string()).or_default().push((r.as_u64().unwrap(), n.clone()));
+        }
+        for (slot, mut list) in by {
+            list.sort_by(|a, b| b.cmp(a));
+            println!("== {slot}: {}", list.len());
+            for (r, n) in list.iter().take(7) {
+                let mut line = format!("  {r:5} {n}");
+                for end in FILES {
+                    let Some(path) = all.0.get(&format!("{n}{end}")) else { continue };
+                    let o = Open::read(&reader, &game, path).unwrap();
+                    for (lod, m) in &o.l.models {
+                        let bones = o.bones(m.at).unwrap_or_default();
+                        let has = |b: &str| bones.binary_search(&joaat(&b.to_lowercase())).is_ok();
+                        let tris: usize = m.geoms.iter().map(|&g| ms::triangles(&o.d, o.virt, o.l.buffers[g].g).unwrap()).sum();
+                        let marks: String = [("H", "SKEL_Head"), ("N", "SKEL_Neck0"), ("S", "SKEL_Spine3"), ("C", "SKEL_L_Clavicle"), ("U", "SKEL_L_UpperArm"), ("F", "SKEL_L_Forearm"), ("h", "SKEL_L_Hand"), ("f", "SKEL_L_Finger21"), ("P", "SKEL_Pelvis"), ("T", "SKEL_L_Thigh"), ("K", "SKEL_L_Calf"), ("o", "SKEL_L_Foot"), ("t", "SKEL_L_Toe0")].iter().map(|(c, b)| if has(b) { *c } else { "." }).collect();
+                        line += &format!(" | {end}{lod} {tris}t {}b {marks}", bones.len());
+                        if lod == &0 && end == "+hi" && std::env::var("VCS_SAY").is_ok() {
+                            let names: Vec<String> = bones.iter().map(|h| skel.by_hash.get(h).map_or(format!("{h:08x}"), |&i| skel.bones[i].name.clone())).collect();
+                            line += &format!(" {names:?}");
+                        }
+                    }
+                }
+                println!("{line}");
+            }
+        }
+    }
+
+    /// A model's record, in words, and what lies around its list of bones (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_MODEL). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn record_of() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        for name in std::env::var("VCS_MODEL").unwrap().split(',') {
+            let o = Open::read(&reader, &game, &all.0[name]).unwrap();
+            for (lod, m) in &o.l.models {
+                let n = o.bones(m.at).map_or(0, |b| b.len());
+                println!("{name} lod {lod} at {:x} bones {n} geoms {}", m.at, m.geoms.len());
+                let pos: Vec<V3> = m.geoms.iter().flat_map(|&g| ms::read(&o.d, o.virt, o.l.buffers[g].g).unwrap().pos).collect();
+                println!("   {} points in {:?}", pos.len(), boxed(pos.iter()));
+                for k in 0..16 {
+                    let v = u64::from_le_bytes(o.d[m.at + 8 * k..m.at + 8 * k + 8].try_into().unwrap());
+                    print!(" +{:02x}:{v:x}", 8 * k);
+                }
+                println!();
+                let at = o.ptr(m.at + 0x28).unwrap();
+                println!("   list at {at:x}..{:x}, after it {:x?}", at + 4 * n, (0..6).map(|k| o.u32(at + 4 * n + 4 * k).unwrap()).collect::<Vec<_>>());
+                // who else points at the list, or into it
+                let to = 0x5000_0000u64 + at as u64;
+                let who: Vec<String> = (0..o.virt - 8).step_by(8).filter(|&p| (to..to + 4 * n as u64).contains(&u64::from_le_bytes(o.d[p..p + 8].try_into().unwrap()))).map(|p| format!("{p:x}")).collect();
+                println!("   pointed at from {who:?}");
+            }
+        }
+    }
+
+    /// What converted files cover of the game's body, with where their ends are from its joints (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_PLANS). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn covered_by() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        for file in std::env::var("VCS_PLANS").unwrap().split(',') {
+            let plan: Plan = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let r = ready(&game, &work, std::env::var("VCS_NAMES").ok().map(PathBuf::from), &plan).unwrap();
+            println!("{}: covers {:?}, whole {}, posed {}, ends {}", plan.source.display(), covers(&r.made.pos, &r.made.idx, r.skel), plan.whole, r.made.posed, r.made.ends.iter().filter(|e| !e.is_empty()).count());
+            let to = body_joints(r.skel);
+            let pos: Vec<V3> = r.made.pos.iter().map(|p| to_gltf(*p)).collect();
+            for j in [(Head, 0), (Forearm, 1), (Hand, 1), (Foot, 1), (Toe, 1), (Toe, 2)] {
+                let c = to[&j];
+                let near = pos.iter().filter(|p| length(minus(**p, c)) < 0.3 && (j.1 == 0 || (p[0] > 0.0) == (c[0] > 0.0)));
+                let b = boxed(near);
+                println!("  {j:?} at {c:.3?}: {:.3?} to {:.3?}", minus(b.0, c), minus(b.1, c));
+            }
+        }
+    }
+
+    /// Whether the near (`+hi`) and far (`+lo`) files of clothes and heads name their pieces as the plain one does, so that one
+    /// edited glTF can go into all three (VCS_GAME, VCS_WORK, VCS_NAMES). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn three_files_have_the_same_pieces() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        let some: Vec<&String> = all.0.keys().filter(|n| !n.contains('+') && all.0.contains_key(&format!("{n}+hi"))).step_by(7).collect();
+        let pieces = |n: &str| {
+            let o = Open::read(&reader, &game, all.0.get(n)?).ok()?;
+            let used: std::collections::BTreeSet<usize> = o.l.models.iter().filter(|m| m.0 == 0).flat_map(|m| m.1.shaders.iter().copied()).collect();
+            Some(used.into_iter().map(|s| (s, o.shaders.get(s).map(|s| s.textures.iter().map(|t| (t.param_hash.clone(), t.hash64.clone())).collect::<Vec<_>>()))).collect::<Vec<_>>())
+        };
+        for end in ["+hi", "+lo"] {
+            let told: Vec<(bool, bool, &String)> = some.par_iter().filter_map(|n| {
+                let (a, b) = (pieces(n)?, pieces(&format!("{n}{end}"))?);
+                Some((a.iter().map(|p| p.0).eq(b.iter().map(|p| p.0)), a == b, *n))
+            }).collect();
+            println!("{end}: {} looked at, the same numbers in {}, the same textures too in {}", told.len(), told.iter().filter(|t| t.0).count(), told.iter().filter(|t| t.1).count());
+            println!("   other numbers: {:?}", told.iter().filter(|t| !t.0).map(|t| t.2).take(12).collect::<Vec<_>>());
+        }
+    }
+
+    /// How many of the game's models of people list each bone, by their kind: only those can be used in a list (VCS_GAME, VCS_WORK, VCS_NAMES,
+    /// VCS_FIT). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn bones_in_use() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let fit = std::env::var("VCS_FIT").unwrap();
+        let _people = People::open(&game, &work).unwrap();
+        let skel = pedskel::get(&game, fit.starts_with('f')).unwrap();
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        let some: Vec<&String> = all.0.keys().filter(|n| n.contains(&format!("_{fit}_"))).step_by(5).collect();
+        let lists: Vec<(String, Vec<u32>)> = some.par_iter().flat_map_iter(|n| {
+            let o = Open::read(&reader, &game, &all.0[*n]);
+            let slot = sixng_core::pedlook::slot_of(n).to_string();
+            o.ok().into_iter().flat_map(|o| o.l.models.iter().filter_map(|m| o.bones(m.1.at)).collect::<Vec<_>>()).map(move |b| (slot.clone(), b)).collect::<Vec<_>>()
+        }).collect();
+        println!("{} files, {} models with bones", some.len(), lists.len());
+        for (i, b) in skel.bones.iter().enumerate() {
+            let h = joaat(&b.name.to_lowercase());
+            let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+            for (slot, _) in lists.iter().filter(|l| l.1.binary_search(&h).is_ok()) {
+                *by.entry(slot).or_default() += 1;
+            }
+            let n: usize = by.values().sum();
+            if n > 0 || b.name.starts_with("SKEL_") {
+                let mut top: Vec<_> = by.into_iter().collect();
+                top.sort_by_key(|t| std::cmp::Reverse(t.1));
+                println!("{n:5} {i:4} {} < {} {:?}", b.name, b.parent.map_or("-", |p| skel.bones[p as usize].name.as_str()), top.iter().take(4).collect::<Vec<_>>());
+            }
+        }
+        let known: HashSet<u32> = skel.by_hash.keys().copied().collect();
+        println!("not in the skeleton: {}", lists.iter().flat_map(|l| &l.1).filter(|h| !known.contains(h)).collect::<HashSet<_>>().len());
+    }
+
+    /// Reads what `fill` writes back: the bones that came into and went from each list, and how far vertices lie from the bones they follow
+    /// (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_PLANS). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn filled_reads_back() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        for file in std::env::var("VCS_PLANS").unwrap().split(',') {
+            let plan: Plan = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let r = ready(&game, &work, std::env::var("VCS_NAMES").ok().map(PathBuf::from), &plan).unwrap();
+            let weights = weigh(&r.made, &r.near);
+            let name = |h: &u32| r.skel.by_hash.get(h).map_or(format!("{h:08x}"), |&i| r.skel.bones[i].name.clone());
+            for end in FILES {
+                let Some(path) = r.places.0.get(&format!("{}{end}", plan.replaces.to_lowercase())) else { continue };
+                let old = Open::read(&r.reader, &game, path).unwrap();
+                let (d, _) = fill(&r, &game, path, &weights).unwrap();
+                let l = ge::layout(&d, old.virt).unwrap();
+                let new = Open { d, virt: old.virt, l, shaders: Vec::new() };
+                for ((lod, a), (_, b)) in old.l.models.iter().zip(&new.l.models) {
+                    let (Some(was), Some(now)) = (old.bones(a.at), new.bones(b.at)) else { continue };
+                    println!("== {} {end} lod {lod}: {} bones", plan.replaces, now.len());
+                    println!("  came: {:?}", now.iter().filter(|h| !was.contains(h)).map(name).collect::<Vec<_>>());
+                    println!("  went: {:?}", was.iter().filter(|h| !now.contains(h)).map(name).collect::<Vec<_>>());
+                    let mut use_of: BTreeMap<String, (usize, f32)> = BTreeMap::new();
+                    for &g in &b.geoms {
+                        let m = ms::read(&new.d, new.virt, new.l.buffers[g].g).unwrap();
+                        let was = ms::read(&old.d, old.virt, old.l.buffers[g].g).unwrap();
+                        let sums: HashSet<u32> = (0..m.pos.len()).map(|v| m.bones(v).iter().map(|w| w.1 as u32).sum()).collect();
+                        println!("  geometry {g}: {} vertices of {}, {} triangles of {}, weights add up to {sums:?}, highest {}", m.pos.len(), was.pos.len(), m.idx.len() / 3, was.idx.len() / 3, (0..m.pos.len()).flat_map(|v| m.bones(v)).map(|w| w.0).max().unwrap_or(0));
+                        for v in 0..m.pos.len() {
+                            let Some(b) = m.bones(v).into_iter().max_by_key(|b| b.1) else { continue };
+                            let h = now[b.0 as usize];
+                            let far = r.skel.by_hash.get(&h).and_then(|&i| r.skel.bones[i].bind_matrix).map_or(-1.0, |x| length(minus(m.pos[v], [x[12], x[13], x[14]])));
+                            let e = use_of.entry(format!("{}{}", if was_has(&was_list(&old, a.at), h) { "" } else { "+" }, name(&h))).or_default();
+                            e.0 += 1;
+                            e.1 = e.1.max(far);
+                        }
+                    }
+                    println!("  {:?}", use_of);
+                }
+            }
+        }
+    }
+
+    fn was_list(o: &Open, at: usize) -> Vec<u32> { o.bones(at).unwrap_or_default() }
+    fn was_has(l: &[u32], h: u32) -> bool { l.binary_search(&h).is_ok() }
+
+    /// The vertex data of a model file, stream by stream, with some vertices in full (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_MODEL). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn streams_of() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        for name in std::env::var("VCS_MODEL").unwrap().split(',') {
+            let o = Open::read(&reader, &game, &all.0[name]).unwrap();
+            for (lod, m) in &o.l.models {
+                let bones = o.bones(m.at).map_or(0, |b| b.len());
+                for &g in &m.geoms {
+                    let mesh = ms::read(&o.d, o.virt, o.l.buffers[g].g).unwrap();
+                    println!("== {name} lod {lod} geometry {g}: {} vertices, {bones} bones, follows {:?}, {:?}", mesh.pos.len(), mesh.follows, mesh.streams.iter().map(|s| (s.slot, s.size, s.format)).collect::<Vec<_>>());
+                    let n = mesh.pos.len();
+                    for v in (0..n).step_by((n / 7).max(1)) {
+                        let raw = |slot: usize| mesh.stream(slot).map_or(String::new(), |s| s.data[s.size * v..s.size * (v + 1)].iter().map(|b| format!("{b:02x}")).collect::<String>());
+                        println!("  {v:5} {:.3?} w {} {} b {} {} | 33 {} | 32 {} 34 {}", mesh.pos[v], raw(16), raw(17), raw(20), raw(21), raw(33), raw(32), raw(34));
+                    }
+                }
+            }
+        }
     }
 }

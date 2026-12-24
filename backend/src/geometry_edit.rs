@@ -1229,6 +1229,8 @@ pub struct ReplaceReport {
     /// for clothes and other parts of a person: the vertices the new mesh had, when it was made lighter to fit
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lightened: Option<usize>,
+    /// for those too: how many of the new vertices lie far from the old mesh, whose bones they follow all the same
+    pub far: usize,
     /// why a geometry could not take its mesh
     pub refused: Vec<String>,
 }
@@ -1683,6 +1685,10 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
             };
             shared
         };
+        // a sleeve longer than the old one's, say
+        let here: Vec<[f32; 3]> = olds.iter().flat_map(|o| o.pos.iter().copied()).collect();
+        let grid = Grid::new(&here);
+        let near_any = |q: &[f32; 3]| grid.nearest(&here, q, 8).is_some_and(|i| (0..3).map(|a| (here[i][a] - q[a]).powi(2)).sum::<f32>() < FAR * FAR);
         for (own, (&k, piece)) in ks.iter().zip(&pieces).enumerate() {
             taken[k] = true;
             if piece.idx.is_empty() {
@@ -1698,6 +1704,7 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
                     report.vertices += piece.pos.len();
                     report.triangles += piece.idx.len() / 3;
                     report.meshlets += meshlets;
+                    report.far += piece.pos.iter().filter(|q| !near_any(q)).count();
                 }
                 Err(why) => report.refused.push(format!("shader{shader}: {why}")),
             }
@@ -1735,6 +1742,9 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
     }
     Ok(report)
 }
+
+/// Farther than this from the old mesh, in metres, a vertex of a person's part takes its bones from another place of the body.
+const FAR: f32 = 0.08;
 
 /// The mesh a geometry is given: triangles of the primitives, one primitive after another.
 fn gathered(prims: &[Prim], given: &[(usize, Vec<usize>)]) -> GeomMesh {

@@ -22,12 +22,14 @@ These have to be there: `SKEL_Pelvis`, `SKEL_Head`, and for `L` (left) and `R` (
 
 ## Getting it into the game
 
-The result is a `.glb`. The easiest way in is the [Outfit Editor](11-outfits.md), which keeps the model's own picture:
+1. Press **Put on an outfit**. The [Outfit Editor](11-outfits.md) opens, and the character wears your model in place of their clothes, hair, head, hands and feet.
+2. To have it on all their outfits, press **Wear in every outfit**. Without it, only the outfit chosen on the left has it.
+3. Press **Save**, then **Install in game**.
 
-1. Choose the character and one of the outfits.
-2. **Add**, **Model file**, and pick the `.glb` as a **Full outfit**.
-3. Take off what shows through, such as shoes, a hat or hair. Then **Save** and **Install in game**.
+The model keeps its own picture. It is made lighter where the game has less room than it needs. Faces don't move: the head turns, but the mouth and eyes stay still.
 
-The character's own head stays under it, so a model with a helmet or mask looks best. The model is made lighter where the game has less room than it needs.
+Characters without outfits in the game, such as many passers-by, can't wear it: choose another one.
+
+The result is also in the export folder, as a `.glb`. In the Outfit Editor, **Add**, **Model file** and **Full outfit** puts it on someone later.
 
 To replace a single part, such as a head, use [Model Swap](10-model-swap.md). It takes the shape only: the part keeps its old colours.

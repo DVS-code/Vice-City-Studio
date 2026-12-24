@@ -18,6 +18,8 @@ A piece you **Take off** leaves its place empty: when the character puts on that
 - **GTA V or FiveM clothes…** lists the clothes of a folder or a `.zip` (`.ydd` with its `.ytd` beside it), with their colours. Locked ones (asset escrow) can't be read. This has only been tried with clothes made for the test.
 - **Model file** takes a `.glb`, `.gltf` or `.obj`, or a `.zip` with one, from Blender or the web. Pick what it is: a top, trousers, shoes and so on.
 
+A **Full outfit** can be a whole character, such as one from the [Character Converter](12-character-converter.md). If it has a head, hands or feet of its own, the character's own and what is worn there come off. They stay in the list under **Wearing**: **Reset** brings one back.
+
 The new piece is fitted to the character's body. Then, on the right:
 
 - **Takes the place of**: the piece of the game whose model it replaces.

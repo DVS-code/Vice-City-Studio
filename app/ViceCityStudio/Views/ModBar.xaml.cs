@@ -150,6 +150,9 @@ public sealed partial class ModBar : UserControl
     /// <summary>The mod that was open when the bar said what it says.</summary>
     private string? _about;
 
+    /// <summary>Takes away what was said last.</summary>
+    public void Quiet() => ResultBar.IsOpen = false;
+
     public void Show(InfoBarSeverity severity, string title, string message)
     {
         _about = EditMod.Name;
