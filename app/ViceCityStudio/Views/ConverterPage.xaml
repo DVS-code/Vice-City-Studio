@@ -46,7 +46,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="TargetBox" PlaceholderText="cs_lucia, player_story000_00, …" TextChanged="Target_TextChanged"/>
-                            <Button Grid.Column="1" Content="Load skeleton" Click="LoadTarget_Click"/>
+                            <Button x:Name="LoadButton" Grid.Column="1" Content="Load skeleton" Click="LoadTarget_Click"/>
                             <Button Grid.Column="2" Content="Browse characters" Click="BrowseCharacters_Click"/>
                         </Grid>
                         <TextBlock x:Name="TargetStatus" FontSize="12" Opacity="0.75" TextWrapping="Wrap"/>

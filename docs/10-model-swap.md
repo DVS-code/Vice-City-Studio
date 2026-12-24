@@ -22,6 +22,9 @@ If you only moved points, everything else stays exactly as it was. If you added 
 - A piece looks like the material it has. Keep the names the materials came with (`drawable0_shader0` and so on), and give new pieces one of those.
 - Textures, colours and bone weights from Blender aren't carried over. New points follow the bones of the old points nearest to them.
 - One material holds up to 65,535 points and as many triangles. If it is too much, use Blender's **Decimate**.
+- Clothes, heads and hair have room for about as many points as they had. A heavier mesh is made lighter to fit.
+- Clothes and heads have three files: one with `+hi` in its name for near, one without, and one with `+lo` for far. Swap all three, or the old one shows at a distance.
+- For clothes of your own, the [Outfit Editor](11-outfits.md) is easier: it does all three and keeps the picture.
 - Water can't be edited this way.
 
 For cars there is more to know, such as the three files of each car: see [Cars in Blender](07-editing-cars.md).

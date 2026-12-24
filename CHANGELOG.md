@@ -1,3 +1,33 @@
+## Unreleased
+
+**Character Converter**
+
+- **The model is put on the character's body**: in its pose, its size and its place, hands and fingers too. Before, only its bones were renamed: it kept its own pose and stood about a metre too high, so its parts didn't fit in Model Swap. Convert your models again.
+- Many more skeletons are recognised: Blender's Rigify, Source (Valve), 3ds Max's Biped, VRoid, Character Creator, VRChat models, GTA V and the game's own.
+- Models made of several rigged pieces are no longer torn apart, and models that lie down or face the other way are turned.
+- The character to replace is loaded when you press **Convert model**, and animals are refused.
+- The bone map it writes is the one it reads, so you can correct it and choose it.
+
+**Model Swap**
+
+- **Clothes and heads with a new mesh no longer fill the world with huge planes.** The game has room for only so many points in each; the mesh is now shared over all of the garment's pieces, and made lighter if it has to be. Make such a mod again.
+- Clothes also get the new shape at every distance their file covers.
+
+**Character Editor**
+
+- Saving without a name no longer writes over the look saved before.
+- **Put on an outfit…** also takes off what the look doesn't have, such as a jacket, and keeps the colours of what was worn already.
+- A shirt under another top is no longer left out, here and in the Character Browser.
+- Undoing every change leaves nothing to save, a new name alone can be saved, and opening another mod shows the character without the last mod's changes.
+- The chosen character stays chosen when you search or reload.
+
+**Outfit Editor**
+
+- Trying one kind of clothes after another in the list no longer leaves shoes, a top or trousers off. **Reset** brings back what a dress had taken off.
+- One **Undo** takes back a picture on your own clothes; it took two.
+- Moving a slider and quickly choosing another piece no longer gives that piece the wrong size.
+- **Worn in the game as** marks the colours that are worn.
+
 ## 0.6.6 - 2026-12-23
 
 Cars that came out stretched, backfires you can hear again, work that no longer gets lost, and shorter waits in most editors.

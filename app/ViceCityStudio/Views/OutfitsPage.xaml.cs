@@ -140,7 +140,7 @@ public sealed partial class OutfitsPage : Page
     private static readonly string[] Body = { "head", "eyes", "ears", "teeth", "body upper", "body lower", "body hair", "brows", "lashes", "sceyes", "scmouth" };
 
     /// <summary>What isn't clothes: the body, and its hair below the head.</summary>
-    private static bool IsBody(string slot) => Body.Contains(slot) || slot.EndsWith("hairfull") || slot.StartsWith("legacy") || slot.Contains("nails");
+    internal static bool IsBody(string slot) => Body.Contains(slot) || slot.EndsWith("hairfull") || slot.StartsWith("legacy") || slot.Contains("nails");
 
     private static (string Start, string Title, string Category) KindOf(string slot) =>
         Kinds.Where(k => slot.StartsWith(k.Start, StringComparison.Ordinal)).DefaultIfEmpty(("", "Accessory", "Other")).MaxBy(k => k.Item1.Length);
@@ -148,7 +148,7 @@ public sealed partial class OutfitsPage : Page
     internal static string Title(string slot) => KindOf(slot).Title;
     private static string Category(string slot) => KindOf(slot).Category;
 
-    private static bool IsHair(string slot) => Category(slot) is "Hair" or "Beards";
+    internal static bool IsHair(string slot) => Category(slot) is "Hair" or "Beards";
 
     // ---------- colours ----------
 
@@ -351,11 +351,13 @@ public sealed partial class OutfitsPage : Page
     {
         var garment = row.Now?.Garment != null || row.Now == null ? null : _closet.FirstOrDefault(g => g.Model == row.Now.Model);
         // the same colours from several people are one to look at
+        // by the colours: the list has them once, from whoever is read first
+        bool Worn(GarmentLook l) => l.Colour == row.Now!.StockColour && (l.Colours ?? new()).SequenceEqual(row.Now.Stock ?? new());
         var looks = garment?.Looks.GroupBy(l => (l.Colour, string.Join(",", l.Colours ?? new()))).Select(g => g.First()).OrderBy(l => Hue(l.Colour)).Take(160).ToList() ?? new();
         LooksPanel.Visibility = looks.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         LookGrid.ItemsSource = looks.Count < 2 ? null : looks.Select(l =>
         {
-            bool worn = l.Kit == row.Now!.Kit && l.Item == row.Now.Item && row.Now.Colour == null && row.Now.Colours == null;
+            bool worn = Worn(l) && row.Now!.Colour == null && row.Now.Colours == null;
             return Swatch(Paint(l.Colour, l.Colours), 28, worn, l.Colour ?? "As it is", b => Put(row, AsWorn(garment!, l)));
         }).ToList();
     }
@@ -390,14 +392,17 @@ public sealed partial class OutfitsPage : Page
         if (Current is { } outfit && _person != null) Put(_person.Name, outfit, row, now, step);
     }
 
-    private void Put(string person, Outfit outfit, PieceRow row, Wear? now, bool step)
+    /// <param name="from">the outfit's changes this is one more of; null: those it has now</param>
+    private void Put(string person, Outfit outfit, PieceRow row, Wear? now, bool step, IEnumerable<OutfitChange>? from = null)
     {
-        var list = _edits.Of(person, outfit.Id).Where(c => row.Stock != null ? c.Was != row.Stock.Item : !(c.Was == null && c.Now == row.Now)).ToList();
+        var list = (from ?? _edits.Of(person, outfit.Id)).Where(c => row.Stock != null ? c.Was != row.Stock.Item : !(c.Was == null && c.Now == row.Now)).ToList();
         if (row.Stock != null || now != null) list.Add(new(outfit.Id, row.Stock?.Item, now));
-        // a dress or an overall goes over nothing else, and the other way round
+        // a dress or an overall goes over nothing else, and the other way round; nobody wears two pairs of shoes
         if (now != null && now.Slot != row.Slot)
-            foreach (var other in Over(now.Slot))
-                list = TakeOff(outfit, list, other, row);
+            foreach (var other in Instead(now.Slot))
+                list = TakeOff(outfit, list, other, row, now);
+        // what was added goes again: what it had taken the place of comes back
+        else if (now == null && row.Stock == null && row.Now != null) list = PutBack(outfit, list, row.Now.Slot);
         _edits.Set(person, outfit.Id, list, step);
     }
 
@@ -419,9 +424,17 @@ public sealed partial class OutfitsPage : Page
 
     private static string[] Over(string slot) => slot switch { "full" => new[] { "top", "bottom" }, "top" or "bottom" => new[] { "full" }, _ => Array.Empty<string>() };
 
-    private static List<OutfitChange> TakeOff(Outfit outfit, List<OutfitChange> list, string slot, PieceRow? but)
+    /// <summary>What goes when something of this kind is put on in the place of another, or as one more.</summary>
+    private static IEnumerable<string> Instead(string slot) => slot is "feet" or "hat" or "gloves" or "bottom" or "full" ? Over(slot).Append(slot) : Over(slot);
+
+    /// <summary>The changes without the "taken off" that something of this kind had brought.</summary>
+    private static List<OutfitChange> PutBack(Outfit outfit, List<OutfitChange> list, string slot) =>
+        list.Where(c => c.Now != null || !Instead(slot).Contains(outfit.Pieces.Find(p => p.Item == c.Was)?.Slot)).ToList();
+
+    /// <param name="put">what all this makes room for</param>
+    private static List<OutfitChange> TakeOff(Outfit outfit, List<OutfitChange> list, string slot, PieceRow? but, Wear? put = null)
     {
-        list = list.Where(c => c.Was != null || c.Now?.Slot != slot).ToList();
+        list = list.Where(c => c.Was != null || c.Now == put || c.Now?.Slot != slot).ToList();
         foreach (var p in outfit.Pieces.Where(p => p.Slot == slot && p != but?.Stock))
         {
             list.RemoveAll(c => c.Was == p.Item);
@@ -437,8 +450,10 @@ public sealed partial class OutfitsPage : Page
 
     private void Reset_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { Stock: { } stock } && Current is { } outfit)
-            _edits.Set(_person!.Name, outfit.Id, _edits.Of(_person.Name, outfit.Id).Where(c => c.Was != stock.Item).ToList());
+        if (Selected is not { Stock: { } stock } row || Current is not { } outfit) return;
+        var list = _edits.Of(_person!.Name, outfit.Id).Where(c => c.Was != stock.Item).ToList();
+        if (row.Now is { } now && now.Slot != stock.Slot) list = PutBack(outfit, list, now.Slot);
+        _edits.Set(_person.Name, outfit.Id, list);
     }
 
     /// <summary>The piece as it is now, in all outfits of this character.</summary>
@@ -530,6 +545,8 @@ public sealed partial class OutfitsPage : Page
         var none = new TextBlock { Text = "Nothing is called that", Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         bool filling = false;
         var slot = row;
+        // each one clicked is put on what was worn when this was opened, not on what the one before took off
+        var before = Current is { } shown && _person != null ? _edits.Of(_person.Name, shown.Id).ToList() : new();
         void FillList()
         {
             filling = true;
@@ -548,10 +565,10 @@ public sealed partial class OutfitsPage : Page
         {
             if (filling || list.SelectedItem is not Garment g) return;
             var worn = AsWorn(g, g.Looks[0]);
-            var where = slot ?? new PieceRow();
-            Put(where, worn);
+            if (Current is not { } outfit || _person == null) return;
+            Put(_person.Name, outfit, row ?? new PieceRow(), worn, step: true, before);
             // the next one clicked takes its place
-            slot = _pieces.FirstOrDefault(r => slot?.Stock != null ? r.Stock == slot.Stock : r.Stock == null && r.Now == worn) ?? slot;
+            slot = _pieces.FirstOrDefault(r => row?.Stock != null ? r.Stock == row.Stock : r.Stock == null && r.Now == worn) ?? slot;
             _filling = true;
             PieceList.SelectedItem = slot;
             _filling = false;
@@ -562,7 +579,7 @@ public sealed partial class OutfitsPage : Page
         // over the list of outfits: the view beside it shows what is clicked
         flyout.ShowAt(PersonBox, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
 #if DEBUG
-        _testList = list;
+        (_testList, _testKind) = (list, kind);
 #endif
     }
 
@@ -659,6 +676,8 @@ public sealed partial class OutfitsPage : Page
 
     private List<Garment> _ownPlaces = new();
     private string? _partsOf;
+    /// <summary>The garments the panel shows: of its sliders, and of the list of what it is worn as.</summary>
+    private string? _ownOf, _placesOf;
 
     private async void FillOwn(PieceRow row, OwnGarment? own)
     {
@@ -673,8 +692,10 @@ public sealed partial class OutfitsPage : Page
         PartsExpander.Visibility = Visibility.Collapsed;
         if (own.InPlace) return;
         foreach (var c in new Control[] { KeepPictureBox, CountSlider, ReplacesBox, SizeSlider, WidthSlider, DepthSlider, SideSlider, UpSlider, ForwardSlider, TurnSlider }) c.IsEnabled = here;
-        if (!_ownMoving)
+        // while something is dragged its own panel stays as it is; another garment's is always filled
+        if (!_ownMoving || _ownOf != own.Id)
         {
+            _ownOf = own.Id;
             _filling = true;
             CountSlider.Value = own.Colours;
             KeepPictureBox.IsChecked = own.KeepPicture;
@@ -693,6 +714,7 @@ public sealed partial class OutfitsPage : Page
                 ReplacesBox.ItemsSource = places.Select(g => $"{g.Label} ({g.Model})").ToList();
             }
             ReplacesBox.SelectedIndex = places.FindIndex(g => g.Model == own.Replaces);
+            _placesOf = own.Id;
             _filling = false;
             ReplacesNote.Text = here ? "Everyone who wears that one gets yours." : "Its file isn't on this PC, so it can't be fitted.";
             if (!here) return;
@@ -879,7 +901,8 @@ public sealed partial class OutfitsPage : Page
         var changed = own with { Pictures = pictures };
         _edits.Set(changed);
         FillPictures(changed);
-        await OwnChangedAsync();
+        // the pictures are the step to undo; making it again isn't another
+        await OwnChangedAsync(step: false);
     }
 
     /// <summary>The flat picture of the garment from the front and the back, when it has pictures on it.</summary>
@@ -917,11 +940,28 @@ public sealed partial class OutfitsPage : Page
     }
 
     /// <summary>Converts the garment again as the panel says.</summary>
-    private async Task OwnChangedAsync()
+    private async Task OwnChangedAsync(bool step = true)
     {
-        if (_edits.Garment(Selected?.Now?.Garment) is not { } own) return;
+        if (_edits.Garment(Selected?.Now?.Garment) is not { } own || _wardrobe?.Fit is not { } fit) return;
         int change = ++_ownChange;
         _ownMoving = true;
+        // as the panel says now: another garment can be in it by the time this is made
+        var now = own;
+        if (!own.InPlace && _ownOf == own.Id)
+        {
+            var boxes = PartsPanel.Children.OfType<CheckBox>().ToList();
+            var ticked = boxes.Where(b => b.IsChecked == true).Select(b => (int)b.Tag).ToList();
+            now = own with
+            {
+                // none ticked: as it was
+                Parts = _partsOf != own.Id || boxes.Count > 0 && ticked.Count == 0 ? own.Parts : ticked.Count == boxes.Count ? null : ticked,
+                Replaces = _placesOf == own.Id ? _ownPlaces.ElementAtOrDefault(ReplacesBox.SelectedIndex)?.Model ?? own.Replaces : own.Replaces,
+                Colours = (int)CountSlider.Value, KeepPicture = KeepPictureBox.IsChecked == true, Size = (float)SizeSlider.Value / 100, Width = (float)WidthSlider.Value / 100, Depth = (float)DepthSlider.Value / 100,
+                Side = (float)SideSlider.Value / 100, Up = (float)UpSlider.Value / 100, Forward = (float)ForwardSlider.Value / 100, Turn = (float)TurnSlider.Value
+            };
+            if (boxes.Count > 0 && ticked.Count == 0 && _partsOf == own.Id)
+                foreach (var box in boxes) box.IsChecked = own.Parts == null || own.Parts.Contains((int)box.Tag);
+        }
         try
         {
             await Task.Delay(350);
@@ -932,15 +972,7 @@ public sealed partial class OutfitsPage : Page
                 _ = ShowLayoutAsync(own, await Outfits.MakeAsync(own, false, null, Selected?.Now));
                 return;
             }
-            var boxes = PartsPanel.Children.OfType<CheckBox>().ToList();
-            var parts = _partsOf != own.Id || boxes.Count == 0 || boxes.All(b => b.IsChecked == true) ? null : boxes.Where(b => b.IsChecked == true).Select(b => (int)b.Tag).ToList();
-            if (parts?.Count == 0) return;
-            var target = ReplacesBox.SelectedIndex >= 0 && ReplacesBox.SelectedIndex < _ownPlaces.Count ? _ownPlaces[ReplacesBox.SelectedIndex] : _ownPlaces.First(g => g.Model == own.Replaces);
-            var now = own with
-            {
-                Replaces = target.Model, Parts = parts, Colours = (int)CountSlider.Value, KeepPicture = KeepPictureBox.IsChecked == true, Size = (float)SizeSlider.Value / 100, Width = (float)WidthSlider.Value / 100, Depth = (float)DepthSlider.Value / 100,
-                Side = (float)SideSlider.Value / 100, Up = (float)UpSlider.Value / 100, Forward = (float)ForwardSlider.Value / 100, Turn = (float)TurnSlider.Value
-            };
+            var target = (await Outfits.PlacesAsync(fit, null)).First(g => g.Model == now.Replaces);
             ViewBusy.Visibility = Visibility.Visible;
             var made = await Outfits.MakeAsync(now, false);
             if (change != _ownChange) return;
@@ -950,7 +982,7 @@ public sealed partial class OutfitsPage : Page
                 var fresh = OwnWear(now, target, made);
                 // the colours chosen stay while there are as many of them
                 return w.Stock?.Count == made.Colours.Count ? fresh with { Colours = w.Colours?.Select((c, i) => c == w.Stock[i] ? made.Colours[i] : c).ToList() ?? fresh.Colours } : fresh;
-            });
+            }, step);
         }
         catch (Exception ex)
         {
@@ -1092,6 +1124,7 @@ public sealed partial class OutfitsPage : Page
 
 #if DEBUG
     private ListView? _testList;
+    private ComboBox? _testKind;
     private ContentDialog? _testDialog;
 
     private async Task<string> Settled(int seconds = 120)
@@ -1123,6 +1156,7 @@ public sealed partial class OutfitsPage : Page
                 break;
             }
             case "addlist": Choose(null); await Task.Delay(800); break;
+            case "kind": _testKind!.SelectedItem = a[2]; break;
             case "choose": _testList!.SelectedItem = ((List<Garment>)_testList.ItemsSource).First(g => g.Model.Contains(a[2])); break;
             case "look": { var b = ((List<Button>)LookGrid.ItemsSource)[int.Parse(a[2])]; var g = _closet.First(g => g.Model == Selected!.Now!.Model); Put(Selected!, AsWorn(g, g.Looks[int.Parse(a[2])])); break; }
             case "colour":
@@ -1147,6 +1181,14 @@ public sealed partial class OutfitsPage : Page
                 return $"button {(shown ? "shown" : "hidden")}; {await Settled()}; replaces {_edits.Garment(Selected?.Now?.Garment)?.Replaces ?? "-"}";
             }
             case "fit": UpSlider.Value = double.Parse(a[2]); SizeSlider.Value = double.Parse(a[3]); break;
+            // race|SIZE|PIECE: the slider is let go and another piece chosen before the garment is made
+            case "race":
+                SizeSlider.Value = double.Parse(a[2]);
+                await Task.Delay(50);
+                PieceList.SelectedItem = _pieces.First(r => Title(r.Slot) == a[3]);
+                await Settled();
+                return $"sizes {string.Join(", ", _edits.Garments.Select(g => $"{g.Title} {g.Size:0.##} as {g.Replaces}"))}; panel {SizeSlider.Value} {ReplacesBox.SelectedItem}; undo {_edits.CanUndo}";
+            case "looks": return $"{((List<Button>?)LookGrid.ItemsSource)?.Count ?? 0} colours, worn {((List<Button>?)LookGrid.ItemsSource)?.FindIndex(b => b.BorderThickness.Left > 1) ?? -1}";
             case "count": CountSlider.Value = double.Parse(a[2]); break;
             case "keep": KeepPictureBox.IsChecked = a[2] == "on"; await OwnChangedAsync(); break;
             case "gtav":

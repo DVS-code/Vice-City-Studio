@@ -19,7 +19,7 @@ Change what a character wears, part by part.
 
 **Undo** and **Redo** step through your changes.
 
-**Save** keeps what the character wears as a look in your mod, under the name you give it. **Saved looks** puts a look on again, and the bin beside it deletes it. A look changes nothing in the game by itself: **Put on an outfit…** puts its clothes on one of the character's outfits, through the [Outfit Editor](11-outfits.md). The face and the body stay as they are, and parts that can't be in an outfit are left out.
+**Save** keeps what the character wears as a look in your mod, under the name you give it. Without a name it gets one of its own; with the name of a look you saved, it takes that one's place. **Saved looks** puts a look on again, and the bin beside it deletes it. A look changes nothing in the game by itself: **Put on an outfit…** puts its clothes on one of the character's outfits, through the [Outfit Editor](11-outfits.md). What that outfit has and the look doesn't, such as a jacket, comes off. The face, the hair and the body stay as they are unless the look has other hair, and parts that can't be in an outfit are left out.
 
 ### Skin and face tattoos
 

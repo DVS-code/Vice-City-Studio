@@ -497,6 +497,22 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   app draws. A picture like that: ask about filters and overlays (NVIDIA app, Freestyle) first. `app.log` has a line `graphics:` with cards, drivers and screens.
 - The message at the top of the same picture ("The game couldn't be read ahead") was a fault of its own, and is fixed.
 
+### Character Converter (Services/CharacterConverter.cs)
+- A person's model has its origin at the hips (Jason: feet at y -0.90, soles -1.02, head bone 0.65), faces +Z with the left at +X, arms about 45 degrees down. Model
+  Swap goes by the points' places alone (geometry_edit.rs: new points follow the nearest old ones' bones), so a model has to lie on the character's own.
+- Each bone's points are moved as garment.rs `ways` does for clothes: the trunk by its height, limbs turned, stretched and twisted along the bone, hands as their
+  knuckles lie, feet kept flat on the ground the character stands on. The source is taken in the pose it was bound in, not the one the file stands in.
+- Fingers: `Finger1n` to `Finger4n` begin with the bone in the palm, so the first joint of another skeleton's finger is `Finger11`. GTA V's begin with the joint.
+- Animals' skeletons have the `SKEL_` names of people's too; they have no `Finger20`, or hands below the knees.
+- Checked 2026-12-23: all named bones 0.00 m from the target's for six samples; one model under 15 ways of naming its bones (VRM 0 and 1 too) and turned four ways
+  comes out the same to 0.1 mm.
+- **[game]** 2026-12-23 (g3, g4; larp-more-better copy): a converted soldier as a Full outfit of the Outfit Editor is drawn whole, with its picture,
+  on Jason, standing. Its torso in a stock top through Model Swap drew planes through the world (g3): 3,103 points in one geometry
+  that had 200 to 300. `geometry_edit::replace_prims` now shares a mesh over all geometries of its shader within their stock
+  counts (`share`, `lighter`), for models that list their bones by hash (`listed_bones`: 2,581 of 2,581 metaped models sampled, none of
+  3,153 of levels.rpf); drawn right in g4, but sleeves longer than the old ones follow the upper arm, as weights come from the old mesh.
+- Runner: a new copy holds back the controller until its pipelines are made, about 45 to 51 s after the start; presses before are lost (`start3.txt`).
+
 ### Animations (anim.rs, motion.rs)
 - The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
   example 30, 15 and 10 frames a second; the window's rate makes uneven lengths fit (10 fps at rate 1.0102).

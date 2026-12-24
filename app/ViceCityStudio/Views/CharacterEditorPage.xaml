@@ -148,7 +148,7 @@
                                 <ComboBox x:Name="LookBox" HorizontalAlignment="Stretch" PlaceholderText="Saved looks" DisplayMemberPath="Name" SelectionChanged="LookBox_SelectionChanged"/>
                                 <Button x:Name="DeleteLookButton" Grid.Column="1" Click="DeleteLook_Click" IsEnabled="False" ToolTipService.ToolTip="Delete this look"><FontIcon Glyph="&#xE74D;" FontSize="14"/></Button>
                             </Grid>
-                            <TextBox x:Name="LookName" PlaceholderText="Name for this look"/>
+                            <TextBox x:Name="LookName" PlaceholderText="Name for this look" TextChanged="LookName_TextChanged"/>
                             <Button x:Name="ApplyButton" Content="Put on an outfit…" HorizontalAlignment="Stretch" IsEnabled="False" Click="ApplyToOutfit_Click"/>
                         </StackPanel>
                     </Border>

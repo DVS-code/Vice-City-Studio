@@ -259,6 +259,8 @@ public sealed partial class ModelSwapPage : Page
         if (r["cleared"]?.GetValue<int>() is > 0 and var gone) Log($"  Pieces that aren't in the .glb any more, taken off: {gone}");
         if (r["unnamed"]?.GetValue<int>() is > 0 and var unnamed) Log($"  Pieces with a new material, given the one of the piece nearest to them: {unnamed}");
         if (r["lowerLods"]?.GetValue<int>() is > 0 and var lower) Log($"  Pieces for farther away, which keep their old shape: {lower}");
+        if (r["lightened"]?.GetValue<int>() is { } before) Log($"  Made lighter, as the game has only so much room for it: {before} points before");
+        if (target.EndsWith(".zdd", StringComparison.OrdinalIgnoreCase)) Log("  Clothes and heads have three files, one for near (+hi) and one for far (+lo): swap all three, or the old one shows at a distance");
         var refused = r["refused"]?.AsArray().Select(w => w.S()).ToList() ?? new();
         foreach (var why in refused) Log($"  Refused: {why}");
         if (refused.Count == 0)

@@ -15,7 +15,7 @@ public sealed class GltfDocument
     public string? BaseFolder { get; }
     public string SourcePath { get; }
 
-    private GltfDocument(JsonObject json, List<byte[]> buffers, string? baseFolder, string sourcePath)
+    internal GltfDocument(JsonObject json, List<byte[]> buffers, string? baseFolder, string sourcePath)
     {
         Json = json;
         Buffers = buffers;

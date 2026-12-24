@@ -30,6 +30,10 @@ public sealed partial class CharacterEditorPage : Page
     private bool _filling, _lookFilling;
     /// <summary>The parts of each character changed here and not saved as a look yet.</summary>
     private readonly Dictionary<string, List<ulong>> _drafts = new();
+    /// <summary>The names typed for those of characters that were left.</summary>
+    private readonly Dictionary<string, string> _names = new();
+    /// <summary>What the character wears without any change: the look chosen or saved last, or how it was opened.</summary>
+    private List<ulong> _asSaved = new();
     private int _previewVersion;
     private readonly Stack<List<ulong>> _undo = new(), _redo = new();
     private string? _glb;
@@ -63,7 +67,8 @@ public sealed partial class CharacterEditorPage : Page
         await ListAsync();
     }
 
-    private async Task ListAsync()
+    /// <param name="person">who is chosen then; null: the first</param>
+    private async Task ListAsync(string? person = null)
     {
         if (CharacterList.ItemsSource != null) return;
         if (!App.Settings.GameFolderValid) { CharacterEmpty.Text = "Set up the game first"; return; }
@@ -73,7 +78,8 @@ public sealed partial class CharacterEditorPage : Page
         {
             _all ??= await Backend.CharactersAsync();
             ApplyFilter();
-            if (_all.Count > 0) CharacterList.SelectedItem = _all[0];
+            if (CharacterList.ItemsSource is List<CharacterInfo> { Count: > 0 } list) CharacterList.SelectedItem = list.Find(c => c.Name == person) ?? list[0];
+            if (person != null && CharacterList.SelectedItem != null) CharacterList.ScrollIntoView(CharacterList.SelectedItem);
         }
         catch (Exception ex) { await App.ShowMessageAsync("Could not list the characters", ex.Message); }
         finally { LoadingPanel.Visibility = Visibility.Collapsed; }
@@ -87,23 +93,29 @@ public sealed partial class CharacterEditorPage : Page
                                    (c.Display?.Contains(text, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
         CharacterList.ItemsSource = list;
         CountText.Text = $"{list.Count:N0} characters";
+        if (_current != null && list.Contains(_current)) CharacterList.SelectedItem = _current;
     }
 
     private void SearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => ApplyFilter();
 
     private async void Reload_Click(object sender, RoutedEventArgs e)
     {
+        var person = _current?.Name;
+        KeepName();
         _all = null;
         _parts = null;
+        _current = null;
         CharacterList.ItemsSource = null;
-        await ListAsync();
+        await ListAsync(person);
     }
 
     private async void CharacterList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (CharacterList.SelectedItem is not CharacterInfo character) return;
         if (character == _current) return;   // the search put it back into the list
+        KeepName();
         _current = character;
+        _parts = null;
         CharacterEmpty.Visibility = Visibility.Collapsed;
         DetailTitle.Text = character.Title;
         DetailSubtitle.Text = character.Subtitle;
@@ -114,7 +126,8 @@ public sealed partial class CharacterEditorPage : Page
         _glb = null;
         _previewVersion++;
         _view?.Clear();
-        PreviewText.Text = LookName.Text = "";
+        PreviewText.Text = "";
+        LookName.Text = _names.GetValueOrDefault(character.Name, "");
         CategoryList.ItemsSource = ItemList.ItemsSource = null;
         ItemsHint.Text = "Reading parts…";
         ViewButton.IsEnabled = ApplyButton.IsEnabled = false;
@@ -126,8 +139,8 @@ public sealed partial class CharacterEditorPage : Page
             if (_current != character) return;
             _parts = parts;
             BuildGroups(parts);
-            CategoryList.ItemsSource = _groups;
-            CategoryList.SelectedItem = _groups.FirstOrDefault(g => g.Title == "Top") ?? _groups.FirstOrDefault();
+            _category = _groups.FirstOrDefault(g => g.Title == "Top");
+            FillCategories();
             if (_groups.Count == 0) ItemsHint.Text = "No parts to change";
             ViewButton.IsEnabled = ApplyButton.IsEnabled = true;
             FillLooks();
@@ -151,10 +164,15 @@ public sealed partial class CharacterEditorPage : Page
             choices.AddRange(g.Select(p => new PartChoice { Part = p }));
             return new PartGroup { Title = Category(g.Key), Choices = choices };
         }).OrderBy(g => g.Title).ToList();
-        // what was changed before, or the first outfit, or the parts that are its own
-        var worn = _drafts.GetValueOrDefault(_current!.Name) ?? parts.Outfits.FirstOrDefault()?.Parts ?? parts.Parts.Where(p => p.Default).Select(p => p.Offset).ToList();
-        if (!_drafts.ContainsKey(_current.Name)) worn = WithOwnFaceHair(parts, worn);
-        Wear(worn);
+        WearAtFirst(parts);
+        if (_drafts.GetValueOrDefault(_current!.Name) is { } changed) Wear(changed);
+    }
+
+    /// <summary>The first outfit, or the parts that are the character's own.</summary>
+    private void WearAtFirst(CharacterParts parts)
+    {
+        Wear(WithOwnFaceHair(parts, parts.Outfits.FirstOrDefault()?.Parts ?? parts.Parts.Where(p => p.Default).Select(p => p.Offset).ToList()));
+        _asSaved = CurrentParts();
     }
 
     /// <summary>The hair of the face the game gives every character, whatever the outfit: no outfit names it.</summary>
@@ -172,7 +190,7 @@ public sealed partial class CharacterEditorPage : Page
 
     private void Wear(List<ulong> parts)
     {
-        foreach (var g in _groups) g.Selected = g.Choices.FirstOrDefault(c => c.Part != null && parts.Contains(c.Part.Offset)) ?? g.Choices[0];
+        foreach (var g in _groups) g.Wear(parts);
     }
 
     /// <summary>A slot's name for people: "armortorsoswat" is "Armor torso SWAT".</summary>
@@ -182,7 +200,7 @@ public sealed partial class CharacterEditorPage : Page
         {
             "armor", "torso", "leg", "loadout", "swat", "military", "police", "football", "belt", "attachment", "body", "piercings", "multi", "gilet", "hivis", "tactical", "goggles", "safety",
             "headphones", "inner", "legacy", "head", "ped", "medical", "dressing", "shades", "aviators", "rectangle", "square", "wrap", "round", "cateye", "specs", "socks", "sports", "tag", "name", "towel",
-            "shower", "balaclava", "bandana", "neck", "gaiter", "apron", "waist", "tie", "helmet", "bag", "back", "pack", "holster", "scarf", "ear", "rings", "fanny", "badge", "lanyard", "gloves", "mask",
+            "shower", "balaclava", "bandana", "neck", "gaiter", "apron", "waist", "tie", "helmet", "bag", "back", "pack", "holster", "scarf", "anklets", "prison", "base", "tops", "bottoms", "camera", "bodice", "bustier", "corset", "wear", "rings", "assort", "lights", "over", "natural", "nails", "finger", "toe", "ear", "rings", "fanny", "badge", "lanyard", "gloves", "mask",
         };
         var text = slot;
         var made = new List<string>();
@@ -219,7 +237,9 @@ public sealed partial class CharacterEditorPage : Page
         ItemsHint.Text = list.Count > 0 ? "" : text.Length > 0 ? "No match" : "No parts here";
     }
 
-    private void ItemSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    private void ItemSearch_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => FillCategories();
+
+    private void FillCategories()
     {
         var text = ItemSearch.Text?.Trim() ?? "";
         var groups = text.Length == 0 ? _groups : _groups.Where(g => g.Title.Contains(text, StringComparison.OrdinalIgnoreCase) ||
@@ -249,18 +269,24 @@ public sealed partial class CharacterEditorPage : Page
     /// <summary>What is worn changed.</summary>
     private void Changed()
     {
-        if (_current != null) _drafts[_current.Name] = CurrentParts();
+        if (_current != null)
+        {
+            var now = CurrentParts();
+            // back to how it was: nothing to save
+            if (now.Count == _asSaved.Count && !now.Except(_asSaved).Any()) _drafts.Remove(_current.Name);
+            else _drafts[_current.Name] = now;
+        }
         UpdateUndo();
         ShowPreview();
     }
 
-    private List<ulong> CurrentParts() => _groups.Select(g => g.Selected?.Part?.Offset).Where(x => x.HasValue).Select(x => x!.Value).ToList();
+    private List<ulong> CurrentParts() => _groups.SelectMany(g => g.Offsets).ToList();
 
     private void UpdateUndo()
     {
         UndoButton.IsEnabled = _undo.Count > 0;
         RedoButton.IsEnabled = _redo.Count > 0;
-        Mod.Unsaved = _looks.Unsaved || _outfitEdits.Unsaved || _skins.Unsaved || _drafts.Count > 0;
+        Mod.Unsaved = _looks.Unsaved || _outfitEdits.Unsaved || _skins.Unsaved || _drafts.Count > 0 || NewName;
     }
 
     private void Restore(List<ulong> parts)
@@ -284,6 +310,19 @@ public sealed partial class CharacterEditorPage : Page
 
     // ---- saved looks ----
 
+    /// <summary>A name was typed that no look of the character has: what it wears is saved under it, changed or not.</summary>
+    private bool NewName => _current != null && _groups.Count > 0 && LookName.Text.Trim() is { Length: > 0 } name && !_looks.Has(_current.Name, name);
+
+    private void LookName_TextChanged(object sender, TextChangedEventArgs e) => UpdateUndo();
+
+    /// <summary>Before another character is chosen: the name typed for this one's changes.</summary>
+    private void KeepName()
+    {
+        if (_current == null) return;
+        if (NewName) _drafts.TryAdd(_current.Name, CurrentParts());
+        if (_drafts.ContainsKey(_current.Name)) _names[_current.Name] = LookName.Text.Trim();
+    }
+
     /// <summary>The looks saved for this character.</summary>
     private void FillLooks(CharacterLook? select = null)
     {
@@ -304,7 +343,8 @@ public sealed partial class CharacterEditorPage : Page
         Wear(look.Parts);
         FillItems();
         LookName.Text = look.Name;
-        _drafts.Remove(look.Character);   // it is as saved
+        _asSaved = CurrentParts();
+        _drafts.Remove(look.Character);
         UpdateUndo();
         ShowPreview();
     }
@@ -313,6 +353,7 @@ public sealed partial class CharacterEditorPage : Page
     {
         if (LookBox.SelectedItem is not CharacterLook look) return;
         _looks.Remove(look);
+        LookName.Text = "";
         FillLooks();
         UpdateUndo();
     }
@@ -330,7 +371,7 @@ public sealed partial class CharacterEditorPage : Page
                 picker.Items.Add(new ComboBoxItem { Content = $"Outfit {outfit.Number}: {(string.IsNullOrWhiteSpace(outfit.Label) ? outfit.Id : outfit.Label)}", Tag = outfit });
             picker.SelectedIndex = 0;
             var body = new StackPanel { Spacing = 8 };
-            body.Children.Add(new TextBlock { Text = "Clothes the character's outfits know go on; the face and body stay." , TextWrapping = TextWrapping.Wrap });
+            body.Children.Add(new TextBlock { Text = "Its clothes make way for this look's; its face and body stay.", TextWrapping = TextWrapping.Wrap });
             body.Children.Add(picker);
             var dialog = new ContentDialog { Title = "Put this look on an outfit", Content = body,
                 PrimaryButtonText = "Apply", CloseButtonText = "Cancel", XamlRoot = XamlRoot };
@@ -344,29 +385,32 @@ public sealed partial class CharacterEditorPage : Page
     private (int Mapped, int Skipped) StageLookInOutfit(Wardrobe wardrobe, Outfit target)
     {
         if (_current == null || _parts == null) throw new InvalidOperationException("Choose a character first.");
+        static string Bare(string model) => Path.GetFileNameWithoutExtension(model).ToLowerInvariant();
         var selected = CurrentParts().ToHashSet();
-        var chosen = _parts.Parts.Where(p => selected.Contains(p.Offset) && !IsOwnFaceHair(p)).ToList();
-        var catalog = wardrobe.Outfits.SelectMany(o => o.Pieces).ToList();
-        var resolved = chosen.Select(part => (Part: part, Piece: catalog.FirstOrDefault(p =>
-            p.Model.Equals(part.Name, StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileNameWithoutExtension(p.Model).Equals(Path.GetFileNameWithoutExtension(part.Name), StringComparison.OrdinalIgnoreCase))))
-            .Where(x => x.Piece != null).ToList();
-        if (resolved.Count == 0) throw new ToolException("None of these clothes can be in this character's outfits.");
+        var chosen = _parts.Parts.Where(p => selected.Contains(p.Offset) && !IsOwnFaceHair(p) && !OutfitsPage.IsBody(p.Group) && !p.Group.StartsWith("head ")).ToList();
+        var catalog = wardrobe.Outfits.SelectMany(o => o.Pieces).GroupBy(p => Bare(p.Model)).ToDictionary(g => g.Key, g => g.First());
+        var wanted = chosen.Select(p => catalog.GetValueOrDefault(Bare(p.Name))).OfType<OutfitPiece>().Where(p => !OutfitsPage.IsBody(p.Slot)).ToList();
+        if (wanted.Count == 0) throw new ToolException("None of these clothes can be in this character's outfits.");
 
-        var desired = resolved.GroupBy(x => x.Piece!.Slot, StringComparer.OrdinalIgnoreCase).ToDictionary(
-            g => g.Key, g => g.First().Piece!, StringComparer.OrdinalIgnoreCase);
+        var known = _parts.Parts.Select(p => Bare(p.Name)).ToHashSet();
         var changes = new List<OutfitChange>();
-        foreach (var slot in desired)
+        foreach (var slot in target.Pieces.Where(p => !OutfitsPage.IsBody(p.Slot)).Concat(wanted).Select(p => p.Slot).Distinct().ToList())
         {
-            var piece = slot.Value;
-            var wear = new Wear { Kit = _current.Name, Item = piece.Item, State = piece.State, Slot = piece.Slot,
-                Model = piece.Model, Label = piece.Label, Stock = piece.Colours, StockColour = piece.Colour };
-            var old = target.Pieces.FirstOrDefault(p => p.Slot.Equals(slot.Key, StringComparison.OrdinalIgnoreCase));
-            changes.Add(new OutfitChange(target.Id, old?.Item, wear));
+            var (has, gets) = (target.Pieces.Where(p => p.Slot == slot).ToList(), wanted.Where(p => p.Slot == slot).ToList());
+            // what it wears already stays, in its colours
+            has.RemoveAll(h => gets.RemoveAll(g => Bare(g.Model) == Bare(h.Model)) > 0);
+            for (int i = 0; i < Math.Max(has.Count, gets.Count); i++)
+            {
+                var (was, now) = (has.ElementAtOrDefault(i), gets.ElementAtOrDefault(i));
+                // the look has none of it: it comes off, but hair and what the look can't say anything of stay
+                if (now == null && (OutfitsPage.IsHair(slot) || !known.Contains(Bare(was!.Model)))) continue;
+                changes.Add(new OutfitChange(target.Id, was?.Item, now == null ? null : new Wear { Kit = _current.Name, Item = now.Item, State = now.State, Slot = now.Slot,
+                    Model = now.Model, Label = now.Label, Stock = now.Colours, StockColour = now.Colour }));
+            }
         }
         _outfitEdits.Set(_current.Name, target.Id, changes);
         UpdateUndo();
-        return (desired.Count, chosen.Count - resolved.Count);
+        return (wanted.Count, chosen.Count - wanted.Count);
     }
 
     private async void View_Click(object sender, RoutedEventArgs e)
@@ -396,6 +440,7 @@ public sealed partial class CharacterEditorPage : Page
         if (_current == null || _groups.Count == 0) { PreviewBusy.IsActive = false; return; }
         PreviewBusy.IsActive = true;
         PreviewText.Text = "";
+        _glb = null;   // of the parts before: a face changed meanwhile must not bring them back
         try
         {
             var glb = await Backend.CharacterGlbAsync(_current.Name, CurrentParts(), 0, true);
@@ -455,16 +500,22 @@ public sealed partial class CharacterEditorPage : Page
 
     private async Task SaveAsync()
     {
+        if (NewName) _drafts[_current!.Name] = CurrentParts();
         foreach (var (character, parts) in _drafts)
         {
             bool here = character == _current?.Name;
-            var name = here ? LookName.Text.Trim() : "";
-            if (name.Length == 0) name = _all?.Find(c => c.Name == character)?.Display ?? character;
+            var name = here ? LookName.Text.Trim() : _names.GetValueOrDefault(character, "");
+            // without a name it is a look of its own, not one in place of the last
+            if (name.Length == 0) name = _looks.Free(character, _all?.Find(c => c.Name == character)?.Display ?? character);
             _looks.Save(name, character, parts, 0);
+            if (!here) continue;
+            LookName.Text = name;
+            _asSaved = parts;
         }
         _drafts.Clear();
+        _names.Clear();
         await _looks.SaveAsync(EditMod.Folder);
-        FillLooks(_looks.Looks.FirstOrDefault(l => l.Character == _current?.Name && l.Parts.SequenceEqual(CurrentParts())));
+        FillLooks(_looks.Looks.FirstOrDefault(l => l.Character == _current?.Name && l.Name.Equals(LookName.Text.Trim(), StringComparison.OrdinalIgnoreCase)));
         if (_outfitEdits.Unsaved) await _outfitEdits.SaveAsync(EditMod.Folder);
         if (_skins.Unsaved) await _skins.SaveAsync(EditMod.Folder);
         UpdateUndo();
@@ -473,12 +524,23 @@ public sealed partial class CharacterEditorPage : Page
     private Task ReloadAsync()
     {
         _drafts.Clear();
+        _names.Clear();
+        LookName.Text = "";
         _looks.Load(EditMod.Folder);
         _outfitEdits = OutfitEdits.ForProject(EditMod.Folder);
         _outfitEdits.Load(EditMod.Folder);
         _skins.Load(EditMod.Folder);
         _composed.Clear();
         _mark = null;
+        FillMarks();
+        // the look shown was of the other mod
+        if (_parts is { } parts && _groups.Count > 0)
+        {
+            var before = CurrentParts();
+            WearAtFirst(parts);
+            FillItems();
+            if (!before.SequenceEqual(CurrentParts())) ShowPreview();
+        }
         _undo.Clear(); _redo.Clear(); UpdateUndo();
         FillLooks();
         _ = ShowFaceAsync(true);
@@ -797,6 +859,9 @@ public sealed partial class CharacterEditorPage : Page
             case "save": await Mod.SaveAsync(); break;
             case "look": LookBox.SelectedIndex = int.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture); break;
             case "delete": DeleteLook_Click(this, null!); break;
+            case "find": SearchBox.Text = a.Length > 1 ? a[1] : ""; ApplyFilter(); await Task.Delay(300); return $"{CountText.Text}; selected {(CharacterList.SelectedItem as CharacterInfo)?.Name ?? "-"}, shown {_current?.Name}";
+            case "refresh": Reload_Click(this, null!); await Task.Delay(1500); for (int i = 0; i < 300 && _parts == null; i++) await Task.Delay(100); break;
+            case "two": return string.Join("; ", _groups.Where(g => g.Offsets.Count() > 1).Select(g => $"{g.Title}: {g.Worn}")) + $" ({CurrentParts().Count} worn)";
             case "view": View_Click(this, null!); await Task.Delay(1500); return "opened";
             case "lens":
             {
@@ -824,7 +889,7 @@ public sealed partial class CharacterEditorPage : Page
         for (int i = 0; i < 1200 && PreviewBusy.IsActive; i++) await Task.Delay(100);
         await Task.Delay(300);
         return $"{_current?.Name}; category {_category?.Title} ({((System.Collections.ICollection?)ItemList.ItemsSource)?.Count ?? 0} items, worn {_category?.Worn}, selected {(ItemList.SelectedItem as PartChoice)?.Title ?? "-"}) of " +
-            $"{((System.Collections.ICollection?)CategoryList.ItemsSource)?.Count ?? 0}; undo {UndoButton.IsEnabled} redo {RedoButton.IsEnabled} unsaved {Mod.Unsaved}; looks {string.Join(", ", _looks.Looks.Where(l => l.Character == _current?.Name).Select(l => l.Name))}; shown {_view?.Shown}; {PreviewText.Text}{ItemsHint.Text}";
+            $"{((System.Collections.ICollection?)CategoryList.ItemsSource)?.Count ?? 0}; undo {UndoButton.IsEnabled} redo {RedoButton.IsEnabled} unsaved {Mod.Unsaved}; name '{LookName.Text}' looks {string.Join(", ", _looks.Looks.Where(l => l.Character == _current?.Name).Select(l => l.Name))}; shown {_view?.Shown}; {PreviewText.Text}{ItemsHint.Text}";
     }
 
     /// <summary>Picks, in the category whose title is `category`, the first item whose model name holds `text` and that
@@ -853,7 +918,7 @@ public sealed partial class CharacterEditorPage : Page
         var target = wardrobe.Outfits.FirstOrDefault(o => o.Number == outfitNumber) ?? throw new ToolException($"No outfit {outfitNumber} exists.");
         var (mapped, skipped) = StageLookInOutfit(wardrobe, target);
         await SaveAsync();
-        return $"outfit {target.Number}: {mapped} mapped slots; {skipped} skipped; shared state saved";
+        return $"outfit {target.Number}: {mapped} mapped, {skipped} skipped; {string.Join(", ", _outfitEdits.Of(_current.Name, target.Id).Select(c => $"{target.Pieces.Find(p => p.Item == c.Was)?.Model ?? "+"} > {c.Now?.Model ?? "off"}"))}";
     }
 #endif
 }

@@ -44,6 +44,16 @@ public sealed class CharacterLooks
         Unsaved = true;
     }
 
+    public bool Has(string character, string name) => _looks.Any(l => l.Character == character && l.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary><paramref name="name"/>, with a number when the character has a look of that name.</summary>
+    public string Free(string character, string name)
+    {
+        var free = name;
+        for (int i = 2; Has(character, free); i++) free = $"{name} {i}";
+        return free;
+    }
+
     public void Remove(CharacterLook look)
     {
         if (_looks.Remove(look)) Unsaved = true;
@@ -70,7 +80,7 @@ public sealed class CharacterLooks
         }
         else
         {
-            await File.WriteAllTextAsync(file, JsonSerializer.Serialize(_looks, Json));
+            await ProjectFile.WriteAsync(file, JsonSerializer.Serialize(_looks, Json));
         }
     }
 }

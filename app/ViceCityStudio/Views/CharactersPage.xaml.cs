@@ -24,7 +24,24 @@ public sealed class PartGroup : INotifyPropertyChanged
     public List<PartChoice> Choices { get; init; } = new();
 
     /// <summary>What is worn of it, for the list of categories.</summary>
-    public string Worn => Selected?.Title ?? "None";
+    public string Worn => _also.Count == 0 ? Selected?.Title ?? "None" : $"{Selected?.Title} and {_also.Count} more";
+
+    /// <summary>What an outfit wears of it beyond <see cref="Selected"/>: a shirt under another top.</summary>
+    private readonly List<PartChoice> _also = new();
+
+    /// <summary>All that is worn of it.</summary>
+    public IEnumerable<ulong> Offsets => new[] { Selected }.Concat(_also).Where(c => c?.Part != null).Select(c => c!.Part!.Offset);
+
+    /// <summary>Wears those of <paramref name="parts"/> that are of this kind.</summary>
+    /// <param name="or">what is worn when none is; null: nothing</param>
+    public void Wear(ICollection<ulong> parts, PartChoice? or = null)
+    {
+        var on = Choices.Where(c => c.Part != null && parts.Contains(c.Part.Offset)).ToList();
+        _also.Clear();
+        Selected = on.FirstOrDefault() ?? or ?? Choices[0];
+        _also.AddRange(on.Skip(1));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Worn)));
+    }
 
     private PartChoice? _selected;
     public PartChoice? Selected
@@ -36,6 +53,8 @@ public sealed class PartGroup : INotifyPropertyChanged
             // overflows. The ComboBox also pushes null while its list is torn down; "(none)" is a choice, never null.
             if (value == null || ReferenceEquals(_selected, value)) return;
             _selected = value;
+            if (value.Part == null) _also.Clear();
+            else _also.Remove(value);
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Selected)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Worn)));
         }
@@ -182,22 +201,20 @@ public sealed partial class CharactersPage : Page
         if (_parts == null || OutfitBox.SelectedIndex < 0) return;
         if (OutfitBox.SelectedIndex == 0)
         {
-            foreach (var g in _groups) g.Selected = g.Choices.FirstOrDefault(c => c.Part?.Default == true) ?? g.Choices[0];
+            foreach (var g in _groups) g.Wear(Array.Empty<ulong>(), g.Choices.FirstOrDefault(c => c.Part?.Default == true));
             return;
         }
         var look = _parts.Outfits[OutfitBox.SelectedIndex - 1];
         var worn = look.Parts.ToHashSet();
         foreach (var g in _groups)
-            g.Selected = g.Choices.FirstOrDefault(c => c.Part != null && worn.Contains(c.Part.Offset))
-                // An outfit that says nothing about hair: the character keeps its own.
-                ?? (g.Title is "Hair" or "Beard" ? g.Choices.FirstOrDefault(c => c.Part?.Default == true) : null)
-                ?? g.Choices[0];
+            // An outfit that says nothing about hair: the character keeps its own.
+            g.Wear(worn, g.Title is "Hair" or "Beard" ? g.Choices.FirstOrDefault(c => c.Part?.Default == true) : null);
     }
 
     private IEnumerable<ulong>? SelectedParts()
     {
         if (_groups.Count == 0) return null;
-        return _groups.Select(g => g.Selected?.Part?.Offset).Where(o => o.HasValue).Select(o => o!.Value).ToList();
+        return _groups.SelectMany(g => g.Offsets).ToList();
     }
 
     private void SetActionsEnabled(bool on) => ViewButton.IsEnabled = ExportButton.IsEnabled = TargetButton.IsEnabled = on;
@@ -273,7 +290,7 @@ public sealed partial class CharactersPage : Page
         OutfitBox.SelectedIndex = outfit;
         View_Click(this, null!);
         for (int i = 0; i < 1800 && ActionBusy.IsActive; i++) await Task.Delay(100);
-        return string.Join("; ", _groups.Where(g => g.Selected?.Part != null).Select(g => $"{g.Title}: {g.Selected!.Label}"));
+        return string.Join("; ", _groups.Where(g => g.Selected?.Part != null).Select(g => $"{g.Title}: {g.Worn}"));
     }
 #endif
 }

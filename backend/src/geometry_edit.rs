@@ -1226,6 +1226,9 @@ pub struct ReplaceReport {
     pub unnamed: usize,
     /// primitives of other entries: a vehicle's wheels
     pub elsewhere: usize,
+    /// for clothes and other parts of a person: the vertices the new mesh had, when it was made lighter to fit
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightened: Option<usize>,
     /// why a geometry could not take its mesh
     pub refused: Vec<String>,
 }
@@ -1336,6 +1339,149 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
     Ok(w.meshlets)
 }
 
+/// The bones a model of a person's part lists at +0x28, by the hashes of their names in order (count +0x14); None for a model with them
+/// in another form (`bone_sets`: vehicles).
+fn listed_bones(d: &[u8], virt: usize, m: &Model) -> Option<usize> {
+    let r = R { d, virt };
+    let (n, at) = (r.u16(m.at + 0x14)? as usize, r.v(m.at + 0x28)?);
+    let list: Vec<u32> = (0..n).map(|k| r.u32(at + 4 * k)).collect::<Option<_>>()?;
+    (n > 0 && (list[0] == 0 || list[0] > 0xFFFF) && list.windows(2).all(|w| w[0] < w[1])).then_some(n)
+}
+
+/// `m` cut into a piece for each of `caps` (triangles, vertices), none larger than its own; None when they don't hold it. A piece
+/// grows from triangle to triangle, those that need the fewest new vertices first, so that few are in two pieces.
+fn share(m: &GeomMesh, caps: &[(usize, usize)]) -> Option<Vec<GeomMesh>> {
+    let tris: Vec<[usize; 3]> = m.idx.chunks_exact(3).map(|t| [t[0] as usize, t[1] as usize, t[2] as usize]).collect();
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); m.pos.len()];
+    for (t, v) in tris.iter().enumerate() {
+        v.iter().for_each(|&v| at[v].push(t));
+    }
+    let (mut gone, mut left, mut first) = (vec![false; tris.len()], tris.len(), 0);
+    let mut out = Vec::new();
+    for &(most_triangles, most_vertices) in caps {
+        let mut piece = GeomMesh::default();
+        let mut to: HashMap<usize, u32> = HashMap::new();
+        // triangles beside the piece, by the new vertices they would bring when they were found
+        let mut beside: [std::collections::VecDeque<usize>; 3] = Default::default();
+        while left > 0 && piece.idx.len() / 3 < most_triangles {
+            let next = (0..3).find_map(|k| {
+                while let Some(t) = beside[k].pop_front() {
+                    if !gone[t] {
+                        return Some(t);
+                    }
+                }
+                None
+            });
+            let t = next.unwrap_or_else(|| {
+                while gone[first] {
+                    first += 1;
+                }
+                first
+            });
+            let fresh = tris[t].iter().enumerate().filter(|(k, v)| !to.contains_key(v) && !tris[t][..*k].contains(v)).count();
+            if to.len() + fresh > most_vertices {
+                // one that only closes a gap may still fit
+                if fresh > 1 && beside.iter().any(|b| !b.is_empty()) {
+                    continue;
+                }
+                break;
+            }
+            (gone[t], left) = (true, left - 1);
+            for &v in &tris[t] {
+                let i = *to.entry(v).or_insert_with(|| {
+                    piece.pos.push(m.pos[v]);
+                    piece.nrm.push(m.nrm.get(v).copied().flatten());
+                    piece.uv.push(m.uv.get(v).copied().flatten());
+                    piece.pos.len() as u32 - 1
+                });
+                piece.idx.push(i);
+            }
+            for &n in tris[t].iter().flat_map(|&v| &at[v]).filter(|&&n| !gone[n]) {
+                let new = tris[n].iter().filter(|v| !to.contains_key(v)).count();
+                beside[new.min(2)].push_back(n);
+            }
+        }
+        out.push(piece);
+    }
+    (left == 0).then_some(out)
+}
+
+/// `m` with no more than about `vertices` vertices and `triangles` triangles.
+fn lighter(m: &GeomMesh, triangles: usize, vertices: usize) -> GeomMesh {
+    let (keep, idx) = crate::parts::lighten_mesh(&m.pos, &m.idx, triangles, vertices, triangles);
+    GeomMesh {
+        pos: keep.iter().map(|v| m.pos[*v]).collect(),
+        nrm: keep.iter().map(|&v| m.nrm.get(v).copied().flatten()).collect(),
+        uv: keep.iter().map(|&v| m.uv.get(v).copied().flatten()).collect(),
+        idx,
+        paint: Vec::new(),
+    }
+}
+
+/// `write_mesh` for the parts of a person: vertices start as copies of the nearest of all of `olds`, the geometries drawn with the same
+/// shader and bone list as they were (`own` is this one's place among them), as their places say nothing of which one takes them.
+fn write_worn(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize, m: &GeomMesh, olds: &[mesh_store::Mesh], own: usize) -> std::result::Result<usize, String> {
+    use rayon::prelude::*;
+    let all: Vec<(usize, usize)> = olds.iter().enumerate().flat_map(|(k, o)| (0..o.pos.len()).map(move |v| (k, v))).collect();
+    let uvs: Vec<_> = olds.iter().map(|o| o.uvs()).collect();
+    let far = |q: &[f32; 3], (k, v): (usize, usize)| (0..3).map(|a| (olds[k].pos[v][a] - q[a]).powi(2)).sum::<f32>();
+    let nearest: Vec<((usize, usize), usize)> = m
+        .pos
+        .par_iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let uv = |(k, v): (usize, usize)| match (&uvs[k], m.uv.get(i)) {
+                (Some(old), Some(Some(t))) => (old[v][0] - t[0]).abs() + (old[v][1] - t[1]).abs(),
+                _ => 0.0,
+            };
+            // to a tenth of a millimetre: where several lie in one place (a seam), the one that has its UV too
+            let near = |x: &(usize, usize)| ((far(q, *x).sqrt() * 1e4) as u32, uv(*x));
+            let any = all.iter().copied().min_by(|x, y| { let (x, y) = (near(x), near(y)); x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)) }).unwrap_or((own, 0));
+            let own = (0..olds[own].pos.len()).min_by(|&x, &y| far(q, (own, x)).total_cmp(&far(q, (own, y)))).unwrap_or(0);
+            (any, own)
+        })
+        .collect();
+    let mut new = mesh_store::Mesh { pos: m.pos.clone(), streams: Vec::new(), idx: m.idx.clone(), follows: olds[own].follows };
+    for s in &olds[own].streams {
+        let of = |&((k, v), mine): &((usize, usize), usize)| {
+            let (from, v) = olds[k].stream(s.slot).filter(|o| o.size == s.size).map_or((s, mine), |o| (o, v));
+            from.data[s.size * v..s.size * (v + 1)].iter().copied()
+        };
+        new.streams.push(mesh_store::Stream { data: nearest.iter().flat_map(of).collect(), ..s.clone() });
+    }
+    // a set of UVs that is of another size there
+    for slot in 29..=31 {
+        for (i, &((k, v), _)) in nearest.iter().enumerate() {
+            if olds[k].stream(slot).map(|s| s.size) != olds[own].stream(slot).map(|s| s.size)
+                && let Some(uv) = olds[k].uv_at(v, slot)
+            {
+                new.set_uv(i, uv, slot..=slot);
+            }
+        }
+    }
+    // the bone numbers carry more on some vertices, which is about the old mesh (garment.rs, `formed`)
+    for s in new.streams.iter_mut().filter(|s| matches!(s.slot, 20 | 21) && s.size == 16) {
+        for w in s.data.chunks_exact_mut(4) {
+            let b = u32::from_le_bytes(w.try_into().unwrap()) & 0xFFF;
+            w.copy_from_slice(&b.to_le_bytes());
+        }
+    }
+    for i in 0..m.pos.len() {
+        if let Some(Some(n)) = m.nrm.get(i) {
+            new.set_normal(i, *n);
+        }
+        if let Some(Some(t)) = m.uv.get(i) {
+            new.set_uv(i, *t, 28..=28);
+        }
+    }
+    if m.uv.iter().any(Option::is_some) {
+        new.remake_tangents(0..m.pos.len());
+    }
+    let w = mesh_store::write(d, virt, l.buffers[bi].g, &new).map_err(|e| format!("{e:#}"))?;
+    l.refresh(d, virt, bi);
+    Ok(w.meshlets)
+}
+
 /// Leaves geometry `bi` drawing nothing: one meshlet holding one degenerate triangle on its first vertex (which
 /// keeps its place and streams).
 pub(crate) fn clear_geometry(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize) -> std::result::Result<(), String> {
@@ -1400,6 +1546,20 @@ pub(crate) fn drawable_box(d: &[u8], l: &Layout, di: usize) -> ([f32; 3], [f32; 
 /// (`write_mesh`). With `clear`, the geometries of that level nothing went to draw nothing. The bounds grow to fit.
 pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool) -> Result<ReplaceReport> {
     replace_prims(d, virt, &read_glb(glb)?, lod, clear)
+}
+
+/// [`replace`] in the high detail; clothes and other parts of a person get the mesh in every level of detail, each as light as it has room
+/// for. The report is the high detail's, with what the others refused.
+pub fn replace_all(d: &mut Vec<u8>, virt: usize, glb: &[u8]) -> Result<ReplaceReport> {
+    let clear = names_pieces(glb)?;
+    let person: std::collections::BTreeSet<usize> = layout(d, virt)?.models.iter().filter(|(lod, m)| *lod > 0 && listed_bones(d, virt, m).is_some()).map(|m| m.0).collect();
+    let mut report = replace(d, virt, glb, 0, clear)?;
+    for lod in person {
+        let far = replace(d, virt, glb, lod, clear)?;
+        report.lower_lods -= (far.replaced + far.cleared).min(report.lower_lods);
+        report.refused.extend(far.refused.into_iter().map(|why| format!("detail level {lod}: {why}")));
+    }
+    Ok(report)
 }
 
 /// [`replace`] with primitives already read (and chosen) from a glb.
@@ -1477,7 +1637,77 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
         }
     }
 
+    // Clothes, heads and hair: the game makes room for the vertices each geometry of theirs has, and draws one with more as planes
+    // through the whole world (garment.rs, runs g5 to g12 and conv g3). So what goes to the geometries of one shader is shared
+    // among all of them, and made lighter when they have no room for it.
+    let mut taken = vec![false; level.len()];
+    let worn: Vec<(usize, usize)> = l.models.iter().enumerate().filter(|(_, (lv, m))| *lv == lod && listed_bones(d, virt, m).is_some())
+        .flat_map(|(mi, (_, m))| m.shaders.iter().map(move |&s| (mi, s))).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    for (mi, shader) in worn {
+        let m = &l.models[mi].1;
+        let ks: Vec<usize> = m.geoms.iter().zip(&m.shaders).filter(|g| *g.1 == shader).filter_map(|(g, _)| level.iter().position(|b| b == g)).filter(|&k| !taken[k]).collect();
+        let whole: Vec<GeomMesh> = ks.iter().map(|&k| gathered(prims, &given[k])).collect();
+        if whole.iter().all(|m| m.idx.is_empty()) {
+            continue;
+        }
+        let olds = ks.iter().map(|&k| mesh_store::read(d, virt, l.buffers[level[k]].g)).collect::<Result<Vec<_>>>()?;
+        let caps: Vec<(usize, usize)> = olds.iter().map(|o| (o.idx.len() / 3, o.pos.len())).collect();
+        let fits = |ms: &[GeomMesh]| ms.iter().zip(&caps).all(|(m, c)| m.idx.len() / 3 <= c.0 && m.pos.len() <= c.1);
+        let pieces = if fits(&whole) {
+            whole
+        } else {
+            let mut one = GeomMesh::default();
+            for m in &whole {
+                let from = one.pos.len() as u32;
+                one.pos.extend(&m.pos);
+                one.nrm.extend(&m.nrm);
+                one.uv.extend(&m.uv);
+                one.idx.extend(m.idx.iter().map(|i| i + from));
+            }
+            let (triangles, vertices) = caps.iter().fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1));
+            let mut shared = share(&one, &caps);
+            for part in (8..=19).rev() {
+                if shared.is_some() {
+                    break;
+                }
+                let less = lighter(&one, triangles * part / 20, vertices * part / 20);
+                shared = share(&less, &caps);
+                if shared.is_some() {
+                    *report.lightened.get_or_insert(0) += one.pos.len();
+                }
+            }
+            let Some(shared) = shared else {
+                report.refused.push(format!("shader{shader}: it has room for {vertices} points and {triangles} triangles, and the new mesh can't be made that light"));
+                ks.iter().for_each(|&k| taken[k] = true);
+                continue;
+            };
+            shared
+        };
+        for (own, (&k, piece)) in ks.iter().zip(&pieces).enumerate() {
+            taken[k] = true;
+            if piece.idx.is_empty() {
+                match clear && clear_geometry(d, virt, &mut l, level[k]).is_ok() {
+                    true => report.cleared += 1,
+                    false => report.kept += 1,
+                }
+                continue;
+            }
+            match write_worn(d, virt, &mut l, level[k], piece, &olds, own) {
+                Ok(meshlets) => {
+                    report.replaced += 1;
+                    report.vertices += piece.pos.len();
+                    report.triangles += piece.idx.len() / 3;
+                    report.meshlets += meshlets;
+                }
+                Err(why) => report.refused.push(format!("shader{shader}: {why}")),
+            }
+        }
+    }
+
     for (k, &bi) in level.iter().enumerate() {
+        if taken[k] {
+            continue;
+        }
         if given[k].iter().all(|g| g.1.is_empty()) {
             if clear && clear_geometry(d, virt, &mut l, bi).is_ok() {
                 report.cleared += 1;
@@ -1486,21 +1716,7 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
             }
             continue;
         }
-        // the mesh: the primitives one after another
-        let mut m = GeomMesh::default();
-        for (pi, triangles) in &given[k] {
-            let p = &prims[*pi];
-            let mut to = vec![u32::MAX; p.positions.len()];
-            for i in triangles.iter().flat_map(|&t| &p.indices[3 * t..3 * t + 3]).map(|&i| i as usize) {
-                if to[i] == u32::MAX {
-                    to[i] = m.pos.len() as u32;
-                    m.pos.push(p.positions[i]);
-                    m.nrm.push(p.normals.as_ref().map(|n| n[i]));
-                    m.uv.push(p.uvs.as_ref().map(|u| u[i]));
-                }
-                m.idx.push(to[i]);
-            }
-        }
+        let m = gathered(prims, &given[k]);
         match write_mesh(d, virt, &mut l, bi, &m) {
             Ok(meshlets) => {
                 report.replaced += 1;
@@ -1518,6 +1734,25 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
         grow_bounds(d, &l);
     }
     Ok(report)
+}
+
+/// The mesh a geometry is given: triangles of the primitives, one primitive after another.
+fn gathered(prims: &[Prim], given: &[(usize, Vec<usize>)]) -> GeomMesh {
+    let mut m = GeomMesh::default();
+    for (pi, triangles) in given {
+        let p = &prims[*pi];
+        let mut to = vec![u32::MAX; p.positions.len()];
+        for i in triangles.iter().flat_map(|&t| &p.indices[3 * t..3 * t + 3]).map(|&i| i as usize) {
+            if to[i] == u32::MAX {
+                to[i] = m.pos.len() as u32;
+                m.pos.push(p.positions[i]);
+                m.nrm.push(p.normals.as_ref().map(|n| n[i]));
+                m.uv.push(p.uvs.as_ref().map(|u| u[i]));
+            }
+            m.idx.push(to[i]);
+        }
+    }
+    m
 }
 
 /// The geometries of a detail level (indices into `Layout::buffers`), each with the (drawable, shader) it draws with.
@@ -1694,6 +1929,31 @@ mod tests {
     }
 
     #[test]
+    fn a_mesh_is_shared_within_the_room_there_is() {
+        // 20 by 20 squares: 441 vertices, 800 triangles
+        let mut m = GeomMesh::default();
+        for i in 0..441 {
+            m.pos.push([(i % 21) as f32, (i / 21) as f32, 0.0]);
+            m.nrm.push(None);
+            m.uv.push(Some([i as f32, 0.0]));
+        }
+        for i in (0..420u32).filter(|i| i % 21 != 20) {
+            m.idx.extend([i, i + 1, i + 21, i + 1, i + 22, i + 21]);
+        }
+        let caps = [(300, 160), (300, 200), (400, 250)];
+        let pieces = share(&m, &caps).expect("it fits");
+        assert_eq!(pieces.iter().map(|p| p.idx.len() / 3).sum::<usize>(), 800, "every triangle is in one of them");
+        for (p, c) in pieces.iter().zip(caps) {
+            assert!(p.idx.len() / 3 <= c.0 && p.pos.len() <= c.1);
+            assert!(p.idx.iter().all(|&i| (i as usize) < p.pos.len()));
+            assert!(p.pos.iter().zip(&p.uv).all(|(q, uv)| uv.unwrap()[0] == q[0] + 21.0 * q[1]), "a vertex keeps its own UV");
+        }
+        assert!(share(&m, &[(300, 160), (300, 160)]).is_none(), "too little room");
+        let less = lighter(&m, 200, 120);
+        assert!(less.pos.len() <= 120 && less.idx.len() / 3 <= 200 && !less.idx.is_empty());
+    }
+
+    #[test]
     fn halves_round_up() {
         for x in [0.0f32, 0.001, 0.29, 0.5, 1.0, 3.3, 100.7] {
             let h = half_ceil(x);
@@ -1745,6 +2005,50 @@ mod tests {
     fn fields_pack_back() {
         for q in [0u64, u64::MAX, 0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210] {
             assert_eq!(pack(unpack(q)), q);
+        }
+    }
+
+    /// Which of the entries in the file VCS_LIST (one a line) have models that list their bones, as persons' parts do (VCS_GAME,
+    /// VCS_NAMES). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn who_lists_bones() {
+        use rayon::prelude::*;
+        let game = std::path::PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = crate::toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(std::path::PathBuf::from)).unwrap();
+        let list = std::fs::read_to_string(std::env::var("VCS_LIST").unwrap()).unwrap();
+        let found: Vec<(String, usize, usize)> = list.lines().collect::<Vec<_>>().par_iter().filter_map(|e| {
+            let (d, virt, _) = crate::parts::resource(&reader, &game, e, None).ok()?;
+            let l = layout(&d, virt).ok()?;
+            Some((format!("{} {}", e.rsplit('/').nth(1)?, e.rsplit('.').next()?), l.models.len(), l.models.iter().filter(|m| listed_bones(&d, virt, &m.1).is_some()).count()))
+        }).collect();
+        let mut by: std::collections::BTreeMap<String, (usize, usize, usize)> = Default::default();
+        for (k, all, with) in found {
+            let b = by.entry(k).or_default();
+            *b = (b.0 + 1, b.1 + all, b.2 + with);
+        }
+        by.iter().for_each(|(k, b)| println!("{k}: {} files, {} models, {} list their bones", b.0, b.1, b.2));
+    }
+
+    /// Each piece of the ped part VCS_ENTRY: level, model, shader, vertices, triangles, streams, bones (VCS_GAME, VCS_NAMES). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn the_pieces_of_a_part() {
+        let game = std::path::PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = crate::toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(std::path::PathBuf::from)).unwrap();
+        for e in std::env::var("VCS_ENTRY").unwrap().split(';') {
+            println!("{e}");
+            let (d, virt, _) = crate::parts::resource(&reader, &game, e, None).unwrap();
+            let l = layout(&d, virt).unwrap();
+            for (lod, m) in &l.models {
+                let bones = u16::from_le_bytes(d[m.at + 0x14..m.at + 0x16].try_into().unwrap());
+                for (&g, &s) in m.geoms.iter().zip(&m.shaders) {
+                    let mesh = mesh_store::read(&d, virt, l.buffers[g].g).unwrap();
+                    let (lo, hi) = extent(&mesh.pos).unwrap();
+                    let high = mesh.streams.iter().filter(|s| matches!(s.slot, 20 | 21) && s.size == 16).flat_map(|s| s.data.chunks_exact(4)).filter(|w| w[1] > 15 || w[2] + w[3] > 0).count();
+                    println!("  lod {lod} drawable {:?} model {:x} bones {bones} geometry {g} shader {s}: {} vertices (n {} used {}), {} triangles, x {:.2}..{:.2} z {:.2}..{:.2}, high {high}, streams {:?}", l.numbers[m.drawable], m.at, mesh.pos.len(), l.buffers[g].n, l.buffers[g].used, mesh.idx.len() / 3, lo[0], hi[0], lo[2], hi[2], mesh.streams.iter().map(|s| (s.slot, s.size)).collect::<Vec<_>>());
+                }
+            }
         }
     }
 }

@@ -594,7 +594,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 None => {
                     let before = bytes.len();
                     let mut d = bytes;
-                    let r = geometry_edit::replace(&mut d, virt, &glb, 0, geometry_edit::names_pieces(&glb)?)?;
+                    let r = geometry_edit::replace_all(&mut d, virt, &glb)?;
                     (mesh_store::finish(d, virt, before), serde_json::to_value(r)?, true)
                 }
             };

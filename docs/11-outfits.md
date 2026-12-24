@@ -3,7 +3,7 @@
 Changes what characters wear, with clothes of the game or your own.
 
 1. Pick a character on the left, then one of the outfits.
-2. Under **Wearing**, pick a piece and **Change** it, **Take off** or give it other colours. **Add** puts on another piece.
+2. Under **Wearing**, pick a piece and **Change** it, **Take off** or give it other colours. **Add** puts on another piece. Shoes, trousers, hats and gloves take the place of what is worn; a top goes over it.
 3. **Save**, then **Install in game**.
 
 **Worn in the game as** has the colours and patterns the game itself uses for the piece. **Colours** sets your own.

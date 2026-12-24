@@ -254,7 +254,7 @@ public sealed class FaceSkins
             Base = e.Base == null ? null : Path.GetFileName(e.Base),
             Marks = e.Marks.Select(m => new FaceMark { File = Path.GetFileName(m.File), X = m.X, Y = m.Y, Size = m.Size, Turn = m.Turn, Opacity = m.Opacity }).ToList(),
         }).ToList();
-        await File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(saved, Json));
+        await ProjectFile.WriteAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(saved, Json));
         // pictures no face uses any more
         var used = Edits.SelectMany(e => e.Marks.Select(m => m.File).Append(e.Base)).OfType<string>().Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var f in Directory.EnumerateFiles(folder))

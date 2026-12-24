@@ -185,6 +185,7 @@ public sealed partial class PartsPage
             case "character-apply": return await ((CharacterEditorPage)ShellPage.Current.TestPage).TestApplyAsync(int.Parse(a[1], CultureInfo.InvariantCulture));
             case "model": ((CarConverterPage)ShellPage.Current.TestPage).TestModel(a[1]); await Task.Delay(9000); break;
             case "convert": await ((CarConverterPage)ShellPage.Current.TestPage).TestConvert(); await Task.Delay(8000); break;
+            case "converter": return await ((ConverterPage)ShellPage.Current.TestPage).TestAsync(a);
             case "workshop": return await ((CarConverterPage)ShellPage.Current.TestPage).TestAsync(a);
             case "page":
                 ShellPage.Current.Navigate(typeof(PartsPage).Assembly.GetType("GTA6TechStudio.Views." + a[1], true)!);

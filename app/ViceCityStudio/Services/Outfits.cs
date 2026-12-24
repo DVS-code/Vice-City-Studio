@@ -561,7 +561,7 @@ public sealed class OutfitEdits
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
-        if (people.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { People = people, Garments = savedGarments, Files = files }, Outfits.Json));
+        if (people.Count > 0) await ProjectFile.WriteAsync(list, JsonSerializer.Serialize(new Kept { People = people, Garments = savedGarments, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
     }
 

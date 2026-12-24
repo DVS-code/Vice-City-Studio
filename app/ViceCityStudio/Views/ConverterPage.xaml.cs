@@ -31,10 +31,10 @@ public sealed partial class ConverterPage : Page
         base.OnNavigatedTo(e);
         var s = App.Settings;
         GameText.Text = s.GameFolderValid ? $"{s.GameFolder}  ·  {s.Host}" : "Choose your game folder in Game Setup.";
-        if (_targetName != null && TargetBox.Text != _targetName)
+        if (_targetGlb != null)
         {
             TargetBox.Text = _targetName;
-            TargetStatus.Text = _targetGlb != null ? $"Skeleton loaded from {_targetName}." : "";
+            TargetStatus.Text = $"Skeleton loaded from {_targetName}.";
         }
         if (string.IsNullOrWhiteSpace(OutBox.Text))
             OutBox.Text = Path.Combine(s.ProjectsFolder, "converted");
@@ -46,36 +46,56 @@ public sealed partial class ConverterPage : Page
         if (TargetBox.Text.Trim() != _targetName)
         {
             _targetGlb = null;
-            TargetStatus.Text = string.IsNullOrWhiteSpace(TargetBox.Text) ? "" : "Press Load skeleton";
+            TargetStatus.Text = "";
         }
         Inputs_Changed(sender, null!);
     }
 
     private void Inputs_Changed(object sender, RoutedEventArgs e)
     {
-        ConvertButton.IsEnabled = File.Exists(SourceBox.Text.Trim().Trim('"')) && !string.IsNullOrWhiteSpace(OutBox.Text);
+        ConvertButton.IsEnabled = !Busy.IsActive && File.Exists(SourceBox.Text.Trim().Trim('"')) && !string.IsNullOrWhiteSpace(OutBox.Text) && !string.IsNullOrWhiteSpace(TargetBox.Text);
     }
 
     private async void LoadTarget_Click(object sender, RoutedEventArgs e)
     {
+        if (Busy.IsActive) return;
+        SetBusy(true);
+        try { await LoadTargetAsync(); }
+        catch (Exception ex) { TargetStatus.Text = ex.Message; }
+        finally { SetBusy(false); }
+    }
+
+    /// <summary>The character in the box and its model, read from the game unless it is the one already here.</summary>
+    private async Task<(string Name, string Glb)> LoadTargetAsync()
+    {
         var name = TargetBox.Text.Trim();
-        if (name.Length == 0 || !App.Settings.GameFolderValid) return;
-        Busy.IsActive = true;
+        if (name == _targetName && _targetGlb is { } have && File.Exists(have)) return (name, have);
+        if (!App.Settings.GameFolderValid) throw new InvalidOperationException("Choose your game folder in Game Setup.");
+        if (name.Length == 0) throw new InvalidOperationException("Choose who to replace.");
         TargetStatus.Text = $"Assembling {name}…";
         try
         {
-            _targetGlb = await Backend.CharacterGlbAsync(name, null, 0, hair: false);
-            _targetName = name;
-            TargetStatus.Text = $"Skeleton loaded from {name}.";
+            var glb = await Backend.CharacterGlbAsync(name, null, 0, hair: false);
+            // another name can have been typed meanwhile
+            if (TargetBox.Text.Trim() == name)
+            {
+                (_targetName, _targetGlb) = (name, glb);
+                TargetStatus.Text = $"Skeleton loaded from {name}.";
+            }
+            return (name, glb);
         }
-        catch (Exception ex)
+        catch
         {
-            TargetStatus.Text = ex.Message;
+            TargetStatus.Text = "";
+            throw;
         }
-        finally
-        {
-            Busy.IsActive = false;
-        }
+    }
+
+    private void SetBusy(bool on)
+    {
+        Busy.IsActive = on;
+        LoadButton.IsEnabled = !on;
+        Inputs_Changed(this, null!);
     }
 
     private void BrowseCharacters_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(CharactersPage));
@@ -122,22 +142,20 @@ public sealed partial class ConverterPage : Page
         ResultBar.IsOpen = true;
     }
 
-    private async void Convert_Click(object sender, RoutedEventArgs e)
+    private async void Convert_Click(object sender, RoutedEventArgs e) => await ConvertAsync();
+
+    private async Task ConvertAsync()
     {
         var source = SourceBox.Text.Trim().Trim('"');
         var outFolder = OutBox.Text.Trim().Trim('"');
         var mapPath = BoneMapBox.Text.Trim().Trim('"');
-        var name = Path.GetFileNameWithoutExtension(source);
-        if (_targetName != null) name += "_" + _targetName;
-        var target = _targetGlb;
-
-        ConvertButton.IsEnabled = false;
-        Busy.IsActive = true;
+        SetBusy(true);
         ResultBar.IsOpen = false;
         try
         {
             var map = string.IsNullOrWhiteSpace(mapPath) ? null : CharacterConverter.LoadBoneMap(mapPath);
-            _result = await Task.Run(() => CharacterConverter.Convert(source, target, outFolder, name, map));
+            var target = await LoadTargetAsync();
+            _result = await Task.Run(() => CharacterConverter.Convert(source, target.Glb, outFolder, $"{Path.GetFileNameWithoutExtension(source)}_{target.Name}", map));
             MappingList.ItemsSource = _result.Mappings;
             MappingExpander.Visibility = Visibility.Visible;
             int folded = _result.Mappings.Count(m => m.Rule != "named");
@@ -154,17 +172,14 @@ public sealed partial class ConverterPage : Page
         }
         finally
         {
-            Busy.IsActive = false;
-            ConvertButton.IsEnabled = true;
+            SetBusy(false);
         }
     }
 
     private void Pose_Click(object sender, RoutedEventArgs e)
     {
-        if (_result == null) return;
-        // The converted model beside the character it replaces, both at rest.
-        if (_targetGlb != null && _targetName != null) ViewportPage.Queue(_targetGlb, _targetName + " (game)");
-        ViewportPage.Open(_result.OutputGlb, Path.GetFileName(_result.OutputGlb));
+        // alone: it stands exactly where the character it replaces does
+        if (_result != null) ViewportPage.Open(_result.OutputGlb, Path.GetFileName(_result.OutputGlb));
     }
 
     private void OpenOut_Click(object sender, RoutedEventArgs e)
@@ -173,4 +188,21 @@ public sealed partial class ConverterPage : Page
         if (Directory.Exists(folder)) Process.Start(new ProcessStartInfo("explorer.exe", folder) { UseShellExecute = true });
     }
 
+#if DEBUG
+    /// <summary>converter|TARGET|FILE|OUT[|MAP] converts, converter|pose shows the result.</summary>
+    internal async Task<string> TestAsync(string[] a)
+    {
+        if (a[1] == "pose")
+        {
+            Pose_Click(this, null!);
+            await Task.Delay(6000);
+            return "ok";
+        }
+        (TargetBox.Text, SourceBox.Text, OutBox.Text, BoneMapBox.Text) = (a[1], a[2], a[3], a.Length > 4 ? a[4] : "");
+        await Task.Delay(200);
+        if (!ConvertButton.IsEnabled) return "Convert is off";
+        await ConvertAsync();
+        return $"{TargetStatus.Text} {ResultBar.Title}: {ResultBar.Message}; convert {ConvertButton.IsEnabled}, pose {PoseButton.IsEnabled}";
+    }
+#endif
 }
