@@ -11,7 +11,7 @@ use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vicerpf_core::{platform::Platform, rpf::Archive, write};
+use vicerpf_core::{platform::Platform, rpf::Archive, thin, write};
 
 /// The files under `dir`, by their path relative to it (with '/').
 pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
@@ -57,7 +57,7 @@ pub struct Unmapped(pub PathBuf);
 impl vicerpf_core::rpf::Source for Unmapped {
     fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
         use std::io::{Read, Seek};
-        let mut f = std::fs::File::open(&self.0).with_context(|| format!("opening {}", self.0.display()))?;
+        let mut f = thin::Reader::open(&self.0)?;
         f.seek(std::io::SeekFrom::Start(off))?;
         let mut b = vec![0; len];
         f.read_exact(&mut b).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", self.0.display()))?;
@@ -230,7 +230,7 @@ fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String],
 /// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
 /// applied to it, a raw file after edits replaces them.
 fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Option<&mut dyn std::io::Write>, r: &mut Report) -> Result<usize> {
-    let (n, changes) = changes_of(ctx, a, files, out.is_some(), r)?;
+    let (n, changes, _) = changes_of(ctx, a, files, out.is_some(), false, r)?;
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     match out {
         Some(out) if r.errors.is_empty() => write::rebuild(&ctx.exe, a, changes, out)?,
@@ -260,8 +260,10 @@ fn like_of(bytes: &[u8]) -> Option<u64> {
 }
 
 /// What `rebuild` puts into `a`: the changes of its own entries (each with the file it came from), the
-/// archives nested in it built (`built`) or only checked, and how many files went in.
-fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built: bool, r: &mut Report) -> Result<(usize, Vec<(String, write::Change)>)> {
+/// archives nested in it built (`built`) or only checked, and how many files went in. `small`: what is built of the nested
+/// archives is kept in pieces (`write::pieces`), and their changes have no bytes.
+#[allow(clippy::type_complexity)]
+fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built: bool, small: bool, r: &mut Report) -> Result<(usize, Vec<(String, write::Change)>, Nested)> {
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes: Vec<(String, write::Change)> = Vec::new();
     // whole-file replacements by entry, with the file's path; kept until the edits are known
@@ -365,15 +367,27 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
         changes.push((path, write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
     let mut n = changes.len();
+    let mut kept = Nested::new();
     for (i, files) in nested {
         let e = &a.entries[i];
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
         let mut bytes = Vec::new();
-        n += rebuild(ctx, &inner, files, built.then_some(&mut bytes as &mut dyn std::io::Write), r)?;
+        if small {
+            let (more, changes, inside) = changes_of(ctx, &inner, files, true, true, r)?;
+            n += more;
+            if r.errors.is_empty() {
+                kept.insert((e.name, e.ty), write::pieces(&ctx.exe, &inner, changes.into_iter().map(|c| c.1).collect(), inside)?);
+            }
+        } else {
+            n += rebuild(ctx, &inner, files, built.then_some(&mut bytes as &mut dyn std::io::Write), r)?;
+        }
         changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
-    Ok((n, changes))
+    Ok((n, changes, kept))
 }
+
+/// Changed nested archives in pieces, by name and type.
+type Nested = std::collections::HashMap<(u64, Option<u8>), Vec<thin::Piece>>;
 
 /// What the mods folder keeps of a rebuilt top-level archive (`<state>/base/<rel>.json`), so the next build
 /// can patch it in place (`write::patch`) instead of writing it whole: the game archive and the file it
@@ -399,7 +413,7 @@ fn entry_key(name: u64, ty: Option<u8>) -> String {
 /// since, or the TOC would not fit, or more than 64 MB and a fifth of the file would be left unused).
 fn patch_of(ctx: &Ctx, a: &Archive, game: &Path, dest: &Path, state: &Path, rel: &str, changes: &[(String, write::Change)]) -> Result<Option<write::Patch>> {
     let Ok(base) = std::fs::read(base_file(state, rel)).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<serde_json::Value>(&b)?)) else { return Ok(None) };
-    if base["game"].as_str() != stamp(game).as_deref() || base["dest"].as_str() != stamp(dest).as_deref() {
+    if thin::Map::of(dest)?.is_some() || base["game"].as_str() != stamp(game).as_deref() || base["dest"].as_str() != stamp(dest).as_deref() {
         return Ok(None);
     }
     let d = open_unmapped(ctx, dest)?;
@@ -536,7 +550,8 @@ fn is_store(rel: &str) -> bool {
 
 /// The texture store `src` (`rel` in the package) with `files` (`<texture>.png` or `.dds`) put in, written to
 /// `dest` (none: only checked), then read back: every problem goes into `r`, and stops a write.
-fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, r: &mut Report) -> Result<()> {
+/// `small`: as a small file (`vicerpf_core::thin`).
+fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, small: bool, r: &mut Report) -> Result<()> {
     let st = ttpf::Store::open(src).with_context(|| format!("reading {}", src.display()))?;
     let mut members = Vec::new();
     for (parts, file) in files {
@@ -552,9 +567,15 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     if !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));
     }
-    let mut f = std::io::BufWriter::new(std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?);
-    ttpf::write(&st, &edits, &mut f)?;
-    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    if small {
+        let mut pieces = Vec::new();
+        ttpf::write_to(&st, &edits, &mut pieces)?;
+        thin::write(dest, src, &pieces)?;
+    } else {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?);
+        ttpf::write(&st, &edits, &mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    }
     ttpf::read_back(dest, &edits).context("reading back the store written")
 }
 
@@ -669,11 +690,14 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
 
 /// `build`, for the mods folder whose state folder is `state`: a top-level archive it built before is
 /// patched in place when it can be (`patch_of`), which writes only what changed instead of the whole file.
+/// With `--small` (`Ctx::small`) and a drive that can hold them, each is written as a small file instead: what is not in
+/// the game's own (`vicerpf_core::thin`).
 pub fn build_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, state: Option<&Path>) -> Result<Vec<Built>> {
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
     ensure!(!plan.is_empty(), NOTHING);
     let total = plan.len();
+    let small = ctx.small && state.is_some() && !stored && thin::supported(out);
     let mut built: Vec<Built> = Vec::new();
     let r = (|| -> Result<()> {
         for (number, (_, (archive, rel, files))) in plan.into_iter().enumerate() {
@@ -687,17 +711,24 @@ pub fn build_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
             built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest: dest.clone(), files: n, patch: false, held: None, base: None });
             if is_store(&rel) {
-                store(&archive, &rel, files, Some(&tmp), &mut r)?;
+                store(&archive, &rel, files, Some(&tmp), small, &mut r)?;
                 eprintln!("built {kind} {}/{}: {rel}", number + 1, total);
                 continue;
             }
             let a = Archive::open(&ctx.exe, &archive)?;
-            let (n, changes) = changes_of(ctx, &a, files, true, &mut r)?;
+            let (n, changes, nested) = changes_of(ctx, &a, files, true, small, &mut r)?;
             print_warnings(&r);
             if !r.errors.is_empty() {
                 bail!("{}", r.errors.join("\n"));
             }
             built.last_mut().unwrap().files = n;
+            if small {
+                let pieces = write::pieces(&ctx.exe, &a, changes.into_iter().map(|c| c.1).collect(), nested)?;
+                let own = thin::write(&tmp, &archive, &pieces)?;
+                open_unmapped(ctx, &tmp).context("reading back the archive written")?;
+                eprintln!("built {kind} {}/{}: {rel}, {} MB beside the game's own", number + 1, total, own.div_ceil(1_000_000));
+                continue;
+            }
             let keys: Vec<String> = changes.iter().map(|(_, c)| entry_key(c.name, c.ty)).collect();
             if let Some(state) = state {
                 built.last_mut().unwrap().base = Some((state.to_path_buf(), archive.clone(), keys));
@@ -854,7 +885,7 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
     let told: Vec<Result<Report>> = p.into_par_iter().map(|(_, (archive, rel, files))| {
         let mut r = Report { stored, ..Report::default() };
         if is_store(&rel) {
-            store(&archive, &rel, files, None, &mut r)?;
+            store(&archive, &rel, files, None, false, &mut r)?;
         } else {
             rebuild(ctx, &Archive::open(&ctx.exe, &archive)?, files, None, &mut r)?;
         }
@@ -888,7 +919,7 @@ pub(crate) mod tests {
     use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_LOC, COL_LOC_RSC, COL_NAME}};
 
     pub(crate) fn ctx() -> Ctx {
-        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
+        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, small: false, plugins: Vec::new() }
     }
 
     /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.

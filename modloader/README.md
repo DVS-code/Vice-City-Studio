@@ -6,6 +6,8 @@ This copy started from vicerpf's loader, described below, and does more:
 
 - It finds the title by its contents when a port gives the image a name of its own (Larp, and forks of VIctory),
   instead of by `victory-image` alone.
+- It reads small rebuilt files (`vicerpf --small`), which hold only what the game's own archives don't, together with the game's own files
+  (`small.cpp`, the format in KNOWLEDGE.md under "Small installs").
 - It runs the Lua scripts of mods and does what the buttons of edited menus are to do (`scripts.cpp`). A mod's part of
   that lies in `mods\vcs\<mod>`: `actions.txt` (name, tab, `url`, `run` or `lua`, tab, what to open) and `scripts\*.lua`.
 - What scripts can do in the game comes from `mods\vcs\vcs_gamelink.dll` (`gamelink/`, Rust, on Z-ROX). It is only

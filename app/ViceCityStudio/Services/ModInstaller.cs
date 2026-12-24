@@ -88,10 +88,12 @@ public static class ModInstaller
                 return "Not installed: the mod loader is missing.";
             log?.Invoke($"Mod loader: {Vicerpf.InstallLoader()}");
         }
-        if (NoRoom(folder) is { } wrong) return wrong;
+        Vicerpf.RefreshLoader();
+        bool small = Vicerpf.Small;
+        if (NoRoom(folder, small) is { } wrong) return wrong;
         // the first mod of an archive has the archive copied out of the game first: minutes for the large ones (a 0.5 GB one took
         // 2 s), where later installs take seconds
-        var fresh = Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName).OfType<string>()
+        var fresh = small ? new List<string>() : Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName).OfType<string>()
             .Where(n => !File.Exists(Path.Combine(App.Settings.ModsFolder, "rpf", n)))
             .Where(n => new FileInfo(Path.Combine(App.Settings.GameFolder, n)) is { Exists: true, Length: > 1L << 30 }).ToList();
         if (fresh.Count > 0 && log is { } said)
@@ -140,20 +142,21 @@ public static class ModInstaller
 
     /// <summary>A changed archive is written anew, whole, into the mods folder the first time; one already there is
     /// patched in place (vicerpf writes only what changed, at its end), so only archives not there yet count.
-    /// What to say when they don't fit.</summary>
-    private static string? NoRoom(string folder)
+    /// A <paramref name="small"/> install takes about what the mod's own files do. What to say when they don't fit.</summary>
+    private static string? NoRoom(string folder, bool small)
     {
         try
         {
             var rpf = Path.Combine(App.Settings.ModsFolder, "rpf");
-            long need = Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName)
+            long need = small ? 2 * new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length)
+                : Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName)
                 .Where(n => !File.Exists(Path.Combine(rpf, n!)))
                 .Select(n => new FileInfo(Path.Combine(App.Settings.GameFolder, n!))).Where(f => f.Exists).Sum(f => f.Length);
             // what an install that was cut off left there goes when the next one starts
-            if (need > 0 && Directory.Exists(rpf)) need -= new DirectoryInfo(rpf).EnumerateFiles("*.partial", SearchOption.AllDirectories).Sum(f => f.Length);
+            if (!small && need > 0 && Directory.Exists(rpf)) need -= new DirectoryInfo(rpf).EnumerateFiles("*.partial", SearchOption.AllDirectories).Sum(f => f.Length);
             var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(App.Settings.ModsFolder))!);
             if (need <= 0 || drive.AvailableFreeSpace > need + (1L << 30)) return null;
-            return $"Error: {drive.Name} needs {Math.Ceiling(need / 1e9) + 1:0} GB of free space, and has {drive.AvailableFreeSpace / 1e9:0}. The game's archives with changes in them are copied there.";
+            return $"Error: {drive.Name} needs {Math.Ceiling(need / 1e9) + 1:0} GB of free space, and has {drive.AvailableFreeSpace / 1e9:0}.{(small ? "" : " The game's archives with changes in them are copied there.")}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

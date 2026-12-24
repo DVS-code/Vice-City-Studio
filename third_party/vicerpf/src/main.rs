@@ -57,6 +57,10 @@ struct Cli {
     /// Output JSON: one object per line for lists, one object for summaries
     #[arg(long, global = true)]
     json: bool,
+    /// Installed mods take little room: their archives hold only what is not in the game's own files, and need a mod
+    /// loader that reads the two as one (version 5 of Vice City Studio's). Not on exFAT or FAT32 drives
+    #[arg(long, global = true)]
+    small: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -92,6 +96,16 @@ enum Cmd {
         /// Read the data with the changes of this mod's folder (its `.vcsadd` files)
         #[arg(long, value_name = "FOLDER")]
         with: Option<PathBuf>,
+    },
+    /// The liveries the tuning shops have for one vehicle and what each is made of, as JSON for Vice City Studio
+    Liveries {
+        /// The game folder
+        game: PathBuf,
+        /// The vehicle's model (elegy)
+        vehicle: String,
+        /// The JSON file to write
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// List the entries of an archive
     Ls {
@@ -555,6 +569,8 @@ struct Ctx {
     names: Names,
     failed: AtomicUsize, // archives that would not open (reported as they are found)
     json: bool,
+    /// `--small`: the mods folder's archives are small files (`vicerpf_core::thin`)
+    small: bool,
     /// the converters added without changing vicerpf (vicerpf_core::plugin): the command plugins of
     /// VICERPF_PLUGINS, else of plugins/ in the data folder
     plugins: Vec<Box<dyn vicerpf_core::plugin::Converter>>,
@@ -809,7 +825,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
-        Cmd::Vehicles { game, .. } | Cmd::Stickers { game, .. } => game.clone(),
+        Cmd::Vehicles { game, .. } | Cmd::Stickers { game, .. } | Cmd::Liveries { game, .. } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Addon { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -821,7 +837,7 @@ fn run(cli: Cli) -> Result<()> {
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
     let names = Names::load(names_path)?;
-    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
+    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json, small: cli.small };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Vehicles { game, out, wheel_slots, with } => {
@@ -837,6 +853,7 @@ fn run(cli: Cli) -> Result<()> {
             std::fs::write(&out, serde_json::to_vec(&v)?).with_context(|| format!("writing {}", out.display()))
         }
         Cmd::Stickers { game, out, pictures, with } => stickers(&ctx, &game, &out, pictures.as_deref(), with.as_deref()),
+        Cmd::Liveries { game, vehicle, out } => liveries(&ctx, &game, &vehicle, &out),
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
@@ -928,7 +945,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Diff { old, new, changelog, mods } => {
             let json = ctx.json;
             // each side's keys come from its own executable
-            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new() };
+            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, small: false, plugins: Vec::new() };
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
@@ -1381,6 +1398,33 @@ fn data_with(ctx: &Ctx, game: &Path, entry: &str, with: Option<&Path>) -> Result
     // the virtual block grows with what is added
     let virt = e.virt + (out.len() - d.len()) as u64;
     Ok((out, virt))
+}
+
+/// `vicerpf liveries`: what the shops have for `vehicle`, and the store each picture is in.
+fn liveries(ctx: &Ctx, game: &Path, vehicle: &str, out: &Path) -> Result<()> {
+    let read = |entry: String| data_with(ctx, game, &entry, None);
+    let of = |file: &str| read(format!("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/{vehicle}/{file}.zmt"));
+    let (info, looks) = (of("vehicleinfo")?, of("vehicleinfostr")?);
+    // the names are only for show: a game without these files still has its liveries
+    let mut items = Vec::new();
+    for db in ["catalog_sp", "catalog_awards_sp"] {
+        match read(format!("pack/story000/story000.rpf/data/itemdatabase/{db}.rpf/{db}.zmt")) {
+            Ok(d) => items.push(d),
+            Err(e) => eprintln!("{db}: {e:#}"),
+        }
+    }
+    let mut texts = std::collections::HashMap::new();
+    for t in ["idb_vehiclemod", "global"] {
+        match read(format!("data.rpf/data/lang/american_final.rpf/{t}.zldbmt")).and_then(|d| texttable::entries(&d.0)) {
+            Ok(all) => all.into_iter().flatten().for_each(|(k, v)| { texts.entry(k).or_insert(v); }),
+            Err(e) => eprintln!("{t}: {e:#}"),
+        }
+    }
+    let v = pso::liveries::dump((&info.0, info.1), (&looks.0, looks.1), &items, &texts)?;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(out, serde_json::to_vec(&v)?).with_context(|| format!("writing {}", out.display()))
 }
 
 /// `vicerpf stickers`: the tables' part of it, and where each picture is (store, width, height, DXGI format).
@@ -1933,7 +1977,7 @@ mod tests {
     pub(crate) fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, small: false, plugins: Vec::new() }))
     }
 
     /// Every resource of the types `tys` in VICERPF_GAME_DIR as `f(path, type, bytes, virtual size)`,

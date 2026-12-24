@@ -518,8 +518,9 @@ const CACHE_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// What is written from the same mods: raised when that changes, so an archive an earlier vicerpf built isn't taken for
 /// one that is as it should be. 2: what is added to a PSO resource starts where a struct would (`Doc::unit`; before, the
-/// game crashed on it). 4: a new car's model that is longer than its donor's is padded too (it could crash the game). The app's own check before an install reads it from mods.json (`Vicerpf.Writer`).
-const WRITER: u32 = 4;
+/// game crashed on it). 4: a new car's model that is longer than its donor's is padded too (it could crash the game). 5: small files
+/// (`Ctx::small`). The app's own check before an install reads it from mods.json (`Vicerpf.Writer`).
+const WRITER: u32 = 5;
 
 fn file_fingerprint(path: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> Result<bool> {
     let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
@@ -548,7 +549,7 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
             cacheable.entry(archive.clone()).or_insert(true);
             // (the files come in load order, so where a mod stands among those of this archive counts by itself)
             WRITER.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
-            built.hash(h); exts.hash(h);
+            built.hash(h); exts.hash(h); ctx.small.hash(h);
             let path = rel.split('/').fold(dir.clone(), |p, part| p.join(part));
             match file_fingerprint(&path, h) {
                 Ok(true) => {},
@@ -1312,6 +1313,57 @@ mod tests {
         assert!(State::load(&root).unwrap().archive_signatures["a.rpf"].split('|').next() != Some("0123456789abcdef"));
         st = State::load(&root).unwrap();
         assert_eq!(st.deployed, ["a.rpf"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With `--small` the archives and stores hold the game's bytes as holes, and read as the ones written whole do: nested
+    /// archives, added files and textures too, after a second mod and after one is removed again. Without it, whole again.
+    #[cfg(windows)]
+    #[test]
+    fn small_installs_read_as_whole_ones() {
+        use std::io::Read;
+        use vicerpf_core::{rpf::{COL_LOC, COL_NAME}, thin};
+        let mut ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let noise = |n: usize, k: u32| -> Vec<u8> { let mut x = k; (0..n).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect() };
+        crate::modpack::tests::archive(&ctx, &dir.join("inner.rpf"), &cols, vec![("big.bin", None, noise(300_000, 1)), ("hello.txt", None, b"hello".to_vec()), ("two.bin", None, noise(70_000, 2))]);
+        let inner = std::fs::read(dir.join("inner.rpf")).unwrap();
+        crate::modpack::tests::archive(&ctx, &g.join("n.rpf"), &cols, vec![("one.bin", None, noise(200_000, 3)), ("in.rpf", Some(0), inner), ("last.bin", None, noise(90_000, 4))]);
+        crate::ttpf::tests::store(&g.join("t.ttpf"));
+        let png = crate::ttpf::tests::flat_png(64, [9, 200, 30, 255]);
+        let m1 = a_mod(&dir, "m1", &[("n.rpf/in.rpf/hello.txt", &noise(9_000, 5)), ("n.rpf/in.rpf/new.bin", &noise(20_000, 6)), ("n.rpf/last.bin", b"short"), ("t.ttpf/0000000000000001.png", &png)]);
+        let m2 = a_mod(&dir, "m2", &[("n.rpf/in.rpf/two.bin", &noise(100_000, 7)), ("a.rpf/hello.txt", b"from m2")]);
+        let (small, whole) = (dir.join("small"), dir.join("whole"));
+        let same = |rels: &[&str]| for rel in rels {
+            let (s, w) = (small.join("rpf").join(rel), whole.join("rpf").join(rel));
+            let map = thin::Map::of(&s).unwrap().unwrap_or_else(|| panic!("{rel} is not small"));
+            assert!(rel.starts_with('a') || !map.ranges.is_empty(), "{rel}");
+            let mut b = Vec::new();
+            thin::Reader::open(&s).unwrap().read_to_end(&mut b).unwrap();
+            assert!(b == std::fs::read(&w).unwrap(), "{rel} differs");
+        };
+        for m in [&m1, &m2] {
+            ctx.small = true;
+            install(&ctx, &g, &small, m, false).unwrap();
+            ctx.small = false;
+            let _ = std::fs::remove_dir_all(whole.join("vicerpf").join("base")); // patched ones are laid out otherwise
+            install(&ctx, &g, &whole, m, false).unwrap();
+            same(&["n.rpf", "t.ttpf"]);
+        }
+        same(&["n.rpf", "a.rpf", "t.ttpf"]);
+        ctx.small = true;
+        uninstall(&ctx, &g, &small, "m1").unwrap();
+        ctx.small = false;
+        let _ = std::fs::remove_dir_all(whole.join("vicerpf").join("base"));
+        uninstall(&ctx, &g, &whole, "m1").unwrap();
+        same(&["n.rpf", "a.rpf"]);
+        // the choice changed: written whole, never patched into the small one
+        redeploy(&ctx, &g, &small).unwrap();
+        assert!(thin::Map::of(&small.join("rpf").join("n.rpf")).unwrap().is_none());
+        assert_eq!(std::fs::read(small.join("rpf").join("n.rpf")).unwrap(), std::fs::read(whole.join("rpf").join("n.rpf")).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

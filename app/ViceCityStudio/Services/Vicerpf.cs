@@ -26,6 +26,39 @@ public static class Vicerpf
         return list;
     }
 
+    /// <summary>
+    /// Whether mods are installed small: the archives in the mods folder hold only what is not in the game's own, and the mod loader reads
+    /// the two as one (modloader/small.cpp). Not with a loader that can't (one of another program, or an old one the running game holds),
+    /// nor on a drive without sparse files. No loader yet: the one that comes will be this app's.
+    /// </summary>
+    public static bool Small
+    {
+        get
+        {
+            if (S.FullCopies || S.ModsFolderError != null) return false;
+            try
+            {
+                var loader = Path.Combine(S.ModsFolder, LoaderDll);
+                if (File.Exists(loader) && File.ReadAllBytes(loader).AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(":vcsmap")) < 0) return false;
+                return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(S.ModsFolder))!).DriveFormat is "NTFS" or "ReFS";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                App.Log($"small installs: {ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>A command that writes the installed archives: the loader is brought up to date first, as it decides how they are written.</summary>
+    private static List<string> Changing(params string[] args)
+    {
+        RefreshLoader();
+        var list = WithExe(args);
+        if (Small) list.Insert(2, "--small");
+        return list;
+    }
+
     /// <summary>The entries of an archive (or a nested archive, by path), with names where the name list has them.</summary>
     public static async Task<List<ArchiveItem>> ListAsync(string path, bool recursive, CancellationToken cancel = default)
     {
@@ -127,6 +160,10 @@ public static class Vicerpf
     /// <summary>Writes what WindowStickers reads, and the stickers' pictures (PNG).</summary>
     public static Task<ToolResult> StickersAsync(string game, string json, string pictures) =>
         ToolRunner.RunAsync(Exe, WithExe("stickers", game, "-o", json, "--pictures", pictures), S.GameFolder);
+
+    /// <summary>Writes what ShopLiveries reads.</summary>
+    public static Task<ToolResult> LiveriesAsync(string game, string vehicle, string json) =>
+        ToolRunner.RunAsync(Exe, WithExe("liveries", game, vehicle, "-o", json), S.GameFolder);
 
     /// <summary>Joins a ped's parts into one rigged glTF on the bones of <paramref name="skeleton"/>.</summary>
     public static Task<ToolResult> ConvertJoinAsync(string archive, IEnumerable<string> patterns, string skeleton, string outFolder,
@@ -252,7 +289,7 @@ public static class Vicerpf
             // normal atomic install path.
             if ((!ModActions.Any(modFolder) || ModActions.OnlyCarAsInstalled(modFolder)) && await Task.Run(() => SameInstalledPackage(modFolder)))
                 return new ToolResult(0, "already installed; nothing changed", "");
-            var result = await ChangeAsync(WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+            var result = await ChangeAsync(Changing("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
             if (!result.Ok) return result;
             if (ModActions.HasGameFiles(modFolder) && !DeployedFilesPresent())
                 return new ToolResult(1, result.StdOut, $"vicerpf reported success, but no deployed archive is present in {Path.Combine(S.ModsFolder, "rpf")}. The selected host is {S.Host} and its mods folder is {S.ModsFolder}.");
@@ -268,12 +305,12 @@ public static class Vicerpf
     {
         var list = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
         if (!File.Exists(list) || JsonNode.Parse(File.ReadAllText(list))?["mods"]?.AsArray().Any(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)) != true) return null;
-        return await ChangeAsync(WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
+        return await ChangeAsync(Changing("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
     }
 
     /// <summary>What vicerpf writes from the same mods, as it says in mods.json (<c>WRITER</c> in third_party/vicerpf/src/mods.rs; the two go up
     /// together). Archives of a lower one are built again: up to 1, the game crashed on records added to its data files.</summary>
-    private const int Writer = 4;
+    private const int Writer = 5;
 
     private static bool OfThisWriter(JsonObject state) => state["writer"]?.GetValue<int>() >= Writer;
 
@@ -404,7 +441,7 @@ public static class Vicerpf
 
     public static Task<ToolResult> ModRedeployAsync(Action<string>? log = null) =>
         S.ModsFolderError is { } error ? Task.FromResult(new ToolResult(1, "", error)) :
-        ChangeAsync(WithExe("mod", "redeploy", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
+        ChangeAsync(Changing("mod", "redeploy", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
 
     public static Task<ToolResult> ModReadsAsync() =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "reads", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder);

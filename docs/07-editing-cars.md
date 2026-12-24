@@ -34,7 +34,7 @@ Not in these files:
 6. Do the same for the `_mid` file and the one without an ending, with the same mod name. Otherwise the old car shows from farther away.
 7. Press **Install** once, at the end.
 
-Cars lie in the game's largest archive. The first install writes a new copy of it, which takes some minutes and about 76 GB of free space. Later installs and uninstalls change only what they need in that copy and take seconds.
+Installing takes less than a minute, and about as much room as the mod's own files. See [Room on the drive](13-mods.md#room-on-the-drive).
 
 ## Rules in Blender
 

@@ -52,4 +52,6 @@ A label can be added to a text table through its JSON, not only changed. See `ap
 
 An archive that is a file of its own is rebuilt with 1 MiB of room after its TOC (`SPARE` in `core/src/write.rs`), so later patches fit. Patches wait in memory up to 1 GiB (`HELD` in `src/modpack.rs`), and an install stops before it starts when the drive has too little room (`free_space`).
 
+`--small` with `mod install`, `mod uninstall` and `mod redeploy` writes the rebuilt archives as sparse files that hold only what the game's own don't. Only Vice City Studio's mod loader (version 5 on) can serve them. See `core/src/thin.rs`.
+
 Its `.github` folder is left out.

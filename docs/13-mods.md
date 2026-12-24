@@ -12,7 +12,15 @@ Two mods can change the same file, for example each a car's handling, or each a 
 
 A mod can also bring [scripts](09-scripts.md) and buttons that open a website or start a program. The app says so before it installs one from a folder. Only install what you trust.
 
-Changes to the map or to cars go into the game's largest archive, 76 GB. The first mod that changes it writes a copy of it, which needs that much free space and takes about three minutes. After that, installing or uninstalling a mod that changes it writes only what changed into that copy, which takes seconds. The copy grows a little each time. When the unused part grows past a fifth of it, the next install writes it whole again.
+## Room on the drive
+
+Installed mods take about as much room as their own files, and installing takes less than a minute. The mods folder holds only what is new; the rest comes from the game's own archives while you play.
+
+- **Mods you installed before version 0.6.9** are full copies of the game's archives, up to 109 GB. Press **Build again** when the page offers it, or **Redeploy**, and that room is free again.
+- **Windows shows the full size** for these files, as if they were still copies. **Size on disk** in their properties is what they really take.
+- **Don't copy, zip or move the files in `mods\rpf`** to another drive: they can become full size there, and lose what belongs in them. Install the mods again instead.
+- **After a game update**, press **Redeploy**. Until then the loader leaves the changed archives out, and the game starts without those mods.
+- If the game has trouble with your mods, you can go back to full copies in [Game Setup](02-setup.md#compatibility-layer-and-mods-folder).
 
 Close the game before installing. If Darner keeps running after the game's window is closed, end `darner.exe` in the Task Manager first.
 

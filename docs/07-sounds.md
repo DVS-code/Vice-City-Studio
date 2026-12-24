@@ -39,4 +39,3 @@ The [Car Tuning Shop](09-tuning.md#the-sound) plays a car on the rollers with th
 ## What to know
 
 - Some vehicles share their recordings. A new file is then heard on all of them; the page says which. **Take from another…** only changes the vehicle you picked.
-- The sounds' archive is 28 GB. Installing makes a second, changed copy of it, so that much must be free on the drive of the mods folder.

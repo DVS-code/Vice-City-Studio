@@ -83,6 +83,23 @@ impl<'a> File<'a> {
         (size(m.ty).is_none_or(|n| n == 8)).then(|| self.rd.doc.num(at, 8).ok().map(|v| v as u64)).flatten()
     }
 
+    /// The struct a member is or points at.
+    pub fn inner(&self, s: (u32, usize), name: u32) -> Option<(u32, usize)> {
+        let (m, at) = self.rd.member(s.0, s.1, name).ok()?;
+        self.rd.inside(&m, at).ok()
+    }
+
+    /// The hashes of a list whose items the schema doesn't describe: where they are, then how many.
+    pub fn far_hashes(&self, s: (u32, usize), name: u32) -> Vec<u32> {
+        let read = || -> Result<Vec<u32>> {
+            let (_, at) = self.rd.member(s.0, s.1, name)?;
+            let (_, from, end) = self.rd.doc.reference(self.rd.doc.ref_at(at)?)?.context("a list that is nowhere")?;
+            let n = self.rd.doc.num(at + 8, 2)? as usize;
+            (0..n).map(|i| from + 4 * i).take_while(|p| p + 4 <= end).map(|p| Ok(self.rd.doc.num(p, 4)? as u32)).collect()
+        };
+        read().unwrap_or_default()
+    }
+
     /// The bone a struct names: the XML shows its hash as bytes.
     fn bone(&self, s: (u32, usize)) -> u32 {
         u32::from_str_radix(&self.text(s, 0x079B_ABA7), 16).map(u32::swap_bytes).unwrap_or(0)

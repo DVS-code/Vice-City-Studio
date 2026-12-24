@@ -122,6 +122,22 @@ checked on the files or with the tools; **[assumed]** means not checked.
   OpenVI's carved index (kinds, resource names from `recover_names`), which the TOC doesn't hold. Replacing the
   carving with the TOC would mean rebuilding that index's fields from it; not done.
 
+### Small installs (0.6.9)
+
+- Rebuilding moves the game's data by whole 4 KiB pages and changes little of it: five car mods took 109 GB installed, 118 MB of it new. levels.rpf is
+  63 stretches of the game's own, audio.rpf 77, packs.rpf 12.
+- `vicerpf --small mod install` (`core/src/thin.rs`) writes a **sparse** file of the full length. Its holes are whole pages that stand in the game's own file;
+  which, is in the named stream `<file>:vcsmap`: `VCSTHIN1`, then u64s (file length, the game file's length and FILETIME, number of ranges, length of the
+  path), the ranges (at, from, length), the game file's path in UTF-8, FNV-1a 64 of it all. Not at the file's end: a texture store must be as long as its table says.
+- The loader (`modloader/small.cpp`, version 5) answers at `NtReadFile`: a read in one stretch goes to a second handle, of the game's file, one over several is put
+  together. It follows handles through NtCreateFile, NtOpenFile (ReOpenFile is an open relative to a handle with an empty name), NtDuplicateObject and NtClose.
+  Sections and I/O rings of small files are refused and logged.
+- If the game's file has another length or time than the map says, or a sparse file has no map, no small file is used: the game starts without the mods.
+- larp-more-better reads most of levels.rpf through reopened handles: 41,776 reads seen with loader 5, 31 with loader 4. Five cars' models, paint, livery and
+  sounds loaded from 126 MB, and the cars looked as with whole archives **[game, 2026-12-24, larp-more-better 0.8.0]**. Darner, VIctory and VODKA: not tried.
+- MinHook stops every thread for each hook it turns on; the hooks are queued and turned on together, as the game may already run.
+- exFAT and FAT32 have no sparse files: whole archives there. `mod pack` and `mod live` always write whole ones.
+
 ## Metadata (PSO / PSIN)
 
 - `.zmt`, `.ztyp`, `.zmap`, `.zkit` and others are PSO resources. vicerpf turns them into XML and back
@@ -854,6 +870,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - With the parts changed zion2 is navy in all nine of its recipes, near and at 20 m, by day and at night; a livery on the windscreen (a banner) shows too **[game]**.
 - The game has 250 body colours, none near #10142C (nearest 001029). `VehiclePaint` (Services/VehicleData.cs) copies the nearest one's palette, `C328E66E`
   and parts under names of its own into `common_vehicle.zmt.vcsadd` and puts them on every recipe.
+- Black (0D0D0D, palette 2A13D29A) has five tint parts a layer: its own (D063CED8, puts an `84F5099B` on) and four of colour-shift paints, which put a shared
+  `C328E66E` on. 0.6.8 took the first, so a car painted near-black came out glittering orange **[game]**; the one whose thing nothing else puts on is the paint's own.
 - **Rims**: which piece number takes which colour differs between recipes of one car (`respray_wheel_options`, `respraylayouts`): 240 is the second
   colour on zion2's 5C5447A2, the first on its others. An imported rim uses 240, 244 and 246, and its options go on every recipe (`PutPlaces`).
 - **A car made without its front right wheel (stock zion2: its wing as well) is the game's doing**: 2 of 16 untouched zion2 and 4 of 14 with a mod, the same recipe
@@ -967,6 +985,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   (`Services/CarWheels.cs`). A converted car has those of its own mod. `vehicle-finish --rims` gives them their colours.
 - `ConvertedCars.Vehicle`/`Pick`/`Shown` hold which vehicle and which conversion is shown; `CarModelBox` is the **Model**
   box. `vehicle-finish`, `part-scene` and `livery-guide` take `--from <model file>`.
+- `vcs-sources/NNNN.glb` are a converted car's own pieces. The open project names them by path, so a file keeps its number from one save to the next, and
+  what only undo has stays until the mod is opened and saved again (`PartProject.Save`). Up to 0.6.8 each save counted anew: the open parts then named other pieces.
 - `vcs-sources/parts-files.json` lists what the Part Editor wrote; the rest of the mod is other editors' and is kept on
   the next save. Models without the livery: `vcs-sources/livery-base/`. Engine sound: `vcs-sources/engine-sound.json`.
 - An add-on car has handling and, for three at a time, an engine sound of its own since 0.6.4 (below); before, both were the donor's.
@@ -1081,7 +1101,22 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 
 ### Liveries (livery.rs, Livery Editor), 2026-12-18
 
-- The game's only stock liveries are the golf caddies' (`caddy_*_livery(_hi/_mid).zft`, vehicles_utility.rpf): kit
+- **The tuning shops' liveries can be replaced one by one** (2026-12-24, issue 1) **[seen in game]**: Elegy (both slots), Burrito, Infernus Classic and Outlaw, built in
+  the app; the same cars' other liveries and plain recipes stay stock.
+  - A part (`0CAEF606`, vehicleinfo.zmt) in slot `805D8F10` ("picture") or `46268FEE` ("design", in colours of the buyer's choice) lists a `44CC9D8C`, whose `5EB5E655` names
+    a look: `B07176AB` in the car's own vehicleinfostr.zmt (`B411FA7E[<look>]`). The part's `73B59518` is the shop's item, `5F648F4F` is not 0 when shops sell it.
+  - The look's textures (name64, lowest byte first): **`5985B36D` is the picture** in full colour (BC1, sRGB); `4363C5D0` (picture slot) and `8AA8268C` (design slot) are
+    **masks** (BC7, linear). Of a mask, red 128 is the zone's colour, 128 to 255 goes over to the picture; blue is the zone (8 is zone 0, steps of 16), green the tone.
+    790e7ae74f998cd9 (4 x 4, 128 128 8) shows nothing of its layer, af7fe166c575ae7a (255 128 8) the picture everywhere.
+  - Bits, one a zone: `3B97F9DA` the zone is the car's own paint, `0CA3D8DD` it takes the picture, `825BDF52` it blends, `75C34D79` it has three tones. The Elegy's Pixel
+    Overdose took a picture only with these set.
+  - **Designs without a picture stay without one**: Twin Stripe Shaded (`5985B36D` is 0) showed none with every one of these values changed, so the app doesn't list them.
+  - Pictures lie on **UV set 30**. On 52 cars of every class no two panels share a place there (at most 0.06 of it).
+  - The app adds two textures of its own (`.new.png`) and points only that look at them (`.vcsadd`), so nothing of the game's is written over. A `.new.png` is sRGB: the
+    mask's 128 and 8 are written as 188 and 50.
+  - 5,733 looks; 2,475 livery parts are sold, on 327 vehicles; 419 take a picture (167 vehicles; 352 on the 147 the Livery Editor lists). `vicerpf liveries <game> <vehicle> -o x.json`.
+  - Shop names: catalog_sp.zmt `50B297C8` (item) -> `063FA3F2` -> `C9B8217D` of type `73186832` -> text keys in idb_vehiclemod.zldbmt and global.zldbmt.
+- As meshes, the game's only stock liveries are the golf caddies' (`caddy_*_livery(_hi/_mid).zft`, vehicles_utility.rpf): kit
   elements in a part whose slot is joaat("livery") 0x805D8F10, drawn by shader 0x4D2B05E7 with params 346394ea,
   7d4f12e2, 84c69350, 58b6e707 all naming one BC7 logo sheet with alpha **[offline]**. A spawned caddy has no livery
   part (lv3), so the stock logo was never seen in game.

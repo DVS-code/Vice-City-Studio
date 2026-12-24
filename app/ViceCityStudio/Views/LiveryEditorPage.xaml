@@ -136,6 +136,8 @@
                         </Border>
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12" x:Name="PicturesCard">
                             <StackPanel Spacing="8">
+                                <ComboBox x:Name="ForBox" Header="Livery for" HorizontalAlignment="Stretch" SelectionChanged="For_SelectionChanged"
+                                          Visibility="Collapsed" ToolTipService.ToolTip="Every car of this model, or only those that wear the shop livery you pick."/>
                                 <TextBlock Text="Pictures" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="CarText" Style="{StaticResource MutedTextStyle}" Text="Pick a car" TextWrapping="Wrap"/>
                                 <ListView x:Name="LayerList" SelectionMode="Single" MaxHeight="220" SelectionChanged="Layer_SelectionChanged">

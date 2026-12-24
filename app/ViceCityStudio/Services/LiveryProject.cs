@@ -46,32 +46,38 @@ public sealed record LiveryLayer
 
 /// <summary>
 /// A car's livery in a mod: its picture layers, and the store texture its picture goes into once built (kept so a
-/// rebuild reuses it). Saved as <c>liveries/&lt;vehicle&gt;.json</c> with the pictures copied to <c>liveries/assets</c>.
+/// rebuild reuses it). Saved as <c>liveries/&lt;vehicle&gt;.json</c>, or <c>&lt;vehicle&gt;@&lt;look&gt;.json</c> in the place of a shop livery,
+/// with the pictures copied to <c>liveries/assets</c>.
 /// </summary>
 public sealed class LiveryProject
 {
     public const int CurrentVersion = 2;
     public int Version { get; init; } = CurrentVersion;
     public string Vehicle { get; init; } = "";
+    /// <summary>The shop livery it takes the place of (<see cref="ShopLivery.Look"/>); null: it is printed on every car of the model.</summary>
+    public string? Look { get; init; }
     public List<LiveryLayer> Layers { get; init; } = new();
     /// <summary>The pictures go on the windows' glass too.</summary>
     public bool Windows { get; set; }
     /// <summary>The store texture the picture goes into (16 hex digits) and its store, once built.</summary>
     public string? Texture { get; set; }
     public string? Store { get; set; }
+    /// <summary>The same of a shop livery's mask, which says where the picture shows.</summary>
+    public string? Mask { get; set; }
+    public string? MaskStore { get; set; }
     /// <summary>The files the last build wrote, relative to the mod's folder.</summary>
     public List<string> Built { get; set; } = new();
 
-    public static string FileOf(string folder, string vehicle) => Path.Combine(folder, "liveries", $"{vehicle}.json");
+    public static string FileOf(string folder, string vehicle, string? look = null) => Path.Combine(folder, "liveries", $"{vehicle}{(look == null ? "" : "@" + look)}.json");
 
-    public static async Task<LiveryProject> LoadAsync(string folder, string vehicle)
+    public static async Task<LiveryProject> LoadAsync(string folder, string vehicle, string? look = null)
     {
-        var file = FileOf(folder, vehicle);
-        if (!File.Exists(file)) return new() { Vehicle = vehicle };
+        var file = FileOf(folder, vehicle, look);
+        if (!File.Exists(file)) return new() { Vehicle = vehicle, Look = look };
         try
         {
             var project = JsonSerializer.Deserialize<LiveryProject>(await File.ReadAllTextAsync(file), Options) ?? new();
-            if (project.Vehicle != vehicle) return new() { Vehicle = vehicle };
+            if (project.Vehicle != vehicle || project.Look != look) return new() { Vehicle = vehicle, Look = look };
             if (project.Version < 2)
             {
                 // version 1 was a draft (a material slot, no build): its pictures go on both sides, in the middle
@@ -83,7 +89,7 @@ public sealed class LiveryProject
         catch (JsonException ex)
         {
             App.Log($"livery: {file}: {ex.Message}");
-            return new() { Vehicle = vehicle };
+            return new() { Vehicle = vehicle, Look = look };
         }
     }
 
@@ -93,7 +99,7 @@ public sealed class LiveryProject
 
     public async Task SaveAsync(string folder)
     {
-        var file = FileOf(folder, Vehicle);
+        var file = FileOf(folder, Vehicle, Look);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var assets = Path.Combine(folder, "liveries", "assets");
         Directory.CreateDirectory(assets);
@@ -115,13 +121,14 @@ public sealed class LiveryProject
         await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Options));
     }
 
-    /// <summary>Whether another car's livery in the mod uses this picture.</summary>
+    /// <summary>Whether another livery in the mod uses this picture.</summary>
     private bool InUseByOther(string folder, string picture)
     {
         var name = Path.GetFileName(picture);
+        var own = Path.GetFileName(FileOf(folder, Vehicle, Look));
         foreach (var other in Directory.EnumerateFiles(Path.Combine(folder, "liveries"), "*.json"))
         {
-            if (Path.GetFileNameWithoutExtension(other).Equals(Vehicle, StringComparison.OrdinalIgnoreCase)) continue;
+            if (Path.GetFileName(other).Equals(own, StringComparison.OrdinalIgnoreCase)) continue;
             try { if (File.ReadAllText(other).Contains(name, StringComparison.OrdinalIgnoreCase)) return true; }
             catch (IOException) { return true; }
         }

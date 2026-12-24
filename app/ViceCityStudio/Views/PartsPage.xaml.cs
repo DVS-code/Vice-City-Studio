@@ -1798,7 +1798,7 @@ public sealed partial class PartsPage : Page
                 Result(InfoBarSeverity.Error, "The game would not take this", wrong);
                 return null;
             }
-            await Task.Run(() => project.Save(Path.Combine(build, PartProject.FileName), _paint, addOn));
+            await Task.Run(() => project.Save(Path.Combine(build, PartProject.FileName), _paint, addOn, again ? folder : null));
             await ProjectFolder.ReplaceAsync(folder, false, stage => Task.Run(() => MoveFolder(build, stage)));
             App.Log($"parts: saved {project.Vehicle} to {folder}");
             if (wheels != null && !open) wheels.Forget(project.Vehicle);

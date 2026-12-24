@@ -531,22 +531,30 @@ public sealed class PartProject
 
     // Split GLBs are normally in the disposable converter cache. Keep the exact
     // inputs beside the project so converting a second car cannot change this one.
-    public void Save(string path, string? paint, string? addOn = null)
+    /// <param name="replaces">the mod's folder that the saved one takes the place of, or null. The open parts still name the files in it,
+    /// so each keeps its name, and what undo can bring back stays too (until the mod is opened and saved again).</param>
+    public void Save(string path, string? paint, string? addOn = null, string? replaces = null)
     {
+        static bool IsKept(PartState p) => p is { Source.FromGame: false, Whole: true };
         var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        PartState Keep(PartState part)
+        var old = replaces == null ? null : Path.GetFullPath(Path.Combine(replaces, "vcs-sources"));
+        var stay = Parts.Concat(_undo.SelectMany(u => u.Parts)).Concat(_redo.SelectMany(r => r)).Where(IsKept).Select(p => p.Source!.From)
+            .Where(f => old != null && old.Equals(Path.GetDirectoryName(Path.GetFullPath(f)), StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var names = stay.Select(f => Path.GetFileName(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int next = 0;
+        string KeepFile(string from, string? name = null)
         {
-            if (part.Source is not { FromGame: false } source || !part.Whole) return part;
-            if (!kept.TryGetValue(source.From, out var relative))
-            {
-                relative = $"vcs-sources/{kept.Count:D4}.glb";
-                var to = Path.Combine(Path.GetDirectoryName(path)!, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(source.From, to);
-                kept.Add(source.From, relative);
-            }
-            return part with { Source = source with { From = relative } };
+            while (name == null)
+                if (names.Add($"{next++:D4}.glb")) name = $"{next - 1:D4}.glb";
+            var to = Path.Combine(Path.GetDirectoryName(path)!, "vcs-sources", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(from, to);
+            return kept[from] = $"vcs-sources/{name}";
         }
+        // one that only undo has may be gone already: that is no reason not to save
+        foreach (var f in stay.Where(File.Exists)) KeepFile(f, Path.GetFileName(f));
+        PartState Keep(PartState part) => !IsKept(part) ? part
+            : part with { Source = part.Source! with { From = kept.GetValueOrDefault(part.Source.From) ?? KeepFile(part.Source.From) } };
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;

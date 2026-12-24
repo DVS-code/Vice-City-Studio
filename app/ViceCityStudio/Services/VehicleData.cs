@@ -70,7 +70,8 @@ public static class VehiclePaint
                 common.Copies.Add(new(Items, $"{like.Puts:X8}:{PutKind}", $"{puts:X8}", new(StringComparer.Ordinal) { [PaletteOf] = DataChanges.Hash(Name("palette")) }, new(StringComparer.Ordinal)));
                 common.Copies.Add(new(Items, $"{like.Part:X8}", $"{part:X8}", new(StringComparer.Ordinal), new(StringComparer.Ordinal) { [Puts] = new[] { DataChanges.Hash(puts) } }));
                 foreach (var p in layer.Where(p => !p.Tint).Select(p => p.Slot).Distinct()) put[p] = part;
-                if (layer.FirstOrDefault(p => p.Tint && p.Palette == near.Palette) is { } tint) put[tint.Slot] = tint.Part;
+                // black has five: its own, and those of four paints that change colour with the light, which all put the same thing on
+                if (layer.Where(p => p.Tint && p.Palette == near.Palette).MinBy(p => layer.Count(o => o.Puts == p.Puts)) is { } tint) put[tint.Slot] = tint.Part;
             }
             // what stands for a bright paint in the game's own versions is darker than the paint
             var l = new[] { r, g, b }.Select(v => ToLinear(v / 255.0)).ToArray();

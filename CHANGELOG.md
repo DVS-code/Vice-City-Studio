@@ -1,3 +1,21 @@
+## 0.6.9 - 2026-12-24
+
+Installed mods take megabytes instead of up to 109 GB, and the liveries of the tuning shops can be replaced with your own.
+
+**Installed mods**
+
+- **Installed mods take about a thousandth of the room**: five car mods that filled 109 GB now take about 126 MB, and each installs in under a minute. Only what is new is kept in the mods folder; the rest comes from the game's own files while you play. Press **Build again** in the Mod Manager to free the room of the mods you have. See [Room on the drive](docs/13-mods.md#room-on-the-drive)
+- Tested with larp-more-better. If another program that runs the game has trouble with it, **Install mods as full copies of the game's archives** in Game Setup goes back to how it was.
+
+**Livery Editor**
+
+- **Replace a shop livery**: choose one of the car's liveries from the tuning shops under **Livery for** and put your own pictures in its place. Only cars you give that livery wear it, and the paint can still be any colour. The list has 352 liveries on 147 cars. See [Livery Editor](docs/09-livery.md#replacing-a-shop-livery)
+
+**Part Editor**
+
+- **Paint colour**: fixed black and near-black cars coming out glittering orange in the game. If you made one, open it, save it and install it again
+- Fixed "A converted source file is missing" when you saved a converted car, removed or added parts, and saved again. The first save gave the car's files new numbers, but the open editor kept the old ones. You can now go on saving, and undo brings back removed parts after a save too
+
 ## 0.6.8 - 2026-12-24
 
 Paint a car in any colour and its whole livery as one picture, put a banner on the windscreen, and use imported rims in three colours.

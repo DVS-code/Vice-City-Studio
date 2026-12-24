@@ -103,5 +103,4 @@ Select an object and press **Export model**, then pick a folder. It works at eve
 ## What to know
 
 - The collision of buildings and of the ground is in files of its own and stays where it was: a moved house leaves an invisible one behind, and you walk through the new one. You can take the old one out (see [Taking collision out](#taking-collision-out)). Trees, street furniture and other small objects bring theirs along.
-- The map's archive is 76 GB. The first map mod you install makes a second, changed copy of it, so that much must be free on the drive of the mods folder. That takes a few minutes. Later installs change only what they need in that copy and take seconds.
 - The work folder grows as you look around, because the models are kept there. It can be deleted at any time; [Game Setup](02-setup.md) says where it is.

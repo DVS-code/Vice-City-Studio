@@ -63,7 +63,6 @@ With a Forza car, **Configure** has a card **Engine sound**. It picks the sound 
 - A car with Forza's exhaust upgrades first takes the place of an engine only one car has and that has upgrades too, since no spare engine has them. That car gets your game car's old sound instead, and saving tells you which car it is. When those are all in use, it goes on a spare engine with one exhaust sound.
 - A car [added as a new car](18-add-on-vehicles.md) has a sound of its own, for up to three such cars at a time. After that, the game car it is built on sounds the same.
 - Afterwards the recordings are in the mod like any others: open it in the [Sound Editor](07-sounds.md) to make them louder or replace one.
-- The game's sounds are 28 GB, and installing makes a changed copy of them: that much must be free on the drive of the mods folder.
 - Tested in the game on a few cars, including on a spare engine.
 
 ## Cars made for FiveM (GTA V)

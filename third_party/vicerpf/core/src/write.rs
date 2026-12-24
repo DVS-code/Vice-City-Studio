@@ -289,6 +289,8 @@ struct Item {
     raw: RawValues,
     /// the original entry's stored bytes (offset, length in the archive), or new stored bytes
     src: Result<(u64, u64), Vec<u8>>,
+    /// a changed nested archive in pieces, and its length: in place of `src` (`pieces`)
+    nested: Option<(Vec<crate::thin::Piece>, u64)>,
     size: u64,
     ty: Option<u8>,
     align: u64,
@@ -312,6 +314,40 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     let spare = if a.base == 0 { SPARE } else { 0 };
     let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, &deps, spare)?;
     Ok((toc_bytes, items, offsets))
+}
+
+/// `a` with `changes` as stretches of its file and bytes of its own (`thin`), the same as `rebuild` writes. `nested`: the
+/// archives in it that change, as this gave them, each with a change of the same name and type and no bytes.
+pub fn pieces(exe: &Exe, a: &Archive, changes: Vec<Change>, mut nested: HashMap<(u64, Option<u8>), Vec<crate::thin::Piece>>) -> Result<Vec<crate::thin::Piece>> {
+    use crate::thin::{Piece, Sink};
+    let (toc, mut items, runs, deps) = items_of(exe, a, changes, false)?;
+    for it in items.iter_mut().filter(|it| matches!(&it.src, Err(b) if b.is_empty())) {
+        let Some(name) = it.raw.iter().find(|r| r.0 == COL_NAME).map(|r| rd64(&r.1, 0)) else { continue };
+        let Some(mut p) = nested.remove(&(name, it.ty)) else { continue };
+        ensure!(it.raw.iter().all(|r| r.0 != COL_CHUNKS), "{}: entry {name:016x}: an archive stored in chunks", a.label);
+        let n: u64 = p.iter().map(Piece::len).sum();
+        p.push(Piece::Zeros(n.next_multiple_of(16) - n));
+        it.size = n;
+        it.nested = Some((p, n.next_multiple_of(16)));
+    }
+    ensure!(nested.is_empty(), "{}: a nested archive that no change names", a.label);
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, &deps, if a.base == 0 { SPARE } else { 0 })?;
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| offsets[i]);
+    let mut pos = toc_bytes.len() as u64;
+    let mut out = vec![Piece::Bytes(toc_bytes)];
+    for i in order {
+        ensure!(offsets[i] >= pos, "layout error: entry at 0x{:X} before 0x{pos:X}", offsets[i]);
+        out.push(Piece::Zeros(offsets[i] - pos));
+        pos = offsets[i] + stored_len(&items[i]);
+        let it = &mut items[i];
+        match (it.nested.take(), &mut it.src) {
+            (Some((p, _)), _) => out.extend(p),
+            (None, Ok((off, len))) => out.game(a.base + *off, *len)?,
+            (None, Err(b)) => out.push(Piece::Bytes(std::mem::take(b))),
+        }
+    }
+    Ok(out)
 }
 
 /// What `a` with `changes` holds: its old TOC (as the items' arrays name it), the items, the runs of its
@@ -401,7 +437,7 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>, dry: bool) -> Result<P
     let mut jobs: Vec<(usize, u64, RawValues, Change, Form, u64)> = Vec::new();
     let later = |items: &mut Vec<Item>, jobs: &mut Vec<_>, raw: RawValues, c: Change, form: Form, align: u64| {
         jobs.push((items.len(), c.name, raw, c, form, align));
-        items.push(Item { raw: Vec::new(), src: Ok((0, 0)), size: 0, ty: None, align });
+        items.push(Item { raw: Vec::new(), src: Ok((0, 0)), nested: None, size: 0, ty: None, align });
     };
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
@@ -435,7 +471,7 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>, dry: bool) -> Result<P
             *f = form;
         }
         match c {
-            None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
+            None => items.push(Item { raw, src: Ok((e.offset, e.stored)), nested: None, size: e.size, ty: e.ty, align }),
             Some(c) => {
                 let mut raw = raw;
                 if let Some(want) = wants.get(&(e.name, e.ty)) {
@@ -645,6 +681,7 @@ pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write
 }
 
 fn stored_len(it: &Item) -> u64 {
+    if let Some((_, n)) = &it.nested { return *n; }
     match &it.src { Ok((_, n)) => *n, Err(b) => b.len() as u64 }
 }
 
@@ -717,7 +754,7 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &(dyn Fn(u64) -> boo
         }
         raw.push((COL_CHUNKS, v));
     }
-    Ok(Item { raw, src: Err(stored), size, ty: c.ty, align: alignment })
+    Ok(Item { raw, src: Err(stored), nested: None, size, ty: c.ty, align: alignment })
 }
 
 /// The rows of columns `js`, whose values start at `base` in the TOC, then their out-of-line data in

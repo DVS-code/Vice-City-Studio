@@ -1,7 +1,8 @@
 # Livery Editor
 
 Puts your own pictures on a car's paint: stripes, numbers, logos, a whole wrap. The pictures are printed on the car's
-own models, so every car of that model in the game wears the livery.
+own models, so every car of that model in the game wears the livery. Or they take the place of
+[one livery the tuning shops sell](#replacing-a-shop-livery), so only the cars you put it on wear it.
 
 1. Pick a car on the left.
 2. **Add picture** and choose a PNG (a picture with a clear background works best).
@@ -18,6 +19,21 @@ only that layer as a PNG of the same size, clear where the car's paint should sh
 layout on its own side, nothing to place. Change the PNG later, add it again and delete the old one.
 
 The hood, the roof and the trunk are seen from above, with the nose on the left: turn a word there so that it reads from where people stand.
+
+## Replacing a shop livery
+
+**Livery for**, above the pictures, lists the car's liveries from the tuning shops by the names the shops show. Pick one, add your pictures
+and build as usual. After installing, put that livery on the car at a tuning shop, and it shows yours.
+
+- Only cars with that livery show it. Any other livery, or none, looks as before, and so do all other cars.
+- The paint shows wherever you have no picture, so the car can still be painted any colour.
+- Each shop livery has pictures of its own, so you can replace several on one car in one mod. Those you did are marked **(yours)**.
+- Cars in traffic that come with that livery wear yours too.
+- **Remove from mod**, then install again, and the shop's own is back.
+
+The list has only liveries with a picture of their own: 352 of them, on 147 cars. Stripes and other plain designs in colours you choose at the shop can't be replaced.
+When the box isn't there, the car has none. That is so for every car you converted. **On the windows too** isn't there either: the shops' liveries are on the paint only.
+Your pictures are laid out for the car as it is sold. On parts you add at a shop, such as spoilers and bumpers, they can be missing or cut off.
 
 ## Settings
 
@@ -78,6 +94,8 @@ Good to know:
   both write the car's models. Make the livery in another mod. Liveries of different cars can share a mod.
 - Each livery is a new picture of its own, 2048 by 2048 pixels. No picture of the game goes for it, and liveries of several mods can be used together. One you made with an earlier version gets this when you build it again.
 - **Remove from mod** takes the livery out of the mod again. Install the mod once more and the car is plain.
+- A livery that [replaces a shop livery](#replacing-a-shop-livery) leaves the car's models alone. It also shows from far away, the small labels
+  stay, and it can be in one mod with parts you changed in the Part Editor.
 - A livery is made for one car model. Cars of other mods are not supported yet.
 
 ## Cars you converted

@@ -85,6 +85,8 @@
                         <Button Content="Open loader log" Click="OpenLog_Click"/>
                     </StackPanel>
                     <InfoBar x:Name="LoaderStatus" IsOpen="True" IsClosable="False"/>
+                    <CheckBox x:Name="FullCopiesBox" Content="Install mods as full copies of the game's archives" Click="FullCopies_Click"
+                              ToolTipService.ToolTip="Takes over 100 GB; only for when small installs give trouble"/>
                 </StackPanel>
             </Border>
 

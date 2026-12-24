@@ -66,6 +66,9 @@ public sealed class AppSettings
     /// <summary>Map Editor: own models take over props the maps place, instead of being add-ons (for hosts without Vice City Studio's mod loader).</summary>
     public bool OwnModelsTakeOverProps { get; set; }
 
+    /// <summary>Installed mods are full copies of the game's archives, not only what is new in them (<see cref="Vicerpf.Small"/>).</summary>
+    public bool FullCopies { get; set; }
+
     /// <summary>The accent colour as #RRGGBB; empty for Windows' own.</summary>
     public string AccentColor { get; set; } = "";
 

@@ -1104,6 +1104,138 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     Ok(json!({ "entries": done, "texture": plan.texture, "picture": plan.texture_out, "views": views_json(&f), "reach": reach }))
 }
 
+/// The UV set the shops' liveries are laid out in: every outer panel has a place of its own there.
+const WRAP_UV: usize = 30;
+/// How far a wrap's colours reach past the panels' edges, in texels of 2048: the smaller copies of a picture mix neighbours.
+const BLEED: usize = 12;
+
+/// A mask's red where the picture shows and where the car's paint does, and its green and blue. The game reads a mask as plain
+/// numbers; the mod's texture is an sRGB one, so these are what comes out as 255, 128, 128 and 8 (the first design).
+const WRAP_ON: f32 = 255.0;
+const WRAP_OFF: f32 = 128.0;
+const WRAP_GB: [f32; 2] = [128.0, 8.0];
+
+fn mask_of(cover: f32) -> image::Rgba<u8> {
+    let put = |v: f32| (to_screen(v / 255.0) * 255.0).round().clamp(0.0, 255.0) as u8;
+    image::Rgba([put(WRAP_OFF + (WRAP_ON - WRAP_OFF) * cover), put(WRAP_GB[0]), put(WRAP_GB[1]), 255])
+}
+
+/// The plan's pictures as a shop's livery has them: a picture in the car's own livery layout (`WRAP_UV`), and the mask of where it
+/// shows. The models stay as they are: the look of the car's that names the two shows them.
+pub fn wrap(reader: &Reader, game: &Path, plan: &Plan, picture: &Path, mask: &Path) -> Result<Value> {
+    ensure!(plan.layers.iter().any(|l| l.enabled), "the livery has no pictures");
+    let entry = plan.entries.first().context("no models")?;
+    let (x, _) = Model::open_from(reader, game, entry, None)?;
+    let (f, meshes) = (frame(&x)?, meshes_of(&x, 0)?);
+    // twice as fine as the texture, as a view's place in it is about as large as the panel's in the layout
+    let views = compose(&f, &plan.layers, plan.size * 2)?;
+    let tris = painted(&x, 0, &meshes, false);
+    let w = Wrap::of(&f, &tris, &meshes, plan.size as usize);
+    ensure!(w.panels > 0, "this car's paint has no livery layout, so the shops' liveries are not on it");
+    let (img, on, shown) = w.print(&f, &views);
+    ensure!(shown > 0, "none of the pictures is on the car's paint");
+    for (p, i) in [(picture, &img), (mask, &on)] {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        i.save(p).with_context(|| format!("writing {}", p.display()))?;
+    }
+    Ok(json!({ "picture": picture, "mask": mask, "panels": w.panels, "shown": shown, "shared": w.shared }))
+}
+
+/// Where on the car each texel of its livery layout is.
+struct Wrap {
+    n: usize,
+    /// the view that prints it and its place on the car
+    at: Vec<Option<(u8, [f32; 3])>>,
+    /// how many texels are on a panel, and the share of them that a second panel elsewhere on the car has too
+    panels: usize,
+    shared: f32,
+}
+
+impl Wrap {
+    fn of(f: &Frame, tris: &[(usize, [u32; 3])], meshes: &HashMap<usize, Mesh>, n: usize) -> Self {
+        let mut at: Vec<Option<(u8, [f32; 3])>> = vec![None; n * n];
+        let mut twice = vec![false; n * n];
+        let depth = Depth::of(f, &in_views(f, tris, meshes));
+        // what is seen first; then what is behind that (under a wing, in a shut line), where the layout is still free
+        for seen in [true, false] {
+            for (g, t) in tris {
+                let m = &meshes[g];
+                let p = t.map(|v| m.pos[v as usize]);
+                let normal = ms::unit(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])));
+                let Some(k) = f.view_of(normal) else { continue };
+                if depth.sees(f, k, &p) != seen {
+                    continue;
+                }
+                let [Some(a), Some(b), Some(c)] = t.map(|v| m.uv_at(v as usize, WRAP_UV)) else { continue };
+                raster([a, b, c].map(|u| [u[0] * n as f32, u[1] * n as f32]), n, n, |x, y, w| {
+                    let q: [f32; 3] = std::array::from_fn(|i| w[0] * p[0][i] + w[1] * p[1][i] + w[2] * p[2][i]);
+                    let i = y * n + x;
+                    match at[i] {
+                        None => at[i] = Some((k as u8, q)),
+                        Some((_, o)) if seen && (0..3).map(|j| (o[j] - q[j]).powi(2)).sum::<f32>() > 0.15 * 0.15 => twice[i] = true,
+                        _ => {}
+                    }
+                });
+            }
+        }
+        let panels = at.iter().flatten().count();
+        Wrap { n, at, panels, shared: twice.iter().filter(|t| **t).count() as f32 / panels.max(1) as f32 }
+    }
+
+    /// The five views' picture `views` in this layout, its mask, and how many texels show some of it.
+    fn print(&self, f: &Frame, views: &image::RgbaImage) -> (image::RgbaImage, image::RgbaImage, usize) {
+        let (n, s) = (self.n, views.width() as f32);
+        let mut texels: Vec<Option<[f32; 4]>> = self
+            .at
+            .iter()
+            .map(|a| {
+                let (k, p) = (*a)?;
+                let uv = f.uv(k as usize, p);
+                Some(bilinear(views, uv[0] * s - 0.5, uv[1] * s - 0.5))
+            })
+            .collect();
+        let shown = texels.iter().flatten().filter(|c| c[3] > 127.0).count();
+        // past the edges of the panels: what is next to them
+        spread(&mut texels, n, (BLEED * n / 2048).max(2));
+        let mask = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| mask_of(texels[y as usize * n + x as usize].map_or(0.0, |c| c[3] / 255.0)));
+        // the colour where nothing shows: that of the picture beside it, or its edge would be dark
+        let mut colours: Vec<Option<[f32; 4]>> = texels.into_iter().map(|c| c.filter(|c| c[3] > 0.5)).collect();
+        spread(&mut colours, n, (BLEED * n / 2048).max(2));
+        let img = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| {
+            let c = colours[y as usize * n + x as usize].unwrap_or([0.0; 4]);
+            image::Rgba([c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, 255])
+        });
+        (img, mask, shown)
+    }
+}
+
+/// Gives the empty cells beside full ones the mean of those, `by` times.
+fn spread(cells: &mut [Option<[f32; 4]>], n: usize, by: usize) {
+    let beside = |i: usize| {
+        let (x, y) = (i % n, i / n);
+        [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (y > 0).then(|| i - n), (y + 1 < n).then(|| i + n)].into_iter().flatten()
+    };
+    let mut edge: Vec<usize> = (0..n * n).filter(|&i| cells[i].is_none() && beside(i).any(|j| cells[j].is_some())).collect();
+    for _ in 0..by {
+        let made: Vec<(usize, [f32; 4])> = edge
+            .iter()
+            .map(|&i| {
+                let of: Vec<[f32; 4]> = beside(i).filter_map(|j| cells[j]).collect();
+                (i, std::array::from_fn(|k| of.iter().map(|c| c[k]).sum::<f32>() / of.len() as f32))
+            })
+            .collect();
+        for &(i, c) in &made {
+            cells[i] = Some(c);
+        }
+        let mut next: Vec<usize> = made.iter().flat_map(|(i, _)| beside(*i)).filter(|&j| cells[j].is_none()).collect();
+        next.sort_unstable();
+        next.dedup();
+        edge = next;
+    }
+}
+
 /// Points the picture parameters of shader `index` of the drawable's group at texture `hash`. A shader's texture
 /// entry: its parameter slots at +0x10, each to its texture at +0x30, which holds the hash at +8 (as map.rs
 /// `set_diffuse`); every slot of a vehicle's shaders has a texture of its own (bogan_hi), so no other shader changes.
@@ -1251,6 +1383,32 @@ mod tests {
         assert!(((a[0] - b[0]).abs() - (a[1] - c[1]).abs()).abs() < 1e-5);
         // the patch is below every view
         assert!(VIEWS.iter().all(|v| v.1[3] <= PATCH[1]));
+    }
+
+    /// The pictures go where the panels are in the shops' layout, a little past their edges, and the paint shows elsewhere.
+    #[test]
+    fn a_wrap_has_the_picture_on_its_panels_and_the_paint_elsewhere() {
+        let (f, n) = (car(), 64);
+        // two panels: 8 texels of the left side's middle, where the picture is, and 8 of the right side's, where none is
+        let mut at = vec![None; n * n];
+        for y in 10..18 {
+            for x in 10..18 {
+                at[y * n + x] = Some((0u8, [-1.0, 0.0, 0.7]));
+                at[y * n + x + 30] = Some((1u8, [1.0, 0.0, 0.7]));
+            }
+        }
+        let w = Wrap { n, at, panels: 128, shared: 0.0 };
+        let s = 512;
+        let views = image::RgbaImage::from_fn(s, s, |_, y| if y < (0.3 * s as f32) as u32 { image::Rgba([200, 10, 20, 255]) } else { image::Rgba([0; 4]) });
+        let (img, mask, shown) = w.print(&f, &views);
+        assert_eq!(shown, 64);
+        // red at 255 shows the picture, at 128 the paint; the texture is an sRGB one, so 128 is written as 188
+        assert_eq!((mask.get_pixel(13, 13).0, mask.get_pixel(43, 13).0), ([255, 188, 50, 255], [188, 188, 50, 255]));
+        assert_eq!(img.get_pixel(13, 13).0, [200, 10, 20, 255]);
+        // two texels past the edge are the panel's, the third is not
+        assert_eq!([19, 20].map(|x| mask.get_pixel(x, 13)[0]), [255, 188]);
+        assert_eq!(img.get_pixel(21, 13).0, [200, 10, 20, 255], "the colour goes on where the picture ends, so its edge isn't dark");
+        assert_eq!(mask.get_pixel(60, 60)[0], 188);
     }
 
     #[test]

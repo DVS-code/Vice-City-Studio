@@ -2,10 +2,11 @@
 // store rpf\data\ttdb\ui\x.ttpf, then the stand-in title image, whose CreateFileW of a path below its
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
-// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [name of the stand-in image [byhand|late]]
+// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [name of the stand-in image [byhand|late|stale|bare]]
 #include <windows.h>
 #include <cstdio>
 #include <string>
+#include "small_test.h"
 
 static const std::wstring sep(1, static_cast<wchar_t>(0x5C));
 
@@ -87,11 +88,20 @@ int wmain(int argc, wchar_t** argv) {
     put(dir + sep + L"game" + sep + L"pack" + sep + L"p" + sep + store, "PACKSTORE");
     put(dir + sep + L"rpf" + sep + L"gone.rpf", "GONE");
     put(dir + sep + L"game" + sep + L"gone.rpf", "GAMEGONE");
+    // small rebuilt files, two that are good; stale: the game file of one has changed since; bare: one lost its map. Then neither
+    // may be used
+    small_test::Small small, other2;
+    std::wstring mode = argc > 3 ? argv[3] : L"";
+    bool spoilt = mode == L"stale" || mode == L"bare";
+    bool made = small.put(dir, L"small.rpf") && other2.put(dir, L"small2.rpf");
+    if (mode == L"bare") made = made && DeleteFileW((dir + sep + L"rpf" + sep + L"small2.rpf:vcsmap").c_str());
+    if (mode == L"stale") put(dir + sep + L"game" + sep + L"small2.rpf", "CHANGED");
+    if (!made) printf("FAIL: the small files were not made (error %lu)\n", GetLastError());
     // Vice City Studio: the game folder for the host's own opens (Darner opens DirectStorage files by their PC path)
     SetEnvironmentVariableW(L"DARNER_GAME_DIR", (dir + sep + L"game").c_str());
     // byhand: the image is mapped as a port may, without the system's loader; late: so, and then the mods are loaded and the
     // title runs at once, as under larp-more-better (the loader has to be in when LoadLibrary returns)
-    bool byHand = argc > 3, late = argc > 3 && wcscmp(argv[3], L"late") == 0;
+    bool late = mode == L"late", byHand = late || mode == L"byhand";
     std::wstring image = dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll");
     HMODULE game = late ? mapByHand(image) : nullptr;
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
@@ -126,7 +136,12 @@ int wmain(int argc, wchar_t** argv) {
     bool host = ha == "MOD" && hl == "MOD" && hp == "PACKSTORE" && hw == "ORIG";
     printf("host opens: common.rpf read %s (long-path form %s), the pack's store read %s, common.rpf opened for writing read %s: %s\n",
            ha.c_str(), hl.c_str(), hp.c_str(), hw.c_str(), host ? "ok" : "WRONG");
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched && host;
+    std::string wrong = "not made";
+    if (made && !spoilt) wrong = small_test::check(dir + sep + L"game" + sep + L"small.rpf", small);
+    if (made && spoilt) wrong = first(open(L"small.rpf")) == small.game.substr(0, 15) && first(open(L"small2.rpf")) == (mode == L"stale" ? "CHANGED" : other2.game.substr(0, 15)) ? "" : "used all the same";
+    bool smallOk = wrong.empty();
+    printf("small files: %s%s\n", smallOk ? spoilt ? "none used, as one is spoilt: ok" : "every read ok" : "WRONG: ", wrong.c_str());
+    bool ok = smallOk && a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched && host;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s\n",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     return ok ? 0 : 1;

@@ -32,6 +32,7 @@ public sealed partial class SetupPage : Page
         WorkFolderBox.Text = s.WorkFolder;
         ProjectsFolderBox.Text = s.ProjectsFolder;
         OwnModelsTakeOverBox.IsChecked = s.OwnModelsTakeOverProps;
+        FullCopiesBox.IsChecked = s.FullCopies;
         HostChoice.SelectedIndex = (int)s.Host;
         _loading = false;
         VersionText.Text = $"Version {Updates.Current}";
@@ -227,6 +228,13 @@ public sealed partial class SetupPage : Page
     {
         if (_loading) return;
         App.Settings.OwnModelsTakeOverProps = OwnModelsTakeOverBox.IsChecked == true;
+        Save();
+    }
+
+    private void FullCopies_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Settings.FullCopies = FullCopiesBox.IsChecked == true;
         Save();
     }
 

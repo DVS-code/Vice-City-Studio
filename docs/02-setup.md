@@ -26,6 +26,8 @@ The program you start the game with. **Darner** keeps its mods in `%LOCALAPPDATA
 
 The loader also runs the [scripts](09-scripts.md) and buttons of mods. An older loader in the folder is replaced when you install a mod.
 
+Installed mods take little room: only what is new in them is kept in the mods folder, and the loader takes the rest from the game's own files. **Install mods as full copies of the game's archives** goes back to complete copies, which can take over 100 GB. Use it only if the game has trouble with your mods without it, then press **Redeploy** in the [Mod Manager](13-mods.md#room-on-the-drive). Drives with exFAT or FAT32 always get full copies.
+
 **Open loader log** shows what the loader did in the last run. If it says that it registered and nothing more, the game was started in a way it doesn't know; send that file with your report.
 
 ## Map Editor

@@ -20,6 +20,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::{Platform, PLATFORMS};
+use vicerpf_core::thin::{Reader, Sink, Whole};
 
 const ZLIB: u64 = 8;
 
@@ -40,7 +41,7 @@ fn pad(w: u64) -> u64 {
     w >> 52
 }
 
-fn read_at(f: &mut std::fs::File, at: u64, len: usize) -> Result<Vec<u8>> {
+fn read_at(f: &mut Reader, at: u64, len: usize) -> Result<Vec<u8>> {
     f.seek(SeekFrom::Start(at))?;
     let mut b = vec![0u8; len];
     f.read_exact(&mut b)?;
@@ -65,8 +66,8 @@ impl Store {
 
     /// `open` for a store of one of `platforms`, the one whose magic it starts with.
     fn open_in(platforms: &[&'static Platform], path: &Path) -> Result<Store> {
-        let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let size = f.metadata()?.len();
+        let mut f = Reader::open(path)?;
+        let size = f.size();
         let magics = || platforms.iter().map(|p| format!("{} for {}", String::from_utf8_lossy(p.store_magic), p.name)).collect::<Vec<_>>().join(", ");
         let h = read_at(&mut f, 0, 0x18).with_context(|| format!("not a texture store ({})", magics()))?;
         let platform = platforms.iter().find(|p| h[..4] == p.store_magic[..]).map(|p| p.stores).with_context(|| format!("not a texture store ({})", magics()))?;
@@ -155,7 +156,7 @@ impl Store {
     }
 
     /// The decoded bytes of chunks `k` (stored, zlib, or BCPack of the texture's block format `mode`).
-    fn read(&self, f: &mut std::fs::File, k: Range<usize>, mode: Option<bcpack::format::Mode>) -> Result<Vec<u8>> {
+    fn read(&self, f: &mut Reader, k: Range<usize>, mode: Option<bcpack::format::Mode>) -> Result<Vec<u8>> {
         let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
         let mut out = Vec::new();
         for k in k {
@@ -184,7 +185,7 @@ impl Store {
     pub fn texture(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
         let (mut tex, k) = self.layout(t)?;
         let mode = bcpack::pixels::mode_from_dxgi(t.dxgi).map(|m| m.0);
-        tex.data = self.read(&mut std::fs::File::open(&self.path)?, k.clone(), mode)?;
+        tex.data = self.read(&mut Reader::open(&self.path)?, k.clone(), mode)?;
         Ok((tex, k))
     }
 
@@ -200,7 +201,7 @@ impl Store {
         let end = self.textures.iter().map(|x| x.vstart).filter(|&v| v > t.vstart).min().unwrap_or(u64::MAX);
         let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end)).min(self.words.len() - 1);
         let base = off(self.words[k0]);
-        let data = read_at(&mut std::fs::File::open(&self.path)?, base, (off(self.words[k1]) - base) as usize)?;
+        let data = read_at(&mut Reader::open(&self.path)?, base, (off(self.words[k1]) - base) as usize)?;
         let chunks = (1..self.words.len() - 1)
             .map(|k| {
                 let (w, next) = (self.words[k], self.words[k + 1]);
@@ -370,6 +371,11 @@ fn added(st: &Store, key: u64, m: &str, p: &Path, stored: bool) -> Result<Edit> 
 /// `st` with `edits` (from `edits`) into `out`: the header, table and index as they were but for the
 /// chunk words, every chunk in table order, each one not replaced copied as it is.
 pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
+    write_to(st, edits, &mut Whole { from: std::fs::File::open(&st.path)?, out })
+}
+
+/// `write`, into whatever takes stretches of the store and new bytes.
+pub fn write_to(st: &Store, edits: &[Edit], out: &mut dyn Sink) -> Result<()> {
     if edits.iter().any(|e| e.like.is_some()) {
         return write_more(st, edits, out);
     }
@@ -404,23 +410,19 @@ pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
     }
     ensure!(pos < 1 << 32, "the store would be {pos} bytes: the game reads a store's offsets in 32 bits");
     words[n - 1] = (st.words[n - 1] & !0xFF_FFFF) | pos >> 8;
-    let mut f = std::fs::File::open(&st.path)?;
+    let mut f = Reader::open(&st.path)?;
     let mut head = read_at(&mut f, 0, off(st.words[1]) as usize)?;
     for (i, w) in words.iter().enumerate() {
         head[0x10 + 8 * i..0x18 + 8 * i].copy_from_slice(&w.to_le_bytes());
     }
-    out.write_all(&head)?;
+    out.bytes(&head)?;
     for p in plan {
         match p {
-            Ok(r) => {
-                f.seek(SeekFrom::Start(r.start))?;
-                let n = std::io::copy(&mut (&mut f).take(r.end - r.start), out)?;
-                ensure!(n == r.end - r.start, "{} ended early", st.path.display());
-            }
+            Ok(r) => out.game(r.start, r.end - r.start).with_context(|| format!("copying from {}", st.path.display()))?,
             Err((i, j)) => {
                 let (e, c) = (&edits[i], &edits[i].chunks[j]);
-                out.write_all(c)?;
-                out.write_all(&vec![0; (off(words[e.k.start + j + 1]) - off(words[e.k.start + j])) as usize - c.len()])?;
+                out.bytes(c)?;
+                out.bytes(&vec![0; (off(words[e.k.start + j + 1]) - off(words[e.k.start + j])) as usize - c.len()])?;
             }
         }
     }
@@ -432,11 +434,11 @@ pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
 /// list between keys and last words stays. The last word is a texture's own in the package (357,064 of 357,067 keys have
 /// one, and 25 are of more than one key: likely a digest of the image), and the index reader takes nothing past the
 /// keys: an added one gets its key. The chunks after move by whole pages, in the file and in virtual space.
-fn write_more(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
+fn write_more(st: &Store, edits: &[Edit], out: &mut dyn Sink) -> Result<()> {
     let u32_at = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
     let u64_at = |d: &[u8], o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap());
     let n = st.words.len();
-    let mut f = std::fs::File::open(&st.path)?;
+    let mut f = Reader::open(&st.path)?;
     let old_first = vstart(st.words[1]) as usize;
     let first_at = off(st.words[1]);
     let head = read_at(&mut f, 0, 0x10)?;
@@ -545,15 +547,15 @@ fn write_more(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
     let last = *table.last().unwrap();
     table.push(word(pos, page, codec(last), pad(last)));
 
-    out.write_all(&head[..4])?;
-    out.write_all(&(words as u32).to_le_bytes())?;
-    out.write_all(&(u64_at(&head, 8) & !0xFF_FFFF_FFFF | page * 0x1000).to_le_bytes())?;
+    out.bytes(&head[..4])?;
+    out.bytes(&(words as u32).to_le_bytes())?;
+    out.bytes(&(u64_at(&head, 8) & !0xFF_FFFF_FFFF | page * 0x1000).to_le_bytes())?;
     for w in &table {
-        out.write_all(&w.to_le_bytes())?;
+        out.bytes(&w.to_le_bytes())?;
     }
-    out.write_all(&vec![0; (index_at - 0x10 - 8 * words as u64) as usize])?;
-    out.write_all(&idx)?;
-    out.write_all(&vec![0; gap as usize])?;
+    out.bytes(&vec![0; (index_at - 0x10 - 8 * words as u64) as usize])?;
+    out.bytes(&idx)?;
+    out.bytes(&vec![0; gap as usize])?;
     let mut i = 0;
     while i < chunks.len() {
         match chunks[i].from {
@@ -564,12 +566,11 @@ fn write_more(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
                     (end, i) = (end + 1, i + 1);
                 }
                 let len = off(st.words[end]) - off(st.words[k]);
-                f.seek(SeekFrom::Start(off(st.words[k])))?;
-                ensure!(std::io::copy(&mut (&mut f).take(len), out)? == len, "{} ended early", st.path.display());
+                out.game(off(st.words[k]), len).with_context(|| format!("copying from {}", st.path.display()))?;
             }
             From::Edit(e, j) => {
-                out.write_all(&edits[e].chunks[j])?;
-                out.write_all(&vec![0; pad(table[i + 1]) as usize])?;
+                out.bytes(&edits[e].chunks[j])?;
+                out.bytes(&vec![0; pad(table[i + 1]) as usize])?;
             }
         }
         i += 1;

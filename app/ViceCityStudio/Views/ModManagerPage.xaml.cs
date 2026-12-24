@@ -210,6 +210,9 @@ public sealed partial class ModManagerPage : Page
     {
         for (int i = 0; i < 300 && Busy.IsActive; i++) await Task.Delay(100);
         if (a[1] == "delete") await DeleteAsync(a[2]);
+        if (a[1] == "full") App.Settings.FullCopies = a[2] == "1";
+        if (a[1] == "redeploy") Redeploy_Click(this, null!);
+        for (int i = 0; i < 3000 && Busy.IsActive; i++) await Task.Delay(100);
         if (a[1] == "install")
         {
             var wrong = await ModInstaller.InstallAsync(ModInstaller.FolderOf(a[2]), Log);

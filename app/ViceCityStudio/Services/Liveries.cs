@@ -166,14 +166,45 @@ public static class Liveries
         return new Built(lines, added, files, (string?)node["reach"] == "close");
     }
 
+    /// <summary>
+    /// Puts the livery in the place of one the shops sell: its picture in the car's own livery layout and the mask of where it shows,
+    /// both new textures, and the change of the car's look that names them. The car's models stay as they are.
+    /// </summary>
+    public static async Task<Built> WrapAsync(VehicleInfo vehicle, LiveryProject project, ShopLivery shop, string folder)
+    {
+        if (!project.Layers.Any(l => l.Enabled)) throw new InvalidOperationException("Add a picture first.");
+        if (project.Texture == null || project.Store == null) (project.Texture, project.Store) = StoreTexture.New(StoreTexture.Vehicles);
+        if (project.Mask == null || project.MaskStore == null) (project.Mask, project.MaskStore) = StoreTexture.New(StoreTexture.Vehicles);
+        string picture = StoreTexture.FileIn(folder, project.Store, project.Texture), mask = StoreTexture.FileIn(folder, project.MaskStore, project.Mask);
+        Directory.CreateDirectory(WorkDir);
+        var file = Path.Combine(WorkDir, $"{vehicle.Name}@{shop.Look}-build.json");
+        await File.WriteAllTextAsync(file, Plan(vehicle, project, folder, null).ToJsonString());
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-wrap", "--game", S.GameFolder, "--plan", file, "--picture", picture, "--mask", mask }), $"Building {vehicle.Title}'s livery");
+        var data = DataChanges.Read(folder, ShopLiveries.EntryOf(vehicle.Name));
+        foreach (var (at, value) in shop.With(project.Texture, project.Mask)) data.Values[at] = value;
+        data.Write(folder, ShopLiveries.EntryOf(vehicle.Name));
+        project.Built = new[] { picture, mask }.Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).ToList();
+        await project.SaveAsync(folder);
+        int shown = node["shown"]!.GetValue<int>();
+        var lines = new List<string> { $"{vehicle.Name}, {shop.Name}: {shown} of {node["panels"]} texels show it, {node["shared"]} are on two panels" };
+        return new Built(lines, shown, project.Built, false);
+    }
+
     /// <summary>Takes the livery out of the mod: its models, its picture and its project.</summary>
     public static void Remove(LiveryProject project, string folder)
     {
         TakeOut(project.Built, folder);
+        if (project.Look is { } look)
+        {
+            var entry = ShopLiveries.EntryOf(project.Vehicle);
+            var data = DataChanges.Read(folder, entry);
+            foreach (var at in data.Values.Keys.Where(k => k.StartsWith(ShopLivery.At(look), StringComparison.Ordinal)).ToList()) data.Values.Remove(at);
+            data.Write(folder, entry);
+        }
         // a converted car's models are its own again
         foreach (var f in project.Built)
             if (BaseIn(folder, f) is { } plain && File.Exists(plain)) File.Delete(plain);
-        var file = LiveryProject.FileOf(folder, project.Vehicle);
+        var file = LiveryProject.FileOf(folder, project.Vehicle, project.Look);
         if (File.Exists(file)) File.Delete(file);
     }
 

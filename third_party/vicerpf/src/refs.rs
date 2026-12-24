@@ -353,7 +353,7 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         let names = game.join("names.txt");
         std::fs::write(&names, "picador\n").unwrap();
-        let ctx = Ctx { exe: vicerpf_core::exe::Exe::empty(), names: vicerpf_core::names::Names::load(Some(names.clone())).unwrap(), failed: Default::default(), json: false, plugins: Vec::new() };
+        let ctx = Ctx { exe: vicerpf_core::exe::Exe::empty(), names: vicerpf_core::names::Names::load(Some(names.clone())).unwrap(), failed: Default::default(), json: false, small: false, plugins: Vec::new() };
         let path = index_path(Some(&names), &game).unwrap();
         let stamp = crate::package::stamps(Some(&names), &game).unwrap().join("\n");
         let paths: Vec<String> = ["a.rpf/cars.meta", "a.rpf/other.meta"].map(String::from).to_vec();

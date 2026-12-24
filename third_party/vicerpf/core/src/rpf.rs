@@ -31,26 +31,23 @@ impl Source for FileSource {
 #[cfg(not(target_arch = "wasm32"))]
 fn bytes_at(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
     use std::collections::HashMap;
-    use std::fs::File;
     use std::sync::{Mutex, OnceLock};
-    static MAPS: OnceLock<Mutex<HashMap<PathBuf, Arc<memmap2::Mmap>>>> = OnceLock::new();
+    static MAPS: OnceLock<Mutex<HashMap<PathBuf, Arc<crate::thin::Mapped>>>> = OnceLock::new();
     let map = {
         let mut maps = MAPS.get_or_init(Default::default).lock().unwrap();
         match maps.get(path) {
             Some(m) => m.clone(),
             None => {
-                let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
                 // shortcut: maps are kept for the life of the process (they are what is read), and a file
                 // changed while mapped shows its new bytes; vicerpf never writes a file it reads
-                let m = Arc::new(unsafe { memmap2::Mmap::map(&f) }.with_context(|| format!("mapping {}", path.display()))?);
+                let m = Arc::new(crate::thin::Mapped::open(path)?);
                 maps.insert(path.to_path_buf(), m.clone());
                 m
             }
         }
     };
     let start = usize::try_from(off)?;
-    let b = map.get(start..start.checked_add(len).context("range overflow")?);
-    Ok(b.with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", path.display()))?.to_vec())
+    map.read(start, len).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", path.display()))
 }
 
 pub const COL_CIPHER: u64 = 0x2860_30A3_58A7_89FB;

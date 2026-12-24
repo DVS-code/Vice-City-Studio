@@ -112,6 +112,46 @@ public sealed partial class LiveryEditorPage : Page
         await OpenVehicleAsync(vehicle);
     }
 
+    /// <summary>What the livery is for: every car of the model (<paramref name="Shop"/> null), or those that wear a livery of the shops.</summary>
+    private sealed record Goal(string Title, ShopLivery? Shop) { public override string ToString() => Title; }
+
+    /// <summary>The shop livery that is replaced, or null: the livery is printed on every car of the model.</summary>
+    private ShopLivery? _shop;
+
+    /// <summary>Lists the liveries the shops sell for the car, those the mod replaces marked. A converted car has none.</summary>
+    private async Task FillForAsync(VehicleInfo vehicle, int open)
+    {
+        var goals = new List<Goal> { new("Every car of this model", null) };
+        if (_car == null)
+        {
+            try
+            {
+                foreach (var l in await ShopLiveries.OfAsync(vehicle.Name))
+                    goals.Add(new($"Shop livery: {l.Name}{(File.Exists(LiveryProject.FileOf(EditMod.Folder, vehicle.Name, l.Look)) ? " (yours)" : "")}", l));
+            }
+            catch (Exception ex) { App.Log($"livery: {vehicle.Name}: {ex.Message}"); }
+        }
+        if (open != _opens) return;
+        _filling = true;
+        ForBox.ItemsSource = goals;
+        ForBox.SelectedItem = goals.FirstOrDefault(g => g.Shop?.Look == _shop?.Look) ?? goals[0];
+        ForBox.Visibility = goals.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        _filling = false;
+    }
+
+    private async void For_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_filling || ForBox.SelectedItem is not Goal goal || goal.Shop?.Look == _shop?.Look || _vehicle is not { } vehicle) return;
+        try
+        {
+            // what was done to the other one is kept, in the mod
+            if (_dirty) await SaveAsync();
+            _shop = goal.Shop;
+            await OpenVehicleAsync(vehicle);
+        }
+        catch (Exception ex) { Mod.Show(InfoBarSeverity.Error, "Could not open the livery", ex.Message); }
+    }
+
     private int _opens;
     /// <summary>A livery is being printed: no second one meanwhile.</summary>
     private bool _building;
@@ -130,6 +170,7 @@ public sealed partial class LiveryEditorPage : Page
             var car = await ModelBox.ShowAsync(vehicle);
             if (open != _opens) return;
             _car = car;
+            if (_car != null || _vehicle?.Name != vehicle.Name) _shop = null;
             _guide = null;
             if (_car != null && _car.Name != EditMod.Name)
             {
@@ -142,11 +183,12 @@ public sealed partial class LiveryEditorPage : Page
             _vehicle = vehicle;
             _picture = null;
             BuildCard.Visibility = Visibility.Collapsed;
-            var project = await LiveryProject.LoadAsync(EditMod.Folder, vehicle.Name);
+            var project = await LiveryProject.LoadAsync(EditMod.Folder, vehicle.Name, _shop?.Look);
             if (open != _opens) return;
             _project = project;
             _dirty = false;
             FillLayers(_project.Layers.FirstOrDefault());
+            _ = FillForAsync(vehicle, open);
             _lookShown = (await CarLook.OfAsync(vehicle, _car)).Key;
             if (open != _opens) return;
             if (LayoutMode.IsChecked != true) await ShowCarAsync();
@@ -522,6 +564,18 @@ public sealed partial class LiveryEditorPage : Page
         _dirty = false;
         try
         {
+            if (_shop is { } shop)
+            {
+                var wrap = await Liveries.WrapAsync(_vehicle, _project, shop, EditMod.Folder);
+                foreach (var line in wrap.Lines) App.Log($"livery: {line}");
+                BuildText.Text = $"Your livery is in {EditMod.Name}, in the place of {shop.Name}.";
+                BuildCard.Visibility = Visibility.Visible;
+                Mod.Show(InfoBarSeverity.Success, "Livery built", $"After installing, choose {shop.Name} for the {_vehicle.Title} at a tuning shop.");
+                EditMod.Raise();
+                FillLayers(Selected);
+                _ = FillForAsync(_vehicle, _opens);
+                return $"built {string.Join(" | ", wrap.Lines)}; files {string.Join(", ", wrap.Files)}";
+            }
             var built = await Liveries.BuildAsync(_vehicle, _project, EditMod.Folder, _car);
             if (_car != null && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong) throw new InvalidOperationException(wrong);
             const string closeOnly = "This car can carry a livery only on its closest model.";
@@ -551,7 +605,7 @@ public sealed partial class LiveryEditorPage : Page
         var ask = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = $"Take {_vehicle.Title}'s livery out of {EditMod.Name}?",
-            Content = "Install the mod again afterwards to make the car plain.",
+            Content = _shop == null ? "Install the mod again afterwards to make the car plain." : $"Install the mod again afterwards to have the shop's {_shop.Name} back.",
             PrimaryButtonText = "Remove", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
         if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
@@ -601,9 +655,11 @@ public sealed partial class LiveryEditorPage : Page
         AddButton.IsEnabled = open && (!ShowsStickers || _game != null && WindowBar.Items.Count > 0);
         TemplateButton.IsEnabled = open && _guide != null;
         WindowsBox.IsEnabled = open;
+        // the shops' liveries are on the paint only
+        WindowsBox.Visibility = _shop == null ? Visibility.Visible : Visibility.Collapsed;
         WindowsBox.IsChecked = _project?.Windows == true;
         BuildButton.IsEnabled = open && !_building && _project!.Layers.Any(l => l.Enabled);
-        RemoveButton.IsEnabled = open && (_project!.Built.Count > 0 || File.Exists(LiveryProject.FileOf(EditMod.Folder, _project.Vehicle)));
+        RemoveButton.IsEnabled = open && (_project!.Built.Count > 0 || File.Exists(LiveryProject.FileOf(EditMod.Folder, _project.Vehicle, _project.Look)));
         UpButton.IsEnabled = Selected != null && _project!.Layers.FindIndex(x => x.Id == Selected.Id) < _project.Layers.Count - 1;
         DownButton.IsEnabled = Selected != null && _project!.Layers.FindIndex(x => x.Id == Selected.Id) > 0;
         DeleteButton.IsEnabled = Selected != null;
@@ -669,7 +725,16 @@ public sealed partial class LiveryEditorPage : Page
                 StickerMode.IsChecked = true;
                 for (int i = 0; i < 300 && (_onGlass.Count == 0 || Busy.IsActive); i++) await Task.Delay(100);
                 return await TestStickersAsync(new[] { "", "", "state" });
-            case "save": _dirty = true; await SaveAsync(); return File.ReadAllText(LiveryProject.FileOf(EditMod.Folder, _vehicle!.Name));
+            case "save": _dirty = true; await SaveAsync(); return File.ReadAllText(LiveryProject.FileOf(EditMod.Folder, _vehicle!.Name, _shop?.Look));
+            case "for":   // livery|for[|<part of a title>]: what the livery is for, and what there is to choose
+                for (int i = 0; i < 300 && ForBox.Items.Count == 0; i++) await Task.Delay(100);
+                if (a.Length > 2)
+                {
+                    ForBox.SelectedItem = ForBox.Items.Cast<Goal>().First(g => g.Title.Contains(a[2], StringComparison.OrdinalIgnoreCase));
+                    for (int i = 0; i < 300 && (Busy.IsActive || i < 5); i++) await Task.Delay(100);
+                    await _drawing;
+                }
+                return $"{ForBox.Visibility}, {(ForBox.SelectedItem as Goal)?.Title}; {_project?.Look} {_project?.Layers.Count} pictures; windows {WindowsBox.Visibility}; {string.Join(" / ", ForBox.Items.Cast<Goal>().Select(g => g.Title))}";
             case "build": return await BuildAsync();
             case "remove": Liveries.Remove(_project!, EditMod.Folder); EditMod.Raise(); await OpenVehicleAsync(_vehicle!); return $"{_project!.Layers.Count} pictures, files {_project.Built.Count}";
             case "state": return $"{_vehicle?.Name} {_project?.Layers.Count ?? 0} pictures, built {_project?.Built.Count ?? 0}, texture {_project?.Texture} in {_project?.Store}, dirty {_dirty}";
