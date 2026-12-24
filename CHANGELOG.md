@@ -1,4 +1,6 @@
-## Unreleased
+## 0.6.7 - 2026-12-23
+
+Converted characters fit the game's body and can be worn from head to foot, and many fixes in Model Swap, the Character Editor and the Outfit Editor.
 
 **Character Converter**
 

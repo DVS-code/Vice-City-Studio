@@ -18,7 +18,7 @@
 | **Part Editor** | Moves, turns, resizes, hides, replaces and adds parts, from other vehicles or your own 3D models |
 | **Car Converter** | Puts a car model of your own, a FiveM car, a Need for Speed Unbound car or a car from your copy of Forza Horizon 6, onto a car of the game, with its lamps and lights in place |
 | **Character Browser** | Shows every character and animal, with outfits, and exports them |
-| **Character Converter** | Puts your own rigged character on a skeleton of the game |
+| **Character Converter** | Puts your own rigged character on the body of a character of the game, to wear as a whole outfit |
 | **Outfit Editor** | Changes what characters wear, with clothes of the game, of Forza Horizon 6 or your own 3D models |
 | **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
 | **Car Tuning Shop** | Runs a car on a dyno with its engine's sound; changes torque, gearing, turbo and backfire, and plays engines from your copy of Forza Horizon 6 |
