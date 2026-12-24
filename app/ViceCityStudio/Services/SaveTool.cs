@@ -92,12 +92,15 @@ public static class SaveTool
     /// <summary>Stops the engine (the app calls this when it closes; the engine also stops by itself then).</summary>
     public static void Stop()
     {
-        lock (Gate)
+        // one that is still starting holds this for up to 30 seconds, and ends by itself when the app has
+        if (!Monitor.TryEnter(Gate, 500)) return;
+        try
         {
             try { if (_server is { HasExited: false }) _server.Kill(true); } catch { }
             _server = null;
             _url = null;
         }
+        finally { Monitor.Exit(Gate); }
     }
 
     public static Task<JsonNode?> GetAsync(string path) => SendAsync(HttpMethod.Get, path, null);
@@ -151,7 +154,8 @@ public static class SaveTool
         }
         var local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Python");
         if (Directory.Exists(local))
-            return Directory.GetDirectories(local, "Python3*").OrderByDescending(d => d)
+            // Python313 before Python39
+            return Directory.GetDirectories(local, "Python3*").OrderByDescending(d => int.TryParse(new string(Path.GetFileName(d)["Python3".Length..].TakeWhile(char.IsAsciiDigit).ToArray()), out var n) ? n : 0)
                 .Select(d => Path.Combine(d, "python.exe")).FirstOrDefault(File.Exists);
         return null;
     }

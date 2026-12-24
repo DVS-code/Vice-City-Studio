@@ -37,7 +37,7 @@
 #include <vector>
 #include "scripts.h"
 
-#define VCS_LOADER_VERSION L"3"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped
+#define VCS_LOADER_VERSION L"4"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped, 4 reads without waiting
 
 namespace {
 
@@ -136,14 +136,20 @@ const wchar_t* g_handleMod[kMaxHandles];
 std::atomic<int> g_nHandles{0};
 const size_t kLoggedReads = 100000;
 std::unordered_set<unsigned long long> g_reads;  // the places read so far: each is logged once
+std::atomic<bool> g_readsFull{false};            // no more are logged: the game's reading threads don't wait for each other then
 
 // One line for each place read. Not flushed every time: a rebuilt map is read thousands of times a minute.
 void logRead(int slot, unsigned long long off, unsigned long n) {
-    if (!g_log) return;
-    std::lock_guard<std::mutex> lock(g_lock);
-    if (g_reads.size() >= kLoggedReads || !g_reads.insert((static_cast<unsigned long long>(slot) << 48) ^ off).second) return;
-    fwprintf(g_log, L"read %s 0x%llX +0x%lX\n", g_handleMod[slot], off, n);
-    if (g_reads.size() % 64 == 0) fflush(g_log);
+    if (!g_log || g_readsFull.load(std::memory_order_relaxed)) return;
+    bool flush = false;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        if (!g_reads.insert((static_cast<unsigned long long>(slot) << 48) ^ off).second) return;
+        fwprintf(g_log, L"read %s 0x%llX +0x%lX\n", g_handleMod[slot], off, n);
+        if (g_reads.size() >= kLoggedReads) g_readsFull = true;
+        flush = g_reads.size() % 64 == 0 || g_readsFull;
+    }
+    if (flush) fflush(g_log);
 }
 
 void remember(HANDLE h, const wchar_t* mod) {
@@ -183,7 +189,7 @@ BOOL WINAPI hkClose(HANDLE h) {
     int count = g_nHandles.load();
     for (int i = 0; i < count; i++) {
         HANDLE cur = h;
-        g_handles[i].compare_exchange_strong(cur, nullptr);
+        if (g_handles[i].load(std::memory_order_relaxed) == h) g_handles[i].compare_exchange_strong(cur, nullptr);
     }
     return g_close(h);
 }
@@ -219,18 +225,29 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
 // the PC (G:\data.rpf is opened as <game folder>\data.rpf), not through the CreateFileW the title imports. So
 // kernelbase's CreateFileW and CreateFile2 are hooked too, and a path below the game folder is matched the same
 // way. A path the title's hooks already redirected is under the mods folder and passes through.
-std::wstring g_root;  // the game folder, as lower() makes it, no separator at the end
+
+// What readLayout learned of the title. Two threads may read it at once (the loading thread and lookForTitle), and the
+// hosts' opens use it meanwhile, so each fills one of its own and puts it here whole; an earlier one is never freed. No lock:
+// the loading thread holds Windows' loader lock, which readLayout itself needs.
+struct Layout {
+    std::wstring root;      // the game folder, as lower() makes it, no separator at the end
+    std::wstring titleExe;  // the title's executable on disk, when found
+    DWORD entryRva = 0, slotW = 0, slot2 = 0, sigRva = 0;
+};
+const Layout kNoLayout;
+std::atomic<const Layout*> g_layout{&kNoLayout};
 CreateW g_hostCreateW = nullptr;
 Create2 g_hostCreate2 = nullptr;
 std::atomic<int> g_hostSeen{0};
 
 const wchar_t* hostModFor(const wchar_t* path, DWORD access) {
-    if (!path || g_root.empty()) return nullptr;
+    const std::wstring& root = g_layout.load()->root;
+    if (!path || root.empty()) return nullptr;
     std::wstring p = lower(path);
     // the long-path and NT forms of the same path: \\?\C:\... and \??\C:\...
     if (p.size() > 4 && p[0] == kSep && (p[1] == kSep || p[1] == L'?') && p[2] == L'?' && p[3] == kSep) p = p.substr(4);
-    if (p.size() <= g_root.size() || p.compare(0, g_root.size(), g_root) != 0 || p[g_root.size()] != kSep) return nullptr;
-    std::wstring rel = belowGame(p.c_str() + g_root.size());
+    if (p.size() <= root.size() || p.compare(0, root.size(), root) != 0 || p[root.size()] != kSep) return nullptr;
+    std::wstring rel = belowGame(p.c_str() + root.size());
     if ((endsWith(rel, L".rpf") || endsWith(rel, L".ttpf")) && g_hostSeen.fetch_add(1) < 400) logf(L"host open %s", path);
     if (access & (GENERIC_WRITE | GENERIC_ALL)) return nullptr;
     for (auto& m : g_mods) {
@@ -301,12 +318,10 @@ DWORD importSlot(const uint8_t* hdr, const char* name) {
     return 0;
 }
 
-std::wstring g_titleExe;  // Vice City Studio: the title's executable on disk, when found
 
 // Where the title's entry point and import slots are. VIctory maps a copy of the title with neither in
 // its header (so mapping it runs nothing) and fills the slots itself; they are read from the original
 // executable, the .exe on VIctory's command line. Without one (a plain image), from the image itself.
-DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0, g_sigRva = 0;
 
 const uint8_t kSigCheck[] = {0x8A, 0x42, 0x08, 0xA8, 0x01, 0x0F, 0x94, 0xC2, 0xE9};
 
@@ -400,29 +415,32 @@ void readLayout(const uint8_t* mapped) {
         size_t cut = root.find_last_of(L"/\x5C");
         root = cut == std::wstring::npos ? std::wstring() : root.substr(0, cut);
     }
-    g_root = lower(root);
-    while (!g_root.empty() && g_root.back() == kSep) g_root.pop_back();
-    logf(L"game folder %s", g_root.c_str());
+    auto l = new Layout();
+    l->root = lower(root);
+    while (!l->root.empty() && l->root.back() == kSep) l->root.pop_back();
+    logf(L"game folder %s", l->root.c_str());
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
-    g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
-    g_slotW = importSlot(hdr, "CreateFileW");
-    g_slot2 = importSlot(hdr, "CreateFile2");
-    logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
-    g_sigRva = findCode(hdr, kSigCheck, sizeof kSigCheck);
-    logf(L"archive signature switch RVA 0x%X", g_sigRva);
+    l->entryRva = nt->OptionalHeader.AddressOfEntryPoint;
+    l->slotW = importSlot(hdr, "CreateFileW");
+    l->slot2 = importSlot(hdr, "CreateFile2");
+    logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", l->entryRva, l->slotW, l->slot2);
+    l->sigRva = findCode(hdr, kSigCheck, sizeof kSigCheck);
+    logf(L"archive signature switch RVA 0x%X", l->sigRva);
     if (orig) FreeLibrary(orig);
-    g_titleExe = rootExe;
+    l->titleExe = rootExe;
+    g_layout = l;
 }
 
 // The archive signature check. Mounting an archive runs `check = !(device->flags & 1)` and, when set,
 // fails the open unless chunk 6 verifies; a rebuilt archive keeps the old signature, so it never does.
 // The bytes: mov al,[rdx+8]; test al,1; sete dl; jmp <open>. Patching sete dl to xor dl,dl skips the check.
 void patchSignatureCheck(uint8_t* base) {
-    if (!g_sigRva) {
+    DWORD sigRva = g_layout.load()->sigRva;
+    if (!sigRva) {
         logf(L"archive signature switch not found: rebuilt archives will be refused");
         return;
     }
-    uint8_t* at = base + g_sigRva;
+    uint8_t* at = base + sigRva;
     if (memcmp(at, kSigCheck, sizeof kSigCheck) != 0) {
         logf(L"archive signature switch: unexpected bytes, not patched");
         return;
@@ -462,8 +480,9 @@ void* slotted(DWORD rva) {
 
 void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
-    hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
-    hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
+    const Layout* l = g_layout;
+    hook(slotted(l->slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
+    hook(slotted(l->slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
 }
 
 // Vice City Studio: the host's own opens and the read log, hooked as soon as the title image is mapped (the
@@ -483,7 +502,8 @@ void hookHost() {
 void* hkEntry(void* a, void* b, void* c, void* d) {
     logf(L"the title's entry point runs");
     hookFiles();
-    if (!g_titleExe.empty()) vcs::start(g_base, g_titleExe, g_dir);
+    const std::wstring& exe = g_layout.load()->titleExe;
+    if (!exe.empty()) vcs::start(g_base, exe, g_dir);
     return g_entry(a, b, c, d);
 }
 
@@ -496,12 +516,13 @@ void install(uint8_t* base) {
         return;
     }
     hookHost();
-    if (!g_entryRva) {
+    DWORD entryRva = g_layout.load()->entryRva;
+    if (!entryRva) {
         logf(L"no entry point found: the title's own opens not hooked, signature check left on");
         return;
     }
     patchSignatureCheck(base);
-    void* entry = base + g_entryRva;
+    void* entry = base + entryRva;
     MH_STATUS st = MH_CreateHook(entry, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
     if (st == MH_OK) st = MH_EnableHook(entry);
     logf(L"entry point at %p: %S", entry, MH_StatusToString(st));
@@ -514,13 +535,23 @@ using Register = LONG(NTAPI*)(ULONG flags, Callback cb, PVOID ctx, PVOID* cookie
 std::atomic<bool> g_done{false};
 
 // Vice City Studio: whether the image mapped at `at` is the title: it holds the code that mounts archives, once.
+// The port may let go of the memory at any time, so all of it is read with that in mind.
 bool isTitle(const uint8_t* at, size_t size) {
-    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(at);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x800) return false;
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(at + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || nt->OptionalHeader.SizeOfImage > size) return false;
     __try {
+        auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(at);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x800) return false;
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(at + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || nt->OptionalHeader.SizeOfImage > size) return false;
         return findCode(at, kSigCheck, sizeof kSigCheck) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Whether an executable's file may start at `at`.
+bool startsImage(const uint8_t* at) {
+    __try {
+        return *reinterpret_cast<const uint16_t*>(at) == IMAGE_DOS_SIGNATURE;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -544,8 +575,9 @@ VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
 // memory is looked through for it as well, until it is found. The port may hold other copies of the executable, to read
 // it: the title is the one whose imports are filled in, which happens just before it runs.
 bool bound(const uint8_t* image) {
+    const Layout* l = g_layout;
     __try {
-        for (DWORD slot : {g_slotW, g_slot2}) {
+        for (DWORD slot : {l->slotW, l->slot2}) {
             if (!slot) continue;
             MEMORY_BASIC_INFORMATION m;
             auto f = *reinterpret_cast<void* const*>(image + slot);
@@ -567,10 +599,10 @@ void lookThroughMemory(std::vector<const uint8_t*>& titles, std::vector<const ui
             if (std::find(list.begin(), list.end(), start) != list.end()) return;
         MEMORY_BASIC_INFORMATION h;
         if (!VirtualQuery(start, &h, sizeof h) || h.State != MEM_COMMIT || (h.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return;
-        if (*reinterpret_cast<const uint16_t*>(start) != IMAGE_DOS_SIGNATURE) return;  // may become one later
+        if (!startsImage(start)) return;  // may become one later
         if (!isTitle(start, size)) { others.push_back(start); return; }
         if (g_done) return;
-        if (!g_slotW && !g_slot2) readLayout(start);
+        if (const Layout* l = g_layout; !l->slotW && !l->slot2) readLayout(start);
         titles.push_back(start);
     };
     for (const uint8_t* at = nullptr; !g_done && VirtualQuery(at, &m, sizeof m) == sizeof m; at = static_cast<uint8_t*>(m.BaseAddress) + m.RegionSize) {

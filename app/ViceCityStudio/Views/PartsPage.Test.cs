@@ -148,6 +148,7 @@ public sealed partial class PartsPage
                 return $"{AddOnName ?? "-"}: {AddOnText.Text} (save {(SaveButton.IsEnabled ? "on" : "off")})";
             case "save":
                 NameBox.Text = a[1];
+                await Task.Delay(100);   // the box tells of its new name afterwards
                 return $"{await SaveAsync()} {ResultBar.Title} {ResultBar.Message}";
             case "parts-install":
                 if (_project == null) throw new InvalidOperationException("No conversion open");
@@ -157,12 +158,12 @@ public sealed partial class PartsPage
             case "reopen": await OpenProjectAsync(ModInstaller.FolderOf(a[1])); return State();
             case "state":
                 for (int i = 0; i < 600 && _busy; i++) await Task.Delay(100);
-                return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(_savedAs == null ? "-" : Path.GetFileName(_savedAs))}, " +
+                return $"name {NameBox.Text}, vehicle {_vehicle?.Name}, saved as {(SavedAs == null ? "-" : Path.GetFileName(SavedAs))}, " +
                     $"{_project?.Parts.Count(p => !p.IsStock)} added parts, {_project?.Parts.Count(p => p.IsStock && p.Hidden)} hidden, add-on {AddOnName ?? "-"}";
             case "plan": return _project!.Plan(Pivot, _vehicle!.Parts.Concat(_vehicle.Loose), _options).ToJsonString();
             // clean|on or clean|off: the Clean paint box; clean alone says how it is
             case "clean":
-                if (a.Length > 1) { CleanCheck.IsChecked = a[1] == "on"; _savedAs = null; }
+                if (a.Length > 1) { CleanCheck.IsChecked = a[1] == "on"; SavedAs = null; }
                 return $"clean {CleanCheck.IsChecked}";
             case "car":
             {
@@ -200,6 +201,7 @@ public sealed partial class PartsPage
                 return $"{some.Count} of {all.Count}: {string.Join(" | ", some.Take(12))}";
             }
             case "mod": await EditMod.OpenAsync(a[1]); return EditMod.Name;
+            case "save-typed": return await ((SaveEditorPage)ShellPage.Current.TestPage).TestTypedAsync(a[1]);
             case "pc-folder": return await ((SaveEditorPage)ShellPage.Current.TestPage).TestPcAsync(a[1]);
             case "mods": return await ((ModManagerPage)ShellPage.Current.TestPage).TestAsync(a);
             case "uninstall": return (await Vicerpf.ModUninstallAsync(a[1])).Combined;

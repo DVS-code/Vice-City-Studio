@@ -4,6 +4,10 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
+// Vice City Studio: said to nobody when the app that listens has closed. The ones of std panic then, in the middle of an install.
+macro_rules! println { ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stdout(), $($t)*); }} }
+macro_rules! eprintln { ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stderr(), $($t)*); }} }
+
 mod addon;
 mod awc;
 mod convert;
@@ -141,6 +145,10 @@ enum Cmd {
         /// the entry's name and the textures and names it refers to
         #[arg(long, value_name = "FILE", conflicts_with_all = ["join", "recursive"])]
         from: Option<PathBuf>,
+        /// Another entry, converted as well (give it several times): one run starts once for all of them.
+        /// One that is not found counts as failed and the others are written
+        #[arg(long = "and", value_name = "ENTRY", conflicts_with_all = ["join", "from", "wheels"])]
+        more: Vec<String>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -833,12 +841,12 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels, wheel_models, with_vehicle, from } => {
+        Cmd::Convert { path, out, recursive, dds, join, skeleton, wheels, wheel_models, with_vehicle, from, more } => {
             convert::WITH_VEHICLE.store(with_vehicle, std::sync::atomic::Ordering::Relaxed);
             if let Some(dir) = wheel_models {
                 let _ = vehicle::WHEEL_FILES.set(dir);
             }
-            convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s)), &wheels, from.as_deref())
+            convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s)), &wheels, from.as_deref(), &more)
         }
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;

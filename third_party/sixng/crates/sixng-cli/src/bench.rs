@@ -327,7 +327,7 @@ fn models(indexes: &[(ArchiveInfo, ArchiveIndex)], a: &BenchArgs) -> Result<Valu
         ped_tints: Default::default(),
         part_skins: Default::default(), part_remap: Default::default(),
         part_colours: Default::default(),
-        link_store: false,
+        link_store: false, lean: false,
     };
     let t = Instant::now();
     let items = export::export_many(ar, &sel, &o, export::no_progress())?;

@@ -4,9 +4,11 @@ This is [SixNG](https://github.com/holdmysocks/SixNG) by holdmysocks (GPL-3.0-on
 
 `ExportOptions::link_store`: with it, the textures of the texture stores are linked and not written. The GLB names the PNG a normal export writes (`textures/ttpf/<hash>.png`), and the material is chosen from the texture's stats as before, but the PNG itself is not written. The stats come from `ttpf::link_png`, which decodes the same mip as `write_png` and saves only `<hash>.json`. Vice City Studio's map turns it on, because its bake reads the textures straight from the stores; a normal export writes the PNGs as before. A later export that wants the picture writes it then (`write_png` does, since the PNG is not there). On 2,654 textures of a map export, `link_png` and `write_png` gave the same stats decisions (normal map, alpha used) for every one. See `link_png`, `saved_stats` and `readable` in `crates/sixng-core/src/ttpf.rs`, and `link_textures` in `crates/sixng-core/src/export.rs`.
 
+`ExportOptions::lean`: with it, only what a viewer needs is written, not `buffers/*.bin`, `sys.bin` and a `.json` for each texture. `ttpf::link_png` keeps the stats of linked textures in memory and in one `linked.jsonl` per folder instead of a `<hash>.json` each.
+
 The ped tint bake (`bake_ped_tint`) writes the PNGs it reads when they were only linked (`picture` in `crates/sixng-core/src/export.rs`).
 
-Every `ExportOptions { .. }` in the workspace (core, `sixng-cli`, `sixng-gui`) sets `link_store: false`.
+Every `ExportOptions { .. }` in the workspace (core, `sixng-cli`, `sixng-gui`) sets `link_store: false` and `lean: false`.
 
 `ExportOptions::part_remap`: texture replacements for one part only, by its name (`link_textures`). The ones in `tex_remap` count for a whole outfit, so when two parts bind the same stand-in, one got the other's: an upper body was given the skin of the legs.
 

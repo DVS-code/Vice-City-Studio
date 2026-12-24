@@ -35,15 +35,19 @@ public static class Fivem
         switch (Path.GetExtension(path).ToLowerInvariant())
         {
             case ".rar" or ".7z" or ".yft": return true;
-            case ".zip":
-                try
-                {
-                    using var zip = ZipFile.OpenRead(path);
-                    return zip.Entries.Any(x => Path.GetExtension(x.FullName).ToLowerInvariant() is ".yft" or ".rpf");
-                }
-                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return false; }
+            case ".zip": return ModelFile.Once(path, "fivem", () => IsZipPack(path));
             default: return false;
         }
+    }
+
+    private static bool IsZipPack(string path)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            return zip.Entries.Any(x => Path.GetExtension(x.FullName).ToLowerInvariant() is ".yft" or ".rpf");
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Opens a pack and lists its cars; a .yft is read where it is.</summary>

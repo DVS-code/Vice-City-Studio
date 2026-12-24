@@ -56,14 +56,31 @@ public sealed partial class ModelSwapPage : Page
         bool valid = TargetBox.Text.Contains(".rpf/", StringComparison.OrdinalIgnoreCase) && source && IsValidName(ModName)
                      && (!UsesGltf || IsModelPath(TargetBox.Text));
         BuildButton.IsEnabled = valid && App.Settings.GameFolderValid;
-        ModFolderText.Text = IsValidName(ModName) ? $"Mod folder: {ModFolder}{OthersIn(ModFolder)}" : "Name: letters, digits, - and _ only.";
+        _ = ShowFolderAsync();
+    }
+
+    private int _shown;
+
+    private async Task ShowFolderAsync()
+    {
+        int asked = ++_shown;
+        if (!IsValidName(ModName)) { ModFolderText.Text = "Name: letters, digits, - and _ only."; return; }
+        string folder = ModFolder, target = TargetBox.Text.Trim().Trim('/');
+        ModFolderText.Text = $"Mod folder: {folder}";
+        // a mod can hold thousands of files: looked through once the typing rests
+        await Task.Delay(200);
+        if (asked != _shown) return;
+        var others = "";
+        try { others = await Task.Run(() => OthersIn(folder, target)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"model swap: {ex.Message}"); }
+        if (asked == _shown) ModFolderText.Text = $"Mod folder: {folder}{others}";
     }
 
     /// <summary>Says when a mod already holds other files of the game: they stay.</summary>
-    private string OthersIn(string folder)
+    private static string OthersIn(string folder, string target)
     {
         if (!Directory.Exists(folder)) return "";
-        var own = Path.Combine(folder, TargetBox.Text.Trim().Trim('/').Replace('/', Path.DirectorySeparatorChar));
+        var own = Path.Combine(folder, target.Replace('/', Path.DirectorySeparatorChar));
         var count = Directory.EnumerateDirectories(folder).SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories))
             .Count(f => !string.Equals(f, own, StringComparison.OrdinalIgnoreCase));
         return count == 0 ? "" : count == 1 ? " (it keeps the other file in it)" : $" (it keeps the {count} other files in it)";
@@ -74,7 +91,7 @@ public sealed partial class ModelSwapPage : Page
     internal async Task<string> TestBuild(string target, string glb, string mod)
     {
         (TargetBox.Text, ModNameBox.Text, SourceKind.SelectedIndex, SourceFileBox.Text) = (target, mod, 2, glb);
-        await Task.Delay(300);
+        await Task.Delay(600);
         var folder = ModFolderText.Text;
         Build_Click(this, null!);
         while (!BuildButton.IsEnabled) await Task.Delay(200);
@@ -291,12 +308,17 @@ public sealed partial class ModelSwapPage : Page
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
         if (!_built) return;
-        if (!Vicerpf.LoaderInstalled &&
-            await App.ConfirmAsync("Install the mod loader too?",
-                $"The mod loader is not in {App.Settings.ModsFolder}. Without it the game stops on a rebuilt archive.", "Install loader"))
+        if (!Vicerpf.LoaderInstalled)
         {
+            // without it the game doesn't start with a rebuilt archive
+            if (!await App.ConfirmAsync("Install the mod loader too?", "The game needs it to start with this mod.", "Install loader")) return;
             try { Vicerpf.InstallLoader(); Log("Mod loader installed."); }
-            catch (Exception ex) { Log(ex.Message); }
+            catch (Exception ex)
+            {
+                Log(ex.Message);
+                Show(InfoBarSeverity.Error, "The mod loader could not be installed", ex.Message);
+                return;
+            }
         }
         Busy.IsActive = true;
         InstallButton.IsEnabled = false;

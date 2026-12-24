@@ -45,6 +45,18 @@ $run = "$Stage\$(Get-Date -Format yyyyMMdd-HHmmss)"
 $app = "$run\app"
 Invoke-Tool dotnet @('build', '-c', 'Release', '--nologo', '-v', 'q', '-p:DebugType=none', "-p:PathMap=$root=C:\src", '-o', $app) "$root\app\ViceCityStudio"
 if (-not (Test-Path "$app\Vice City Studio.pri") -or -not (Test-Path "$app\Views\ShellPage.xbf")) { throw 'The pages are missing from the build' }
+# compiled ahead for x64 (ReadyToRun, which dotnet does for "publish" only), so that less is compiled while the app starts and
+# opens its pages. Not Microsoft.Windows.SDK.NET: 30 MB more, and nothing gained
+Invoke-Tool dotnet @('restore', '-p:PublishReadyToRun=true', '--nologo', '-v', 'q') "$root\app\ViceCityStudio"
+$nuget = $(if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$env:USERPROFILE\.nuget\packages" })
+$crossgen = Get-Item "$nuget\microsoft.netcore.app.crossgen2.win-x64\8.*\tools\crossgen2.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+if (-not $crossgen) { throw 'The compiler of ReadyToRun was not restored' }
+$ahead = "$run\ahead"
+New-Item -ItemType Directory $ahead | Out-Null
+$names = 'Vice City Studio', 'Microsoft.WinUI', 'WinRT.Runtime', 'Microsoft.InteractiveExperiences.Projection', 'HelixToolkit', 'HelixToolkit.SharpDX.Core', 'HelixToolkit.WinUI',
+    'SharpDX', 'SharpDX.D3DCompiler', 'SharpDX.Direct2D1', 'SharpDX.Direct3D11', 'SharpDX.Direct3D9', 'SharpDX.DXGI', 'SharpDX.Mathematics', 'CommunityToolkit.Mvvm', 'WinUIEditorCsWinRT'
+foreach ($n in $names) { Invoke-Tool $crossgen.FullName @("$app\$n.dll", '-o', "$ahead\$n.dll", '-r', "$app\*.dll", '--targetos', 'windows', '--targetarch', 'x64', '-O') }
+Copy-Item "$ahead\*.dll" $app -Force
 Get-ChildItem $app -Recurse -Filter *.pdb | Remove-Item
 Expand-Archive $zip "$app\tools\python"
 Copy-Item $packages "$app\tools\python\Lib\site-packages" -Recurse

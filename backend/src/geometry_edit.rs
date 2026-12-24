@@ -682,9 +682,9 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
     let json_len = u32_at(12);
     ensure!(&bytes[16..20] == b"JSON", "glb: no JSON chunk first");
-    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + json_len]).context("glb: JSON")?;
+    let json: serde_json::Value = serde_json::from_slice(bytes.get(20..20 + json_len).context("glb: cut short")?).context("glb: JSON")?;
     let bin_at = 20 + json_len;
-    let bin: &[u8] = if bin_at + 8 <= bytes.len() && &bytes[bin_at + 4..bin_at + 8] == b"BIN\0" { &bytes[bin_at + 8..bin_at + 8 + u32_at(bin_at)] } else { &[] };
+    let bin: &[u8] = if bin_at + 8 <= bytes.len() && &bytes[bin_at + 4..bin_at + 8] == b"BIN\0" { bytes.get(bin_at + 8..bin_at + 8 + u32_at(bin_at)).context("glb: cut short")? } else { &[] };
     let accessor = |i: u64, width: usize| -> Result<Vec<Vec<f32>>> {
         let a = &json["accessors"][i as usize];
         ensure!(a["componentType"] == 5126, "accessor {i}: only float accessors are read");
@@ -741,6 +741,9 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
                 None => (0..positions.len() as u32).collect(),
             };
             ensure!(indices.iter().all(|&i| (i as usize) < positions.len()), "glb: a triangle's corner is no vertex");
+            // a list that isn't one for each vertex is no use
+            let whole = |i: &u64| json["accessors"][*i as usize]["count"].as_u64() == Some(positions.len() as u64);
+            let (normals_at, uvs_in) = (attrs["NORMAL"].as_u64().filter(whole), attrs["TEXCOORD_0"].as_u64().filter(whole));
             let mut prim = Prim {
                 from: (mesh, number),
                 piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
@@ -749,9 +752,9 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
                 mesh: json["meshes"][mesh]["name"].as_str().map(String::from),
                 positions,
                 indices,
-                normals: attrs["NORMAL"].as_u64().map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
-                uvs: attrs["TEXCOORD_0"].as_u64().map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
-                uvs_at: attrs["TEXCOORD_0"].as_u64().map(|i| {
+                normals: normals_at.map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
+                uvs: uvs_in.map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
+                uvs_at: uvs_in.map(|i| {
                     let a = &json["accessors"][i as usize];
                     let v = &json["bufferViews"][a["bufferView"].as_u64().unwrap_or(0) as usize];
                     let start = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;

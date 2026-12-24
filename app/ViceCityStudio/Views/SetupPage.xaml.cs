@@ -37,6 +37,7 @@ public sealed partial class SetupPage : Page
         VersionText.Text = $"Version {Updates.Current}";
         ShowSwatches();
         Refresh();
+        if (Vicerpf.BuildingNames) BuildNames_Click(this, null!);
         _ = RefreshArchivesAsync();
         _indexFolders = (s.GameFolder, s.WorkFolder);
         ShowIndex();

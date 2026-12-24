@@ -288,7 +288,7 @@ impl Exe {
         if let Some(iv) = ivs.get(&ty) {
             return Ok(*iv);
         }
-        let plausible = |p: &[u8]| {
+        let plausible = |p: &[u8; 16]| {
             let (id0, id1) = (u16::from_le_bytes([p[0], p[1]]), u16::from_le_bytes([p[8], p[9]]));
             let off1 = u32le(p, 12);
             (1..=32).contains(&id0) && (1..=32).contains(&id1) && p[2..8].iter().all(|&b| b == 0) && p[10..12] == [0, 0]
@@ -302,7 +302,7 @@ impl Exe {
             crate::crypto::cbc_decrypt(t, key, &[0; 16], &mut d);
             let found = (0..self.rdata.len() - 16).step_by(16).find_map(|o| {
                 let iv: [u8; 16] = self.rdata[o..o + 16].try_into().unwrap();
-                let p: Vec<u8> = d.iter().zip(&iv).map(|(a, b)| a ^ b).collect();
+                let p: [u8; 16] = std::array::from_fn(|i| d[i] ^ iv[i]);
                 plausible(&p).then_some(iv)
             });
             if let Some(iv) = found {

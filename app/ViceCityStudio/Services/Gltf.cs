@@ -34,7 +34,17 @@ public sealed class GltfDocument
             if (Forza.IsCarFile(path)) return Load(Forza.ToGlb(path));
             var folder = Path.Combine(Path.GetTempPath(), "GTA6TechStudio", "zip", Path.GetFileNameWithoutExtension(path) + "_" +
                                       File.GetLastWriteTimeUtc(path).Ticks.ToString("x"));
-            if (!Directory.Exists(folder)) ZipFile.ExtractToDirectory(path, folder, overwriteFiles: true);
+            if (!Directory.Exists(folder))
+            {
+                // under its name only once it is all there
+                var part = $"{folder}.{Guid.NewGuid():N}";
+                try
+                {
+                    ZipFile.ExtractToDirectory(path, part);
+                    if (!Directory.Exists(folder)) Directory.Move(part, folder);
+                }
+                finally { if (Directory.Exists(part)) Directory.Delete(part, true); }
+            }
             var scene = Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories)
                 .Where(f => f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(f => f.Length)

@@ -310,6 +310,7 @@ public sealed class MenuRenderer
     }
 
     private static readonly Dictionary<(string, Color), (byte[] Of, WriteableBitmap Bitmap)> Colored = new();
+    private const long MostKept = 256L << 20;   // bytes of each: the pictures of a few menus
     private static WriteableBitmap? _missing;
 
     private static async Task<(byte[], int, int)?> PixelsAsync(string png)
@@ -322,6 +323,7 @@ public sealed class MenuRenderer
             var d = await BitmapDecoder.CreateAsync(s);
             var data = await d.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(), ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
             var px = data.DetachPixelData();
+            if (Loaded.Values.Sum(l => (long)l.Pixels.Length) + px.Length > MostKept) Loaded.Clear();
             Loaded[png] = (px, (int)d.PixelWidth, (int)d.PixelHeight, written);
             return (px, (int)d.PixelWidth, (int)d.PixelHeight);
         }
@@ -348,7 +350,7 @@ public sealed class MenuRenderer
         }
         var b = new WriteableBitmap(w, h);
         using (var s = b.PixelBuffer.AsStream()) s.Write(o);
-        if (Colored.Count > 300) Colored.Clear();
+        if (Colored.Count > 300 || Colored.Values.Sum(l => (long)l.Of.Length) + px.Length > MostKept) Colored.Clear();
         Colored[(png, c)] = (px, b);
         return b;
     }

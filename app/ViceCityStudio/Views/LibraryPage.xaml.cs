@@ -55,8 +55,12 @@ public sealed partial class LibraryPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // back within a few minutes: the list and where it was scrolled to stay
+        if (_rows.Count > 0 && DateTime.UtcNow - _loaded < TimeSpan.FromMinutes(5)) return;
         await LoadAsync();
     }
+
+    private DateTime _loaded;
 
     private static string Tag(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
 
@@ -101,6 +105,7 @@ public sealed partial class LibraryPage : Page
             if (!more) { _rows.Clear(); Scroller.ChangeView(null, 0, null, true); }
             foreach (var m in mods.Where(m => _rows.All(r => r.Mod.Id != m.Id))) _rows.Add(Row(m, here));
             _page = page;
+            if (!more) _loaded = DateTime.UtcNow;
             MoreButton.Visibility = rest ? Visibility.Visible : Visibility.Collapsed;
             if (_rows.Count == 0) Empty("Nothing here yet.");
         }

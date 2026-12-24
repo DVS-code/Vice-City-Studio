@@ -181,12 +181,17 @@ public sealed class RoadNodes
     {
         var changed = _tiles.Values.Where(t => t is { Changed: true }).Select(t => t!).ToList();
         if (changed.Count == 0) return;
-        await ProjectFolder.ReplaceAsync(modFolder, true, stage => Task.Run(() =>
+        // written as they are now: what is moved meanwhile stays unsaved
+        var now = changed.Select(t => (Tile: t, Xml: new System.Xml.Linq.XDocument(t.Xml), Stock: t.Nodes.All(n => n.Position == n.Stock) && Same(t))).ToList();
+        foreach (var tile in changed) tile.Changed = false;
+        _written = changed;
+        Unsaved = false;
+        try { await ProjectFolder.ReplaceAsync(modFolder, true, stage => Task.Run(() =>
         {
-            foreach (var tile in changed)
+            foreach (var (tile, xml, stock) in now)
             {
                 var path = tile.File.In(stage);
-                if (tile.Nodes.All(n => n.Position == n.Stock) && Same(tile))
+                if (stock)
                 {
                     if (File.Exists(path)) File.Delete(path);
                     // and the folders it leaves empty
@@ -197,11 +202,23 @@ public sealed class RoadNodes
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 using var s = new StreamWriter(path, false, new UTF8Encoding(false));
                 using var w = XmlWriter.Create(s, new XmlWriterSettings { Indent = false, Encoding = new UTF8Encoding(false), NewLineHandling = NewLineHandling.None });
-                tile.Xml.Save(w);
+                xml.Save(w);
             }
-        }));
-        foreach (var tile in changed) tile.Changed = false;
-        Unsaved = false;
+        })); }
+        catch
+        {
+            NotSaved();
+            throw;
+        }
+    }
+
+    private List<TileFile> _written = new();
+
+    /// <summary>What the last save wrote was given up: it is still to be saved.</summary>
+    public void NotSaved()
+    {
+        foreach (var tile in _written) tile.Changed = true;
+        if (_written.Count > 0) Unsaved = true;
     }
 
     /// <summary>Whether its lengths are the game's too.</summary>

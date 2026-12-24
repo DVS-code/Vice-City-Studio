@@ -6,6 +6,7 @@
 //! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
 //! again the same way, from `<store>.ttpf/<texture>.png` or `.dds` (src/ttpf.rs).
 
+use rayon::prelude::*;
 use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
@@ -264,7 +265,9 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes: Vec<(String, write::Change)> = Vec::new();
     // whole-file replacements by entry, with the file's path; kept until the edits are known
-    let mut raws: BTreeMap<usize, (String, Vec<u8>, Option<u64>)> = BTreeMap::new();
+    // (looked at all at once below: here which of `looks` it is)
+    let mut raws: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut looks: Vec<(usize, String, PathBuf)> = Vec::new();
     let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
     // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
     let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
@@ -276,11 +279,9 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
         match found {
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
-                let e = &a.entries[i];
-                let (bytes, virt) = if e.virt > 0 { settled(write::virtual_tag(read(&file)?), Some(e.virt))? } else { (read(&file)?, None) };
-                check_raw(ctx, a, e, &bytes, virt, &path, r);
                 converted.remove(&i);
-                raws.insert(i, (path, bytes, virt));
+                raws.insert(i, looks.len());
+                looks.push((i, path, file));
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
@@ -307,27 +308,51 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
             }
         }
     }
-    for (i, files) in converted {
+    // each reads the game's entry and the file: a converted car has hundreds
+    type Raw = (String, Vec<u8>, Option<u64>);
+    let looked = looks.into_par_iter().map(|(i, path, file)| -> Result<(Report, Raw)> {
+        let (e, mut r) = (&a.entries[i], Report::default());
+        let (bytes, virt) = if e.virt > 0 { settled(write::virtual_tag(read(&file)?), Some(e.virt))? } else { (read(&file)?, None) };
+        check_raw(ctx, a, e, &bytes, virt, &path, &mut r);
+        Ok((r, (path, bytes, virt)))
+    }).collect::<Result<Vec<_>>>()?;
+    let mut whole: Vec<Option<Raw>> = Vec::with_capacity(looked.len());
+    for (one, raw) in looked {
+        r.errors.extend(one.errors);
+        r.warnings.extend(one.warnings);
+        whole.push(Some(raw));
+    }
+    let mut raws: BTreeMap<usize, Raw> = raws.into_iter().map(|(i, k)| (i, whole[k].take().unwrap())).collect();
+    drop(whole);
+    let edited: Vec<(usize, Vec<(String, PathBuf)>, Option<Raw>)> = converted.into_iter().map(|(i, files)| (i, files, raws.remove(&i))).collect();
+    let stored = r.stored;
+    let edited = edited.into_par_iter().map(|(i, files, raw)| -> Result<Result<(String, write::Change), String>> {
         let e = &a.entries[i];
         let name = ctx.name(e);
         // a raw file that says where its virtual block ends has its own physical block
-        let (base, virt_end) = match raws.remove(&i) {
+        let (base, virt_end) = match raw {
             Some((_, bytes, virt)) => (bytes, virt.unwrap_or(e.virt)),
             None => (a.read(&ctx.exe, e)?, e.virt),
         };
         let phys = if e.virt > 0 { (base.len() as u64).saturating_sub(virt_end) } else { 0 };
-        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_end, &files) {
+        Ok(match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_end, &files) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
                 // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
                 let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(phys));
                 match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
-                    Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
-                    None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+                    Some(p) => Err(format!("{}/{name}: as written, {p}", a.label)),
+                    None => Ok((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: stored })),
                 }
             }
-            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
-            Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
+            Err(err) if format!("{err:#}").contains("not a converted form") => Err(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
+            Err(err) => Err(format!("{}/{name}: {err:#}", a.label)),
+        })
+    }).collect::<Result<Vec<_>>>()?;
+    for one in edited {
+        match one {
+            Ok(change) => changes.push(change),
+            Err(said) => r.errors.push(said),
         }
     }
     for (i, (path, bytes, virt)) in raws {
@@ -385,7 +410,7 @@ fn patch_of(ctx: &Ctx, a: &Archive, game: &Path, dest: &Path, state: &Path, rel:
     for (_, c) in changes {
         // already so in the file: left where it is
         if let Some(e) = find(&d, c.name, c.ty) {
-            if e.size == c.bytes.len() as u64 && d.read(&ctx.exe, &e).is_ok_and(|b| b == c.bytes) {
+            if e.size == c.bytes.len() as u64 && c.virt.is_none_or(|v| v == e.virt) && d.read(&ctx.exe, &e).is_ok_and(|b| b == c.bytes) {
                 continue;
             }
         }
@@ -395,7 +420,8 @@ fn patch_of(ctx: &Ctx, a: &Archive, game: &Path, dest: &Path, state: &Path, rel:
     for k in base["changed"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).filter(|k| !wanted.contains(*k)) {
         let (name, ty) = k.split_once(':').context("a base record not as written")?;
         let (name, ty) = (u64::from_str_radix(name, 16)?, ty.parse::<i32>().ok().filter(|&t| t >= 0).map(|t| t as u8));
-        let e = find(a, name, ty).with_context(|| format!("{rel}: entry {k} of the last build is not in the game's archive"))?;
+        // one a mod had added: a patch can't take it out
+        let Some(e) = find(a, name, ty) else { return Ok(None) };
         let bytes = a.read(&ctx.exe, &e)?;
         list.push(write::Change { virt: (e.virt > 0).then_some(e.virt), name, hash32: e.hash32, ty, bytes, raw: true });
     }
@@ -405,7 +431,7 @@ fn patch_of(ctx: &Ctx, a: &Archive, game: &Path, dest: &Path, state: &Path, rel:
 }
 
 const PATCH_MAGIC: &[u8; 8] = b"VCSPTCH1";
-const UNDO_MAGIC: &[u8; 8] = b"VCSUNDO1";
+const UNDO_MAGIC: &[u8; 8] = b"VCSUNDO2";
 
 /// Where `commit` keeps what a patch of `p` writes over, until the change is kept (a `.old`: removed then).
 fn undo_of(p: &Path) -> PathBuf {
@@ -414,22 +440,36 @@ fn undo_of(p: &Path) -> PathBuf {
 
 /// Writes the patch staged in `tmp` into `dest`: first what it writes over is kept (`undo_of`), then the new
 /// entries past the end, then the TOC, each flushed to disk.
-fn apply_patch(dest: &Path, tmp: &Path) -> Result<()> {
+/// `held`: the staged patch when it was kept in memory instead. `base`: the record the next patch goes by (`base_file`), which an undo
+/// puts back too.
+fn apply_patch(dest: &Path, tmp: &Path, held: Option<&[u8]>, base: Option<&Path>) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    let staged = std::fs::read(tmp).with_context(|| format!("reading {}", tmp.display()))?;
+    let staged = match held {
+        Some(b) => std::borrow::Cow::Borrowed(b),
+        None => std::borrow::Cow::Owned(std::fs::read(tmp).with_context(|| format!("reading {}", tmp.display()))?),
+    };
     ensure!(staged.len() >= 32 && &staged[..8] == PATCH_MAGIC, "{}: not a staged patch", tmp.display());
     let word = |k: usize| u64::from_le_bytes(staged[8 + 8 * k..16 + 8 * k].try_into().unwrap());
     let (at, room, toc_len) = (word(0), word(1) as usize, word(2) as usize);
     ensure!(toc_len <= room && staged.len() >= 32 + toc_len, "{}: a staged patch cut short", tmp.display());
     let (toc, data) = (&staged[32..32 + toc_len], &staged[32 + toc_len..]);
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(dest).with_context(|| format!("opening {} to patch it", dest.display()))?;
-    let old_len = f.metadata()?.len();
+    let meta = f.metadata()?;
+    let old_len = meta.len();
+    let time = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
     ensure!(at >= old_len, "{}: the patch starts inside the file", dest.display());
     let mut head = vec![0u8; room];
     f.read_exact(&mut head)?;
     let mut undo = UNDO_MAGIC.to_vec();
-    undo.extend_from_slice(&old_len.to_le_bytes());
+    for w in [old_len, time, room as u64] {
+        undo.extend_from_slice(&w.to_le_bytes());
+    }
     undo.extend_from_slice(&head);
+    if let Some((p, text)) = base.and_then(|p| Some((p.to_str()?, std::fs::read(p).ok()?))) {
+        undo.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        undo.extend_from_slice(p.as_bytes());
+        undo.extend_from_slice(&text);
+    }
     let u = undo_of(dest);
     {
         let mut uf = std::fs::File::create(&u).with_context(|| format!("writing {}", u.display()))?;
@@ -449,21 +489,42 @@ fn apply_patch(dest: &Path, tmp: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Undoes `apply_patch` of `dest` when its record is there: the start of the file as it was, and its length.
+/// Undoes `apply_patch` of `dest` when its record is there: the start of the file as it was, its length and its time, and the record the
+/// next patch goes by, or that one would write the whole file.
 fn unpatch(dest: &Path) -> std::io::Result<bool> {
     use std::io::{Seek, SeekFrom, Write};
     let u = undo_of(dest);
     let Ok(undo) = std::fs::read(&u) else { return Ok(false) };
-    if undo.len() < 16 || &undo[..8] != UNDO_MAGIC {
-        return Ok(false);
-    }
-    let old_len = u64::from_le_bytes(undo[8..16].try_into().unwrap());
+    let word = |at: usize| undo.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+    // `1` had the length and the start alone
+    let (old_len, time, head, rest) = match undo.get(..8) {
+        Some(b"VCSUNDO1") => (word(8), None, undo.get(16..), &[][..]),
+        Some(m) if m == UNDO_MAGIC => {
+            let end = word(24).map_or(usize::MAX, |n| 32usize.saturating_add(n as usize));
+            (word(8), word(16), undo.get(32..end), undo.get(end..).unwrap_or_default())
+        }
+        _ => return Ok(false),
+    };
+    // cut short: it was being written, and nothing of the archive had been
+    let (Some(old_len), Some(head)) = (old_len, head) else {
+        std::fs::remove_file(&u)?;
+        return Ok(true);
+    };
     let mut f = std::fs::OpenOptions::new().write(true).open(dest)?;
     f.seek(SeekFrom::Start(0))?;
-    f.write_all(&undo[16..])?;
+    f.write_all(head)?;
     f.set_len(old_len)?;
+    if let Some(t) = time {
+        let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(t));
+    }
     f.sync_all()?;
     drop(f);
+    if let Some((n, rest)) = rest.split_first_chunk::<8>() {
+        let n = u64::from_le_bytes(*n) as usize;
+        if let Some((p, text)) = rest.split_at_checked(n).and_then(|(p, t)| Some((std::str::from_utf8(p).ok()?, t))) {
+            let _ = std::fs::write(p, text);
+        }
+    }
     std::fs::remove_file(&u)?;
     Ok(true)
 }
@@ -564,6 +625,27 @@ pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, ou
     Ok(written)
 }
 
+/// The most bytes of patches kept in memory until they are written into their archives.
+const HELD: usize = 1 << 30;
+
+/// The bytes free for this user on the drive of the folder `dir`, when the system tells.
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: a string that ends in 0, and a place for the number; the other two may be null
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+}
+#[cfg(not(windows))]
+fn free_space(_: &Path) -> Option<u64> {
+    None
+}
+
 /// An archive or texture store written beside its place, `<dest>.partial`, and read back.
 pub struct Built {
     /// its path in the package (and under the output folder)
@@ -573,6 +655,8 @@ pub struct Built {
     files: usize,
     /// `tmp` holds a patch of `dest` (`apply_patch`), not a whole file
     patch: bool,
+    /// the patch itself, when it wasn't written to `tmp`: writing it twice took as long again
+    held: Option<Vec<u8>>,
     /// for the base record (`base_file`): the mods folder's state folder, the game's archive, the entries changed
     base: Option<(PathBuf, PathBuf, Vec<String>)>,
 }
@@ -601,7 +685,7 @@ pub fn build_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
             let mut r = Report { stored, ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
-            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest: dest.clone(), files: n, patch: false, base: None });
+            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest: dest.clone(), files: n, patch: false, held: None, base: None });
             if is_store(&rel) {
                 store(&archive, &rel, files, Some(&tmp), &mut r)?;
                 eprintln!("built {kind} {}/{}: {rel}", number + 1, total);
@@ -626,15 +710,27 @@ pub fn build_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
                         }
                         staged.extend_from_slice(&p.toc);
                         staged.extend_from_slice(&p.data);
-                        std::fs::write(&tmp, &staged).with_context(|| format!("writing {}", tmp.display()))?;
+                        // several large ones wait on the disk for the others to be built
+                        let held: usize = built.iter().filter_map(|b| b.held.as_ref()).map(Vec::len).sum();
+                        let written = (p.data.len() as u64 + p.room) >> 20;
                         let b = built.last_mut().unwrap();
+                        if held + staged.len() <= HELD {
+                            b.held = Some(staged);
+                        } else {
+                            std::fs::write(&tmp, &staged).with_context(|| format!("writing {}", tmp.display()))?;
+                        }
                         (b.tmp, b.patch) = (tmp, true);
-                        eprintln!("built {kind} {}/{}: {rel} (a patch: {} MB written instead of the whole file)", number + 1, total, (p.data.len() as u64 + p.room) >> 20);
+                        eprintln!("built {kind} {}/{}: {rel} (a patch: {} MB written instead of the whole file)", number + 1, total, written);
                         continue;
                     }
                 }
             }
-            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+            // only here is it known that the whole file is written: said now, not after minutes of it
+            let need = std::fs::metadata(&archive)?.len() + (1 << 28);
+            if let Some(free) = free_space(dest.parent().unwrap()).filter(|&f| f < need) {
+                bail!("{rel} is written anew, which takes {} GB, and the drive of {} has {} GB free", need.div_ceil(1 << 30), out.display(), free >> 30);
+            }
+            let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
             let (_, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
             write::rebuild(&ctx.exe, &a, changes, &mut f)?;
             f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
@@ -689,9 +785,9 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
     for b in &built {
         let had = b.dest.is_file();
         let r = if b.patch {
-            apply_patch(&b.dest, &b.tmp)
+            apply_patch(&b.dest, &b.tmp, b.held.as_deref(), b.base.as_ref().map(|(state, ..)| base_file(state, &b.rel)).as_deref())
                 .and_then(|_| open_unmapped(ctx, &b.dest).map(|_| ()).context("reading back the archive patched"))
-                .and_then(|_| Ok(std::fs::remove_file(&b.tmp)?))
+                .and_then(|_| if b.held.is_some() { Ok(()) } else { Ok(std::fs::remove_file(&b.tmp)?) })
                 .map_err(|e| std::io::Error::other(format!("{e:#}")))
         } else {
             (|| {
@@ -754,13 +850,20 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
     if p.is_empty() {
         r.errors.push(NOTHING.into());
     }
-    for (_, (archive, rel, files)) in p {
+    let stored = r.stored;
+    let told: Vec<Result<Report>> = p.into_par_iter().map(|(_, (archive, rel, files))| {
+        let mut r = Report { stored, ..Report::default() };
         if is_store(&rel) {
             store(&archive, &rel, files, None, &mut r)?;
-            continue;
+        } else {
+            rebuild(ctx, &Archive::open(&ctx.exe, &archive)?, files, None, &mut r)?;
         }
-        let a = Archive::open(&ctx.exe, &archive)?;
-        rebuild(ctx, &a, files, None, &mut r)?;
+        Ok(r)
+    }).collect();
+    for one in told {
+        let one = one?;
+        r.errors.extend(one.errors);
+        r.warnings.extend(one.warnings);
     }
     if ctx.json {
         println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));

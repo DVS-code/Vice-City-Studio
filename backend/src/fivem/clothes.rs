@@ -168,7 +168,8 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
     let turn = |v: [f32; 3]| if head { [v[2], v[0], v[1]] } else { [v[0], v[2], -v[1]] };
     let mut parts = Vec::new();
     let mut skins = Vec::new();
-    for (shader, g) in all {
+    // the arms' weights go by the part's number: one without triangles is no part
+    for (shader, g) in all.into_iter().filter(|(_, g)| !g.idx.is_empty()) {
         let shader = looks.get(shader).cloned().unwrap_or_default();
         let picture = if g.uv[0].len() == g.pos.len() { look(&shader.diffuse) } else { None };
         parts.push(Part {

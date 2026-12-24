@@ -145,13 +145,14 @@ public sealed partial class CharactersPage : Page
         }
         catch (Exception ex)
         {
+            if (_current != character) return;
             PartsNote.Text = ex.Message;
             // A character whose parts do not list can still be assembled in its default look.
             SetActionsEnabled(true);
         }
         finally
         {
-            PartsBusy.IsActive = false;
+            if (_current == character) PartsBusy.IsActive = false;
         }
     }
 

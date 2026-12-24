@@ -241,6 +241,8 @@ impl Drop for Lock {
             // denied" rather than "busy". Only when nothing is installed.
             let _ = std::fs::remove_file(dir.join("lock"));
             let _ = std::fs::remove_dir(dir.join("packages"));
+            // records of archives that are gone
+            let _ = std::fs::remove_dir_all(dir.join("base"));
             let _ = std::fs::remove_dir(&dir);
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             if self.made {
@@ -299,7 +301,10 @@ impl State {
         let p = self.dir().join("mods.json");
         if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() {
             // nothing installed: leave no trace (the lock removes the rest)
-            let _ = std::fs::remove_file(&p);
+            match patiently(|| std::fs::remove_file(&p)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("removing {}", p.display())),
+                _ => {}
+            }
             let _ = std::fs::remove_dir(self.dir().join("packages"));
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
@@ -333,7 +338,7 @@ impl State {
         for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
             let n = d.file_name().to_string_lossy().into_owned();
             // an upgrade undone: its old copy goes back
-            if let Some(m) = n.strip_suffix("~old").filter(|m| !undo.is_empty() && self.position(m).is_some()) {
+            if let Some(m) = n.strip_suffix("~old").filter(|m| self.position(m).is_some() && (!undo.is_empty() || !self.package(m).exists())) {
                 let pkg = self.package(m);
                 if pkg.exists() {
                     patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
@@ -533,7 +538,7 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
     let mut cacheable: BTreeMap<String, bool> = BTreeMap::new();
     let built = game_build(game)?;
     let exts = plugin_exts(ctx);
-    for (order, m) in st.mods.iter().enumerate() {
+    for m in &st.mods {
         let name = State::name(m);
         let dir = match from { Some((n, d)) if n.eq_ignore_ascii_case(name) => d.to_path_buf(), _ => st.package(name) };
         for rel in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -541,7 +546,8 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
             let archive = rel.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase();
             let h = hashes.entry(archive.clone()).or_insert_with(std::collections::hash_map::DefaultHasher::new);
             cacheable.entry(archive.clone()).or_insert(true);
-            WRITER.hash(h); order.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
+            // (the files come in load order, so where a mod stands among those of this archive counts by itself)
+            WRITER.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
             built.hash(h); exts.hash(h);
             let path = rel.split('/').fold(dir.clone(), |p, part| p.join(part));
             match file_fingerprint(&path, h) {
@@ -1234,14 +1240,42 @@ mod tests {
         std::fs::write(modpack::aside(&rpf.join("a.rpf")), b"old").unwrap();
         install(&ctx, &g, &root, &a_mod(&dir, "m2", &both), false).unwrap();
         let final_state = snapshot(&root);
-        assert_eq!(
-            final_state.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1,
-            after.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1
-        );
+        // what it holds: `after` was patched, this one is written whole (the file put back above has another time)
+        let holds = |s: &[(String, Vec<u8>)]| {
+            let p = dir.join("held.rpf");
+            std::fs::write(&p, &s.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1).unwrap();
+            let a = modpack::open_unmapped(&ctx, &p).unwrap();
+            a.entries.iter().map(|e| (e.name, a.read(&ctx.exe, e).unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(holds(&final_state), holds(&after));
         assert_eq!(
             final_state.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
             after.iter().map(|f| f.0.as_str()).collect::<Vec<_>>()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An archive whose patch was undone is as it was, its time too, so the next change patches it again instead of
+    /// writing it whole.
+    #[test]
+    fn an_undone_patch_leaves_the_archive_to_be_patched_again() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-repatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let a = root.join("rpf").join("a.rpf");
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let (first, time) = (std::fs::read(&a).unwrap(), std::fs::metadata(&a).unwrap().modified().unwrap());
+        std::fs::create_dir_all(root.join("rpf").join("b.rpf").join("x")).unwrap();
+        let m2 = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2"), ("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]);
+        assert!(install(&ctx, &g, &root, &m2, false).is_err());
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::metadata(&a).unwrap().modified().unwrap()), (first.clone(), time));
+        std::fs::remove_dir_all(root.join("rpf").join("b.rpf")).unwrap();
+        install(&ctx, &g, &root, &m2, false).unwrap();
+        // patched: longer, and what lay after its table of contents still lies there
+        let now = std::fs::read(&a).unwrap();
+        assert!(now.len() > first.len() && now[first.len() - 16..first.len()] == first[first.len() - 16..]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -60,6 +60,11 @@ public sealed partial class CharacterEditorPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        await ListAsync();
+    }
+
+    private async Task ListAsync()
+    {
         if (CharacterList.ItemsSource != null) return;
         if (!App.Settings.GameFolderValid) { CharacterEmpty.Text = "Set up the game first"; return; }
         LoadingPanel.Visibility = Visibility.Visible;
@@ -91,8 +96,7 @@ public sealed partial class CharacterEditorPage : Page
         _all = null;
         _parts = null;
         CharacterList.ItemsSource = null;
-        await Task.Run(() => { });
-        OnNavigatedTo(null!);
+        await ListAsync();
     }
 
     private async void CharacterList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -315,10 +319,11 @@ public sealed partial class CharacterEditorPage : Page
 
     private async void ApplyToOutfit_Click(object sender, RoutedEventArgs e)
     {
-        if (_current == null || _parts == null) return;
+        if (_current is not { } person || _parts == null) return;
         try
         {
-            var wardrobe = await Outfits.WardrobeAsync(_current.Name, null);
+            var wardrobe = await Outfits.WardrobeAsync(person.Name, null);
+            if (_current != person) return;
             if (wardrobe.Outfits.Count == 0) throw new ToolException("This character has no outfit that can be changed.");
             var picker = new ComboBox { Width = 360, HorizontalAlignment = HorizontalAlignment.Stretch };
             foreach (var outfit in wardrobe.Outfits)
@@ -377,7 +382,7 @@ public sealed partial class CharacterEditorPage : Page
     /// <summary>The assembled character with its changed faces on it (a copy with its pictures inside), or as it is.</summary>
     private async Task<string> SkinnedAsync(string glb, string name)
     {
-        var doc = GltfDocument.Load(glb);
+        var doc = await Task.Run(() => GltfDocument.Load(glb));
         if (await SkinAsync(doc) == 0) return glb;
         var to = Path.Combine(App.Settings.WorkFolder, "files", FaceSkins.Folder, $"view-{name}.glb");
         await Task.Run(() => doc.SaveGlb(to));
@@ -415,7 +420,8 @@ public sealed partial class CharacterEditorPage : Page
 
     private async Task SceneAsync(string glb, int version, bool frame = true)
     {
-        var doc = GltfDocument.Load(glb);
+        var doc = await Task.Run(() => GltfDocument.Load(glb));
+        if (version != _previewVersion) return;
         var swapped = await SkinAsync(doc);
         if (version != _previewVersion) return;
         var scene = await Task.Run(() => SceneBuilder.Build(doc));
@@ -591,11 +597,13 @@ public sealed partial class CharacterEditorPage : Page
     private async Task<string> ComposedAsync(FaceEdit edit)
     {
         if (_composed.TryGetValue(edit, out var have) && File.Exists(have)) return have;
+        var version = _faceVersion;
         var bytes = await FaceSkins.ComposeAsync(edit);
         var to = Path.Combine(App.Settings.WorkFolder, "files", FaceSkins.Folder, $"preview-{edit.Name}.png");
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);
         await File.WriteAllBytesAsync(to, bytes);
-        _composed[edit] = to;
+        // changed while it was drawn: drawn again the next time
+        if (version == _faceVersion) _composed[edit] = to;
         return to;
     }
 

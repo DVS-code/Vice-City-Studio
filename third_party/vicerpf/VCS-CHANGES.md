@@ -50,4 +50,6 @@ A label can be added to a text table through its JSON, not only changed. See `ap
 
 `mod addon --title <name> --maker <maker>` gives a new car a name of its own in the game's 13 languages, under labels of its own (`labels` in `src/pso/handling.rs`), and makes the pools larger that the game keeps vehicles' models in (`data/gameconfig.zmt`; two cars of one donor filled them, and the game stopped while loading). A `.vcsadd` with `words` can be beside a PSIN file too. Donors whose name the game writes in capitals work, and so do donors' parts that are plain models (`.zdr`). `stickers --free` is gone.
 
+An archive that is a file of its own is rebuilt with 1 MiB of room after its TOC (`SPARE` in `core/src/write.rs`), so later patches fit. Patches wait in memory up to 1 GiB (`HELD` in `src/modpack.rs`), and an install stops before it starts when the drive has too little room (`free_space`).
+
 Its `.github` folder is left out.

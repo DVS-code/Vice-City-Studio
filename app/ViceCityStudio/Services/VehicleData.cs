@@ -251,6 +251,11 @@ public sealed class VehicleChanges
         if (!_remake && was == (File.Exists(file) ? await File.ReadAllTextAsync(file) : "")) return;
         _remake = false;
         var result = await Vicerpf.ModAddonAsync(_folder, _vehicle, _addOn, null, File.Exists(file) ? file : null, infoOnly: true);
-        if (result.ExitCode != 0) throw new ToolException($"The data of {_addOn} could not be made.\n{result.Combined}");
+        if (result.ExitCode == 0) return;
+        // the next save has to make it again, not take it as made
+        if (File.Exists(file)) File.Delete(file);
+        if (was.Length > 0) await File.WriteAllTextAsync(file, was);
+        _remake = true;
+        throw new ToolException($"The data of {_addOn} could not be made.\n{result.Combined}");
     }
 }

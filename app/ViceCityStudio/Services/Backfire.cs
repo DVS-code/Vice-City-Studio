@@ -13,15 +13,26 @@ namespace GTA6TechStudio.Services;
 /// <param name="Size">The flame's size against the game's.</param>
 /// <param name="Pops">The Forza backfire bank the pops come from (<c>V8</c>); null: the game's own.</param>
 /// <param name="Kind">Which pops: <c>both</c>, <c>bangs</c> or <c>crackles</c>.</param>
+/// <param name="Loud">How much louder than the game's the pops of every car are, in decibels. The game turns them down until the engine covers them.
+/// Null: nobody chose, so Forza's pops and a converted car's own engine make them <see cref="Usual"/>.</param>
 /// <param name="Keys">The sounds the pops changed (as the Sound Editor knows them), so they go back when the pops do.</param>
-public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, string Kind, List<string>? Keys = null)
+public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, string Kind, List<string>? Keys = null, double? Loud = null)
 {
     public static readonly BackfireLook Stock = new(null, 1, null, "both");
 
-    public bool SameAs(BackfireLook o) =>
-        (Colour == null ? o.Colour == null : o.Colour != null && Colour.SequenceEqual(o.Colour)) && Math.Abs(Size - o.Size) < 0.001 && Pops == o.Pops && (Pops == null || Kind == o.Kind);
+    /// <summary>The loudest there is (the backend holds to the same), and what Forza's pops are given when they are picked: with it they stand out over a converted engine.</summary>
+    public const double Loudest = 12, Usual = 8;
 
-    public bool FlameIsStock => Colour == null && Math.Abs(Size - 1) < 0.001;
+    public bool SameAs(BackfireLook o) =>
+        (Colour == null ? o.Colour == null : o.Colour != null && Colour.SequenceEqual(o.Colour)) && Math.Abs(Size - o.Size) < 0.001 && Pops == o.Pops && (Pops == null || Kind == o.Kind) && Loud == o.Loud;
+
+    /// <summary>The decibels the pops are louder than the game's.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public double Over => Loud ?? 0;
+
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsStock => FlameIsStock && Pops == null && Over == 0;
+
+
+    [System.Text.Json.Serialization.JsonIgnore] public bool FlameIsStock => Colour == null && Math.Abs(Size - 1) < 0.001;
 }
 
 public static class Backfire
@@ -82,10 +93,22 @@ public static class Backfire
         return Directory.EnumerateFiles(dir, "*.wav").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary>A car with an engine sound of its own, which is louder than the game's, gets pops that are heard over it, unless their volume was
+    /// chosen. Tells whether <paramref name="edits"/>, the sounds of the mod in <paramref name="folder"/>, changed: they are still to be saved then.</summary>
+    public static async Task<bool> OverEngineAsync(string folder, SoundEdits edits)
+    {
+        var look = Read(folder);
+        if (look.Loud != null) return false;
+        edits.Pops = BackfireLook.Usual;
+        await File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(look with { Loud = BackfireLook.Usual }, Outfits.Json));
+        return true;
+    }
+
     /// <summary>Writes the backfire into the mod in <paramref name="folder"/>: the flame's file, and the pops among its sounds.</summary>
     public static async Task SaveAsync(string folder, BackfireLook look)
     {
         var was = Read(folder);
+        if (look.Pops != null) look = look with { Loud = look.Loud ?? BackfireLook.Usual };
         var flame = Path.Combine(folder, Local(Entry));
         if (look.FlameIsStock)
         {
@@ -97,13 +120,14 @@ public static class Backfire
             ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, new[] { "backfire-build", "--game", App.Settings.GameFolder, "--look", json, "--out", folder }), "Writing the backfire's flame");
         }
         var keys = was.Keys ?? new();
-        if (look.Pops != was.Pops || look.Kind != was.Kind || (look.Pops != null && keys.Count == 0))
+        bool pops = look.Pops != was.Pops || look.Kind != was.Kind || (look.Pops != null && keys.Count == 0);
+        if (pops || look.Over != was.Over)
         {
             var edits = new SoundEdits();
             edits.Load(folder);
-            var changes = edits.Changes.Where(c => !keys.Contains(c.Key)).ToList();
-            keys = new();
-            if (look.Pops != null)
+            var changes = edits.Changes.Where(c => !pops || !keys.Contains(c.Key)).ToList();
+            if (pops) keys = new();
+            if (pops && look.Pops != null)
             {
                 var from = Path.Combine(SoundsFolder, look.Pops);
                 await SoundsAsync(look.Pops);
@@ -122,7 +146,8 @@ public static class Backfire
                     keys.Add(c.Key);
                 }
             }
-            edits.Put(edits.Swaps.ToList(), changes);
+            if (pops) edits.Put(edits.Swaps.ToList(), changes);
+            edits.Pops = look.Over;
             await edits.SaveAsync(folder);
         }
         var file2 = Path.Combine(folder, FileName);

@@ -260,7 +260,8 @@ public sealed class LightingMod
 
     public static async Task<LightingMod> OpenAsync()
     {
-        var m = new LightingMod { _weather = await GameFiles.OpenAsync(WeatherEntry), _modules = await GameFiles.OpenAsync(ModulesEntry) };
+        var files = await Task.WhenAll(GameFiles.OpenAsync(WeatherEntry), GameFiles.OpenAsync(ModulesEntry));
+        var m = new LightingMod { _weather = files[0], _modules = files[1] };
         await Task.Run(m.Read);
         return m;
     }
@@ -343,14 +344,16 @@ public sealed class LightingMod
 
     public async Task SaveAsync()
     {
+        // what is changed while this is written stays unsaved
+        var (step, swaps) = (_steps[_at].Looks, _steps[_at].Swaps);
         await Task.Run(() =>
         {
             Write(_weather, WriteWeathers(Text(_weather)));
             Write(_modules, WriteModules(Text(_modules)));
         });
-        _saved = _at;
+        _saved = ReferenceEquals(_steps[_at].Looks, step) ? _at : -1;
         _swapsRead.Clear();
-        foreach (var (k, v) in Swaps) _swapsRead[k] = new(v);
+        foreach (var (k, v) in swaps) _swapsRead[k] = new(v);
     }
 
     /// <summary>A file that is as the game has it doesn't go into the mod.</summary>

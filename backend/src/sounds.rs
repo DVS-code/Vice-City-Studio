@@ -531,6 +531,9 @@ pub struct Plan {
     taken: Vec<String>,
     #[serde(default)]
     sounds: Vec<Change>,
+    /// The backfire's pops of every car, in decibels over the game's.
+    #[serde(default)]
+    pops: f32,
 }
 
 fn loudness(x: &[f32]) -> f32 {
@@ -552,15 +555,20 @@ struct Made {
 }
 
 impl Change {
-    /// Puts what was made for this into `bank`, `bits` a frame, and not longer than `long` of the game's own.
-    fn put(&self, bank: &mut Bank, id: u32, made: &Made, bits: Option<usize>, long: Option<f64>) -> Result<()> {
+    /// For a message: the file it is from.
+    fn name(&self) -> String {
+        self.file.as_ref().and_then(|f| f.file_name()).map_or_else(|| format!("recording {}", self.id), |f| f.to_string_lossy().into_owned())
+    }
+
+    /// What was made for this in the form it has in `bank`, `bits` a frame, and not longer than `long` of the game's own.
+    fn encoded(&self, bank: &Bank, id: u32, made: &Made, bits: Option<usize>, long: Option<f64>) -> Result<crate::bank::Encoded> {
         let short = match (long, &made.grains) {
             (Some(k), Some(g)) => grains::thin(&made.samples, g, (bank.decode_original(id)?.0.seconds() * k) as f32),
             _ => None,
         };
         match short {
-            Some((x, g)) => bank.replace_sized(id, &x, Some(&g), bits),
-            None => bank.replace_sized(id, &made.samples, made.grains.as_ref(), bits),
+            Some((x, g)) => bank.encoded(id, &x, Some(&g), bits),
+            None => bank.encoded(id, &made.samples, made.grains.as_ref(), bits),
         }
     }
 
@@ -842,13 +850,21 @@ pub fn wav(game: &Path, names: Option<PathBuf>, bank: &str, id: &str, out: &Path
 
 /// The recordings a car's engine is heard with, as sound files with their turns in `out`: one for each part it plays.
 /// `folder`: the mod the car is in, whose sounds go before the game's.
-pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, folder: Option<&Path>, out: &Path) -> Result<Value> {
+/// `level`: with one of the game's exhaust upgrades (1 to 3) where the car has recordings for it; 0: as it comes.
+pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, level: u64, folder: Option<&Path>, out: &Path) -> Result<Value> {
     let index = index(game, names.clone(), index_dir)?;
     let (object, swapped) = heard_engine(&index, car, folder)?;
     let object = object.as_deref();
     let mut best: BTreeMap<u8, &Value> = BTreeMap::new();
     let width = |r: &Value| (r["rpmTo"].as_f64().unwrap_or(0.0) - r["rpmFrom"].as_f64().unwrap_or(0.0)).abs();
-    for (role, r) in object.map(|o| crate::forza_sound::ramps(&index, o)).unwrap_or_default() {
+    let ramps = object.map(|o| crate::forza_sound::ramps(&index, o)).unwrap_or_default();
+    let of = |r: &Value| r["level"].as_u64().unwrap_or(0);
+    let upgraded: HashSet<u8> = ramps.iter().filter(|(_, r)| of(r) == level).map(|r| r.0).collect();
+    for (role, r) in ramps {
+        // a part without recordings for this upgrade is heard as it comes
+        if of(r) != if upgraded.contains(&role) { level } else { 0 } {
+            continue;
+        }
         let to = best.entry(role).or_insert(r);
         if width(r) > width(to) {
             *to = r;
@@ -1016,7 +1032,9 @@ pub fn set_up(game: &Path, names: Option<PathBuf>, car: &str) -> Result<Value> {
     // without the last one there is nothing to take the new one from (`tune`)
     let has = levels.iter().any(|l| l.0 == 20);
     let levels: Vec<Value> = levels.into_iter().map(|l| l.1).collect();
-    Ok(json!({ "turbo": if has { json!(levels) } else { Value::Null }, "spares": spare_turbos(&t)?.len() }))
+    // how much louder a whistle from Forza is made, and the most there is (`turbo_volume`): the dyno plays it as loud
+    let [forza, most] = [FORWARD_FORZA, LOUDEST].map(|v| f64::from(v) / 100.0);
+    Ok(json!({ "turbo": if has { json!(levels) } else { Value::Null }, "spares": spare_turbos(&t)?.len(), "forza": forza, "most": most }))
 }
 
 /// The bank that the hiss of every turbo is in, by turns one of two recordings that go round and round while it turns (not a blow-off valve, as
@@ -1098,6 +1116,39 @@ fn spare_rounds(t: &Tables, bank: &Bank) -> Vec<u32> {
     let mut out: Vec<u32> = bank.names().filter(|n| !used.contains(&(n & ID)) && fits(n)).collect();
     out.sort_unstable();
     out
+}
+
+/// A group of sounds of which one is played at a time, each a little louder or quieter.
+const ONE_OF: u8 = 15;
+/// The most a backfire's pops are made louder, in decibels.
+pub const POPS_MOST: f32 = 12.0;
+
+/// Where the volume of each group of backfire pops under a car's engine is in the table of sounds (an i16, hundredths of a decibel; how much it
+/// varies by chance comes after it). The recordings themselves are as loud as they can be: the game turns them down by 2 dB here, and further
+/// up the tree.
+fn pop_volumes(t: &Tables) -> Result<Vec<usize>> {
+    let (s, mut engines, mut out) = (&t.sounds, HashSet::new(), BTreeSet::new());
+    for car in t.objects.cars()? {
+        engines.extend(t.objects.car(car).ok().and_then(|c| c.slots.get(&joaat("engine")).map(|s| s.1)));
+    }
+    let pops: HashSet<u32> = crate::backfire::BANGS.iter().chain(&crate::backfire::CRACKLES).map(|i| unhex(i)).collect::<Result<_>>()?;
+    let mut seen = HashSet::new();
+    let mut todo: Vec<u32> = engines.iter().flat_map(|e| t.objects.named(*e)).filter(|n| n.2 & 2 != 0).map(|n| n.1).collect();
+    while let Some(h) = todo.pop() {
+        if !seen.insert(h) {
+            continue;
+        }
+        todo.extend(s.named(h).filter(|n| n.2 & 2 != 0).map(|n| n.1));
+        let Some(&(from, to)) = s.at.get(&h).filter(|r| s.d[r.0] == ONE_OF) else { continue };
+        if s.named(h).any(|n| s.plays(n.1).any(|r| pops.contains(&r.1))) {
+            // -200, 200, and 30 ms of delay by chance: after the group's flags, or after a longer head
+            let head = &s.d[from..to.min(from + 24)];
+            let at = head.windows(6).position(|w| w == [0x38, 0xFF, 0xC8, 0, 0x1E, 0]).context(other_layout())?;
+            out.insert(from + at);
+        }
+    }
+    ensure!(!out.is_empty(), other_layout());
+    Ok(out.into_iter().collect())
 }
 
 /// The changes to the two tables for the cars' `tunes`, on top of `words`, and which spare each took.
@@ -1203,7 +1254,7 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
 
 /// The mod's files: the changed table of which car sounds how, and the banks with other recordings.
 pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Result<Value> {
-    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty() || !plan.tunes.is_empty(), "nothing was changed");
+    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0, "nothing was changed");
     let audio = Audio::open(game, names)?;
     let mut files = Vec::new();
     let mut missing: Vec<Value> = Vec::new();
@@ -1215,7 +1266,7 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         Ok(())
     };
     let mut tuned = Vec::new();
-    if !plan.swaps.is_empty() || !plan.tunes.is_empty() {
+    if !plan.swaps.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0 {
         status("Changing which car sounds how...");
         let tables = audio.tables()?;
         let objects = &tables.objects;
@@ -1264,6 +1315,15 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
                 write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}/{nth:03}_{id:08x}.opus"), &crate::opus::ogg(&packets, 1, samples.len()))?;
             }
         }
+        if plan.pops != 0.0 {
+            ensure!(plan.pops.is_finite(), "the pops' loudness isn't a number");
+            let by = (plan.pops.clamp(-POPS_MOST, POPS_MOST) * 100.0).round() as i16;
+            for at in pop_volumes(&tables)? {
+                let d = &tables.sounds.d;
+                let [a, b] = (i16::from_le_bytes([d[at], d[at + 1]]) + by).to_le_bytes();
+                others.insert(at, (u32_at(d, at)?, u32::from_le_bytes([a, b, d[at + 2], d[at + 3]])));
+            }
+        }
         // what is already so stays out
         words.retain(|_, w| w.0 != w.1);
         others.retain(|_, w| w.0 != w.1);
@@ -1292,12 +1352,22 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         let changes: Vec<&Change> = plan.sounds.iter().filter(|s| s.bank == path).collect();
         let room = if path.starts_with("core.vehicles.engines/") { audio.room(bank.size())? } else { None };
         let mut all: Vec<(&Change, u32, Made)> = Vec::new();
-        for s in &changes {
-            let file = s.file.as_ref().and_then(|f| f.file_name()).map_or_else(|| format!("recording {}", s.id), |f| f.to_string_lossy().into_owned());
-            status(&format!("Putting {file} into {path}..."));
-            let mut made = s.make(&bank).with_context(|| file.clone())?;
-            let id = unhex(&s.id)?;
-            bank.replace(id, &made.samples, made.grains.as_ref()).with_context(|| file.clone())?;
+        // the slow part for all of them at once, each from the game's own bank: no recording is changed twice
+        let encoded: Vec<Result<(u32, Made, crate::bank::Encoded)>> = changes
+            .par_iter()
+            .map(|s| {
+                let file = s.name();
+                status(&format!("Putting {file} into {path}..."));
+                let made = s.make(&bank).with_context(|| file.clone())?;
+                let id = unhex(&s.id)?;
+                let new = bank.encoded(id, &made.samples, made.grains.as_ref(), None).with_context(|| file)?;
+                Ok((id, made, new))
+            })
+            .collect();
+        for (s, e) in changes.iter().zip(encoded) {
+            let (id, mut made, new) = e?;
+            let file = s.name();
+            bank.take(new);
             if fits_only(path) {
                 fit(&mut bank, id, &mut made).with_context(|| file.clone())?;
             }
@@ -1309,8 +1379,9 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         let mut data = if fits_only(path) { bank.write_in_place()? } else { bank.write()? };
         if let Some(room) = room {
             // about how large the sounds are with `long` of the game's length at most and `bits` a frame, against now
+            let game: Vec<f64> = if data.len() > room { all.par_iter().map(|(_, id, _)| bank.decode_original(*id).map_or(f64::MAX, |o| o.0.seconds())).collect() } else { Vec::new() };
             let weigh = |long: f64, bits: usize| -> f64 {
-                all.iter().map(|(_, id, m)| (m.samples.len() as f64 / f64::from(crate::xma::RATE)).min(bank.decode_original(*id).map_or(f64::MAX, |o| o.0.seconds() * long)) * bits as f64).sum()
+                all.iter().zip(&game).map(|((_, _, m), own)| (m.samples.len() as f64 / f64::from(crate::xma::RATE)).min(own * long) * bits as f64).sum()
             };
             let now = weigh(f64::MAX, crate::bank::XMA_BITS);
             let sizes: Vec<f64> = SMALLER.iter().map(|(long, bits)| weigh(*long, *bits) / now * data.len() as f64).collect();
@@ -1323,9 +1394,10 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
                     continue;
                 }
                 status(&format!("Making {path} small enough for the game..."));
-                for (s, id, made) in &all {
-                    let bits = bank.head(*id).filter(|h| h.codec == XMA2).map(|_| bits);
-                    s.put(&mut bank, *id, made, bits, Some(long))?;
+                let smaller: Vec<Result<crate::bank::Encoded>> =
+                    all.par_iter().map(|(s, id, made)| s.encoded(&bank, *id, made, bank.head(*id).filter(|h| h.codec == XMA2).map(|_| bits), Some(long))).collect();
+                for new in smaller {
+                    bank.take(new?);
                 }
                 data = bank.write()?;
             }
@@ -1335,9 +1407,7 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
             ensure!(data.len() == bank.size(), "{path} changed its size ({} bytes, the game's {})", data.len(), bank.size());
         }
         let back = Bank::new(data.clone())?;
-        for s in &changes {
-            back.decode(unhex(&s.id)?).context("the changed bank doesn't read back")?;
-        }
+        changes.par_iter().try_for_each(|s| back.decode(unhex(&s.id)?).map(|_| ()).context("the changed bank doesn't read back"))?;
         let Some((archive, name)) = path.split_once('/') else { bail!("a bank is archive/name") };
         write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}"), &data)?;
     }

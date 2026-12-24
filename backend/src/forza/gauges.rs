@@ -317,7 +317,7 @@ impl Cluster {
             let (right, up) = upright(to);
             let b = bbox(tris.iter().flatten())?;
             let mid: [f32; 3] = std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0);
-            let f = Self::flat(&tris, mid, right, up, to, 1.0).first().copied()?;
+            let Some(f) = Self::flat(&tris, mid, right, up, to, 1.0).first().copied() else { continue };
             let (s, m) = (f.size(), f.mid());
             let depth = tris.iter().flatten().map(|p| dot(sub(*p, mid), to)).sum::<f32>() / (3 * tris.len()) as f32;
             let mid: [f32; 3] = std::array::from_fn(|k| mid[k] + right[k] * m[0] + up[k] * m[1] + to[k] * depth);

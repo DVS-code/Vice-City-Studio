@@ -82,8 +82,14 @@ public sealed partial class LiveryEditorPage : Page
             else if (_vehicle is { } same && (await CarLook.OfAsync(same, _car)).Key is var key && key != _lookShown)
             {
                 _lookShown = key;
-                if (LayoutMode.IsChecked != true && _viewport != null) await ShowCarAsync();
+                if (LayoutMode.IsChecked != true) await ShowCarAsync();
                 await DrawAsync();
+            }
+            // the 3D view was let go when the page was left
+            else if (_vehicle != null && _viewport == null && LayoutMode.IsChecked != true)
+            {
+                await ShowCarAsync();
+                if (ShowsStickers) await ShowStickersAsync();
             }
         }
         catch (Exception ex)
@@ -103,32 +109,45 @@ public sealed partial class LiveryEditorPage : Page
     private async void Vehicle_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (VehicleList.SelectedItem is not VehicleInfo vehicle || vehicle == _vehicle) return;
-        if ((_dirty || _stickersDirty) && _vehicle != null) await SaveAsync();
         await OpenVehicleAsync(vehicle);
     }
 
+    private int _opens;
+    /// <summary>A livery is being printed: no second one meanwhile.</summary>
+    private bool _building;
+
     private async Task OpenVehicleAsync(VehicleInfo vehicle)
     {
+        int open = ++_opens;
         Busy.IsActive = true;
         PreviewText.Visibility = Visibility.Collapsed;
         try
         {
+            // the car that was open keeps what was done to it, before its mod gives way to another
+            if ((_dirty || _stickersDirty) && _vehicle != null) await SaveAsync();
+            if (open != _opens) return;
             ConvertedCars.Vehicle = vehicle.Name;
-            _car = await ModelBox.ShowAsync(vehicle);
+            var car = await ModelBox.ShowAsync(vehicle);
+            if (open != _opens) return;
+            _car = car;
             if (_car != null && _car.Name != EditMod.Name)
             {
                 // its livery is printed on the models in its own mod; nothing is open meanwhile, so the switch reads nothing again
                 _vehicle = null;
                 _project = null;
                 if (!await Mod.SwitchToAsync(_car.Name)) throw new InvalidOperationException($"{_car.Name} could not be opened, and the livery goes into it.");
+                if (open != _opens) return;
             }
             _vehicle = vehicle;
             _picture = null;
             BuildCard.Visibility = Visibility.Collapsed;
-            _project = await LiveryProject.LoadAsync(EditMod.Folder, vehicle.Name);
+            var project = await LiveryProject.LoadAsync(EditMod.Folder, vehicle.Name);
+            if (open != _opens) return;
+            _project = project;
             _dirty = false;
             FillLayers(_project.Layers.FirstOrDefault());
             _lookShown = (await CarLook.OfAsync(vehicle, _car)).Key;
+            if (open != _opens) return;
             if (LayoutMode.IsChecked != true) await ShowCarAsync();
             if (ShowsStickers) await ShowStickersAsync();
             await DrawAsync();
@@ -140,7 +159,7 @@ public sealed partial class LiveryEditorPage : Page
             PreviewText.Text = ex.Message;
             PreviewText.Visibility = Visibility.Visible;
         }
-        finally { Busy.IsActive = false; UpdateButtons(); }
+        finally { if (open == _opens) { Busy.IsActive = false; UpdateButtons(); } }
     }
 
     // ---------- the layout ----------
@@ -311,7 +330,8 @@ public sealed partial class LiveryEditorPage : Page
 
     // ---------- the pictures ----------
 
-    private LiveryLayer? Selected => LayerList.SelectedItem as LiveryLayer;
+    /// <summary>The picture chosen in the list, as it is now.</summary>
+    private LiveryLayer? Selected => LayerList.SelectedItem is LiveryLayer row ? _project?.Layers.FirstOrDefault(l => l.Id == row.Id) ?? row : null;
 
     private void FillLayers(LiveryLayer? select)
     {
@@ -380,7 +400,8 @@ public sealed partial class LiveryEditorPage : Page
         if (now == l) return;
         _project.Layers[_project.Layers.FindIndex(x => x.Id == l.Id)] = now;
         _dirty = true;
-        FillLayers(now);
+        if (now.Where != l.Where) FillLayers(now);
+        else UpdateButtons();
         Redraw();
     }
 
@@ -434,15 +455,16 @@ public sealed partial class LiveryEditorPage : Page
 
     private async Task<string> BuildAsync()
     {
-        if (_vehicle == null || _project == null) return "no car";
+        if (_vehicle == null || _project == null || _building) return "no car";
+        _building = true;
         BuildButton.IsEnabled = false;
         Busy.IsActive = true;
+        // what is changed while it is printed stays unsaved
+        _dirty = false;
         try
         {
             var built = await Liveries.BuildAsync(_vehicle, _project, EditMod.Folder, _car);
             if (_car != null && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong) throw new InvalidOperationException(wrong);
-            _dirty = false;
-            Mod.Unsaved = false;
             const string closeOnly = "This car can carry a livery only on its closest model.";
             foreach (var line in built.Lines) App.Log($"livery: {line}");
             BuildText.Text = built.Added == 0 ? "Nothing was printed." : $"{built.Files.Count - 1} models and the picture are in {EditMod.Name}." + (built.CloseOnly ? " It shows only up close." : "");
@@ -457,10 +479,11 @@ public sealed partial class LiveryEditorPage : Page
         catch (Exception ex)
         {
             App.Log($"livery: build: {ex}");
+            _dirty = true;
             Mod.Show(InfoBarSeverity.Error, "Could not build the livery", ex.Message);
             return "error: " + ex.Message;
         }
-        finally { Busy.IsActive = false; UpdateButtons(); }
+        finally { _building = false; Busy.IsActive = false; UpdateButtons(); }
     }
 
     private async void RemoveLivery_Click(object sender, RoutedEventArgs e)
@@ -474,6 +497,7 @@ public sealed partial class LiveryEditorPage : Page
         };
         if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
         Liveries.Remove(_project, EditMod.Folder);
+        _dirty = false;
         EditMod.Raise();
         await OpenVehicleAsync(_vehicle);
     }
@@ -483,9 +507,10 @@ public sealed partial class LiveryEditorPage : Page
         await SaveStickersAsync();
         Mod.Unsaved = _dirty;
         if (_project == null || _vehicle == null || !_dirty) return;
-        await _project.SaveAsync(EditMod.Folder);
         _dirty = false;
-        Mod.Unsaved = false;
+        try { await _project.SaveAsync(EditMod.Folder); }
+        catch { _dirty = true; throw; }
+        Mod.Unsaved = _dirty || _stickersDirty;
         FillLayers(Selected);
     }
 
@@ -515,7 +540,7 @@ public sealed partial class LiveryEditorPage : Page
     {
         bool open = _project != null;
         AddButton.IsEnabled = open && (!ShowsStickers || _game != null && WindowBar.Items.Count > 0);
-        BuildButton.IsEnabled = open && _project!.Layers.Any(l => l.Enabled);
+        BuildButton.IsEnabled = open && !_building && _project!.Layers.Any(l => l.Enabled);
         RemoveButton.IsEnabled = open && (_project!.Built.Count > 0 || File.Exists(LiveryProject.FileOf(EditMod.Folder, _project.Vehicle)));
         UpButton.IsEnabled = Selected != null && _project!.Layers.FindIndex(x => x.Id == Selected.Id) < _project.Layers.Count - 1;
         DownButton.IsEnabled = Selected != null && _project!.Layers.FindIndex(x => x.Id == Selected.Id) > 0;

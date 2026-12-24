@@ -175,7 +175,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let e = e.context("that is an archive: convert one entry")?;
             let d = a.read(&ctx.exe, &e)?;
             let names = crate::convert::joaat_names(&exe_path(dir)?)?;
-            let lookup = |h: u32| names.get(&h).cloned();
+            let lookup = |h: u32| names.get(h);
             let dict = crate::psin::Dict(&lookup);
             let name = ctx.name(&e);
             if let Some(out) = args.get("out").and_then(Value::as_str) {

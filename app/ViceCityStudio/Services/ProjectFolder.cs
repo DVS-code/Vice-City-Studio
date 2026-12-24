@@ -6,9 +6,12 @@ internal static class ProjectFolder
     public static async Task ReplaceAsync(string target, bool keepFiles, Func<string, Task> build)
     {
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        // part of a save that is built beside the project already
+        if (Stages.ContainsKey(target)) { await build(target); return; }
         string stage = target + ".saving-" + Guid.NewGuid().ToString("N");
         string backup = stage + ".previous";
         Directory.CreateDirectory(stage);
+        Stages[stage] = 0;
         try
         {
             if (keepFiles && Directory.Exists(target))
@@ -23,14 +26,22 @@ internal static class ProjectFolder
             }
             Clean(backup);
         }
-        finally { Clean(stage); }
+        finally
+        {
+            Stages.TryRemove(stage, out _);
+            Clean(stage);
+        }
     }
+
+    /// <summary>The folders projects are being built in.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Stages = new(StringComparer.OrdinalIgnoreCase);
 
     private static void Copy(string from, string to)
     {
         foreach (var entry in new DirectoryInfo(from).EnumerateFileSystemInfos())
         {
-            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            // a file that OneDrive keeps has a reparse point too, and is no link
+            if (entry.LinkTarget != null)
                 throw new IOException($"Cannot stage a linked project file: {entry.FullName}");
             string dest = Path.Combine(to, entry.Name);
             if (entry is DirectoryInfo)

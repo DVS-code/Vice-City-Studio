@@ -163,11 +163,16 @@ public sealed class MapEdits
         Altered?.Invoke();
     }
 
+    /// <summary>What the last save wrote was given up: it is still to be saved.</summary>
+    public void NotSaved() => Unsaved = true;
+
     /// <summary>Writes the changes into the mod's map files. What was changed before and isn't now becomes the game's again.</summary>
     public async Task SaveAsync(string folder)
     {
-        await ProjectFolder.ReplaceAsync(folder, true, WriteAsync);
+        // what is changed while this is written stays unsaved
         Unsaved = false;
+        try { await ProjectFolder.ReplaceAsync(folder, true, WriteAsync); }
+        catch { Unsaved = true; throw; }
     }
 
     private async Task WriteAsync(string folder)
@@ -178,12 +183,19 @@ public sealed class MapEdits
         // the donors' own placements go (and a freed one's come back: it was among the edits before)
         var before = saved.Concat(OwnModels.Removals(freed.Concat(donors.Values))).ToList();
         var now = ours.Concat(OwnModels.Removals(donors.Values)).ToList();
+        // the game's files that new things are taken from: often the same one for many
+        var likes = new Dictionary<string, MapFile>();
+        async Task<MapFile> StockAsync(string entry)
+        {
+            if (likes.TryGetValue(entry, out var known)) return known;
+            var stock = (await GameFiles.OpenAsync(entry)).Stock;
+            return likes[entry] = await Task.Run(() => new MapFile(stock));
+        }
         foreach (var path in before.Concat(now).SelectMany(e => e.Targets).Select(t => t.File).Distinct().ToList())
         {
             var file = await GameFiles.OpenAsync(path);
             var mine = file.In(folder);
-            var stock = new MapFile(file.Stock);
-            var map = File.Exists(mine) ? new MapFile(mine) : new MapFile(file.Stock);
+            var (stock, map) = await Task.Run(() => (new MapFile(file.Stock), new MapFile(File.Exists(mine) ? mine : file.Stock)));
             foreach (var e in before)
                 foreach (var t in e.Targets.Where(t => t.File == path))
                 {
@@ -201,7 +213,7 @@ public sealed class MapEdits
                             // new entity in a sector that doesn't otherwise load the donor's type file.
                             var donorTarget = donor.Placements.SelectMany(p => p.Targets).FirstOrDefault()
                                 ?? throw new ToolException($"No original map placement is available for own model donor {donor.Name}.");
-                            var like = new MapFile((await GameFiles.OpenAsync(donorTarget.File)).Stock);
+                            var like = await StockAsync(donorTarget.File);
                             App.Log($"own model {e.Name}: adding donor {donor.Name} using map dependencies from {donorTarget.File}");
                             map.Add(e.Mark, Vehicles.Joaat(donor.Name), GameMatrix(e.Now), e.Far, like);
                         }
@@ -214,7 +226,7 @@ public sealed class MapEdits
                     }
                     else if (e.IsNew)
                     {
-                        var like = new MapFile((await GameFiles.OpenAsync(e.Like ?? path)).Stock);
+                        var like = await StockAsync(e.Like ?? path);
                         map.Add(e.Mark, e.Archetype, GameMatrix(e.Now), e.Far, like);
                     }
                     else
@@ -224,15 +236,18 @@ public sealed class MapEdits
                         var to = e.Deleted ? was * Matrix4x4.CreateTranslation(0, 0, -Under) : Moved(was, GameMatrix(e.Stock!.Value), GameMatrix(e.Now));
                         map.Place(t, at, to, !e.Deleted);
                     }
-            if (map.Same(stock))
+            await Task.Run(() =>
             {
-                if (File.Exists(mine)) File.Delete(mine);
-            }
-            else
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(mine)!);
-                map.Save(mine);
-            }
+                if (map.Same(stock))
+                {
+                    if (File.Exists(mine)) File.Delete(mine);
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(mine)!);
+                    map.Save(mine);
+                }
+            });
         }
         await OwnModels.SaveAsync(folder, saved, ours, donors, freed);
         var list = Path.Combine(folder, FileName);
@@ -296,15 +311,16 @@ public sealed class MapFile
         return new(r[0][3], r[1][3], r[2][3]);
     }
 
-    /// <summary>The number of an object in its list; null when it isn't there.</summary>
+    private ILookup<(bool Entity, uint Archetype), (int I, Vector3 At)>? _places;
+
+    /// <summary>The number of an object in its list; null when it isn't there. Only for a file of the game, that nothing was changed in.</summary>
     public int? IndexOf(MapTarget t)
     {
+        _places ??= List.Elements("Item").Select((e, i) => (Key: (true, Hash(e)), One: (i, Numbers(e.Element("position")!) is var p ? new Vector3(p[0], p[1], p[2]) : default)))
+            .Concat(AllInstances().Select((x, i) => (Key: (false, Hash(x.Batch)), One: (i, At(x.One))))).ToLookup(x => x.Key, x => x.One);
         var at = new Vector3(t.Position[0], t.Position[1], t.Position[2]);
-        var found = (t.Kind == "entity"
-                ? List.Elements("Item").Select((e, i) => (i, Hash(e), Numbers(e.Element("position")!) is var p ? new Vector3(p[0], p[1], p[2]) : default))
-                : AllInstances().Select((x, i) => (i, Hash(x.Batch), At(x.One))))
-            .Where(x => x.Item2 == t.Archetype).Select(x => (x.i, Away: Vector3.Distance(x.Item3, at))).OrderBy(x => x.Away).FirstOrDefault((i: -1, Away: float.MaxValue));
-        return found.Away < 0.05f ? found.i : null;
+        var found = _places[(t.Kind == "entity", t.Archetype)].Select(x => (x.I, Away: Vector3.Distance(x.At, at))).OrderBy(x => x.Away).FirstOrDefault((I: -1, Away: float.MaxValue));
+        return found.Away < 0.05f ? found.I : null;
     }
 
     private XElement Entity(int i) => List.Elements("Item").ElementAt(i);

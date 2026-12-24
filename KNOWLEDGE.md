@@ -62,11 +62,15 @@ checked on the files or with the tools; **[assumed]** means not checked.
   map and type files).
 - An **added** resource takes the location value of a stock resource of its type, with its own sizes, plus that
   resource's inline and array columns. It copies the first entry of its type, or the entry named by a `VCSLIKE`
-  tag at the end of the file. A file must also say where its virtual block ends (`VCSVIRT` tag). An added resource
+  tag at the end of the file. A file must also say where its virtual block ends (`VCSVIRT` tag); so does a mod's model whose length differs from
+  the game's, and whoever reads one must ask `mesh_store::virt_of`, not the game's TOC (the UV Editor didn't, and refused every converted car). An added resource
   is stored in the form (resource or file) of the entry its `VCSLIKE` names (2026-12-18: vehicle_metadata.rpf's
   first .zmt is PSIN, every vehicleinfo a resource; an added vehicleinfo stored as a file crashed loading, ad1/ad2).
   **Added resources are loaded by the game when something names them** (add-on cars: added vehicleinfo, its own
   files and three fragments read and drawn, ad16-ad22) **[game]**.
+- An archive that is a file of its own gets 1 MiB of zeros after its TOC when it is rebuilt (`write.rs` `SPARE`), so a later patch with more entries fits instead
+  of writing the whole file (up to 77 GB) again. Patches up to 1 GiB wait in memory (`modpack.rs` `HELD`), larger ones on the disk. Installed whole 2 m 53 s,
+  a second car 1 m 17 s (2026-12-23) **[game]**.
 - `vicerpf mod install` rebuilds the top-level archive with nested ones inside. A levels.rpf mod means writing
   ~76 GB (about 3 minutes). Never point `add`/`replace` at a nested path of the real levels.rpf.
 - **Patching a deployed archive (2026-12-17).** A later install or uninstall patches the deployed top-level archive in
@@ -93,6 +97,9 @@ checked on the files or with the tools; **[assumed]** means not checked.
   - `outfit-characters`, `outfit-wardrobe`, `outfit-closet`, `outfit-palettes` on a ready folder: 0.7 to 3.0 s.
 - The people archives (packs, textures, data) and the map's (levels, common) don't overlap, so the two parts never
   build the same file.
+- **0.6.5 failed at every start** (2026-12-23, a user's picture: "the parts of crm_dolphin_shortbeakedcommon_m_00 ... has no parts in packs.rpf"): the loop over
+  characters waited for `grooms_packs.json`, which nothing writes since the links are exact, so it went on to the eighth, a dolphin with 3 outfits and no parts, and
+  the part was never marked as read. `People::prepare` makes the two files (`hair_links_exact.json`, `asset_drawables.json`) itself now, and what fails is left to the editor. From an empty folder the people part takes 148 s, with builds running beside it.
 - Stopping safely: the carving writes each 256 MB segment's streams aside and renames them (`<stem>.segs/NNNNN_size_mtime.json`)
   and goes on from the whole ones; the final index is written aside and renamed too. So a scan may be killed at
   any point. map4 (`ovf::map::map_index`) and others are plain `fs::write`s, and a cut map4.bin would be read as is
@@ -106,6 +113,11 @@ checked on the files or with the tools; **[assumed]** means not checked.
   normal-map roles); the bake reads it again. Stats from a mip of at most 256 px flip 70 of 2,654 decisions (small
   mips decode wrong on some textures): use the mip `write_png` uses. Stats are cached as `<hash>.json` beside the
   PNGs, so only textures new to the work folder cost this.
+- **A new place in the Map Editor** (2026-12-23, 2,400 models into an empty folder): 22.9 s -> 17.2 to 17.7 s with the same answer; a place of 16,370 objects
+  in the app 78.4 -> 56.7 s. What did it: `ExportOptions::lean` (no buffers, system blocks or a `.json` per texture: 32,241 -> 13,803 files), the stats of
+  linked textures in one `linked.jsonl` per folder, and no lock held through an export (`area.rs` `Exported`: a model another request exports is waited
+  for). About 75% of the threads' time is still judging textures (`ttpf::link_png`), most of it decoding BC7. **Never wait for a lock inside a rayon job
+  that itself uses rayon**: the waiting thread steals work that wants the same lock, and all stand still (seen here).
 - Not a TOC index: vicerpf-core's TOC (backend `toc.rs`) gives every entry's offset at once, but the pages read
   OpenVI's carved index (kinds, resource names from `recover_names`), which the TOC doesn't hold. Replacing the
   carving with the TOC would mean rebuilding that index's fields from it; not done.
@@ -451,6 +463,8 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
 
 ### Eyelashes seated on the lids (people.rs `Glb::seat`), 2026-12-21, **[app]**
 
+- The nearest point of the face is found by cells of 1 cm (`Nearest`): Jason's stubble took 7.4 of the 9 s an outfit's picture takes when each strand looked at every
+  point. The GLB is the same; two runs can differ in the order of two pictures in its list, before and after (2026-12-23).
 - Brows and lashes (stand-ins most of all) are made for a face of their own: the generic lashes stood up to 9 mm before Lucia's lids.
   Each strand (`vertices_per_strand` in the scene's extras) that stands off the face is moved along the face's normal until its root
   touches it; an upper lash is tilted 20 degrees forward (`LASH_TILT`), as one made for eyes that stand further out ran up the lid.
@@ -476,6 +490,12 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   is now drawn in across to the eyeball's inner edge +2 mm and outer edge +4 mm (`LASH_IN`, `LASH_OUT`), before seating: 1.7-4.7 cm.
   Jason's (2.4-5.0 cm, eyes 1.8-4.7) are left. Upper lashes still show over the lid from the front: they stand 5.7 mm off it
   (median of those above 0.610), as curled lashes do. Evidence `agents/evidence-2026-12-21/lashes/*-fitted-*.png`.
+
+### A window washed over in yellow (a user's picture, 0.6.5, 2026-12-23): an NVIDIA filter, not VCS
+
+- The user found it: their NVIDIA filter settings. A flat colour lay over the whole window in bright rectangles, title bar and opaque areas too, which nothing in the
+  app draws. A picture like that: ask about filters and overlays (NVIDIA app, Freestyle) first. `app.log` has a line `graphics:` with cards, drivers and screens.
+- The message at the top of the same picture ("The game couldn't be read ahead") was a fault of its own, and is fixed.
 
 ### Animations (anim.rs, motion.rs)
 - The format of a clip dictionary is at the top of `backend/src/anim.rs`. A clip plays up to three animations at once, for
@@ -757,6 +777,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   and its shade sheet together: penumbraff's driver door went into a mesh with the body's pictures but another shade sheet and
   came out white. Silvia on penumbraff, before and after: rust patches and a white door, then clean
   (`agents/evidence-2026-12-21/clean-paint`) **[game]**. The game's own penumbraff spawns with a white door too: that is its recipe.
+- Not fixed: a colour scheme with heavy rust, which the game picks at random (walton), leaves the mirrors, handles, wiper panel and engine bay of a converted car
+  white. The wear preset is the donor's.
 - **Animations tab** (`PartsPage.Animations.cs`): the hinges are the scene pieces' `origin` and `parent` (`Vehicles.cs` ScenePiece),
   not `_view.Bones` (skin joints only). Doors `door_dside_f` and the rest turn about Y (65 degrees), the hood `bonnet_mesh` (50) and
   trunk `boot_mesh` (55) about X, each the way that moves the middle of its parts out or up. Open all moved 32 parts on zion2, 53
@@ -1278,6 +1300,13 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
     order, so lifting off plays it.
   - Measured in videos of Forza (an upgraded Supra RZ, 42 blow-offs found by their recordings): `BOV_<name>_Small|Medium|Large` by the boost, the profile's Race column, one of
     four at its own pitch, once a lift-off, 12 dB under the engine at full throttle to the ear; the turbo's whistle about 19 under. The dyno plays them so (`RecordedEngine.Turbo`).
+  - **How loud and how high [game]** (2026-12-23, tones as the whistle, penumbraff with its own engine, revved on the handbrake): with both volumes 33 dB together the
+    whistle is 15 dB under the engine at full throttle to the ear; 25 dB more made it 33.5 dB louder. It has **one pitch at all speeds** (0.975 of the recording, a
+    little lower while driving), starts about 1 s after full throttle and is full a second later. The dyno plays it so (`RecordedEngine.GameLevel`; 14 to 16 dB under).
+    It isn't heard in burnouts with the camera behind the car, not even 25 dB louder.
+  - Lifting off, a hum falls from 300 to 200 Hz, as loud as the engine: the game's two hisses following the engine, not the whistle. A mod has them as loud as the best
+    turbo has them, 8 dB over the quietest (the four levels of penumbraff: 19, 22, 12, 20 dB), and an unmodded car with that one fitted was as much quieter.
+  - The dyno looked only into a converted car's mod until 2026-12-23: for the game's own cars it played the game's sounds whatever the open mod changed.
 - **What Forza plays (2026-12-23)**: `ModularCars/<car>-Engine.xml` has the packs at each upgrade, `RPMScalar`, the turbo's `Profile`, `TurboBOV`, `Burbles`; `Cars/ModularCarConfig.xml` turns
   profiles into banks at each upgrade; `EngineSynth/<pack>.xml` has how loud a pack is by throttle and speed. A sound mod's are in `mediapc/audio` and go first, `--original` leaves them out.
 - **Spare engines (2026-12-21, test `research_spare`; [game]).** 215 engine objects are named by cars; of the same type and size (540
@@ -1327,6 +1356,11 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
   13 single bangs (0.29 to 0.8 s), 99 to a set of 11 runs of crackles (5 of them about 1.1 s), 73 to neither, none to both. Found by
   which engines share them and by their waveforms (`backfire.rs` `BANGS`, `CRACKLES`), not by name. Not listened to (the test game
   is muted): UNVERIFIED that they are what plays at a backfire.
+- **How loud [game]** (2026-12-23): the pops of 0.6.4 and 0.6.5 are the same recordings; 0.6.5's engine (intake, valve in the coasting part, exhaust upgrades that fit) is
+  louder and covers them. On the owner's Silvia the loudest after a lift-off was level with full throttle (-33.6 against -34.0 dB(A)). The recordings are at their limit, so
+  `Plan.pops` raises the 15 groups (type 15, volume -2.00 dB) that play them under cars' engines, in `eea904bacae41bbe.vcsadd`: +12 dB there gave +13.6 in the game, and the
+  engine's own stayed. The game plays them 4 dB quieter against the engine than the files are, 2 dB up or down by chance, two semitones lower: `PopSource` does so too.
+- A car with an engine sound of Forza gets `pops` 8 when it is saved, unless the user set a volume (0 counts as set; `Backfire.cs`).
 - **Forza's backfire banks**: `mediapc/audio/FMODBanks/Backfire_{F6,I3,I4,I6,Rally,Rotary,Scallop,V12,V6,V8,W16}.assets.bank`, a RIFF
   with an FSB5 bank of Vorbis sounds (9 to 14 each, 0.04 to 0.73 s, 44.1 or 48 kHz). FSB5 Vorbis leaves out the setup header; FMOD
   keeps its headers in a table in `forzahorizon6.exe` of `{u64 pointer, u32 size, u32 CRC-32}`, the CRC a plain CRC-32 of the

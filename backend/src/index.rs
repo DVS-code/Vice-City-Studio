@@ -15,7 +15,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use openvi_formats as ovf;
 use serde_json::{Value, json};
 
@@ -86,20 +86,19 @@ fn people_part(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value
     }
     step(P, "Listing the characters")?;
     let characters = ovf::characters::character_list(game, work, |_, _, _| {})?;
-    // The Character Editor's parts and outfits: what the first one dressed from its outfits builds (the outfits' looks,
-    // the hair's links) serves them all. A character without looks stops before that, so on to the next.
-    let built = || ["asset_drawables.json", "grooms_packs.json", sixng_core::hairlink::cache_name()].iter().all(|f| work.join("index").join(f).is_file());
-    for one in characters.iter().filter(|c| c.kind == "model" && c.outfits > 0).take(20) {
-        if built() {
-            break;
+    // What can't be read ahead is left to the editor that needs it: one character the game has nothing for (a dolphin, in 0.6.5) made the
+    // whole of it fail, at every start.
+    let told = |what: &str, done: Result<()>| -> Result<()> {
+        check()?;
+        if let Err(e) = done {
+            eprintln!("{what}: {e:#}");
         }
-        step(P, "Reading the characters' parts")?;
-        people::parts(game, work, &one.name).with_context(|| format!("the parts of {}", one.name))?;
-    }
+        Ok(())
+    };
+    step(P, "Reading the characters' parts")?;
+    told("the characters' parts", people::People::prepare(game, work))?;
     step(P, "Reading the fabrics")?;
-    if let Err(e) = crate::fabric::prepare(game, work) {
-        eprintln!("the fabrics: {e:#}");
-    }
+    told("the fabrics", crate::fabric::prepare(game, work).map(|_| ()))?;
     step(P, "Listing who has outfits")?;
     let outfits = wear::characters(game, work, names.clone())?;
     let people: Vec<String> = outfits["characters"]
@@ -113,15 +112,11 @@ fn people_part(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value
     // the two the Outfit Editor shows first
     for name in people.iter().filter(|n| n.starts_with("player_story")) {
         step(P, "Reading the outfits")?;
-        if let Some(fit) = wear::wardrobe(game, work, names.clone(), name)?["fit"].as_str()
-            && !fits.iter().any(|f| f == fit)
-        {
-            fits.push(fit.to_string());
-        }
+        told(name, wear::wardrobe(game, work, names.clone(), name).map(|w| fits.extend(w["fit"].as_str().map(str::to_string).filter(|f| !fits.contains(f)))))?;
     }
     for fit in &fits {
         step(P, "Reading the clothes")?;
-        wear::closet(game, work, names.clone(), fit)?;
+        told(fit, wear::closet(game, work, names.clone(), fit).map(|_| ()))?;
     }
     step(P, "Getting the outfits ready")?;
     ovf::characters::prepare_outfits(game, work, |_, _| {})?;

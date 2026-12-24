@@ -117,13 +117,24 @@ public sealed class LayerEdits
         };
     }
 
+    private List<string>? _before;
+
+    /// <summary>What the last save wrote was given up: it is still to be saved.</summary>
+    public void NotSaved()
+    {
+        if (_before != null) _now = _now with { Files = _before };
+        Unsaved = true;
+    }
+
     /// <summary>Writes the files into the mod. What is the game's again is taken out of it.</summary>
     /// <returns>What there is to say about it.</returns>
     public async Task<List<string>> SaveAsync(string folder, MapEdits edits, WorldClient client)
     {
         var saved = new Saved(new(), new(), 0);
         var before = _now.Files;
-        await ProjectFolder.ReplaceAsync(folder, true, async stage =>
+        // what is changed while this is written stays unsaved
+        Unsaved = false;
+        try { await ProjectFolder.ReplaceAsync(folder, true, async stage =>
         {
             // made again whole: those from before go first
             foreach (var old in before)
@@ -139,9 +150,10 @@ public sealed class LayerEdits
             if (_now.Fit || _now.Blocked.Count > 0 || _now.Holes.Count > 0)
                 await File.WriteAllTextAsync(list, JsonSerializer.Serialize(_now with { Files = saved.Files }, Json));
             else if (File.Exists(list)) File.Delete(list);
-        });
+        }); }
+        catch { Unsaved = true; throw; }
+        _before = before;
         _now = _now with { Files = saved.Files };
-        Unsaved = false;
         foreach (var note in saved.Notes) App.Log($"map layers: {note}");
         App.Log(string.Create(CultureInfo.InvariantCulture, $"map layers: {saved.Files.Count} files, {saved.Walkable:0.0} m² of walking ground"));
         return saved.Notes;

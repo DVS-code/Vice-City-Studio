@@ -87,6 +87,9 @@ pub struct Bank {
     new: BTreeMap<usize, Vec<u8>>,
 }
 
+/// A recording in the game's form: new bytes, by the places of the tags they are for.
+pub struct Encoded(Vec<(usize, Vec<u8>)>);
+
 impl Bank {
     pub fn new(data: Vec<u8>) -> Result<Self> {
         ensure!(data.starts_with(b"ADAT"), "not an audio bank");
@@ -238,6 +241,18 @@ impl Bank {
     /// `replace`, with Opus packets of `size` bytes (a lower bit rate) in place of the size they had in the game's bank, or
     /// XMA2 frames of about `size` bits in place of `XMA_BITS`.
     pub fn replace_sized(&mut self, name: u32, samples: &[f32], grains: Option<&Grains>, size: Option<usize>) -> Result<()> {
+        let new = self.encoded(name, samples, grains, size)?;
+        self.take(new);
+        Ok(())
+    }
+
+    /// Puts in what `encoded` made.
+    pub fn take(&mut self, new: Encoded) {
+        self.new.extend(new.0);
+    }
+
+    /// What `replace_sized` puts in, made apart from it: the slow part, which can be done for several recordings at once.
+    pub fn encoded(&self, name: u32, samples: &[f32], grains: Option<&Grains>, size: Option<usize>) -> Result<Encoded> {
         let head = self.head(name).context("there is no such recording in the bank")?;
         let channels = usize::from(head.channels);
         ensure!(samples.len() >= channels, "there is no sound in it");
@@ -309,12 +324,7 @@ impl Bank {
                 })
                 .collect(),
         );
-        for (ty, bytes) in put {
-            if let Some(t) = self.tag(name, ty) {
-                self.new.insert(t.3, bytes);
-            }
-        }
-        Ok(())
+        Ok(Encoded(put.into_iter().filter_map(|(ty, bytes)| Some((self.tag(name, ty)?.3, bytes))).collect()))
     }
 
     /// The file as it was, each changed part written where it was (it may not be larger), so that the file keeps its size

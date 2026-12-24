@@ -115,7 +115,7 @@
                                 <ComboBox x:Name="FitBox" Header="Fit" SelectedIndex="0" MinWidth="230">
                                     <x:String>To the wheels</x:String>
                                     <x:String>To the wheels, same proportions</x:String>
-                                    <x:String>To the body's size</x:String>
+                                    <x:String>Stretched to the body's size</x:String>
                                     <x:String>Keep its size</x:String>
                                 </ComboBox>
                                 <ComboBox x:Name="TurnBox" Header="Turn" SelectedIndex="0" MinWidth="160">

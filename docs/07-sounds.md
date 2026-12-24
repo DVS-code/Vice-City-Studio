@@ -14,7 +14,7 @@ Changes what a vehicle sounds like: engine, exhaust, turbo, gears, horn, doors a
 - **Sound like another…** takes every sound of another vehicle.
 - **Take from another…** does that for one sound, such as the engine alone.
 - **Replace with a file…** puts in a recording of your own: `.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` or `.aiff`.
-- **Loudness** makes a recording louder or quieter.
+- **Loudness** makes a recording louder or quieter than the game has it.
 - **Reset** and **Its own again** bring the game's sounds back.
 
 ## Your own engine
@@ -31,6 +31,10 @@ An engine is several recordings: pulling and coasting, at the engine and at the 
 
 The [Car Converter](07-cars.md#the-engines-sound) can bring an engine along with a Forza car. Its recordings show up here
 when that car's mod is open.
+
+## Hearing a car while it drives
+
+The [Car Tuning Shop](09-tuning.md#the-sound) plays a car on the rollers with the mod you have open, once the mod is saved. **Change its recordings…** there brings you back here.
 
 ## What to know
 

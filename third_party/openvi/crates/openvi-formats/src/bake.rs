@@ -99,7 +99,10 @@ pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, far: bool) -> Result
     })?;
     let baked = if parts.is_empty() { Vec::new() } else { pack(&parts) };
     std::fs::create_dir_all(file.parent().context("no folder")?)?;
-    std::fs::write(&file, &baked)?;
+    // aside first: one cut short would be taken for the model from then on
+    let aside = file.with_extension(format!("{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+    std::fs::write(&aside, &baked)?;
+    std::fs::rename(&aside, &file)?;
     Ok((!baked.is_empty()).then_some(baked))
 }
 

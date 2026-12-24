@@ -37,8 +37,8 @@
                     <Button x:Name="LoaderButton" Content="Install mod loader" Click="InstallLoader_Click"/>
                 </InfoBar.ActionButton>
             </InfoBar>
-            <InfoBar x:Name="OlderBar" IsOpen="False" IsClosable="False" Severity="Warning" Title="Installed with an older version"
-                     Message="Build your mods again: cars with lights of their own could crash the game while it loads.">
+            <InfoBar x:Name="OlderBar" IsOpen="False" IsClosable="False" Severity="Warning" Title="Build your mods again"
+                     Message="They were installed by an older version of this tool, or for an older version of the game.">
                 <InfoBar.ActionButton>
                     <Button Content="Build again" Click="Redeploy_Click"/>
                 </InfoBar.ActionButton>

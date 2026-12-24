@@ -733,6 +733,14 @@ pub(crate) fn open(mut d: Vec<u8>) -> (Vec<u8>, Option<usize>) {
     (d, Some(virt))
 }
 
+/// Where the virtual block of a file ends: where it says so (`finish`), else `entry`, that of the game's own.
+pub(crate) fn virt_of(d: &[u8], entry: usize) -> usize {
+    match d.len().checked_sub(16) {
+        Some(at) if d.len() >= 32 && &d[at..at + 8] == b"VCSVIRT\0" => u64::from_le_bytes(d[at + 8..].try_into().unwrap()) as usize,
+        _ => entry,
+    }
+}
+
 /// A file of a mod as `finish` and the livery write it: its contents, the virtual size it says, and the textures it
 /// says it uses (`VCSDEP`, in their order).
 pub(crate) fn modded(d: Vec<u8>) -> (Vec<u8>, Option<usize>, Vec<u64>) {
@@ -804,6 +812,16 @@ pub(crate) fn check(d: &[u8], virt: usize) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_says_where_its_virtual_block_ends() {
+        let stock = vec![7u8; 0x3000];
+        assert_eq!(virt_of(&stock, 0x1000), 0x1000);
+        assert_eq!(finish(stock.clone(), 0x1000, 0x3000), stock);
+        let grown = finish(stock, 0x2000, 0x2800);
+        assert_eq!(virt_of(&grown, 0x1000), 0x2000);
+        assert_eq!(open(grown).1, Some(0x2000));
+    }
 
     #[test]
     fn binds_as_the_game_does() {

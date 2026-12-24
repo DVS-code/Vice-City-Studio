@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -18,6 +20,27 @@ use vicerpf_core::rpf::{Archive, Entry};
 pub struct Reader {
     exe: Exe,
     names: Names,
+    /// the archives `locate` has opened, nested ones by their path below the file; read again once the file changes
+    kept: Mutex<HashMap<(PathBuf, String), Kept>>,
+}
+
+type Kept = (Option<(u64, SystemTime)>, Arc<Opened>);
+
+/// An archive and where its entries are by name: as shown and without the extension, the first of a name.
+struct Opened {
+    archive: Archive,
+    by_name: HashMap<String, usize>,
+}
+
+impl Opened {
+    fn new(reader: &Reader, archive: Archive) -> Self {
+        let mut by_name = HashMap::with_capacity(2 * archive.entries.len());
+        for (i, e) in archive.entries.iter().enumerate() {
+            by_name.entry(reader.shown(e).to_ascii_lowercase()).or_insert(i);
+            by_name.entry(reader.names.get(e.name).map_or_else(|| format!("{:016x}", e.name), str::to_string)).or_insert(i);
+        }
+        Self { archive, by_name }
+    }
 }
 
 impl Reader {
@@ -26,7 +49,20 @@ impl Reader {
         let exe_path = game.join("game_scarlett_master.exe");
         let exe = Exe::load(&exe_path).with_context(|| format!("reading the keys from {}", exe_path.display()))?;
         let names = Names::load(names.or_else(Names::default_path))?;
-        Ok(Self { exe, names })
+        Ok(Self { exe, names, kept: Mutex::default() })
+    }
+
+    /// The archive at `inner` below the file at `path`, opened with `open` the first time.
+    fn keep(&self, path: &Path, inner: &str, open: impl FnOnce() -> Result<Archive>) -> Result<Arc<Opened>> {
+        let now = std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let key = (path.to_path_buf(), inner.to_string());
+        if let Some((_, a)) = self.kept.lock().unwrap().get(&key).filter(|k| k.0 == now) {
+            return Ok(a.clone());
+        }
+        // not under the lock: two that ask at once may both read it, and nobody waits
+        let a = Arc::new(Opened::new(self, open()?));
+        self.kept.lock().unwrap().insert(key, (now, a.clone()));
+        Ok(a)
     }
 
     pub fn open(&self, path: &Path) -> Result<Archive> {
@@ -121,7 +157,7 @@ fn first_stream(archive: &Archive, e: &Entry) -> Option<u64> {
 /// (name hash, offset in OpenVI's scan) of every entry of the archive at `path`, a file in the game folder: for SixNG's `hairlink::CONTENTS`.
 pub fn hashes(path: &Path) -> Result<Vec<(u64, u64)>> {
     let game = path.parent().context("the archive has no folder")?;
-    let reader = Reader { exe: Exe::load(&game.join("game_scarlett_master.exe"))?, names: Names::default() };
+    let reader = Reader { exe: Exe::load(&game.join("game_scarlett_master.exe"))?, names: Names::default(), kept: Mutex::default() };
     Ok(list(&reader, path, "")?.into_iter().filter_map(|(e, at)| Some((u64::from_str_radix(&e.hash, 16).ok()?, at?))).collect())
 }
 
@@ -191,8 +227,8 @@ pub fn summarize(rows: &[(TocEntry, Option<u64>)]) -> TocSummary {
 
 /// The archive holding the entry at `inner` (its path below the archive, nested archives as folders; each part a
 /// shown name, a name without its extension, or 16 hex digits), and the entry.
-fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Archive, Entry)> {
-    let mut archive = Archive::open(&reader.exe, path)?;
+fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Arc<Opened>, Entry)> {
+    let mut a = reader.keep(path, "", || Archive::open(&reader.exe, path))?;
     let parts: Vec<&str> = inner.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
     // A name can hold slashes (data/lang/american_final.rpf): take the longest run of parts that names an entry.
     let mut at = 0;
@@ -200,16 +236,16 @@ fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Archive, Entry)>
         let mut found = None;
         for end in (at + 1..=parts.len()).rev() {
             let want = parts[at..end].join("/").to_ascii_lowercase();
-            if let Some(e) = archive.entries.iter().find(|e| names_entry(reader, e, &want)) {
-                found = Some((e.clone(), end));
+            if let Some(&i) = a.by_name.get(&want) {
+                found = Some((a.archive.entries[i].clone(), end));
                 break;
             }
         }
-        let Some((e, end)) = found else { bail!("no entry {} in {}", parts[at..].join("/"), archive.label) };
+        let Some((e, end)) = found else { bail!("no entry {} in {}", parts[at..].join("/"), a.archive.label) };
         if end == parts.len() {
-            return Ok((archive, e));
+            return Ok((a, e));
         }
-        archive = archive.nested(&reader.exe, &e, &reader.shown(&e))?;
+        a = reader.keep(path, &parts[..end].join("/").to_ascii_lowercase(), || a.archive.nested(&reader.exe, &e, &reader.shown(&e)))?;
         at = end;
     }
     bail!("{inner} names an archive, not an entry in it")
@@ -218,7 +254,7 @@ fn locate(reader: &Reader, path: &Path, inner: &str) -> Result<(Archive, Entry)>
 /// The entries of the archive at `inner` (an archive nested in the one at `path`), as vicerpf shows them.
 pub fn entries_in(reader: &Reader, path: &Path, inner: &str) -> Result<Vec<String>> {
     let (parent, e) = locate(reader, path, inner)?;
-    let archive = reader.nested(&parent, &e)?;
+    let archive = reader.nested(&parent.archive, &e)?;
     Ok(archive.entries.iter().map(|e| reader.shown(e)).collect())
 }
 
@@ -229,27 +265,18 @@ pub fn has(reader: &Reader, game: &Path, entry: &str) -> bool {
 
 /// The decoded bytes of the entry at `inner` (see `locate`).
 pub fn read(reader: &Reader, path: &Path, inner: &str) -> Result<Vec<u8>> {
-    let (archive, e) = locate(reader, path, inner)?;
-    archive.read(&reader.exe, &e)
+    let (a, e) = locate(reader, path, inner)?;
+    a.archive.read(&reader.exe, &e)
 }
 
 /// The decoded bytes of the entry at `inner` and the size of its virtual block.
 pub fn read_resource(reader: &Reader, path: &Path, inner: &str) -> Result<(Vec<u8>, usize)> {
-    let (archive, e) = locate(reader, path, inner)?;
-    Ok((archive.read(&reader.exe, &e)?, e.virt as usize))
+    let (a, e) = locate(reader, path, inner)?;
+    Ok((a.archive.read(&reader.exe, &e)?, e.virt as usize))
 }
 
 /// The offset OpenVI's commands know the entry at `inner` by: where its first zlib stream starts in the file.
 pub fn stream_offset(reader: &Reader, path: &Path, inner: &str) -> Result<u64> {
-    let (archive, e) = locate(reader, path, inner)?;
-    first_stream(&archive, &e).with_context(|| format!("{inner} has no plain zlib stream (encrypted, stored or another codec): OpenVI cannot read it; use toc-read"))
-}
-
-fn names_entry(reader: &Reader, e: &Entry, want: &str) -> bool {
-    let shown = reader.shown(e).to_ascii_lowercase();
-    if shown == want {
-        return true;
-    }
-    let base = reader.names.get(e.name).map_or_else(|| format!("{:016x}", e.name), str::to_string);
-    base == want
+    let (a, e) = locate(reader, path, inner)?;
+    first_stream(&a.archive, &e).with_context(|| format!("{inner} has no plain zlib stream (encrypted, stored or another codec): OpenVI cannot read it; use toc-read"))
 }

@@ -148,19 +148,16 @@ public sealed partial class ModManagerPage : Page
             if (!await App.ConfirmAsync("No manifest", $"{folder} has no vicerpf-mod.json. Write one now, naming the mod \"{name}\"?", "Write manifest"))
                 return;
             var init = await Vicerpf.ModInitAsync(folder, name, Log);
-            if (!init.Ok) return;
+            if (!init.Ok) { StatusText.Text = "The mod's list of files could not be written: see the output."; return; }
         }
-        SetBusy(true, "Checking…");
-        if (files && !(await Vicerpf.ModCheckAsync(folder, Log)).Ok)
-        {
-            SetBusy(false, "The mod does not pass the check: see the output.");
-            return;
-        }
+        // installing checks the mod too, and changes nothing when it doesn't pass
         SetBusy(true, "Installing (rebuilding archives)…");
-        var error = await ModInstaller.InstallAsync(folder, Log);
+        string? error;
+        try { error = await ModInstaller.InstallAsync(folder, Log); }
+        catch (Exception ex) { App.Log($"install {folder}: {ex}"); error = ex.Message; }
         if (error != null) Log(error);
-        SetBusy(false, error ?? "Installed.");
         await RefreshAsync();
+        StatusText.Text = error == null ? "Installed." : "Not installed: see the output.";
     }
 
     private async void ShareFolder_Click(object sender, RoutedEventArgs e)
@@ -227,9 +224,11 @@ public sealed partial class ModManagerPage : Page
     private async void Redeploy_Click(object sender, RoutedEventArgs e)
     {
         SetBusy(true, "Rebuilding every installed mod…");
-        var result = await Vicerpf.ModRedeployAsync(Log);
-        SetBusy(false, result.Ok ? "Redeployed." : "Redeploy failed.");
+        bool done = false;
+        try { done = (await Vicerpf.ModRedeployAsync(Log)).Ok; }
+        catch (Exception ex) { App.Log($"redeploy: {ex}"); Log(ex.Message); }
         await RefreshAsync();
+        StatusText.Text = done ? "Redeployed." : "Redeploy failed: see the output.";
     }
 
     private async void Reads_Click(object sender, RoutedEventArgs e)

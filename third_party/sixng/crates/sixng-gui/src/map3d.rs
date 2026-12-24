@@ -4028,7 +4028,7 @@ pub(crate) fn load_model(
             head_skin: 0,
             paint: None,
             tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(),
-            link_store: false,
+            link_store: false, lean: false,
         };
         let _ = sixng_core::export::export_entry(&a, e, &eo)?;
         add(1, t1);

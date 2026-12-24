@@ -42,6 +42,55 @@ public static class Vicerpf
     public static Task<ToolResult> ConvertAsync(string entryPath, string outFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("convert", entryPath, "-o", outFolder), S.GameFolder, log, log);
 
+    private sealed record Wanted(string Entry, string Out, TaskCompletionSource<ToolResult> Done);
+    private static readonly List<Wanted> Waiting = new();
+    private static readonly Dictionary<(string, string), Task<ToolResult>> Converting = new();
+
+    /// <summary>
+    /// <see cref="ConvertAsync"/> for the small files of the game: those asked for at about the same time are converted in one
+    /// run, as most of a second goes into starting one. The result is the whole run's: look whether the file is there.
+    /// </summary>
+    public static Task<ToolResult> ConvertTogetherAsync(string entryPath, string outFolder)
+    {
+        lock (Waiting)
+        {
+            // the same file asked for twice is written once
+            if (Converting.TryGetValue((entryPath, outFolder), out var going)) return going;
+            var one = new Wanted(entryPath, outFolder, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            Converting[(entryPath, outFolder)] = one.Done.Task;
+            Waiting.Add(one);
+            if (Waiting.Count == 1) _ = Task.Run(ConvertWaitingAsync);
+            return one.Done.Task;
+        }
+    }
+
+    private static async Task ConvertWaitingAsync()
+    {
+        await Task.Delay(15);
+        List<Wanted> all;
+        lock (Waiting)
+        {
+            all = Waiting.ToList();
+            Waiting.Clear();
+        }
+        // a command line holds 32,767 characters
+        await Task.WhenAll(all.GroupBy(w => w.Out).SelectMany(g => g.Chunk(80)).Select(async some =>
+        {
+            ToolResult? result = null;
+            Exception? wrong = null;
+            try
+            {
+                var args = WithExe("convert", some[0].Entry, "-o", some[0].Out);
+                foreach (var w in some.Skip(1)) args.AddRange(new[] { "--and", w.Entry });
+                result = await ToolRunner.RunAsync(Exe, args, S.GameFolder);
+            }
+            catch (Exception ex) { wrong = ex; }
+            lock (Waiting) foreach (var w in some) Converting.Remove((w.Entry, w.Out));
+            foreach (var w in some)
+                if (result != null) w.Done.SetResult(result); else w.Done.SetException(wrong!);
+        }));
+    }
+
     /// <summary>Converts one texture to DDS, with all its levels and its own format.</summary>
     public static Task<ToolResult> ConvertDdsAsync(string entryPath, string outFolder) =>
         ToolRunner.RunAsync(Exe, WithExe("convert", "--dds", entryPath, "-o", outFolder), S.GameFolder);
@@ -110,8 +159,18 @@ public static class Vicerpf
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"names: {ex.Message}"); }
     }
 
-    public static Task<ToolResult> BuildNamesAsync(Action<string>? log = null) =>
-        ToolRunner.RunAsync(Exe, WithExe("names", "build", S.GameFolder), S.GameFolder, log, log);
+    private static Task<ToolResult>? _names;
+    private static Action<string>? _namesLog;
+    public static bool BuildingNames => _names is { IsCompleted: false };
+
+    /// <summary>Builds the list of names; asked again while it does, it goes on with the one it is at, and tells <paramref name="log"/> from there.</summary>
+    public static Task<ToolResult> BuildNamesAsync(Action<string>? log = null)
+    {
+        _namesLog = log;
+        if (_names is { IsCompleted: false } going) return going;
+        void Say(string line) => _namesLog?.Invoke(line);
+        return _names = ToolRunner.RunAsync(Exe, WithExe("names", "build", S.GameFolder), S.GameFolder, Say, Say);
+    }
 
     public static Task<ToolResult> NameStatsAsync() =>
         ToolRunner.RunAsync(Exe, WithExe("names", "stats", S.GameFolder), S.GameFolder);
@@ -143,6 +202,17 @@ public static class Vicerpf
     public static Task<ToolResult> ModCheckAsync(string modFolder, Action<string>? log = null) =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "check", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
 
+    private static int _changing;
+    /// <summary>The installed archives are being changed: the app isn't closed meanwhile without asking.</summary>
+    public static bool Installing => _changing > 0;
+
+    private static async Task<ToolResult> ChangeAsync(List<string> args, string folder, Action<string>? error, Action<string>? output)
+    {
+        Interlocked.Increment(ref _changing);
+        try { return await ToolRunner.RunAsync(Exe, args, folder, error, output); }
+        finally { Interlocked.Decrement(ref _changing); }
+    }
+
     public static async Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
     {
         if (S.ModsFolderError is { } error) return new ToolResult(1, "", error);
@@ -156,13 +226,23 @@ public static class Vicerpf
             // normal atomic install path.
             if ((!ModActions.Any(modFolder) || ModActions.OnlyCarAsInstalled(modFolder)) && await Task.Run(() => SameInstalledPackage(modFolder)))
                 return new ToolResult(0, "already installed; nothing changed", "");
-            var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
+            var result = await ChangeAsync(WithExe("mod", "install", S.GameFolder, modFolder, "--mods", S.ModsFolder), S.GameFolder, Tidy(log), Tidy(log));
             if (!result.Ok) return result;
             if (ModActions.HasGameFiles(modFolder) && !DeployedFilesPresent())
                 return new ToolResult(1, result.StdOut, $"vicerpf reported success, but no deployed archive is present in {Path.Combine(S.ModsFolder, "rpf")}. The selected host is {S.Host} and its mods folder is {S.ModsFolder}.");
             return Own(() => ModActions.Install(modFolder)) ?? result;
         }
+        // it may have had files for the game before
+        if (await UninstallFilesAsync(ModActions.NameOf(modFolder), log) is { Ok: false } left) return left;
         return Own(() => ModActions.Install(modFolder)) ?? new ToolResult(0, "", "");
+    }
+
+    /// <summary>Takes a mod's archives out of the game; null when it has none there.</summary>
+    private static async Task<ToolResult?> UninstallFilesAsync(string name, Action<string>? log)
+    {
+        var list = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
+        if (!File.Exists(list) || JsonNode.Parse(File.ReadAllText(list))?["mods"]?.AsArray().Any(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)) != true) return null;
+        return await ChangeAsync(WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
     }
 
     /// <summary>What vicerpf writes from the same mods, as it says in mods.json (<c>WRITER</c> in third_party/vicerpf/src/mods.rs; the two go up
@@ -177,7 +257,9 @@ public static class Vicerpf
         try
         {
             var file = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
-            return File.Exists(file) && JsonNode.Parse(File.ReadAllText(file))?.AsObject() is { } state && state["mods"]?.AsArray().Count > 0 && !OfThisWriter(state);
+            return File.Exists(file) && JsonNode.Parse(File.ReadAllText(file))?.AsObject() is { } state && state["mods"]?.AsArray().Count > 0
+                // the game was updated since: its archives with the mods in them are of the version before
+                && (!OfThisWriter(state) || state["built_for"]?.GetValue<string>() is { Length: > 0 } built && GameBuild() is { } now && built != now);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
         {
@@ -287,12 +369,7 @@ public static class Vicerpf
     public static async Task<ToolResult> ModUninstallAsync(string name, Action<string>? log = null)
     {
         if (S.ModsFolderError is { } error) return new ToolResult(1, "", error);
-        var list = Path.Combine(S.ModsFolder, "vicerpf", "mods.json");
-        if (File.Exists(list) && JsonNode.Parse(File.ReadAllText(list))?["mods"]?.AsArray().Any(m => string.Equals(m?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase)) == true)
-        {
-            var result = await ToolRunner.RunAsync(Exe, WithExe("mod", "uninstall", S.GameFolder, name, "--mods", S.ModsFolder), S.GameFolder, log, log);
-            if (!result.Ok) return result;
-        }
+        if (await UninstallFilesAsync(name, log) is { Ok: false } left) return left;
         return Own(() => ModActions.Uninstall(name)) ?? new ToolResult(0, "removed", "");
     }
 
@@ -301,7 +378,7 @@ public static class Vicerpf
 
     public static Task<ToolResult> ModRedeployAsync(Action<string>? log = null) =>
         S.ModsFolderError is { } error ? Task.FromResult(new ToolResult(1, "", error)) :
-        ToolRunner.RunAsync(Exe, WithExe("mod", "redeploy", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
+        ChangeAsync(WithExe("mod", "redeploy", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder, log, log);
 
     public static Task<ToolResult> ModReadsAsync() =>
         ToolRunner.RunAsync(Exe, WithExe("mod", "reads", S.GameFolder, "--mods", S.ModsFolder), S.GameFolder);

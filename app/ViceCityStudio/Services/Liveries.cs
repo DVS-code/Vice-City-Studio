@@ -134,8 +134,6 @@ public static class Liveries
             plan["entries"] = new JsonArray(models.Select(m => (JsonNode)m.Key).ToArray());
         }
         await File.WriteAllTextAsync(file, plan.ToJsonString());
-        // the last build's models go first: one the car no longer gets a livery in must not stay
-        TakeOut(project, folder);
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-build", "--game", S.GameFolder, "--plan", file, "--out", folder }), $"Building {vehicle.Title}'s livery");
         var lines = new List<string>();
         var files = new List<string> { Path.GetRelativePath(folder, picture).Replace('\\', '/') };
@@ -148,6 +146,8 @@ public static class Liveries
             added += (e["levels"] as JsonArray ?? new()).Sum(l => l!["added"]?.GetValue<int>() ?? 0);
             lines.Add(e["note"] is { } n ? $"{name}: {(string?)n}" : $"{name}: {string.Join("; ", levels)}");
         }
+        // a model of the last build that the car no longer gets a livery in must not stay
+        TakeOut(project.Built.Except(files, StringComparer.OrdinalIgnoreCase), folder);
         project.Built = files;
         await project.SaveAsync(folder);
         return new Built(lines, added, files, (string?)node["reach"] == "close");
@@ -156,7 +156,7 @@ public static class Liveries
     /// <summary>Takes the livery out of the mod: its models, its picture and its project.</summary>
     public static void Remove(LiveryProject project, string folder)
     {
-        TakeOut(project, folder);
+        TakeOut(project.Built, folder);
         // a converted car's models are its own again
         foreach (var f in project.Built)
             if (BaseIn(folder, f) is { } plain && File.Exists(plain)) File.Delete(plain);
@@ -167,9 +167,9 @@ public static class Liveries
     private static string BaseIn(string folder, string built) => Path.Combine(folder, "vcs-sources", "livery-base", built.Replace('/', Path.DirectorySeparatorChar));
 
     /// <summary>Takes away what the last build wrote: a converted car's models go back to what they were.</summary>
-    private static void TakeOut(LiveryProject project, string folder)
+    private static void TakeOut(IEnumerable<string> built, string folder)
     {
-        foreach (var f in project.Built)
+        foreach (var f in built.ToList())
         {
             var path = Path.Combine(folder, f.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(BaseIn(folder, f))) File.Copy(BaseIn(folder, f), path, overwrite: true);

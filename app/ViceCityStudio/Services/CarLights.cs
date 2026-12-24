@@ -197,6 +197,8 @@ public sealed class CarLights
 
     public async Task SaveAsync()
     {
+        // what is changed while this is written stays unsaved
+        var looks = Looks;
         await Task.Run(() =>
         {
             var at = _file.In(EditMod.Folder);
@@ -223,7 +225,7 @@ public sealed class CarLights
             Directory.CreateDirectory(Path.GetDirectoryName(at)!);
             File.WriteAllText(at, string.Join(_stock.Break, lines));
         });
-        _saved = _at;
-        _read = new(Looks);
+        _saved = ReferenceEquals(looks, Looks) ? _at : -1;
+        _read = new(looks);
     }
 }

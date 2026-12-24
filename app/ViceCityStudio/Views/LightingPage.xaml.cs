@@ -287,9 +287,13 @@ public sealed partial class LightingPage : Page
                 var now = _mod.Piece(_kind, piece.Tag);
                 (string Value, string Name)[] choices = piece.Choices.Any(c => c.Value == stock) ? piece.Choices : piece.Choices.Prepend((stock, "As the game")).ToArray();
                 if (choices.All(c => c.Value != now)) choices = choices.Append((now, now)).ToArray(); // set in the File Editor
+                var at = Array.FindIndex(choices, c => c.Value == now);
+                var filled = string.Join("\n", choices.Select(c => c.Value + "\t" + c.Name)) + "\n" + stock;
+                if (box.Tag as string == filled) { box.SelectedIndex = at; continue; }
+                box.Tag = filled;
                 box.Items.Clear();
                 foreach (var (value, name) in choices) box.Items.Add(new ComboBoxItem { Content = value == stock && name != "As the game" ? $"{name} (game)" : name, Tag = value });
-                box.SelectedIndex = Array.FindIndex(choices, c => c.Value == now);
+                box.SelectedIndex = at;
             }
 
         for (int i = 0; i < 5; i++) _tiles[i].Button.IsChecked = i == (_part is { } p ? (int)p + 1 : 0);

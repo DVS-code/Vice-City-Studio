@@ -161,7 +161,7 @@ public sealed partial class PartsPage
 
     private async void PlatePick_Click(object sender, RoutedEventArgs e)
     {
-        if (!_busy && await Pictures.PickAsync() is { } file) await UsePlatePictureAsync(file);
+        if (!Held && await Pictures.PickAsync() is { } file) await UsePlatePictureAsync(file);
     }
 
     private async Task UsePlatePictureAsync(string file)

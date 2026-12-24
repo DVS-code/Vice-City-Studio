@@ -160,6 +160,69 @@ impl Detail {
     }
 }
 
+/// The models of the map exported so far: in memory and in `glbs.json`.
+struct Exported {
+    path: PathBuf,
+    state: std::sync::Mutex<ExportedState>,
+    /// Told when models are no longer being exported.
+    free: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct ExportedState {
+    known: BTreeMap<u64, PathBuf>,
+    /// Being exported now.
+    busy: HashSet<u64>,
+}
+
+/// The lock, also after a thread that held it failed: the state is whole at any time.
+fn lock<T>(of: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+impl Exported {
+    fn of(path: &Path) -> Arc<Exported> {
+        static ALL: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Exported>>>> = std::sync::OnceLock::new();
+        let mut all = lock(ALL.get_or_init(Default::default));
+        Arc::clone(all.entry(path.to_path_buf()).or_insert_with(|| {
+            let known = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+            Arc::new(Exported {
+                path: path.to_path_buf(),
+                state: std::sync::Mutex::new(ExportedState { known, busy: HashSet::new() }),
+                free: std::sync::Condvar::new(),
+            })
+        }))
+    }
+
+    /// Notes down exported models, in the file too: aside first, one cut short would lose them all.
+    fn add(&self, made: &[(u64, PathBuf)]) -> Result<()> {
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = lock(&WRITING);
+        let text = {
+            let mut state = lock(&self.state);
+            state.known.extend(made.iter().cloned());
+            serde_json::to_vec(&state.known)?
+        };
+        let aside = self.path.with_extension(format!("{}.tmp", std::process::id()));
+        std::fs::write(&aside, text)?;
+        std::fs::rename(&aside, &self.path)?;
+        Ok(())
+    }
+}
+
+/// The models one request exports: free again when it is done, or failed.
+struct Taken<'a> {
+    exported: &'a Exported,
+    keys: HashSet<u64>,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        lock(&self.exported.state).busy.retain(|key| !self.keys.contains(key));
+        self.exported.free.notify_all();
+    }
+}
+
 /// The GLB of each model of these keys ([`Shelf`]), exporting the ones not exported yet in one batch
 /// (`progress` counts them). `linked`: for the bake only, the textures of the stores are linked, not written as PNGs
 /// ([`linked_options`]); otherwise every PNG a GLB names is there ([`pictures`]). VCS change.
@@ -178,34 +241,37 @@ fn model_glbs(
         .join("models")
         .join(format!("{}_{}", version(&archive.path), stores_version(game_root)));
     let known_path = out.join("glbs.json");
-    type Known = (PathBuf, BTreeMap<u64, PathBuf>);
-    static MEMORY: std::sync::OnceLock<std::sync::Mutex<Option<Known>>> = std::sync::OnceLock::new();
-    let mut held = MEMORY
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    if held.as_ref().is_none_or(|(path, _)| *path != known_path) {
-        let read = std::fs::read(&known_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        *held = Some((known_path.clone(), read));
-    }
-    let Some((_, known)) = held.as_mut() else {
-        anyhow::bail!("the exported models are not known");
-    };
-    let mut wanted_offsets: HashSet<u64> = HashSet::new();
-    for offset in offsets {
-        if !known.get(offset).is_some_and(|glb| glb.is_file()) {
-            known.remove(offset);
-            wanted_offsets.insert(*offset);
+    // Held only to look up and to note down, not while models are exported: requests used to run one after another.
+    // A model another request is exporting is waited for.
+    let exported = Exported::of(&known_path);
+    let mut found: HashMap<u64, PathBuf> = HashMap::new();
+    let mut later: Vec<u64> = Vec::new();
+    let mut taken = Taken { exported: &exported, keys: HashSet::new() };
+    {
+        let unsure: Vec<(u64, PathBuf)> = {
+            let state = lock(&exported.state);
+            offsets.iter().filter_map(|offset| Some((*offset, state.known.get(offset)?.clone()))).collect()
+        };
+        found.extend(unsure.into_iter().filter(|(_, glb)| glb.is_file()));
+        let mut state = lock(&exported.state);
+        for offset in offsets {
+            if found.contains_key(offset) || taken.keys.contains(offset) {
+                continue;
+            }
+            if state.busy.insert(*offset) {
+                taken.keys.insert(*offset);
+            } else {
+                later.push(*offset);
+            }
         }
     }
-    let wanted: Vec<(u64, sixng_core::scan::Entry)> = wanted_offsets
-        .into_iter()
+    let wanted: Vec<(u64, sixng_core::scan::Entry)> = taken
+        .keys
+        .iter()
+        .copied()
         .filter_map(|key| Some((key, shelf.entry(key)?)))
         .collect();
-    let changed = !wanted.is_empty();
+    let mut made: Vec<(u64, PathBuf)> = Vec::new();
     let progress = Arc::new(progress);
     let mut left: Vec<&(u64, sixng_core::scan::Entry)> = wanted.iter().collect();
     // Without force first (textures decoded for other models are kept); force only what that left without a GLB.
@@ -231,21 +297,26 @@ fn model_glbs(
                 .and_then(|item| item.files.iter().find(|file| file.ends_with("model.glb")));
             match glb {
                 Some(file) => {
-                    known.insert(*key, out.join(file.split('/').collect::<PathBuf>()));
+                    made.push((*key, out.join(file.split('/').collect::<PathBuf>())));
                 }
                 None => again.push(wanted),
             }
         }
         left = again;
     }
-    if changed {
+    if !wanted.is_empty() {
         std::fs::create_dir_all(&out)?;
-        std::fs::write(&known_path, serde_json::to_vec(known)?)?;
+        exported.add(&made)?;
     }
-    let found: HashMap<u64, PathBuf> = offsets
-        .iter()
-        .filter_map(|offset| known.get(offset).map(|glb| (*offset, glb.clone())))
-        .collect();
+    found.extend(made);
+    drop(taken);
+    if !later.is_empty() {
+        let mut state = lock(&exported.state);
+        while later.iter().any(|offset| state.busy.contains(offset)) {
+            state = exported.free.wait(state).unwrap_or_else(|poison| poison.into_inner());
+        }
+        found.extend(later.iter().filter_map(|offset| Some((*offset, state.known.get(offset)?.clone()))));
+    }
     if !linked {
         for glb in found.values() {
             pictures(game_root, glb)?;

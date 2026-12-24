@@ -75,6 +75,14 @@ public static class ToolRunner
             onStdErrLine?.Invoke(e.Data);
         };
 
+#if DEBUG
+        // where the time goes that someone waits (VCS_TEST runs only)
+        var clock = Stopwatch.StartNew();
+        using var told = new Told(() =>
+        {
+            if (Environment.GetEnvironmentVariable("VCS_TEST") != null) App.Log($"took {clock.ElapsedMilliseconds,6} ms: {Path.GetFileNameWithoutExtension(exe)} {string.Join(" ", args.Take(7).Select(a => a.Length > 60 ? "…" + a[^50..] : a))}");
+        });
+#endif
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -91,6 +99,10 @@ public static class ToolRunner
         process.WaitForExit();
         return new ToolResult(process.ExitCode, stdout.ToString().Trim(), stderr.ToString().Trim());
     }
+
+#if DEBUG
+    private sealed class Told(Action end) : IDisposable { public void Dispose() => end(); }
+#endif
 
     /// <summary>Parses one JSON document; a tool's {"error": ...} becomes an exception with its message.</summary>
     public static JsonNode ParseJson(ToolResult result, string what)

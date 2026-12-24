@@ -86,10 +86,16 @@ public static class OwnModels
     private static async Task<List<Donor>> EligibleAsync()
     {
         var all = await DonorsAsync();
-        var stock = XDocument.Load((await GameFiles.OpenAsync(TypeFile)).Stock).Root!.Element(Archetypes)!;
+        var file = (await GameFiles.OpenAsync(TypeFile)).Stock;
+        var written = File.GetLastWriteTimeUtc(file);
+        if (_eligible is { } known && known.Of == written) return known.List;
+        var stock = (await Task.Run(() => XDocument.Load(file))).Root!.Element(Archetypes)!;
         var plain = stock.Elements("Item").Where(i => i.Element("Extensions") is not { HasElements: true }).Select(i => i.Element(NameHash)?.Value.Trim() ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return all.Where(d => plain.Contains(d.Archetype)).ToList();
+        _eligible = (written, all.Where(d => plain.Contains(d.Archetype)).ToList());
+        return _eligible.Value.List;
     }
+
+    private static (DateTime Of, List<Donor> List)? _eligible;
 
     private static List<Donor>? _donors;
 

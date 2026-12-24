@@ -22,23 +22,27 @@ public static class Nfs
         switch (Path.GetExtension(path).ToLowerInvariant())
         {
             case ".fbx": return true;
-            case ".zip":
-                try
-                {
-                    using var zip = ZipFile.OpenRead(path);
-                    bool inner = false;
-                    foreach (var x in zip.Entries)
-                        switch (Path.GetExtension(x.FullName).ToLowerInvariant())
-                        {
-                            case ".fbx" when IsPart(x.Name): return true;
-                            case ".zip": inner = true; break;
-                            case ".glb" or ".gltf" or ".obj" or ".carbin" or ".yft" or ".rpf": return false;
-                        }
-                    return inner;
-                }
-                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return false; }
+            case ".zip": return ModelFile.Once(path, "nfs", () => IsZipPack(path));
             default: return false;
         }
+    }
+
+    private static bool IsZipPack(string path)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            bool inner = false;
+            foreach (var x in zip.Entries)
+                switch (Path.GetExtension(x.FullName).ToLowerInvariant())
+                {
+                    case ".fbx" when IsPart(x.Name): return true;
+                    case ".zip": inner = true; break;
+                    case ".glb" or ".gltf" or ".obj" or ".carbin" or ".yft" or ".rpf": return false;
+                }
+            return inner;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static bool IsPart(string file) =>

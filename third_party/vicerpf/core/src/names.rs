@@ -2,14 +2,24 @@
 //! `vicerpf names build` collects from the user's own copy of the game: one name per line, kept on the
 //! user's machine and never shipped with vicerpf.
 
-use crate::hash::name64;
-use anyhow::{Context, Result};
+use crate::hash::{murmur3_lo, name64};
+use anyhow::{ensure, Context, Result};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// Every run of the tool reads the list, a million names: they stay in the file's text, and only where
+/// they are in it is put in order, which takes a tenth of the time of a map of them.
 #[derive(Default)]
 pub struct Names {
-    by_hash: HashMap<u64, String>,
+    /// The list's file, in lower case.
+    text: String,
+    /// The hash of each name in `text`, where it starts and its length, by the hash.
+    list: Vec<(u64, u32, u32)>,
+    /// Where the hashes with each first 16 bits start in `list`; empty when it is.
+    starts: Vec<u32>,
+    /// The names that came after the file.
+    added: HashMap<u64, String>,
     pub path: Option<PathBuf>,
 }
 
@@ -35,38 +45,61 @@ impl Names {
     pub fn load(path: Option<PathBuf>) -> Result<Names> {
         let mut n = Names { path: path.clone(), ..Names::default() };
         let Some(p) = path else { return Ok(n) };
-        let text = match std::fs::read_to_string(&p) {
+        let mut text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(n),
             Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
         };
-        for line in text.lines() {
-            n.add(line.trim());
+        ensure!(text.len() < u32::MAX as usize, "{} is too long", p.display());
+        text.make_ascii_lowercase();
+        let from = text.as_ptr() as usize;
+        n.list = text.par_lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (murmur3_lo(l.as_bytes()), (l.as_ptr() as usize - from) as u32, l.len() as u32)).collect();
+        n.list.par_sort_unstable();
+        n.list.dedup_by_key(|e| e.0);
+        n.starts = vec![0; (1 << 16) + 1];
+        for e in &n.list {
+            n.starts[(e.0 >> 48) as usize + 1] += 1;
         }
+        for i in 1..n.starts.len() {
+            n.starts[i] += n.starts[i - 1];
+        }
+        n.text = text;
         Ok(n)
+    }
+
+    /// The name with this hash in the file.
+    fn listed(&self, hash: u64) -> Option<&str> {
+        let first = (hash >> 48) as usize;
+        let some = &self.list[*self.starts.get(first)? as usize..self.starts[first + 1] as usize];
+        some.binary_search_by_key(&hash, |e| e.0).ok().map(|i| self.at(&some[i]))
+    }
+
+    fn at(&self, e: &(u64, u32, u32)) -> &str {
+        &self.text[e.1 as usize..(e.1 + e.2) as usize]
     }
 
     pub fn add(&mut self, name: &str) -> bool {
         if name.is_empty() {
             return false;
         }
-        self.by_hash.insert(name64(name), name.to_ascii_lowercase()).is_none()
+        let hash = name64(name);
+        self.listed(hash).is_none() && self.added.insert(hash, name.to_ascii_lowercase()).is_none()
     }
 
     pub fn get(&self, hash: u64) -> Option<&str> {
-        self.by_hash.get(&hash).map(String::as_str)
+        self.listed(hash).or_else(|| self.added.get(&hash).map(String::as_str))
     }
 
     pub fn all(&self) -> impl Iterator<Item = &str> {
-        self.by_hash.values().map(String::as_str)
+        self.list.iter().map(|e| self.at(e)).chain(self.added.values().map(String::as_str))
     }
 
     pub fn len(&self) -> usize {
-        self.by_hash.len()
+        self.list.len() + self.added.len()
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut all: Vec<&str> = self.by_hash.values().map(String::as_str).collect();
+        let mut all: Vec<&str> = self.all().collect();
         all.sort_unstable();
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
@@ -84,29 +117,100 @@ fn path_char(c: u8) -> bool {
 /// The strings in `data` that could be names: runs of path characters 2 to 255 long, as ASCII and as
 /// UTF-16LE (4 or more characters).
 pub fn tokens(data: &[u8], mut f: impl FnMut(&str)) {
+    ascii_tokens(data, |_, s| f(s));
+    wide_tokens(data, |_, s| f(s));
+}
+
+/// The ASCII ones, with where each starts.
+fn ascii_tokens(data: &[u8], mut f: impl FnMut(usize, &str)) {
     let mut start = None;
     for i in 0..=data.len() {
         match (i < data.len() && path_char(data[i]), start) {
             (true, None) => start = Some(i),
             (false, Some(s)) => {
                 if (2..256).contains(&(i - s)) {
-                    f(std::str::from_utf8(&data[s..i]).unwrap());
+                    f(s, std::str::from_utf8(&data[s..i]).unwrap());
                 }
                 start = None;
             }
             _ => {}
         }
     }
+}
+
+/// The UTF-16LE ones.
+fn wide_tokens(data: &[u8], mut f: impl FnMut(usize, &str)) {
     let mut run = String::new();
-    for pair in data.chunks(2).chain(std::iter::once(&[1u8, 1][..])) {
+    for (i, pair) in data.chunks(2).chain(std::iter::once(&[1u8, 1][..])).enumerate() {
         if pair.len() == 2 && pair[1] == 0 && path_char(pair[0]) {
             run.push(pair[0] as char);
         } else {
             if (4..256).contains(&run.len()) {
-                f(&run);
+                f((i - run.len()) * 2, &run);
             }
             run.clear();
         }
+    }
+}
+
+/// The short strings of a file that could be names (`tokens`), by their joaat; of several with one hash the
+/// first. Read with all of the processor: an executable of 120 MB has some millions.
+pub struct Words {
+    data: Vec<u8>,
+    /// Where each string starts, its length, and whether it is UTF-16; in parts, by the hash's first bits.
+    parts: Vec<HashMap<u32, (u32, u8, bool)>>,
+}
+
+const PARTS: usize = 64;
+
+impl Words {
+    pub fn new(data: Vec<u8>) -> Words {
+        Words::cut(data, 2 << 20)
+    }
+
+    /// Read in pieces of about `piece` bytes, none of which ends within a string.
+    fn cut(data: Vec<u8>, piece: usize) -> Words {
+        type Found = Vec<Vec<(u32, (u32, u8, bool))>>;
+        let pieces = |ends: &dyn Fn(usize) -> bool, step: usize| {
+            let (mut v, mut from) = (Vec::new(), 0);
+            while from < data.len() {
+                let mut to = (from + piece).min(data.len());
+                while to < data.len() && !ends(to) {
+                    to += step;
+                }
+                v.push((from, to.min(data.len())));
+                from = to;
+            }
+            v
+        };
+        let narrow = pieces(&|i| !path_char(data[i]), 1);
+        let wide = pieces(&|i| i + 1 >= data.len() || data[i + 1] != 0 || !path_char(data[i]), 2);
+        let jobs: Vec<(usize, usize, bool)> = narrow.into_iter().map(|p| (p.0, p.1, false)).chain(wide.into_iter().map(|p| (p.0, p.1, true))).collect();
+        let found: Vec<Found> = jobs.par_iter().map(|&(from, to, wide)| {
+            let mut out: Found = vec![Vec::new(); PARTS];
+            let add = |at: usize, t: &str| {
+                if t.len() < 64 && !t.contains(' ') {
+                    let h = crate::hash::joaat(t);
+                    out[h as usize % PARTS].push((h, ((from + at) as u32, t.len() as u8, wide)));
+                }
+            };
+            if wide { wide_tokens(&data[from..to], add) } else { ascii_tokens(&data[from..to], add) }
+            out
+        }).collect();
+        let parts = (0..PARTS).into_par_iter().map(|p| {
+            let mut map = HashMap::with_capacity(found.iter().map(|f| f[p].len()).sum::<usize>() / 2);
+            for (h, at) in found.iter().flat_map(|f| &f[p]) {
+                map.entry(*h).or_insert(*at);
+            }
+            map
+        }).collect();
+        Words { data, parts }
+    }
+
+    pub fn get(&self, hash: u32) -> Option<String> {
+        let &(at, len, wide) = self.parts[hash as usize % PARTS].get(&hash)?;
+        let (at, len) = (at as usize, len as usize);
+        Some(if wide { (0..len).map(|i| self.data[at + i * 2] as char).collect() } else { self.data[at..at + len].iter().map(|&c| c as char).collect() })
     }
 }
 
@@ -373,6 +477,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn words_read_in_pieces_are_those_read_at_once() {
+        let mut d = b"\x01first/name\x00Two words\x00ab\x02long_one_that_goes_on.xml\x00First/Name\x00".to_vec();
+        d.extend("\u{1}wide_name\u{0}abc\u{0}First/name\u{0}".encode_utf16().flat_map(u16::to_le_bytes));
+        // the wide ones are only read where they start at an even place
+        let mut counts = Vec::new();
+        for odd in [false, true] {
+            if odd { d.insert(0, 0) }
+            let mut all: HashMap<u32, String> = HashMap::new();
+            tokens(&d, |t| if t.len() < 64 && !t.contains(' ') { all.entry(crate::hash::joaat(t)).or_insert_with(|| t.to_string()); });
+            counts.push(all.len());
+            for piece in [1, 2, 3, 7, 16, 1000] {
+                let w = Words::cut(d.clone(), piece * 2);
+                assert_eq!(w.parts.iter().map(HashMap::len).sum::<usize>(), all.len());
+                assert!(all.iter().all(|(h, t)| w.get(*h).as_ref() == Some(t)), "{piece}");
+            }
+        }
+        counts.sort_unstable();
+        assert_eq!(counts, [3, 4]);
+    }
+
+    #[test]
     fn variants_cover_mounts_suffixes_and_extensions() {
         let mut v = Vec::new();
         variants("platform:/Data/UI/gps.meta", |s| v.push(s.to_string()));
@@ -397,6 +522,15 @@ mod tests {
         n.save(&p).unwrap();
         let m = Names::load(Some(p)).unwrap();
         assert_eq!(m.get(0xb251_91f9_e85d_fda4), Some("data/version.txt"));
+        // a list written by hand: other letters, spaces, empty lines, Windows' line ends, a name twice
+        std::fs::write(dir.join("own.txt"), "Data/Version.txt\r\n\r\n  data/ui \r\ndata/version.txt\n").unwrap();
+        let mut m = Names::load(Some(dir.join("own.txt"))).unwrap();
+        assert_eq!((m.len(), m.get(0xb251_91f9_e85d_fda4), m.get(name64("data/ui"))), (2, Some("data/version.txt"), Some("data/ui")));
+        assert!(!m.add("DATA/ui") && m.add("New") && !m.add("new"));
+        assert_eq!((m.get(name64("new")), m.get(1), m.len()), (Some("new"), None, 3));
+        let mut all: Vec<&str> = m.all().collect();
+        all.sort_unstable();
+        assert_eq!(all, ["data/ui", "data/version.txt", "new"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

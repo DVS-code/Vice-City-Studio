@@ -389,7 +389,11 @@ public sealed class MenuDocument
     /// <summary>The words of a label, as the mod has them. Null when the game has no such text.</summary>
     public string? WordsOf(string label)
     {
-        if (Words.TryGetValue(label, out var w)) return w;
+        return Words.TryGetValue(label, out var w) ? w : WordsSaved(label);
+    }
+
+    private string? WordsSaved(string label)
+    {
         if (_words?.TryGetValue(MenuTheme.Hash(label), out var t) != true) return null;
         var key = Path.Combine(EditMod.Folder, t.Table.Replace('/', Path.DirectorySeparatorChar) + ".json");
         if (!_saved.TryGetValue(key, out var saved))
@@ -440,8 +444,50 @@ public sealed class MenuDocument
 
     public async Task SaveAsync()
     {
+        // what is changed while it is written stays unsaved
+        Changed = false;
+        try { await WriteAsync(); }
+        catch
+        {
+            Changed = true;
+            throw;
+        }
+    }
+
+    /// <summary>Has the steps to go back to know what the files hold now: a step says only what it changed, so after a save it would leave the
+    /// rest as it was saved.</summary>
+    private async Task KeepAsync()
+    {
+        var steps = _undo.Concat(_redo).ToList();
+        if (steps.Count == 0) return;
+        foreach (var label in Words.Keys)
+            if (WordsSaved(label) is { } was) steps.ForEach(s => s.Words.TryAdd(label, was));
+        if (Colors.Count > 0)
+        {
+            var theme = await MenuTheme.LoadAsync();
+            foreach (var name in Colors.Keys)
+                if (theme.ColorOf(name) is { } was) steps.ForEach(s => s.Colors.TryAdd(name, was));
+        }
+        foreach (var texture in Pictures.Keys.Where(t => steps.Any(s => !s.Pictures.ContainsKey(t))).ToList())
+        {
+            var dictionary = Nodes.FirstOrDefault(n => texture.Equals(n.String("Texture"), StringComparison.OrdinalIgnoreCase))?.String("TextureDictionary");
+            if (await FindAsync(texture, dictionary) is not { } was) continue;
+            if (was.StartsWith(EditMod.Folder, StringComparison.OrdinalIgnoreCase))
+            {
+                // the mod's own file is about to be written over
+                var copy = Path.Combine(Directory.CreateDirectory(Path.Combine(App.Settings.WorkFolder, "menu-undo")).FullName, $"{Guid.NewGuid():N}.png");
+                System.IO.File.Copy(was, copy);
+                was = copy;
+            }
+            steps.ForEach(s => s.Pictures.TryAdd(texture, was));
+        }
+    }
+
+    private async Task WriteAsync()
+    {
         var at = File.In(EditMod.Folder);
         GameFile.CheckRevision(at, _revision);
+        await KeepAsync();
         var xml = _doc.ToString(SaveOptions.DisableFormatting);
         if (XNode.DeepEquals(XDocument.Parse(xml), XDocument.Load(File.Stock)))
         {
@@ -484,7 +530,6 @@ public sealed class MenuDocument
         if (Colors.Count > 0) await (await MenuTheme.LoadAsync()).SetColorsAsync(Colors);
         _saved.Clear();
         _found.Clear();
-        Changed = false;
         _last = null;
     }
 }

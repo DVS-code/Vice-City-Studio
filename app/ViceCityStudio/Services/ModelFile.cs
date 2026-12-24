@@ -11,6 +11,35 @@ public static class ModelFile
     /// <summary>Unpacks a zip's largest model with its folder into the work folder.</summary>
     private static string Unpack(string zip)
     {
+        // the preview, the materials and the matches ask for the same model at once
+        lock (Unpacked)
+        {
+            var written = File.GetLastWriteTimeUtc(zip);
+            if (Unpacked.TryGetValue(zip, out var had) && had.Written == written && File.Exists(had.Model)) return had.Model;
+            var model = UnpackNow(zip);
+            Unpacked[zip] = (written, model);
+            return model;
+        }
+    }
+
+    private static readonly Dictionary<string, (DateTime Written, string Model)> Unpacked = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<(string Zip, string What), (DateTime Written, bool Is)> Looked = new();
+
+    /// <summary>What <paramref name="look"/> says of a zip, asked once until the file changes.</summary>
+    public static bool Once(string zip, string what, Func<bool> look)
+    {
+        var written = File.GetLastWriteTimeUtc(zip);
+        lock (Looked)
+        {
+            if (Looked.TryGetValue((zip, what), out var known) && known.Written == written) return known.Is;
+            bool now = look();
+            Looked[(zip, what)] = (written, now);
+            return now;
+        }
+    }
+
+    private static string UnpackNow(string zip)
+    {
         var info = new FileInfo(zip);
         var folder = Path.Combine(App.Settings.WorkFolder, "parts", "files", $"{Path.GetFileNameWithoutExtension(zip)}-{info.Length:x}");
         using var archive = ZipFile.OpenRead(zip);

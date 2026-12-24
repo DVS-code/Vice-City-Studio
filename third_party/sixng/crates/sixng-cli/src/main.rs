@@ -158,7 +158,7 @@ impl OutArgs {
                 }
             }),
             tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(),
-            link_store: false,
+            link_store: false, lean: false,
         }
     }
 }

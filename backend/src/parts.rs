@@ -376,18 +376,17 @@ impl Model {
     /// a Silvia's right door were white on such a one (penumbraff's `0ed11ec154d34601`; the body's sheet is grey, 128, 128, 0).
     fn whites(&self, game: &Path, skins: &HashMap<usize, Skin>, plain: &HashMap<usize, [f32; 2]>) -> HashSet<usize> {
         let stores = sixng_core::ttpf::global(game);
-        let mut known: HashMap<u64, Option<(Vec<u8>, usize, usize)>> = HashMap::new();
         plain
             .iter()
             .filter(|(g, at)| {
                 let Some(sheet) = skins.get(g).map(|s| s.2) else { return false };
-                let picture = known.entry(sheet).or_insert_with(|| {
+                let picture = once(&SHEETS, sheet, || {
                     let (store, t) = stores.get(sheet)?;
                     let mip = (0..t.mips()).find(|m| (t.width.max(t.height) >> m) <= 512)?;
                     let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t).ok()?, mip).ok()?;
                     Some((rgba, w as usize, h as usize))
                 });
-                picture.as_ref().is_some_and(|(rgba, w, h)| {
+                picture.get().unwrap().as_ref().is_some_and(|(rgba, w, h)| {
                     let i = 4 * (((at[1] * *h as f32) as usize).min(h - 1) * w + ((at[0] * *w as f32) as usize).min(w - 1));
                     rgba[i..i + 3].iter().all(|c| *c > 200)
                 })
@@ -399,7 +398,6 @@ impl Model {
     fn plain_places(&self, game: &Path) -> HashMap<usize, [f32; 2]> {
         let res = sixng_core::resource::Resource { sys: self.d[..self.virt.min(self.d.len())].to_vec(), gfx: Vec::new(), gfx_base: 0 };
         let shaders = sixng_core::drawable::find_shaders(&res);
-        let mut known: HashMap<Vec<(bool, u64)>, Option<[f32; 2]>> = HashMap::new();
         let mut places = HashMap::new();
         for (&g, &s) in self.l.models.iter().filter(|(_, m)| m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders)) {
             let Some(shader) = shaders.get(s) else { continue };
@@ -407,8 +405,8 @@ impl Model {
                 let relief = RELIEF.contains(&t.param_hash.as_str());
                 (relief || SHADES.contains(&t.param_hash.as_str())).then(|| u64::from_str_radix(&t.hash64, 16).ok().map(|h| (relief, h)))?
             }).collect();
-            if let Some(at) = known.entry(sheets).or_insert_with_key(|s| plain_place(game, s)) {
-                places.insert(g, *at);
+            if let Some(at) = *once(&PLAIN, sheets.clone(), || plain_place(game, &sheets)).get().unwrap() {
+                places.insert(g, at);
             }
         }
         places
@@ -739,20 +737,19 @@ pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_
 /// The cars a model can go onto, the ones shaped most like it first.
 pub fn donors(reader: &Reader, game: &Path, model: &Path) -> Result<Value> {
     let want = cc::Measures::of_model(model)?;
-    let mut out: Vec<(f32, Value)> = Vec::new();
-    for v in vehicle::list(reader, game)? {
-        let (Some(_), Some(_), Some(low)) = (&v.high, &v.medium, &v.low) else { continue };
+    let measured = |v: vehicle::Vehicle| -> Option<(f32, Value)> {
+        let (Some(_), Some(_), Some(low)) = (&v.high, &v.medium, &v.low) else { return None };
         if !(v.class.starts_with("cars_") || matches!(v.class.as_str(), "vans" | "police" | "security" | "bus" | "trucks")) {
-            continue;
+            return None;
         }
-        let Ok(m) = Model::open(reader, game, low) else { continue };
+        let m = Model::open(reader, game, low).ok()?;
         let at = |n: &str| m.bones.iter().find(|b| b.name == n).map(|b| [b.world[3][0], b.world[3][1], b.world[3][2]]);
-        let (Some(a), Some(b), Some(c), Some(d)) = (at("wheel_lf"), at("wheel_rf"), at("wheel_lr"), at("wheel_rr")) else { continue };
+        let (Some(a), Some(b), Some(c), Some(d)) = (at("wheel_lf"), at("wheel_rf"), at("wheel_lr"), at("wheel_rr")) else { return None };
         let x = cc::Measures::of([a, b, c, d], ge::drawable_box(&m.d, &m.l, 0));
-        if x.wheelbase > 0.5 && x.track > 0.5 {
-            out.push((x.off(&want), json!({ "name": v.name, "off": x.off(&want), "wheelbase": x.wheelbase, "track": x.track, "length": x.length })));
-        }
-    }
+        (x.wheelbase > 0.5 && x.track > 0.5)
+            .then(|| (x.off(&want), json!({ "name": v.name, "off": x.off(&want), "wheelbase": x.wheelbase, "track": x.track, "length": x.length })))
+    };
+    let mut out: Vec<(f32, Value)> = vehicle::list(reader, game)?.into_par_iter().filter_map(measured).collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(json!(out.into_iter().map(|x| x.1).collect::<Vec<_>>()))
 }
@@ -1200,6 +1197,18 @@ const SCRAP: u16 = u16::MAX;
 /// A material's sheets of small parts (trim, vents, seams), which UV set 28 picks from: the bumps, and the shades and masks that go with them.
 const RELIEF: [&str; 3] = ["84c69350", "58b6e707", "1e77bf4c"];
 const SHADES: [&str; 5] = ["346394ea", "7d4f12e2", "4d56d7fe", "2bb2ede8", "c6f46e79"];
+
+type Once<K, V> = std::sync::Mutex<std::collections::BTreeMap<K, std::sync::Arc<std::sync::OnceLock<V>>>>;
+/// The sheets `Model::whites` looks at and the places of `plain_place`: a car's models share them, and there can be hundreds.
+static SHEETS: Once<u64, Option<(Vec<u8>, usize, usize)>> = Once::new(std::collections::BTreeMap::new());
+static PLAIN: Once<Vec<(bool, u64)>, Option<[f32; 2]>> = Once::new(std::collections::BTreeMap::new());
+
+/// What `make` gives for `key`, made once in this run.
+fn once<K: Ord, V>(kept: &Once<K, V>, key: K, make: impl FnOnce() -> V) -> std::sync::Arc<std::sync::OnceLock<V>> {
+    let cell = kept.lock().unwrap().entry(key).or_default().clone();
+    cell.get_or_init(make);
+    cell
+}
 
 /// The middle of the widest bit of a material's sheets (those with bumps are marked) that is flat and has no pattern. A part without
 /// pictures of its own has all its corners at one place of UV set 28, and with nothing to say which way the sheet lies there a bump would

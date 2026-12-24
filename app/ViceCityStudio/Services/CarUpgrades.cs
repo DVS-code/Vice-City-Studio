@@ -52,7 +52,7 @@ public static class CarUpgrades
         var file = FileOf(name);
         try
         {
-            if (on == null) File.Delete(file);
+            if (on == null) { if (File.Exists(file)) File.Delete(file); }
             else
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);

@@ -378,6 +378,10 @@ pub struct ExportOptions {
     /// textures from the stores (VCS change, see VCS-CHANGES.md).
     #[serde(default)]
     pub link_store: bool,
+    /// Leaves out what only someone looking into a file reads: a model's `buffers/*.bin` and `sys.bin`, and the `.json` beside
+    /// each texture. Nothing of VCS reads them, and they are most of the files written (VCS change, see VCS-CHANGES.md).
+    #[serde(default)]
+    pub lean: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1191,7 +1195,7 @@ pub fn export_entry(a: &ArchiveInfo, e: &Entry, o: &ExportOptions) -> Result<Exp
                 item.status = "skipped".into();
                 return Ok(item);
             }
-            fs::create_dir_all(dir.join("buffers"))?;
+            fs::create_dir_all(if o.lean { dir.clone() } else { dir.join("buffers") })?;
             let r = Resource::load(&a.path, e)?;
             let mut info = crate::drawable::describe(&r);
             // each constant's type, from the shader archive's tables (the drawable does not store it)
@@ -1207,7 +1211,7 @@ pub fn export_entry(a: &ArchiveInfo, e: &Entry, o: &ExportOptions) -> Result<Exp
                 crate::drawable::select_member(&r, &mut info, name)?;
             }
             let mut bufs = Vec::new();
-            for (i, b) in info.buffers.iter().enumerate() {
+            for (i, b) in info.buffers.iter().enumerate().filter(|_| !o.lean) {
                 let end = (b.gfx_off + b.bytes).min(r.gfx.len() as u64) as usize;
                 let p = dir.join("buffers").join(format!("{:02}_{:x}.bin", i, b.gfx_off));
                 fs::write(&p, &r.gfx[b.gfx_off as usize..end])?;
@@ -1225,8 +1229,10 @@ pub fn export_entry(a: &ArchiveInfo, e: &Entry, o: &ExportOptions) -> Result<Exp
                     }
                 }
             }
-            fs::write(dir.join("sys.bin"), &r.sys)?;
-            item.files.push(rel(&o.out, &dir.join("sys.bin")));
+            if !o.lean {
+                fs::write(dir.join("sys.bin"), &r.sys)?;
+                item.files.push(rel(&o.out, &dir.join("sys.bin")));
+            }
             let BuiltDrawable { lod_groups, part_groups, materials: mats, joints, mesh_meta, shader_tex, part_looks, head } = build_drawable(a, e, &r, &info, &dir, requested_member.is_some(), o, &mut item);
             let all = || lod_groups.iter().flatten().chain(part_groups.iter()).flat_map(|g| &g.prims);
             let ntris: usize = all().map(|p| p.indices.len() / 3).sum();
@@ -2075,9 +2081,11 @@ fn export_texture(r: &Resource, t: &texture::TexInfo, dir: &Path, o: &ExportOpti
         }
         Err(err) => item.warnings.push(format!("{}: {err}", t.name)),
     }
-    let p = dir.join(format!("{stem}.json"));
-    fs::write(&p, serde_json::to_vec_pretty(t)?)?;
-    files.push(rel(dir, &p));
+    if !o.lean {
+        let p = dir.join(format!("{stem}.json"));
+        fs::write(&p, serde_json::to_vec_pretty(t)?)?;
+        files.push(rel(dir, &p));
+    }
     Ok(files)
 }
 
@@ -3448,7 +3456,7 @@ mod dictionary_tests {
         let a = ArchiveInfo { id: "levels.rpf".into(), path: work.join("levels.rpf"), size: archive.len() as u64, container: "rpf9".into() };
         fs::write(&a.path, archive).unwrap();
         let o = ExportOptions { out: work.join("out"), png: false, dds: false, raw: false,
-            force: false, skip_embedded_textures: true, body_shape: vec![], head_skin: 0, paint: None, tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(), link_store: false  };
+            force: false, skip_embedded_textures: true, body_shape: vec![], head_skin: 0, paint: None, tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(), link_store: false, lean: false  };
         let dir = o.out.join("models/levels").join(export_base_name(&e));
         fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("model.json");

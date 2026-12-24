@@ -205,6 +205,33 @@ public sealed partial class SaveEditorPage
     }
 
 #if DEBUG
+    /// <summary>A value typed on the money tab, after another tab was looked at, and after the second save was opened.</summary>
+    internal async Task<string> TestTypedAsync(string root)
+    {
+        while (_starting) await Task.Delay(100);
+        SelectRoot(root);
+        var paths = Containers(root);
+        await OpenAsync("/api/pc/open", new { path = paths[0] }, paths[0]);
+        Go("edit");
+        NumberBox Savings() => Find(TabHost).First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Family Savings");
+        static IEnumerable<NumberBox> Find(DependencyObject o)
+        {
+            if (o is NumberBox box) { yield return box; yield break; }
+            for (int i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(o); i++)
+                foreach (var b in Find(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(o, i))) yield return b;
+        }
+        async Task<double> Shown() { await ShowTabAsync("money"); await Task.Delay(600); return Savings().Value; }
+        double was = await Shown();
+        Savings().Value = was - 5;
+        await ShowTabAsync("player");
+        await Task.Delay(400);
+        double back = await Shown();
+        await OpenAsync("/api/pc/open", new { path = paths[1] }, paths[1]);
+        double other = await Shown();
+        await OpenAsync("/api/pc/open", new { path = paths[0] }, paths[0]);
+        return $"was {was}, typed {was - 5}, after another tab {back}, in the other save {other}, the first opened again {await Shown()}";
+    }
+
     internal async Task<string> TestPcAsync(string root)
     {
         while (_starting) await Task.Delay(100);
@@ -293,9 +320,16 @@ public sealed partial class SaveEditorPage
             if (Uri.TryCreate(r.At("verification_uri").S(), UriKind.Absolute, out var page) && page.Scheme == Uri.UriSchemeHttps)
                 card.Children.Add(new HyperlinkButton { Content = "Open the page again", NavigateUri = page });
             var wait = TimeSpan.FromSeconds(Math.Max(3, r.At("interval").I()));
+            // a code is good for a quarter of an hour; without an end the button did nothing any more
+            var until = DateTime.UtcNow.AddSeconds(r.At("expires_in").I() is > 0 and var s ? s : 900);
             while (SaveTool.Running)
             {
                 await Task.Delay(wait);
+                if (DateTime.UtcNow > until)
+                {
+                    Say("The code has run out. Sign in again.", true);
+                    break;
+                }
                 if ((await SaveTool.PostAsync(poll)).At("status").S() != "authorized") continue;
                 Say("Signed in.");
                 break;

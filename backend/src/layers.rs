@@ -159,7 +159,7 @@ impl Layers<'_> {
             return Ok(Arc::clone(known));
         }
         let scan = ovf::index_cache::load(&self.work.join("index"), archive)?;
-        let keep = self.work.join("index").join(format!("paths1.{archive}.{ext}.{}_{}.txt", scan.size, scan.mtime));
+        let keep = self.work.join("index").join(format!("paths2.{archive}.{ext}.{}_{}.txt", scan.size, scan.mtime));
         let text = match std::fs::read_to_string(&keep) {
             Ok(text) => text,
             Err(_) => {
@@ -168,7 +168,7 @@ impl Layers<'_> {
                     .filter(|(entry, _)| entry.ext.as_deref() == Some(ext))
                     .filter_map(|(entry, stream)| Some(format!("{:x}\t{}\n", stream?, entry.path)))
                     .collect();
-                std::fs::write(&keep, &text)?;
+                crate::write_whole(&keep, text.as_bytes())?;
                 text
             }
         };
@@ -253,7 +253,8 @@ impl Layers<'_> {
         let mut things: Vec<&Thing> = edits.things.iter().collect();
         things.sort_by_key(|t| !t.gone);
         for thing in things {
-            let solid = self.stands(thing, edits).with_context(|| thing.name.clone())?;
+            // one whose model can't be read any more (the game was updated) doesn't take the others with it: `save` says so
+            let Ok(solid) = self.stands(thing, edits) else { continue };
             let Some(solid) = solid.filter(|s| !s.is_empty()) else { continue };
             let (lo, hi) = around(&solid);
             let solid = Arc::new(solid);
@@ -397,7 +398,14 @@ impl Layers<'_> {
         let mut notes: Vec<String> = Vec::new();
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for thing in &edits.things {
-            if self.stands(thing, edits)?.is_none() {
+            let stands = match self.stands(thing, edits) {
+                Ok(s) => s,
+                Err(e) => {
+                    notes.push(format!("{} is left out of where people walk: {e:#}.", thing.name));
+                    continue;
+                }
+            };
+            if stands.is_none() {
                 notes.push(if thing.gone {
                     format!("{}: the world's own collision is still where it stood. Take that out too, in the Collision layer, and people walk there.", thing.name)
                 } else {

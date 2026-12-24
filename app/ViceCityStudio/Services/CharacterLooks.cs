@@ -53,6 +53,17 @@ public sealed class CharacterLooks
     {
         Directory.CreateDirectory(folder);
         var file = Path.Combine(folder, FileName);
+        // what is changed while this is written stays unsaved
+        Unsaved = false;
+        try
+        {
+            await WriteAsync(file);
+        }
+        catch { Unsaved = true; throw; }
+    }
+
+    private async Task WriteAsync(string file)
+    {
         if (_looks.Count == 0)
         {
             if (File.Exists(file)) File.Delete(file);
@@ -61,6 +72,5 @@ public sealed class CharacterLooks
         {
             await File.WriteAllTextAsync(file, JsonSerializer.Serialize(_looks, Json));
         }
-        Unsaved = false;
     }
 }

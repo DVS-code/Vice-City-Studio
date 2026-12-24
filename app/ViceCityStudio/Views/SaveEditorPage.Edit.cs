@@ -152,6 +152,9 @@ public sealed partial class SaveEditorPage
 
     // ---------- Money ----------
 
+    /// <summary>The box for more than the game's limit as it was left, while values are typed.</summary>
+    private bool? _allowOver;
+
     private async Task<FrameworkElement> MoneyTab()
     {
         var m = await SaveTool.GetAsync("/api/money");
@@ -170,6 +173,7 @@ public sealed partial class SaveEditorPage
             var box = Number(value, Math.Max(max, value));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, title);
             boxes[key] = box;
+            KeepTyped("money", key, box);
             body.Children.Add(box);
             var limit = Muted($"Up to {Usd(max)}");
             if (key == "checking") buckmeLimit = limit;
@@ -184,7 +188,8 @@ public sealed partial class SaveEditorPage
             return box;
         }
 
-        bool over = checking.At("over").B();
+        if (!_typed.ContainsKey("money")) _allowOver = null;
+        bool over = _allowOver ?? checking.At("over").B();
         if (checking != null) buckme = Add("BuckMe", "Checking: what the BuckMe app shows", checking.At("total").Num() ?? 0, "checking", Limit(over), checking.At("boxes"));
         if (m.At("savings") is { } savings) Add("Family Savings", "Savings goals account", savings.At("total").Num() ?? 0, "savings", savings.At("max").Num() ?? 0, savings.At("boxes"));
         foreach (var c in m.At("cash").Each())
@@ -217,7 +222,8 @@ public sealed partial class SaveEditorPage
         {
             void Cap()
             {
-                buckme.Maximum = Limit(allow.IsChecked == true);
+                _allowOver = allow.IsChecked == true;
+                buckme.Maximum = Limit(_allowOver.Value);
                 if (buckmeLimit != null) buckmeLimit.Text = $"Up to {Usd(buckme.Maximum)}";
                 Note();
             }
@@ -243,7 +249,7 @@ public sealed partial class SaveEditorPage
                 await EditAsync("/api/money", body, "money", "Money updated.");
             }, true),
             Btn("Fill to maximum", () => { foreach (var b in boxes.Values) b.Value = b.Maximum; }),
-            Btn("Reset", () => ShowTabAsync("money"))));
+            Btn("Reset", () => { _typed.Remove("money"); return ShowTabAsync("money"); })));
         stack.Children.Add(Log("money"));
         return stack;
     }
@@ -269,6 +275,7 @@ public sealed partial class SaveEditorPage
                 box.Width = 110;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, $"{who} {f.At("label").S()}");
                 fields.Add((who, f.At("key").S(), value, box));
+                KeepTyped("player", who + "/" + f.At("key").S(), box);
                 body.Children.Add(Row(true, Text(f.At("label").S()), box, new TextBlock { Text = "/ " + Fmt(max), Width = 44, Opacity = 0.65 }));
             }
             cards.Add(card);

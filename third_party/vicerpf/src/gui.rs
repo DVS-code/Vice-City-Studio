@@ -41,7 +41,7 @@ struct App<'a> {
     /// staged changes, laid out as a mod folder
     work: PathBuf,
     mods_root: PathBuf,
-    dict: HashMap<u32, String>,
+    dict: vicerpf_core::names::Words,
     cache: Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>,
     /// the texture stores of the game folder, and the one whose tables were read last
     stores: Vec<PathBuf>,
@@ -181,7 +181,7 @@ impl App<'_> {
 
     fn text(&self, p: &str) -> Result<Reply> {
         let d = self.bytes(p)?;
-        let lookup = |h: u32| self.dict.get(&h).cloned();
+        let lookup = |h: u32| self.dict.get(h);
         let dict = crate::psin::Dict(&lookup);
         let (body, kind) = if d.starts_with(b"PSIN") {
             (convert::psin_xml(&d, &dict)?.into_bytes(), "application/xml")

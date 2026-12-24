@@ -102,6 +102,7 @@ public sealed partial class CarTuningPage
         if (!PopsBox.Items.Contains(pops)) PopsBox.Items.Add(pops);
         PopsBox.SelectedItem = pops;
         PopKindBox.SelectedIndex = Math.Max(0, Array.IndexOf(PopKinds, _bf.Kind));
+        LoudSlider.Value = _bf.Over;
         _bfFilling = false;
         ShowBackfire();
     }
@@ -123,9 +124,10 @@ public sealed partial class CarTuningPage
             bool on = FlameColours[i].Colour is { } c ? _bf.Colour != null && Fraction(c).SequenceEqual(_bf.Colour) : _bf.Colour == null;
             _swatches[i].BorderBrush = on ? accent : new SolidColorBrush(Colors.Transparent);
         }
-        FlameSlider.Header = Math.Abs(_bf.Size - 1) < 0.001 ? "Size: as big as the game's" : $"Size: {_bf.Size.ToString("0.0", CultureInfo.CurrentCulture)} times the game's";
-        PopKindBox.IsEnabled = _bf.Pops != null;
-        BackfireReset.IsEnabled = !_bf.SameAs(BackfireLook.Stock);
+        FlameSlider.Header = Math.Abs(_bf.Size - 1) < 0.001 ? "Flame size: as big as the game's" : $"Flame size: {_bf.Size.ToString("0.0", CultureInfo.CurrentCulture)} times the game's";
+        LoudSlider.Header = _bf.Over == 0 ? "Pops volume: the game's" : $"Pops volume: {_bf.Over.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
+        PopKindBox.Visibility = _bf.Pops != null ? Visibility.Visible : Visibility.Collapsed;
+        BackfireReset.IsEnabled = !_bf.IsStock;
         if (sound) _ = LoadPopsAsync();
         UpdateButtons();
     }
@@ -134,8 +136,16 @@ public sealed partial class CarTuningPage
 
     private void PopsBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (PopsBox.SelectedItem is string s) SetBackfire(_bf with { Pops = s == GameOwnPops ? null : Backfire.Banks().FirstOrDefault(b => PopsTitle(b) == s) ?? _bf.Pops });
+        if (_bfFilling || PopsBox.SelectedItem is not string s) return;
+        var pops = s == GameOwnPops ? null : Backfire.Banks().FirstOrDefault(b => PopsTitle(b) == s) ?? _bf.Pops;
+        // the game's volume leaves them under the engine
+        SetBackfire(_bf with { Pops = pops, Loud = pops != null ? _bf.Loud ?? BackfireLook.Usual : _bf.Loud });
+        _bfFilling = true;
+        LoudSlider.Value = _bf.Over;
+        _bfFilling = false;
     }
+
+    private void LoudSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetBackfire(_bf with { Loud = Math.Round(e.NewValue) });
 
     private void PopKindBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -144,7 +154,8 @@ public sealed partial class CarTuningPage
 
     private void BackfireReset_Click(object sender, RoutedEventArgs e)
     {
-        _bf = BackfireLook.Stock with { Keys = _bf.Keys };
+        // the volume is chosen now: an engine sound doesn't raise it again
+        _bf = BackfireLook.Stock with { Keys = _bf.Keys, Loud = _bfSaved.Loud == null ? null : 0 };
         FillBackfire();
     }
 
@@ -174,10 +185,9 @@ public sealed partial class CarTuningPage
             if (load != _popLoads) return;
             _popSet = set.Where(p => p.Bang == (kind == "bangs")).ToList();
             string what = kind == "bangs" ? "bangs" : "crackles";
-            PopsNote.Text = kind == "none" ? $"{vehicle.Title} has no pops in the game: on the dyno it shows the flame alone."
-                : picked ? $"{vehicle.Title} has {what}: you hear \"{PopsTitle(_bf.Pops!)}\" in their place, as loud as the mod makes them."
-                : _bf.Pops != null ? $"{vehicle.Title} has {what}, and keeps the game's own: the pops picked go to the cars with {(kind == "bangs" ? "crackles" : "bangs")}."
-                : $"{vehicle.Title} has {what}: you hear the game's own.";
+            PopsNote.Text = kind == "none" ? $"{vehicle.Title} has no pops in the game, only the flame."
+                : picked || _bf.Pops == null ? $"{vehicle.Title} has {what}, and you hear them as in the game."
+                : $"{vehicle.Title} has {what}, so it keeps the game's own.";
         }
         catch (Exception ex) when (ex is ToolException or IOException)
         {
@@ -208,7 +218,7 @@ public sealed partial class CarTuningPage
                 _pops = new PopSource { Volume = (float)VolumeSlider.Value / 100 };
                 _popPlayer = new EnginePlayer(_pops, "pops");
             }
-            _pops.Pop(pop.Samples);
+            _pops.Pop(pop.Samples, _bf.Over);
         }
         // the flame when the sound is heard: it goes through a few blocks first
         _room.Fire(pop != null ? 0.08f : 0);
@@ -280,6 +290,7 @@ public sealed partial class CarTuningPage
                 PopsBox.SelectedItem = a[3] == "-" ? GameOwnPops : PopsTitle(a[3]);
                 if (a.Length > 4) PopKindBox.SelectedIndex = Array.IndexOf(PopKinds, a[4]);
                 break;
+            case "loud": LoudSlider.Value = Number(3); break;
             case "fire": Fire(); await Task.Delay(1200); break;
             case "pace": if (_room != null) _room.Pace = Number(3); return "paced";   // pace | 0.02: the flames in slow motion
             case "run-fire":   // run-fire | ms: starts a run and returns that long after its first backfire, for a picture
@@ -305,7 +316,7 @@ public sealed partial class CarTuningPage
         for (int i = 0; i < 600 && PopsNote.Text.StartsWith("Making"); i++) await Task.Delay(100);
         await Task.Delay(200);
         return $"colour {(_bf.Colour == null ? "-" : string.Join(",", _bf.Colour.Select(v => v.ToString(CultureInfo.InvariantCulture))))} size {_bf.Size.ToString(CultureInfo.InvariantCulture)} " +
-            $"pops {_bf.Pops ?? "-"} {_bf.Kind}; car {_carPops ?? "?"}, {_popSet.Count} to play; fired {_fired}; unsaved {Mod.Unsaved}; forza {PopsBox.Items.Count - 1}\n{PopsNote.Text}\nflames: {_room?.FlameNote}; wheels: {_room?.WheelNote}; at most {_room?.FlameCost:0.0} ms a frame";
+            $"pops {_bf.Pops ?? "-"} {_bf.Kind} {_bf.Over:+0;-0;0} dB; car {_carPops ?? "?"}, {_popSet.Count} to play; fired {_fired}; unsaved {Mod.Unsaved}; forza {PopsBox.Items.Count - 1}\n{PopsNote.Text}\nflames: {_room?.FlameNote}; wheels: {_room?.WheelNote}; at most {_room?.FlameCost:0.0} ms a frame";
     }
 #endif
 }

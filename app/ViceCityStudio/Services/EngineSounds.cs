@@ -140,11 +140,6 @@ public static class EngineSounds
 
     private static (EngineSound Sound, EngineRecordings? Recordings)? Heard;
 
-    /// <summary>What a converted car's mod has from Forza, to hear on the dyno; null when its engine is another or isn't on this PC.</summary>
-    public static async Task<EngineRecordings?> HearModAsync(string folder) =>
-        Of(folder) is { Engine: { } engine } sound && File.Exists(engine) && (sound.Exhaust == null || File.Exists(sound.Exhaust)) && !engine.EndsWith(".awc", StringComparison.OrdinalIgnoreCase)
-            ? await HearAsync(sound) : null;
-
     /// <summary>An engine of Forza to hear on the dyno, as a car would get it.</summary>
     public static async Task<EngineRecordings?> HearAsync(EngineSound sound)
     {
@@ -220,6 +215,10 @@ public static class EngineSounds
     /// <summary>The car's sound of its own that the mod's new car has, by its hash, or null.</summary>
     public static string? VoiceOf(string folder) => Read(folder)?.Voice;
 
+    /// <summary>What a vehicle's sounds go by in a mod: the new car's own when the mod makes one of this vehicle, or its name's hash.</summary>
+    public static string SoundsOf(string folder, string vehicle) =>
+        Read(folder) is { Voice: { } voice, Car: { } car } && car.Equals(vehicle, StringComparison.OrdinalIgnoreCase) ? voice : $"{Vehicles.Joaat(vehicle):x8}";
+
     private static string FileOf(string folder) => Path.Combine(folder, "vcs-sources", "engine-sound.json");
 
     private static Kept? Read(string folder)
@@ -272,7 +271,13 @@ public static class EngineSounds
         {
             if (!Path.GetFullPath(old!).Equals(Path.GetFullPath(build), StringComparison.OrdinalIgnoreCase)) File.Copy(FileOf(old!), FileOf(build), true);
             if (was.Voice != null) await VoiceAsync(build, vehicle, addOn!, was.Voice);
-            if (was.Made >= Making || was.Made == 1) return null;
+            // saved before the pops were raised over it
+            bool pops = await Backfire.OverEngineAsync(build, edits);
+            if (was.Made >= Making || was.Made == 1)
+            {
+                if (pops) await edits.SaveAsync(build);
+                return null;
+            }
             if (!edits.Changes.All(Sounds.HasSource)) return "The engine sound was made by an older version: choose it again if you don't hear it.";
             await ClearTurboAsync(edits, was.Voice ?? $"{Vehicles.Joaat(vehicle):x8}", was.Sound);
             await edits.SaveAsync(build);
@@ -328,6 +333,7 @@ public static class EngineSounds
         }
         edits.Put(swaps, changes);
         if (tuned != null) await ClearTurboAsync(edits, tuned, sound);
+        if (tuned != null) await Backfire.OverEngineAsync(build, edits);
         await edits.SaveAsync(build);
         return said;
     }

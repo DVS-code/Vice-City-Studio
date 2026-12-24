@@ -217,10 +217,11 @@ fn read_zip(path: &Path) -> Result<Source> {
             if f.is_dir() {
                 continue;
             }
-            ensure!(f.size() <= left, "the zip is too large");
-            left -= f.size();
+            let size = f.size();
+            ensure!(size <= left, "the zip is too large");
+            left -= size;
             std::fs::create_dir_all(to.parent().unwrap())?;
-            std::io::copy(&mut (&mut f).take(left + 1), &mut std::fs::File::create(&to)?)?;
+            std::io::copy(&mut (&mut f).take(size), &mut std::fs::File::create(&to)?)?;
         }
         let at = dir.join(model.split('/').collect::<PathBuf>());
         read(&at)
@@ -308,6 +309,9 @@ fn read_gltf(path: &Path) -> Result<Source> {
             part.colour = [to_srgb(base[0]), to_srgb(base[1]), to_srgb(base[2])];
             let set = texture.as_ref().map_or(0, |t| t.tex_coord());
             part.uv = r.read_tex_coords(set).or_else(|| r.read_tex_coords(0)).map(|u| u.into_f32().collect()).unwrap_or_default();
+            if part.uv.len() != pos.len() {
+                part.uv.clear();
+            }
             part.picture = texture.and_then(|t| pictures.get(t.texture().source().index())?.clone()).filter(|_| !part.uv.is_empty());
 
             let weights: Option<Vec<Vec<(u16, f32)>>> = skin.as_ref().and_then(|joints| {

@@ -209,27 +209,37 @@ public sealed partial class OutfitsPage : Page
         _person = person;
         PersonBox.Text = person.Title;
         Busy($"Opening {person.Title}…");
+        // a click on the last one's outfits would change this one's
+        _rows.Clear();
+        AddButton.IsEnabled = ForzaButton.IsEnabled = FileButton.IsEnabled = ChangeButton.IsEnabled = false;
         try
         {
             var wardrobe = await Outfits.WardrobeAsync(person.Name, Busy);
-            var closet = wardrobe.Fit == null ? new() : await Outfits.ClosetAsync(wardrobe.Fit, Busy);
             if (_person != person) return;
-            (_wardrobe, _closet, _frame) = (wardrobe, closet, true);
-            _rows.Clear();
+            (_wardrobe, _closet, _frame) = (wardrobe, new(), true);
             foreach (var o in wardrobe.Outfits) _rows.Add(new(o));
-            AddButton.IsEnabled = ForzaButton.IsEnabled = FileButton.IsEnabled = _closet.Count > 0;
             Marks();
             var changed = _rows.FirstOrDefault(r => r.Mark > 0);
             OutfitList.SelectedItem = changed ?? _rows.FirstOrDefault();
+            Busy(null);
+            // the outfit is shown while the clothes to choose from are read
+            var closet = wardrobe.Fit == null ? new() : await Outfits.ClosetAsync(wardrobe.Fit, null);
+            if (_person != person) return;
+            _closet = closet;
+            AddButton.IsEnabled = ForzaButton.IsEnabled = FileButton.IsEnabled = ChangeButton.IsEnabled = _closet.Count > 0;
+            Fill(Selected);   // the colours of the chosen piece come from them
         }
         catch (Exception ex)
         {
+            App.Log($"outfits of {person.Name}: {ex.Message}");
+            if (_person != person) return;
             _person = null;
+            _rows.Clear();
             Fail($"{person.Title} can't be opened", ex);
         }
         finally
         {
-            Busy(null);
+            if (_person == person || _person == null) Busy(null);
         }
     }
 
@@ -377,14 +387,34 @@ public sealed partial class OutfitsPage : Page
     /// <summary>Puts something else in the place of a row; null: nothing.</summary>
     private void Put(PieceRow row, Wear? now, bool step = true)
     {
-        if (Current is not { } outfit || _person == null) return;
-        var list = _edits.Of(_person.Name, outfit.Id).Where(c => row.Stock != null ? c.Was != row.Stock.Item : !(c.Was == null && c.Now == row.Now)).ToList();
+        if (Current is { } outfit && _person != null) Put(_person.Name, outfit, row, now, step);
+    }
+
+    private void Put(string person, Outfit outfit, PieceRow row, Wear? now, bool step)
+    {
+        var list = _edits.Of(person, outfit.Id).Where(c => row.Stock != null ? c.Was != row.Stock.Item : !(c.Was == null && c.Now == row.Now)).ToList();
         if (row.Stock != null || now != null) list.Add(new(outfit.Id, row.Stock?.Item, now));
         // a dress or an overall goes over nothing else, and the other way round
         if (now != null && now.Slot != row.Slot)
             foreach (var other in Over(now.Slot))
                 list = TakeOff(outfit, list, other, row);
-        _edits.Set(_person.Name, outfit.Id, list, step);
+        _edits.Set(person, outfit.Id, list, step);
+    }
+
+    /// <summary>Puts what was made for an outfit on it, also when another one is looked at by now.</summary>
+    /// <returns>Whether it is the one looked at.</returns>
+    private bool PutMade(string person, Outfit outfit, string folder, OwnGarment own, PieceRow row, Wear wear)
+    {
+        if (EditMod.Folder != folder)
+        {
+            Mod.Show(InfoBarSeverity.Warning, $"{own.Title} was not put on", "Another mod was opened meanwhile.");
+            return false;
+        }
+        _edits.Set(own);
+        Put(person, outfit, row, wear, step: false);
+        if (Current == outfit) return true;
+        Mod.Show(InfoBarSeverity.Success, $"{own.Title} is ready", $"It is on outfit {outfit.Number}.");
+        return false;
     }
 
     private static string[] Over(string slot) => slot switch { "full" => new[] { "top", "bottom" }, "top" or "bottom" => new[] { "full" }, _ => Array.Empty<string>() };
@@ -570,22 +600,21 @@ public sealed partial class OutfitsPage : Page
 
     private async Task AddOwnAsync(string file, string title, string slot)
     {
-        if (_person == null || Current is not { } outfit || _wardrobe?.Fit is not { } fit) return;
+        if (_person is not { } person || Current is not { } outfit || _wardrobe?.Fit is not { } fit) return;
+        var folder = EditMod.Folder;
         ViewError.IsOpen = false;
         Busy($"Reading {title}…");
         try
         {
             var places = (await Outfits.PlacesAsync(fit, Busy)).Where(g => g.Slot == slot && _edits.Replacing(g.Model) == null && _edits.Printed(g.Model) == null).ToList();
-            if (places.Count == 0) throw new ToolException($"{_person.Title} has no {Title(slot).ToLowerInvariant()} in the game that this could take the place of.");
+            if (places.Count == 0) throw new ToolException($"{person.Title} has no {Title(slot).ToLowerInvariant()} in the game that this could take the place of.");
             var row = Worn(outfit).FirstOrDefault(r => r.Slot == slot);
             var target = Best(places, row?.Now?.Model ?? row?.Stock?.Model, fit);
             var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = slot, Replaces = target.Model, KeepPicture = true };
             Outfits.SetSource(own.Id, file);
             Busy($"Converting {title}…");
             var made = await Outfits.MakeAsync(own, false, Busy);
-            if (Current != outfit) return;
-            _edits.Set(own);
-            Put(row ?? new PieceRow(), OwnWear(own, target, made), step: false);
+            if (!PutMade(person.Name, outfit, folder, own, row ?? new PieceRow(), OwnWear(own, target, made))) return;
             PieceList.SelectedItem = _pieces.FirstOrDefault(r => r.Now?.Garment == own.Id);
             if (!made.Posed) Mod.Show(InfoBarSeverity.Informational, "The file has no skeleton", "Fitted by its size only.");
         }
@@ -704,7 +733,8 @@ public sealed partial class OutfitsPage : Page
     /// <summary>The garment worn as one that pictures can be printed on, the way the game prints its own (decor.rs).</summary>
     private async Task PrintOnAsync(PieceRow row)
     {
-        if (_person == null || Current is not { } outfit || row.Now is not { } now) return;
+        if (_person is not { } person || Current is not { } outfit || row.Now is not { } now) return;
+        var folder = EditMod.Folder;
         ViewError.IsOpen = false;
         Busy($"Reading {row.Label}…");
         try
@@ -713,9 +743,7 @@ public sealed partial class OutfitsPage : Page
             var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = $"{row.Label} with pictures", Slot = now.Slot, Replaces = now.Model, InPlace = true };
             // whether it is laid out for pictures
             await Outfits.MakeAsync(own, false, Busy, now);
-            if (Current != outfit) return;
-            _edits.Set(own);
-            Put(row, now with { Label = own.Title, Garment = own.Id }, step: false);
+            if (!PutMade(person.Name, outfit, folder, own, row, now with { Label = own.Title, Garment = own.Id })) return;
             PieceList.SelectedItem = _pieces.FirstOrDefault(r => r.Now?.Garment == own.Id);
             PicturesExpander.IsExpanded = true;
         }

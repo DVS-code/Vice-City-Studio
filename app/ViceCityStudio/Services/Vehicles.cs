@@ -70,7 +70,12 @@ public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, str
 /// <summary>A converted car: its parts, the lights the model has of its own, and for a Forza car its upgrades.</summary>
 /// <param name="Told">all the converter found out about a Forza car's parts</param>
 /// <param name="SeatsDown">how far the game car's seats have to go down for the people in them to fit under the roof, metres</param>
-public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0);
+/// <param name="Stance">what the front and the rear wheels of the game car have to change by to be where the model's were; null: those weren't found</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null);
+
+/// <param name="Out">each wheel of the axle further out, metres</param>
+/// <param name="Taller">more radius, metres; 0 when the model's tyres aren't known</param>
+public sealed record WheelStance(double Out, double Taller);
 
 /// <summary>
 /// The game's vehicles as whole models: vicerpf converts the main model with its rims and tyres, gta6ts-core lists
@@ -280,7 +285,8 @@ public static class Vehicles
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
         if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
-        return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0);
+        return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0,
+            node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json));
     }
 
     /// <summary>
@@ -372,9 +378,8 @@ public static class Vehicles
         var glb = Path.Combine(folder, Backend.NormalizePath(entry)) + ".glb";
         var archive = Path.Combine(S.GameFolder, entry.Split('/')[0]);
         if (File.Exists(glb) && File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(archive)) return glb;
-        if (File.Exists(glb)) File.Delete(glb);
-        var result = await Vicerpf.ConvertAsync(entry, folder);
-        if (!File.Exists(glb)) throw new ToolException($"{entry} could not be converted.\n{result.Combined}");
+        var result = await Vicerpf.ConvertTogetherAsync(entry, folder);
+        if (!File.Exists(glb) || File.GetLastWriteTimeUtc(glb) <= File.GetLastWriteTimeUtc(archive)) throw new ToolException($"{entry} could not be converted.\n{result.Combined}");
         return glb;
     }
 

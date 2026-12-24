@@ -780,7 +780,7 @@ Optional layers not exported yet (the map works without them): {}.", opt.join(",
             head_skin: self.head_skin,
             paint: None,
             tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(),
-            link_store: false,
+            link_store: false, lean: false,
         };
         self.start_task(
             &format!("Extracting {} entries", idxs.len()),

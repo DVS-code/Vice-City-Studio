@@ -56,6 +56,7 @@ public static class GameFiles
 {
     private static AppSettings S => App.Settings;
     private static List<GameFileRow>? _all;
+    private static string? _allOf;
 
     private static readonly HashSet<string> Tables = new() { "zldbmt", "pldbmt", "yldbmt" };
     private static readonly HashSet<string> Pictures = new() { "ztd", "ptd", "ytd", "ttpf" };
@@ -87,7 +88,8 @@ public static class GameFiles
     /// <summary>Every file that can be edited. The list is kept in the work folder until an archive changes.</summary>
     public static async Task<List<GameFileRow>> AllAsync()
     {
-        if (_all != null) return _all;
+        var game = S.GameFolder;
+        if (_all != null && _allOf == game) return _all;
         var keep = Path.Combine(S.WorkFolder, "files", "list.txt");
         var newest = await Task.Run(() => Directory.EnumerateFiles(S.GameFolder, "*.rpf", SearchOption.AllDirectories).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty().Max());
         if (!File.Exists(keep) || File.GetLastWriteTimeUtc(keep) < newest)
@@ -102,7 +104,9 @@ public static class GameFiles
                 File.WriteAllLines(keep, found.StdOut.Split('\n').Select(l => l.Trim()).Where(CanEdit).Concat(stores).Order(StringComparer.Ordinal));
             });
         }
-        return _all = (await File.ReadAllLinesAsync(keep)).Select(l => new GameFileRow { Path = l }).ToList();
+        _all = (await File.ReadAllLinesAsync(keep)).Select(l => new GameFileRow { Path = l }).ToList();
+        _allOf = game;
+        return _all;
     }
 
     private static readonly Dictionary<string, List<GameFileRow>> Found = new();
@@ -110,6 +114,8 @@ public static class GameFiles
     /// <summary>Every file of the game of these types (without the dot), also those the editors can't open.</summary>
     public static async Task<List<GameFileRow>> OfTypesAsync(IReadOnlyCollection<string> types)
     {
+        // what can be edited is in the list that is kept: a search takes seconds a type
+        if (types.All(t => CanEdit("x." + t))) return (await AllAsync()).Where(r => types.Contains(Extension(r.Path))).ToList();
         var list = new List<GameFileRow>();
         foreach (var type in types)
         {
@@ -146,7 +152,7 @@ public static class GameFiles
         if (Have() is { } kept) return kept;
         var full = Path.Combine(S.GameFolder, entry.Replace('/', Path.DirectorySeparatorChar));
         var begun = DateTime.UtcNow;
-        var converted = await Vicerpf.ConvertAsync(full, root);
+        var converted = await Vicerpf.ConvertTogetherAsync(full, root);
         // a folder keeps its old time when the pictures in it are written again
         if (KindOf(entry) == FileKind.Textures && Directory.Exists(at) && Directory.EnumerateFiles(at).Any(f => File.GetLastWriteTimeUtc(f) >= begun.AddSeconds(-2)))
             Directory.SetLastWriteTimeUtc(at, DateTime.UtcNow);
@@ -186,7 +192,9 @@ public static class GameFiles
     }
 
     private static string Reason(string said, string entry) =>
-        said.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains("not converted:") || l.StartsWith("error")) ?? $"{entry[(entry.LastIndexOf('/') + 1)..]} is in a format that can't be edited yet.";
+        // files converted together are told together: this one's own line first
+        said.Split('\n').Select(l => l.Trim()).Where(l => l.Contains("not converted:") || l.StartsWith("error"))
+            .OrderByDescending(l => l.Contains(entry[(entry.LastIndexOf('/') + 1)..], StringComparison.OrdinalIgnoreCase)).FirstOrDefault() ?? $"{entry[(entry.LastIndexOf('/') + 1)..]} is in a format that can't be edited yet.";
 
     private static bool IsText(string path)
     {
@@ -247,8 +255,12 @@ public static class EditMod
     /// <summary>The game files the mod changes, by their paths in the game.</summary>
     public static List<string> Files()
     {
-        if (!Directory.Exists(Folder)) return new();
-        var list = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        return new SortedSet<string>(Paths(), StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static IEnumerable<string> Paths()
+    {
+        if (!Directory.Exists(Folder)) yield break;
         foreach (var f in Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories))
         {
             var path = Path.GetRelativePath(Folder, f).Replace('\\', '/');
@@ -257,13 +269,12 @@ public static class EditMod
             if (path.EndsWith(".vcsadd", StringComparison.OrdinalIgnoreCase)) path = path[..^7];
             else if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) path = path[..path.LastIndexOf('/')];
             else if ((path.EndsWith(".xml") || path.EndsWith(".json")) && GameFiles.CanEdit(path[..path.LastIndexOf('.')])) path = path[..path.LastIndexOf('.')];
-            list.Add(path);
+            yield return path;
         }
-        return list.ToList();
     }
 
     /// <summary>Whether the mod holds anything: files of the game, scripts or what buttons do.</summary>
-    public static bool HasContent => Files().Count > 0 || ModActions.Any(Folder);
+    public static bool HasContent => Paths().Any() || ModActions.Any(Folder);
 
     public static void Raise() => Changed?.Invoke();
 
@@ -271,6 +282,8 @@ public static class EditMod
     // Required pages stay alive when the frame evicts optional views. Keep one binding
     // per editor, and snapshot before awaiting so navigation cannot invalidate a save.
     private static readonly Dictionary<Type, (Func<Task<bool>> Save, Func<Task> Reload)> Pages = new();
+    /// <summary>What each page has that isn't saved, in a word or two; null when there is nothing.</summary>
+    internal static readonly Dictionary<Type, Func<string?>> Open = new();
     /// <param name="save">saves what isn't saved yet; false when there was nothing</param>
     internal static void Register(Type page, Func<Task<bool>> save, Func<Task> reload) => Pages[page] = (save, reload);
 
@@ -279,10 +292,26 @@ public static class EditMod
     internal static Task RunAsync(Func<Task<bool>> operation) => RunAsync(async () => { _ = await operation(); });
     internal static async Task RunAsync(Func<Task> operation)
     {
+        using (Hold()) await operation();
+    }
+
+    /// <summary>Keeps the mods' folders for one operation until it is disposed; throws while another has them.</summary>
+    internal static IDisposable Hold()
+    {
         if (_busy) throw new ToolException("Another editor is saving or opening this mod. Try again when it finishes.");
         _busy = true;
-        try { await operation(); }
-        finally { _busy = false; }
+        return new Held();
+    }
+
+    private sealed class Held : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            _busy = false;
+        }
     }
 
     /// <summary>Saves what the editors have open; whether there was anything to save.</summary>
@@ -296,19 +325,30 @@ public static class EditMod
     public static bool Exists(string name) => Directory.Exists(ModInstaller.FolderOf(name));
 
     /// <summary>Goes on under a new name, with everything the mod holds. False when there was nothing to take along.</summary>
-    public static bool CopyTo(string name)
+    public static async Task<bool> CopyToAsync(string name)
     {
-        var from = Folder;
+        var (from, whole) = (Folder, ModInstaller.FolderOf(name));
         bool some = Directory.Exists(from) && Directory.EnumerateFileSystemEntries(from).Any();
         if (some)
-            foreach (var f in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+            await RunAsync(() => Task.Run(() =>
             {
-                var path = Path.GetRelativePath(from, f);
-                if (path == "vicerpf-mod.json") continue; // it holds the old name; saving writes a new one
-                var to = Path.Combine(ModInstaller.FolderOf(name), path);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(f, to);
-            }
+                // under its name only once it is whole
+                var part = $"{whole}.copying-{Guid.NewGuid():N}";
+                try
+                {
+                    Directory.CreateDirectory(part);
+                    foreach (var f in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+                    {
+                        var path = Path.GetRelativePath(from, f);
+                        if (path == "vicerpf-mod.json") continue; // it holds the old name; saving writes a new one
+                        var to = Path.Combine(part, path);
+                        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                        File.Copy(f, to);
+                    }
+                    Directory.Move(part, whole);
+                }
+                finally { if (Directory.Exists(part)) Directory.Delete(part, true); }
+            }));
         Name = name;
         return some;
     }
@@ -318,10 +358,12 @@ public static class EditMod
     {
         if (!ModInstaller.IsValidName(name)) throw new ToolException("Invalid mod name.");
         // the old mod is checked when something more went into it, not each time another one is opened
-        if ((await SaveEditorsAsync() || !File.Exists(Path.Combine(Folder, "vicerpf-mod.json"))) && HasContent && await ModInstaller.PackageAsync(Folder, Name) is { } error)
-            throw new ToolException(error);
+        var old = Name;
+        var error = (await SaveEditorsAsync() || !File.Exists(Path.Combine(Folder, "vicerpf-mod.json"))) && HasContent ? await ModInstaller.PackageAsync(Folder, old) : null;
         Name = name;
         await ReloadEditorsAsync();
+        // it is saved all the same: a mod with something wrong in it must not keep one from opening another
+        if (error != null) _ = App.ShowMessageAsync($"\"{old}\" is saved, but has a problem", error);
     });
 
     /// <summary>The files of the open mod were replaced: the editors read them again.</summary>
@@ -338,7 +380,7 @@ public static class EditMod
         Changed?.Invoke();
     }
 
-    private static async Task ReloadEditorsAsync()
+    internal static async Task ReloadEditorsAsync()
     {
         CarWheels.Drop();
         var errors = new List<string>();
@@ -351,7 +393,7 @@ public static class EditMod
     }
 
     /// <summary>Copies files laid out like the game into the mod <paramref name="name"/>, over what it has for them.</summary>
-    public static Task AddAsync(string name, string from, IReadOnlyCollection<string> files) => OnUi(() => RunAsync(async () =>
+    public static Task AddAsync(string name, string from, IReadOnlyCollection<string> files) => OnUi(async () => { while (_busy) await Task.Delay(200); await RunAsync(async () =>
     {
         // what is open in the editors is saved first, or it would be written over the new files later
         bool open = name.Equals(Name, StringComparison.OrdinalIgnoreCase);
@@ -368,7 +410,7 @@ public static class EditMod
         });
         if (open) await ReloadEditorsAsync();
         Changed?.Invoke();
-    }));
+    }); });
 
     private static Task OnUi(Func<Task> work)
     {

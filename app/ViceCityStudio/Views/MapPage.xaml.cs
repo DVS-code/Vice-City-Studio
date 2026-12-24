@@ -69,7 +69,6 @@ public sealed partial class MapPage : Page
     private float[]? _ground;
     private int _groundWidth;
     private bool _open, _opening, _roadsRead, _lightsRead;
-    private bool _keepSceneForNavigation;
     private float _speed = 60;
     private TimeSpan _last;
     private DateTime _updated;
@@ -114,40 +113,46 @@ public sealed partial class MapPage : Page
         TurnMode.Tag = GizmoMode.Turn;
         SizeMode.Tag = GizmoMode.Size;
         ShowMode();
-        Title.HelpRequested += (_, _) =>
-        {
-            _keepSceneForNavigation = true;
-            ShellPage.Current.Navigate(typeof(DocsPage), "map");
-        };
+        Title.HelpRequested += (_, _) => ShellPage.Current.Navigate(typeof(DocsPage), "map");
+        _away.Tick += (_, _) => { _away.Stop(); Close(); };
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (_open && _scene == null) _ = OpenAsync();   // back on the page
+        _away.Stop();
+        if (_scene != null && _sceneOf != App.Settings.GameFolder) Close();   // another game was chosen meanwhile
+        if (_scene != null)
+        {
+            _last = default;
+            _redraw = true;
+            CompositionTarget.Rendering -= Tick;
+            CompositionTarget.Rendering += Tick;
+        }
+        else if (_opening && _client == null) _again = true;
+        else if (_open && _scene == null) _ = OpenAsync();   // back on the page
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        // The help button navigates to DocsPage and back. Keep the loaded scene for that
-        // short detour; other pages still release the graphics resources as before.
-        if (_keepSceneForNavigation && e.SourcePageType == typeof(DocsPage))
+        // the open map stays for a while, not drawn: opening it again takes seconds
+        if (_scene != null || _opening && e.SourcePageType == typeof(DocsPage))
         {
-            _keepSceneForNavigation = false;
+            CompositionTarget.Rendering -= Tick;
             _down.Clear();
-            Frame.Navigated += AfterHelp;
+            _away.Start();
         }
-        else Close();
+        else
+        {
+            _again = false;
+            Close();
+        }
     }
 
-    private void AfterHelp(object sender, NavigationEventArgs e)
-    {
-        if (e.SourcePageType == typeof(DocsPage)) return;
-        ((Frame)sender).Navigated -= AfterHelp;
-        if (!ReferenceEquals(e.Content, this)) Close();
-        else { _last = default; _redraw = true; }
-    }
+    /// <summary>Lets go of the map, and the graphics memory it takes, when nobody comes back to it.</summary>
+    private readonly DispatcherTimer _away = new() { Interval = TimeSpan.FromMinutes(3) };
+    private string _sceneOf = "";
 
     private void Load()
     {
@@ -188,10 +193,12 @@ public sealed partial class MapPage : Page
         Busy.IsActive = true;
         BusyText.Text = "Opening the map…";
         WorldClient? client = null;
+        int closes = _closes;
         try
         {
             // being read ahead: wait for it instead of reading the same beside it
             await GameIndex.WaitAsync(GameIndex.Map, t => DispatcherQueue.TryEnqueue(() => { if (_opening && _scene == null) BusyText.Text = t; }));
+            if (closes != _closes) return; // left meanwhile
             client = _client = new WorldClient();
             client.Progress += t => DispatcherQueue.TryEnqueue(() =>
             {
@@ -202,8 +209,13 @@ public sealed partial class MapPage : Page
             _renderer = new WorldRenderer(Panel) { Shadows = ShadowsBox.IsChecked == true };
             var scene = new WorldScene(client, _renderer) { Edits = _edits, LayerEdits = () => _layers.Request(_edits, EditMod.Folder) };
             _info = await scene.OpenAsync();
-            if (_client != client) return;
+            if (_client != client)
+            {
+                scene.Dispose();
+                return;
+            }
             _scene = scene;
+            _sceneOf = App.Settings.GameFolder;
             _roadsRead = _lightsRead = false;
             scene.Detail = (float)DetailSlider.Value;
             scene.OnlyLevel = LevelBox.SelectedIndex - 1;
@@ -238,10 +250,20 @@ public sealed partial class MapPage : Page
             Busy.Visibility = Visibility.Collapsed;
             if (_scene == null) OpenButton.Visibility = Visibility.Visible;
         }
+        // left while it opened, and back since: that one was closed
+        if (_again)
+        {
+            _again = false;
+            await OpenAsync();
+        }
     }
+
+    private bool _again;
+    private int _closes;
 
     private void Close()
     {
+        _closes++;
         CompositionTarget.Rendering -= Tick;
         Select(null, null);
         _client?.Dispose();
@@ -1157,16 +1179,33 @@ public sealed partial class MapPage : Page
 
     private async Task SaveAsync()
     {
-        if (_roads.Unsaved) await _roads.SaveAsync(EditMod.Folder);
-        bool edited = _edits.Unsaved || OwnModels.Stale(EditMod.Folder, _edits.All) || await OwnModels.OtherWayAsync(EditMod.Folder, _edits.All);
-        if (edited) await _edits.SaveAsync(EditMod.Folder);
-        if (_layers.Unsaved || _layers.Fit && edited)
-        {
-            // saved from another page the map is closed
-            using var own = _client == null ? new WorldClient() : null;
-            ShowNotes(await _layers.SaveAsync(EditMod.Folder, _edits, _client ?? own!));
-        }
-        Mod.Unsaved = false;
+        bool roads = _roads.Unsaved, edited = _edits.Unsaved || OwnModels.Stale(EditMod.Folder, _edits.All) || await OwnModels.OtherWayAsync(EditMod.Folder, _edits.All);
+        bool layers = _layers.Unsaved || _layers.Fit && edited, layersDone = false, roadsDone = false, editsDone = false;
+        List<string>? notes = null;
+        // all of it beside the project once, which then takes its place
+        if (roads || edited || layers)
+            try
+            {
+                await ProjectFolder.ReplaceAsync(EditMod.Folder, true, async stage =>
+                {
+                    if (roads) { await _roads.SaveAsync(stage); roadsDone = true; }
+                    if (edited) { await _edits.SaveAsync(stage); editsDone = true; }
+                    if (!layers) return;
+                    // saved from another page the map is closed
+                    using var own = _client == null ? new WorldClient() : null;
+                    notes = await _layers.SaveAsync(stage, _edits, _client ?? own!);
+                    layersDone = true;
+                });
+            }
+            catch
+            {
+                if (roadsDone) _roads.NotSaved();
+                if (editsDone) _edits.NotSaved();
+                if (layersDone) _layers.NotSaved();
+                throw;
+            }
+        if (notes != null) ShowNotes(notes);
+        Mod.Unsaved = _edits.Unsaved || _roads.Unsaved || _layers.Unsaved;
     }
 
     // ---------- the Collision and Navigation layers ----------

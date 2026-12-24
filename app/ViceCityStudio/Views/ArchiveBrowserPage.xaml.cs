@@ -49,8 +49,11 @@ public sealed partial class ArchiveBrowserPage : Page
     {
         base.OnNavigatedTo(e);
         UpdateActions();
-        if (ArchiveList.ItemsSource == null) await LoadArchivesAsync();
+        if (ArchiveList.ItemsSource == null || _listed != App.Settings.GameFolder) await LoadArchivesAsync();
     }
+
+    /// <summary>The game folder the list is of: another one can be chosen in Game Setup.</summary>
+    private string? _listed;
 
     private async Task LoadArchivesAsync()
     {
@@ -62,6 +65,7 @@ public sealed partial class ArchiveBrowserPage : Page
                 .Select(a => new ArchiveFileRow { Id = a!["id"]!.GetValue<string>(), Size = a["size"]?.GetValue<ulong>() ?? 0 })
                 .ToList();
             ArchiveList.ItemsSource = rows;
+            _listed = App.Settings.GameFolder;
             StatusText.Text = $"{rows.Count} archives in {App.Settings.GameFolder}";
         }
         catch (Exception ex)

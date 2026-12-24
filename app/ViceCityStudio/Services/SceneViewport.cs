@@ -56,17 +56,18 @@ public static class SceneViewport
     /// <summary>Takes the viewport down with its graphics device; the models only leave it.</summary>
     public static void Release(Viewport3DX viewport)
     {
+        var effects = viewport.EffectsManager as IDisposable;
         try
         {
             viewport.Items.Clear();   // first, or Dispose takes the models' objects with it
-            var effects = viewport.EffectsManager as IDisposable;
             viewport.Dispose();
-            effects?.Dispose();
         }
-        catch (Exception ex)
-        {
-            App.Log($"viewer: releasing the viewport: {ex.Message}");
-        }
+        // one that was never shown has nothing to let go of, and trips over that
+        catch (NullReferenceException) { }
+        catch (Exception ex) { App.Log($"viewer: releasing the viewport: {ex.Message}"); }
+        // the device goes in any case: it holds the graphics memory
+        try { effects?.Dispose(); }
+        catch (Exception ex) { App.Log($"viewer: releasing the graphics device: {ex.Message}"); }
     }
 
     private static LineGeometry3D BuildGrid(int halfCount, float step)

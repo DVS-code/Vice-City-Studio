@@ -282,9 +282,9 @@ public sealed class WorldScene : IDisposable
     private async Task ReadModelsAsync(ulong[] keys, bool[] far)
     {
         _asking++;
+        var made = new List<WorldModel>();
         try
         {
-            var made = new List<WorldModel>();
             foreach (var key in keys.Where(_own.ContainsKey))
             {
                 try { made.Add(await ReadOwnAsync(key)); }
@@ -308,6 +308,7 @@ public sealed class WorldScene : IDisposable
                 if (_gone || Ready(m.Key)) m.Dispose();
                 else Keep(m);
             }
+            made.Clear();
         }
         catch (Exception ex) when (ex is ToolException or SharpDX.SharpDXException)
         {
@@ -318,6 +319,7 @@ public sealed class WorldScene : IDisposable
         }
         finally
         {
+            foreach (var m in made) m.Dispose();
             _asking--;
             Dirty = true;
         }

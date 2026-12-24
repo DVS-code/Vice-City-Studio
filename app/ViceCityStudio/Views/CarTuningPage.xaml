@@ -57,16 +57,11 @@
                             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon x:Name="RunIcon" Glyph="&#xE768;" FontSize="14"/><TextBlock x:Name="RunText" Text="Start run"/></StackPanel>
                         </Button>
                         <ComboBox x:Name="GearBox" Height="38" ToolTipService.ToolTip="The gear to pull in"/>
-                        <Button x:Name="SoundButton" Height="38" ToolTipService.ToolTip="Engine sound">
+                        <Button x:Name="SoundButton" Height="38" ToolTipService.ToolTip="Volume">
                             <FontIcon x:Name="SoundIcon" Glyph="&#xE767;" FontSize="14"/>
                             <Button.Flyout>
                                 <Flyout Placement="Top">
-                                    <StackPanel Width="200" Spacing="10">
-                                        <Slider x:Name="VolumeSlider" Header="Volume" Minimum="0" Maximum="100" Value="70" ValueChanged="Volume_ValueChanged"/>
-                                        <ComboBox x:Name="VoiceBox" Header="Engine" HorizontalAlignment="Stretch" SelectionChanged="Voice_SelectionChanged"/>
-                                        <TextBlock x:Name="VoiceNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
-                                        <Button x:Name="ForzaButton" Content="Forza Horizon 6 engine…" HorizontalAlignment="Stretch" Click="Forza_Click" ToolTipService.ToolTip="Hear any engine of your own Forza Horizon 6 on the rollers"/>
-                                    </StackPanel>
+                                    <Slider x:Name="VolumeSlider" Width="200" Header="Volume in the app" Minimum="0" Maximum="100" Value="70" ValueChanged="Volume_ValueChanged"/>
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
@@ -80,7 +75,13 @@
 
             <Grid Grid.Column="2" RowSpacing="8">
                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <ScrollViewer Padding="0,0,12,0">
+                <Grid RowSpacing="4">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <SelectorBar x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged">
+                        <SelectorBarItem x:Name="PowerTab" Text="Performance" IsSelected="True"/>
+                        <SelectorBarItem x:Name="SoundTab" Text="Sound and backfire"/>
+                    </SelectorBar>
+                    <ScrollViewer x:Name="PowerPanel" Grid.Row="1" Padding="0,0,12,0">
                     <StackPanel Spacing="10">
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12">
                             <StackPanel Spacing="4">
@@ -94,43 +95,10 @@
                                 <StackPanel x:Name="RatioPanel" Spacing="2"/>
                             </StackPanel>
                         </Border>
-                        <Border x:Name="BackfireCard" Style="{StaticResource CardBorderStyle}" Padding="12">
-                            <StackPanel Spacing="8">
-                                <Grid>
-                                    <TextBlock Text="Backfire" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <Button x:Name="BackfireReset" Content="Reset" HorizontalAlignment="Right" Click="BackfireReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own backfire"/>
-                                </Grid>
-                                <TextBlock Text="Flame" FontSize="12" Opacity="0.8"/>
-                                <StackPanel x:Name="Swatches" Orientation="Horizontal" Spacing="5"/>
-                                <Slider x:Name="FlameSlider" Header="Size: as big as the game's" Minimum="0.5" Maximum="4" StepFrequency="0.1" Value="1" ValueChanged="FlameSlider_ValueChanged"/>
-                                <ComboBox x:Name="PopsBox" Header="Pops" HorizontalAlignment="Stretch" SelectionChanged="PopsBox_SelectionChanged"/>
-                                <ComboBox x:Name="PopKindBox" Header="On the cars with" HorizontalAlignment="Stretch" SelectionChanged="PopKindBox_SelectionChanged">
-                                    <x:String>Bangs and crackles</x:String>
-                                    <x:String>Bangs only</x:String>
-                                    <x:String>Crackles only</x:String>
-                                </ComboBox>
-                                <TextBlock x:Name="PopsNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="FireButton" Click="Fire_Click" IsEnabled="False" ToolTipService.ToolTip="One backfire, at the volume of the engine sound">
-                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE945;" FontSize="14"/><TextBlock Text="Backfire now"/></StackPanel>
-                                    </Button>
-                                    <Button Click="BackView_Click" ToolTipService.ToolTip="Turns the view to the back of the car">
-                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE890;" FontSize="14"/><TextBlock Text="See the exhaust"/></StackPanel>
-                                    </Button>
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-                        <Border x:Name="TurboCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
-                            <StackPanel Spacing="8">
-                                <Grid>
-                                    <TextBlock Text="Turbo" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <Button x:Name="TurboReset" Content="Reset" HorizontalAlignment="Right" Click="TurboReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own turbo"/>
-                                </Grid>
-                                <Slider x:Name="TurboSlider" Header="Volume: the game's" Minimum="-24" Maximum="3" StepFrequency="1" Value="0" ValueChanged="TurboSlider_ValueChanged"/>
-                                <ComboBox x:Name="WhistleBox" Header="Whistle" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The turbo as it spins up; Forza Horizon 6's need your own copy of it"/>
-                                <ComboBox x:Name="ValveBox" Header="Blow-off valve" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The hiss when you lift off, for a car with a Forza engine sound"/>
-                                <CheckBox x:Name="TurboClearCheck" Content="Bring it forward" Checked="Tuning_Changed" Unchecked="Tuning_Changed" ToolTipService.ToolTip="The game has its turbos so quiet that the engine drowns them out"/>
-                                <TextBlock x:Name="TurboNote" Text="On the dyno you hear Forza's turbos only." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                        <Border x:Name="UpgradeCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="Upgrades to try" FontWeight="SemiBold"/>
+                                <StackPanel x:Name="UpgradePanel" Spacing="6"/>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource CardBorderStyle}" Padding="12">
@@ -151,14 +119,71 @@
                                 </ListView>
                             </StackPanel>
                         </Border>
-                        <Border x:Name="UpgradeCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="Upgrades to try" FontWeight="SemiBold"/>
-                                <StackPanel x:Name="UpgradePanel" Spacing="6"/>
+                    </StackPanel>
+                    </ScrollViewer>
+                    <ScrollViewer x:Name="SoundPanel" Grid.Row="1" Padding="0,0,12,0" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="8">
+                                <StackPanel>
+                                    <TextBlock Text="Engine sound" FontWeight="SemiBold"/>
+                                    <TextBlock Text="This car" Style="{StaticResource MutedTextStyle}"/>
+                                </StackPanel>
+                                <TextBlock x:Name="VoiceNote" TextWrapping="Wrap"/>
+                                <Button x:Name="ForzaButton" Content="Forza Horizon 6 engine…" HorizontalAlignment="Stretch" Click="Forza_Click" ToolTipService.ToolTip="Hear any engine of your Forza Horizon 6, and put it on a converted car"/>
+                                <Button x:Name="SoundsButton" Content="Change its recordings…" HorizontalAlignment="Stretch" Click="Sounds_Click" ToolTipService.ToolTip="Opens this car in the Sound Editor"/>
+                                <ComboBox x:Name="VoiceBox" Header="Play another engine, only here" HorizontalAlignment="Stretch" SelectionChanged="Voice_SelectionChanged"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="TurboCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="Turbo" FontWeight="SemiBold"/>
+                                        <TextBlock Text="This car" Style="{StaticResource MutedTextStyle}"/>
+                                    </StackPanel>
+                                    <Button x:Name="TurboReset" Content="Reset" HorizontalAlignment="Right" Click="TurboReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own turbo"/>
+                                </Grid>
+                                <Slider x:Name="TurboSlider" Header="Turbo volume: the game's" Minimum="-24" Maximum="3" StepFrequency="1" Value="0" ValueChanged="TurboSlider_ValueChanged"/>
+                                <ComboBox x:Name="WhistleBox" Header="Whistle" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The turbo as it spins up; Forza Horizon 6's need your own copy of it"/>
+                                <ComboBox x:Name="ValveBox" Header="Blow-off valve" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The hiss when you lift off, for a car with a Forza engine sound"/>
+                                <CheckBox x:Name="TurboClearCheck" Content="Loud enough to hear over the engine" Checked="Tuning_Changed" Unchecked="Tuning_Changed" ToolTipService.ToolTip="The game's turbos are drowned out by the engine"/>
+                                <TextBlock x:Name="TurboNote" Text="The dyno plays Forza's turbos, not the game's." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="BackfireCard" Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="Backfire" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Every car in the game" Style="{StaticResource MutedTextStyle}"/>
+                                    </StackPanel>
+                                    <Button x:Name="BackfireReset" Content="Reset" HorizontalAlignment="Right" Click="BackfireReset_Click" IsEnabled="False" ToolTipService.ToolTip="The game's own backfire"/>
+                                </Grid>
+                                <TextBlock Text="Flame colour" FontSize="12" Opacity="0.8"/>
+                                <StackPanel x:Name="Swatches" Orientation="Horizontal" Spacing="5"/>
+                                <Slider x:Name="FlameSlider" Header="Flame size: as big as the game's" Minimum="0.5" Maximum="4" StepFrequency="0.1" Value="1" ValueChanged="FlameSlider_ValueChanged"/>
+                                <ComboBox x:Name="PopsBox" Header="Pops" HorizontalAlignment="Stretch" SelectionChanged="PopsBox_SelectionChanged"/>
+                                <ComboBox x:Name="PopKindBox" Header="On the cars with" HorizontalAlignment="Stretch" SelectionChanged="PopKindBox_SelectionChanged">
+                                    <x:String>Bangs and crackles</x:String>
+                                    <x:String>Bangs only</x:String>
+                                    <x:String>Crackles only</x:String>
+                                </ComboBox>
+                                <Slider x:Name="LoudSlider" Header="Pops volume: the game's" Minimum="-12" Maximum="12" StepFrequency="1" Value="0" ValueChanged="LoudSlider_ValueChanged"/>
+                                <TextBlock x:Name="PopsNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="FireButton" Click="Fire_Click" IsEnabled="False" ToolTipService.ToolTip="One backfire, as loud beside the engine as in the game">
+                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE945;" FontSize="14"/><TextBlock Text="Backfire now"/></StackPanel>
+                                    </Button>
+                                    <Button Click="BackView_Click" ToolTipService.ToolTip="Turns the view to the back of the car">
+                                        <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE890;" FontSize="14"/><TextBlock Text="See the exhaust"/></StackPanel>
+                                    </Button>
+                                </StackPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                </ScrollViewer>
+                    </ScrollViewer>
+                </Grid>
                 <local:ModBar x:Name="Mod" Grid.Row="1"/>
             </Grid>
         </Grid>

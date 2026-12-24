@@ -286,7 +286,9 @@ public sealed partial class CarTuningPage : Page
         if (_filling || sender is not ComboBox { Tag: string kind } box) return;
         var upgrades = new Dictionary<string, int>(_draft.Upgrades);
         if (box.SelectedIndex <= 0) upgrades.Remove(kind); else upgrades[kind] = box.SelectedIndex - 1;
+        int was = ExhaustLevel;
         _draft = _draft with { Upgrades = upgrades };
+        if (was != ExhaustLevel) ReloadVoice();
         UpdateButtons();
     }
 
@@ -331,35 +333,59 @@ public sealed partial class CarTuningPage : Page
         var voice = Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice;
         EngineSource made = voice == null && (_forza ?? _recordings) is { } own ? new RecordedEngine(own) : new EngineSynth(voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque));
         (made.Rpm, made.Redline, made.Volume) = (rpm, car.Redline, (float)VolumeSlider.Value / 100);
+        if (made is RecordedEngine { Whistle: not null } turbo && _setUp != null) turbo.Whistle = _setUp.Whistle(TurboSlider.Value);
         return made;
     }
 
-    /// <summary>Reads what the car shown is heard with in the game, or in the mod of a converted car.</summary>
+    private int _voiceLoads;
+
+    /// <summary>The game's exhaust upgrade that is picked, 1 to 3, which has recordings of its own; 0: none.</summary>
+    private int ExhaustLevel => _draft.Upgrades.TryGetValue("exhausts", out int l) ? Math.Clamp(l + 1, 0, 3) : 0;
+
+    /// <summary>The mod's sounds were changed: the car is heard with what it has now.</summary>
+    private void ReloadVoice()
+    {
+        if (_vehicle is { } vehicle) _ = LoadVoiceAsync(_shows, vehicle, _car);
+    }
+
+    /// <summary>Reads what the car shown is heard with in the game with the mod of a converted car, or for one of the game's cars with the open mod.</summary>
     private async Task LoadVoiceAsync(int show, VehicleInfo vehicle, SavedPartsMod? car)
     {
+        int load = ++_voiceLoads;
         _recordings = _forza = null;
         VoiceNote.Text = "Reading the car's recordings…";
         EngineRecordings? found = null;
         try
         {
-            // Forza's own way of playing it where it is one of Forza's: the game's turns can't carry a blow-off valve
-            if (car != null && await EngineSounds.HearModAsync(car.Folder) is { } forza) found = forza.As(true);
-            else found = await Sounds.EngineAsync(vehicle.Name, car?.Folder);
+            // what the game would play: the recordings that are in the mod, not Forza's own
+            found = await Sounds.EngineAsync(vehicle.Name, car?.Folder ?? (Directory.Exists(EditMod.Folder) ? EditMod.Folder : null), ExhaustLevel);
         }
         catch (Exception ex) { App.Log($"tuning sound of {vehicle.Name}: {ex}"); }
-        if (show != _shows) return;
+        if (show != _shows || load != _voiceLoads) return;
         _recordings = found;
         VoiceNote.Text = found == null ? "This car has no recordings that can be played here, so its sound is made up."
-            : found.FromMod ? $"The recordings in {car!.Name}." : "The game's recordings.";
+            : found.FromMod ? $"The recordings in {car?.Name ?? EditMod.Name}." : "The game's recordings.";
         if (found != null && VoiceBox.SelectedIndex <= 0) ChangeVoice();
     }
 
     /// <summary>An engine of Forza that was picked to be heard instead of the car's own, until another car is shown.</summary>
     private EngineRecordings? _forza;
 
+    private void Tabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (SoundPanel == null) return; // while the page is made
+        bool sound = sender.SelectedItem == SoundTab;
+        PowerPanel.Visibility = sound ? Visibility.Collapsed : Visibility.Visible;
+        SoundPanel.Visibility = sound ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Sounds_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vehicle is { } vehicle) ShellPage.Current.Navigate(typeof(SoundsPage), vehicle.Name);
+    }
+
     private async void Forza_Click(object sender, RoutedEventArgs e)
     {
-        SoundButton.Flyout.Hide();
         if (_vehicle is not { } vehicle) return;
         int show = _shows;
         var car = _car;
@@ -391,7 +417,10 @@ public sealed partial class CarTuningPage : Page
                 _ = LoadTuneAsync(vehicle);
             }
             EditMod.Raise();
-            if (show == _shows) VoiceNote.Text = $"{name} is on the car now: install the mod to hear it in the game. {said}".TrimEnd();
+            if (show != _shows) return;
+            // from here on as the game will play it
+            await LoadVoiceAsync(show, vehicle, car);
+            VoiceNote.Text = $"{name} is on the car now, and sounds here as in the game. {said}".TrimEnd();
         }
         catch (Exception ex)
         {
@@ -814,7 +843,7 @@ public sealed partial class CarTuningPage : Page
             case "open-lists":   // open-lists | model, gears, voice, pops, kinds, whistle or valve | times: picks from it while it is open, as with the mouse, and has the page fill its lists
             {
                 var box = a[2] switch { "model" => ModelBox.TestBox, "gears" => GearBox, "voice" => VoiceBox, "pops" => PopsBox, "kinds" => PopKindBox, "whistle" => WhistleBox, _ => ValveBox };
-                if (a[2] == "voice") { SoundButton.Flyout.ShowAt(SoundButton); await Task.Delay(300); }
+                if (a[2] is not ("model" or "gears")) { Tabs.SelectedItem = SoundTab; await Task.Delay(300); }
                 for (int i = 0, times = a.Length > 3 ? int.Parse(a[3], CultureInfo.InvariantCulture) : 3; i < times; i++)
                 {
                     box.StartBringIntoView();
@@ -827,9 +856,9 @@ public sealed partial class CarTuningPage : Page
                     box.IsDropDownOpen = false;
                     await Task.Delay(1200);
                 }
-                SoundButton.Flyout.Hide();
                 return $"{box.Items.Count} items at {box.SelectedIndex}";
             }
+            case "tab": Tabs.SelectedItem = a[2] == "sound" ? SoundTab : PowerTab; await Task.Delay(300); break;
             case "forza-open":   // the window that picks an engine of Forza, for a picture
             {
                 var asks = new ForzaEngineDialog(_car is { Converted: true } ? _car.Folder : null) { XamlRoot = XamlRoot };

@@ -108,7 +108,7 @@ Collections in Blender make no difference, but names do:
 
 - **Names say what a thing is.** The app looks for words in the names of materials and objects: `paint` or `body`, `glass` or `window`, `wheel`, `tyre` or `rim`, `headlight`, `taillight`, `interior`, `chrome`, `rubber` and so on. What a material's name says counts most.
 - **What should open** has to be an object of its own: each door with `door` in its name, the hood with `hood` or `bonnet`, the trunk with `trunk`, `tailgate` or `bootlid`. What isn't, is cut out of the body as well as it can be.
-- **Leave the wheels in.** They are used to find the car's size and place, and are then exchanged for the donor's.
+- **Leave the wheels in.** They are used to find the car's size and place, and are then exchanged for the donor's. They are found by their names, by their shape when the names don't fit, and by the wheel arches when there are none.
 - **Only one level of detail.** Delete the simpler copies that game models often bring along (`LOD1`, `LOD2`).
 - **FBX** has to be saved as `.glb` first, with Blender for example. Only the parts of Need for Speed cars are read as they are.
 

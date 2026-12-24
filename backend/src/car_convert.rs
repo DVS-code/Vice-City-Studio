@@ -26,6 +26,7 @@ use crate::shine::Shine;
 
 mod cut;
 mod room;
+pub(crate) mod wheels;
 pub use cut::Panel;
 pub use room::{Seat, room};
 
@@ -512,54 +513,6 @@ pub struct Wheel {
 /// The four wheels, in the order left front, right front, left rear, right rear (left is -x, front +y).
 pub type Wheels = [Wheel; 4];
 
-fn corner(c: [f32; 3], mid: [f32; 3]) -> usize {
-    (if c[0] < mid[0] { 0 } else { 1 }) + if c[1] >= mid[1] { 0 } else { 2 }
-}
-
-/// The model's wheels: the triangles of its wheel parts below the middle of its height, by corner. Wheel-named
-/// triangles above that are taken as not wheels (other).
-fn find_wheels(parts: &mut [Part]) -> Option<Wheels> {
-    let all = bbox(parts.iter().flat_map(|p| p.pos.iter()))?;
-    let mid: [f32; 3] = std::array::from_fn(|a| (all.0[a] + all.1[a]) / 2.0);
-    let zcut = all.0[2] + 0.55 * (all.1[2] - all.0[2]);
-    let grow = |slot: &mut Option<([f32; 3], [f32; 3])>, tb: ([f32; 3], [f32; 3])| {
-        *slot = Some(match *slot {
-            Some(b) => (std::array::from_fn(|a| b.0[a].min(tb.0[a])), std::array::from_fn(|a| b.1[a].max(tb.1[a]))),
-            None => tb,
-        });
-    };
-    // per corner: every wheel triangle, and the tyres' alone (the radius, where tyres are named)
-    let mut boxes: [Option<([f32; 3], [f32; 3])>; 4] = [None; 4];
-    let mut tyres: [Option<([f32; 3], [f32; 3])>; 4] = [None; 4];
-    for p in parts.iter_mut().filter(|p| p.kind == Kind::Wheel) {
-        let Some(pb) = bbox(p.pos.iter()) else { continue };
-        let c: [f32; 3] = std::array::from_fn(|a| (pb.0[a] + pb.1[a]) / 2.0);
-        if c[2] > zcut {
-            p.kind = Kind::Other;
-            continue;
-        }
-        let tyre = any_word(&words(&p.name), &["tire", "tyre"]);
-        // a part may hold more than one wheel: by triangle
-        for t in p.idx.chunks_exact(3) {
-            let tri = [p.pos[t[0] as usize], p.pos[t[1] as usize], p.pos[t[2] as usize]];
-            let tc: [f32; 3] = std::array::from_fn(|a| (tri[0][a] + tri[1][a] + tri[2][a]) / 3.0);
-            let k = corner(tc, mid);
-            let tb = bbox(tri.iter()).unwrap();
-            grow(&mut boxes[k], tb);
-            if tyre {
-                grow(&mut tyres[k], tb);
-            }
-        }
-    }
-    let mut out = [Wheel { centre: [0.0; 3], radius: 0.0 }; 4];
-    for k in 0..4 {
-        let b = tyres[k].or(boxes[k])?;
-        // the height alone: a wheel's axle is level, but a front wheel may be modelled steered
-        out[k] = Wheel { centre: std::array::from_fn(|a| (b.0[a] + b.1[a]) / 2.0), radius: (b.1[2] - b.0[2]) / 2.0 };
-    }
-    Some(out)
-}
-
 fn track(w: &Wheels) -> f32 {
     ((w[1].centre[0] - w[0].centre[0]) + (w[3].centre[0] - w[2].centre[0])) / 2.0
 }
@@ -576,7 +529,8 @@ fn radius(w: &Wheels) -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Fit {
-    /// each axis scaled so the wheels land on the donor's: track (x), wheelbase (y), tyre radius (z)
+    /// scaled by the wheelbase; width and height go to the donor's track and tyres as far as nobody sees it (`GIVE`), and
+    /// the donor's wheels to the model for the rest (`Stance`)
     Wheels,
     /// one scale, from the wheelbase; wheels centred on the donor's
     Uniform,
@@ -603,12 +557,29 @@ impl std::str::FromStr for Fit {
 #[serde(rename_all = "camelCase")]
 pub struct FitReport {
     pub mode: Fit,
+    /// how the model's wheels were told, if they were
+    pub wheels_by: Option<wheels::By>,
+    /// what the donor's wheels have to change by to be this car's, front and rear
+    pub stance: Option<[Stance; 2]>,
     pub scale: [f32; 3],
     /// p' = (p - from) * scale + to
     pub from: [f32; 3],
     pub to: [f32; 3],
     pub warnings: Vec<String>,
 }
+
+/// How far an axle's wheels are from the fitted model's, in metres.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Stance {
+    /// each wheel further out
+    pub out: f32,
+    /// more radius; 0 when the model's tyres aren't known
+    pub taller: f32,
+}
+
+/// The most an axis is scaled apart from the length to meet the donor's wheels: a car half as wide or tall again is no longer that car.
+const GIVE: f32 = 0.04;
 
 // ---- the donor ----
 
@@ -711,7 +682,7 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
     for l in &mut lights {
         (l.at, l.to) = (turned(l.at, orientation.quarter_turns), turned(l.to, orientation.quarter_turns));
     }
-    let wheels = find_wheels(&mut parts);
+    let (wheels, by) = wheels::find(&mut parts).unzip();
 
     let count = |k: Kind| parts.iter().filter(|p| p.kind == k).map(|p| p.idx.len() / 3).sum::<usize>();
     let model_report = json!({
@@ -730,27 +701,32 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
     let mut warnings = Vec::new();
     let both = wheels.zip(donor.and_then(|d| d.wheels));
     let mode = match (opt.fit, both.is_some(), donor.is_some()) {
-        (Some(m @ (Fit::Wheels | Fit::Uniform)), false, _) => {
-            warnings.push(format!("{m:?} fit asked, but the wheels of {} were not found: fitted to the donor's box", if wheels.is_none() { "the model" } else { "the donor" }));
-            Fit::Bounds
+        (Some(Fit::Bounds), _, true) => Fit::Bounds,
+        (Some(Fit::None), _, _) => Fit::None,
+        (_, true, _) => opt.fit.unwrap_or(Fit::Wheels),
+        (_, false, true) => {
+            warnings.push(format!("The wheels of {} were not found, so the car is as long as the game car: check that its arches are over the wheels.", if wheels.is_none() { "the model" } else { "the game car" }));
+            Fit::Uniform
         }
-        (Some(m), _, _) => m,
-        (None, true, _) => Fit::Wheels,
-        (None, false, true) => {
-            warnings.push("the model's wheels were not found (no part named wheel/tyre/rim): fitted to the donor's box; pick wheel positions by hand or name the wheel parts".into());
-            Fit::Bounds
-        }
-        (None, false, false) => Fit::None,
+        (_, false, false) => Fit::None,
     };
+    // of a rim or an arch the tyre isn't known for sure
+    let tyres = wheels.zip(by).is_some_and(|(w, by)| wheels::with_tyres(&w, by));
     let (scale, from, to) = match (mode, both, donor) {
         (Fit::Wheels, Some((mw, dw)), _) => {
-            let s = [track(&dw) / track(&mw), wheelbase(&dw) / wheelbase(&mw), radius(&dw) / radius(&mw)];
-            (s, centre(&mw), centre(&dw))
+            let k = wheelbase(&dw) / wheelbase(&mw);
+            let near = |s: f32| s.clamp(k * (1.0 - GIVE), k * (1.0 + GIVE));
+            ([near(track(&dw) / track(&mw)), k, if tyres { near(radius(&dw) / radius(&mw)) } else { k }], centre(&mw), centre(&dw))
         }
         (Fit::Uniform, Some((mw, dw)), _) => ([wheelbase(&dw) / wheelbase(&mw); 3], centre(&mw), centre(&dw)),
         (Fit::None, Some((mw, dw)), _) => ([1.0; 3], centre(&mw), centre(&dw)),
         (_, _, Some(d)) => {
-            let s: [f32; 3] = if mode == Fit::Bounds { std::array::from_fn(|a| (d.body.1[a] - d.body.0[a]) / (body.1[a] - body.0[a]).max(1e-6)) } else { [1.0; 3] };
+            let s: [f32; 3] = std::array::from_fn(|a| (d.body.1[a] - d.body.0[a]) / (body.1[a] - body.0[a]).max(1e-6));
+            let s = match mode {
+                Fit::Bounds => s,
+                Fit::None => [1.0; 3],
+                _ => [s[1]; 3],
+            };
             let f = [(body.0[0] + body.1[0]) / 2.0, (body.0[1] + body.1[1]) / 2.0, body.0[2]];
             let t = [(d.body.0[0] + d.body.1[0]) / 2.0, (d.body.0[1] + d.body.1[1]) / 2.0, d.body.0[2]];
             (s, f, t)
@@ -803,7 +779,15 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
         }
     }
     let wheels_after = wheels.map(|w| w.map(|x| Wheel { centre: tf(x.centre), radius: x.radius * scale[2] }));
-    Ok(Fitted { parts, model: model_report, orientation, wheels: wheels_after, fit: FitReport { mode, scale, from, to, warnings }, lights })
+    // where the model has only rims, what its arches leave room for
+    let arch_tyre = if tyres { None } else { wheels_after.and_then(|w| wheels::tyre_by_arches(&parts, &w)) };
+    let stance = wheels_after.zip(donor.and_then(|d| d.wheels)).filter(|_| mode != Fit::Bounds).map(|(m, d)| {
+        [(0, 1), (2, 3)].map(|(l, r)| Stance {
+            out: ((m[r].centre[0] - m[l].centre[0]) - (d[r].centre[0] - d[l].centre[0])) / 2.0,
+            taller: if tyres { (m[l].radius + m[r].radius - d[l].radius - d[r].radius) / 2.0 } else { arch_tyre.map_or(0.0, |t| t - (d[l].radius + d[r].radius) / 2.0) },
+        })
+    });
+    Ok(Fitted { parts, model: model_report, orientation, wheels: wheels_after, fit: FitReport { mode, wheels_by: by, stance, scale, from, to, warnings }, lights })
 }
 
 // ---- the parts ----
@@ -854,6 +838,18 @@ pub(crate) fn lamp_named(has: impl Fn(&[&str]) -> bool) -> Option<&'static str> 
     } else {
         return None;
     })
+}
+
+/// What a lamp that is only called a light is, by its place along and up the fitted car (`body`): a head light at the front end, a tail light at
+/// the rear one, and between them or up at the roof none, but plain glass (the Tahoe of 2026-12-22 had its cabin's lamps as head lights).
+fn lamp_by_place(at: [f32; 3], body: &([f32; 3], [f32; 3])) -> Option<&'static str> {
+    let part = |a: usize| (at[a] - body.0[a]) / (body.1[a] - body.0[a]).max(0.1);
+    match part(1) {
+        _ if part(2) > 0.75 => None,
+        p if p > 0.75 => Some("headlight"),
+        p if p < 0.2 => Some("taillight"),
+        _ => None,
+    }
 }
 
 /// The glass of a lamp by its finish: the look parts.rs gives it.
@@ -1086,6 +1082,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
     let mut groups: std::collections::BTreeMap<(Option<Tag>, Option<String>, &str), Group> = Default::default();
     // one picture for a car's livery: the game car's livery is one texture
     let livery: Option<Picture> = f.parts.iter().filter(|p| opt.finish_of(p) == "livery").filter_map(|p| p.picture.clone()).next();
+    let own = bbox(f.parts.iter().flat_map(|p| &p.pos)).unwrap_or(body);
     let fitted: Vec<Part> = std::mem::take(&mut f.parts).into_iter().chain(more).collect();
     for p in fitted.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
         let mut look = opt.finish_of(p);
@@ -1130,6 +1127,13 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                 let b = bbox(tris.iter().flat_map(|&t| &p.idx[3 * t..3 * t + 3]).map(|&v| &p.pos[v as usize])).unwrap();
                 let at: [f32; 3] = std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0);
                 let front = at[1] > mid;
+                // the user's own choice stands, and what is named a head light is one
+                let named = [&p.name, &p.material].iter().any(|n| n.to_ascii_lowercase().contains("head"));
+                let look = if look == "headlight" && !named && !opt.finishes.contains_key(&p.material) { lamp_by_place(at, &own) } else { Some(look) };
+                let Some(look) = look else {
+                    put(None, "glass", &tris, 0.0);
+                    continue;
+                };
                 // a strip across the car shines on both sides
                 let halves: Vec<(f32, Vec<usize>)> = if b.0[0] < -0.3 && b.1[0] > 0.3 {
                     let left = |t: &usize| p.idx[3 * t..3 * t + 3].iter().map(|&v| p.pos[v as usize][0]).sum::<f32>() < 0.0;
@@ -1423,6 +1427,13 @@ mod tests {
     /// Doors, bonnet and boot open only when each is an object of its own: the converter hangs a part on the donor's
     /// door, bonnet or boot by its name and its side. A car joined into one mesh (a common .obj export) has none,
     /// and both doors joined in one object cross the middle and open with neither (reported by wrld, 2026-12-16).
+    #[test]
+    fn a_light_is_the_lamp_of_its_end_of_the_car() {
+        let car = ([-1.0, -2.5, 0.0], [1.0, 2.5, 1.9]);
+        let of = |y, z| lamp_by_place([0.6, y, z], &car);
+        assert_eq!([of(2.3, 0.8), of(-2.3, 0.9), of(0.2, 1.2), of(-2.2, 1.7)], [Some("headlight"), Some("taillight"), None, None]);
+    }
+
     #[test]
     fn lamps_find_the_lamp_of_the_game_car_beside_them() {
         let lamps: HashMap<String, [f32; 3]> = [

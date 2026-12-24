@@ -49,6 +49,8 @@ public sealed record SavedPartsMod(string Folder, string Vehicle, bool Converted
 /// <summary>The mods saved in the Part Editor (each has <see cref="PartProject.FileName"/>), the newest first.</summary>
 public static class SavedPartsMods
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SavedPartsMod> Known = new(StringComparer.OrdinalIgnoreCase);
+
     public static List<SavedPartsMod> All()
     {
         var list = new List<SavedPartsMod>();
@@ -64,11 +66,13 @@ public static class SavedPartsMods
     {
         var file = Path.Combine(folder, PartProject.FileName);
         if (!File.Exists(file)) return null;
+        var written = File.GetLastWriteTimeUtc(file);
+        if (Known.TryGetValue(folder, out var known) && known.Saved == written) return known;
         try
         {
             var (vehicle, paint, parts, _) = PartProject.Read(file);
             bool converted = parts.Any(p => p.Whole && p.Source is { FromGame: false });
-            return new SavedPartsMod(folder, vehicle, converted, File.GetLastWriteTimeUtc(file), paint, PartProject.AddOnOf(file));
+            return Known[folder] = new SavedPartsMod(folder, vehicle, converted, written, paint, PartProject.AddOnOf(file));
         }
         catch (Exception ex)
         {

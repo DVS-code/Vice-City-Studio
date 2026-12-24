@@ -565,11 +565,13 @@ pub fn cars(path: &Path) -> Result<Value> {
         }
     }
     files.sort();
-    let yfts: BTreeMap<String, &PathBuf> = files.iter().filter(|p| is_a(p, "yft")).map(|p| (stem(p), p)).collect();
-    let ytds: BTreeMap<String, &PathBuf> = files.iter().filter(|p| is_a(p, "ytd")).map(|p| (stem(p), p)).collect();
+    // two packs in one folder may each have a car of the same name
+    let of = |p: &PathBuf| (stem(p), p.parent().map(Path::to_owned));
+    let yfts: BTreeMap<(String, Option<PathBuf>), &PathBuf> = files.iter().filter(|p| is_a(p, "yft")).map(|p| (of(p), p)).collect();
+    let ytds: BTreeMap<(String, Option<PathBuf>), &PathBuf> = files.iter().filter(|p| is_a(p, "ytd")).map(|p| (of(p), p)).collect();
     let mut out = Vec::new();
-    for (name, file) in &yfts {
-        if name.strip_suffix("_hi").is_some_and(|n| yfts.contains_key(n)) {
+    for (key @ (name, folder), file) in &yfts {
+        if name.strip_suffix("_hi").is_some_and(|n| yfts.contains_key(&(n.to_owned(), folder.clone()))) {
             continue;
         }
         let read = Res::read(file, 162, true).and_then(|r| skeleton(&r, r.ptr(r.ptr(BASE + 0x30)? + 0x18)?));
@@ -577,7 +579,7 @@ pub fn cars(path: &Path) -> Result<Value> {
         if read.as_ref().is_ok_and(|b| !b.iter().any(|b| b.name.starts_with("wheel_"))) {
             continue;
         }
-        let liveries = ytds.get(name).and_then(|y| Res::read(y, 13, true).and_then(|r| textures(&r, BASE)).ok()).map(|t| signs(t.into_iter().map(|t| t.0)).len());
+        let liveries = ytds.get(key).and_then(|y| Res::read(y, 13, true).and_then(|r| textures(&r, BASE)).ok()).map(|t| signs(t.into_iter().map(|t| t.0)).len());
         out.push(json!({ "name": name, "file": file, "liveries": liveries.unwrap_or(0), "problem": read.err().map(|e| format!("{e:#}")) }));
     }
     Ok(json!({ "cars": out }))

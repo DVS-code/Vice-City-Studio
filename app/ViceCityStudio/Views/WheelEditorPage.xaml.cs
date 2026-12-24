@@ -441,6 +441,7 @@ public sealed partial class WheelEditorPage : Page
     internal async Task<string?> ImportAsync(string file, bool flip = false, Func<string, Task<bool>>? shared = null)
     {
         if (_mod == null || _at == null) return "no vehicle";
+        var at = _at;
         bool tyre = OnTyres;
         var like = StockModel ?? _mod.Catalog.Models.First(m => m.Tyre == tyre && m.Family == "car");
         // a rim imported for this vehicle before goes again into its own place
@@ -464,6 +465,8 @@ public sealed partial class WheelEditorPage : Page
         {
             var (w, notes) = await _mod.ImportAsync(file, slot, flip, text => Mod.Show(InfoBarSeverity.Informational, text, ""));
             await PictureAsync(w);
+            // it goes on the vehicle it was picked for
+            if (_at != at) await ShowAsync(at);
             FillModels();
             var part = slot.Part == StockModel?.Part ? (uint?)null : slot.Part;
             Change(l => tyre ? l with { Tyre = part } : l with { Rim = part });

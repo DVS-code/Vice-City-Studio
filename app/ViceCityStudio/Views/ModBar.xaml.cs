@@ -14,6 +14,7 @@ public sealed partial class ModBar : UserControl
     internal void Bind(Page owner, Func<Task> save, Func<Task> reload)
     {
         Save = save;
+        EditMod.Open[owner.GetType()] = () => Unsaved ? $"{EditMod.Name}: {PageName(owner)}" : null;
         EditMod.Register(owner.GetType(), async () =>
         {
             if (!Unsaved) return false;
@@ -21,6 +22,9 @@ public sealed partial class ModBar : UserControl
             return true;
         }, reload);
     }
+
+    /// <summary>LiveryEditorPage as "Livery Editor".</summary>
+    private static string PageName(Page page) => string.Concat(page.GetType().Name.Replace("Page", "").Select((c, i) => i > 0 && char.IsUpper(c) ? $" {c}" : $"{c}"));
 
     private bool _busy;
     private bool _unsaved;
@@ -82,9 +86,9 @@ public sealed partial class ModBar : UserControl
         try
         {
             if (name.Equals(old, StringComparison.OrdinalIgnoreCase)) EditMod.Name = name;
-            else if (EditMod.CopyTo(name)) Show(InfoBarSeverity.Informational, $"Copied from \"{old}\"", "");
+            else if (await CopyAsync(name)) Show(InfoBarSeverity.Informational, $"Copied from \"{old}\"", "");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException)
         {
             NameBox.Text = old;
             Show(InfoBarSeverity.Error, "Not copied", ex.Message);
@@ -94,10 +98,19 @@ public sealed partial class ModBar : UserControl
         return true;
     }
 
+    private async Task<bool> CopyAsync(string name)
+    {
+        Busy("Copying…");
+        try { return await EditMod.CopyToAsync(name); }
+        finally { Busy(null); }
+    }
+
     /// <summary>Makes another saved mod the one edited, as typing its name does.</summary>
     internal async Task<bool> SwitchToAsync(string name)
     {
         if (name.Equals(EditMod.Name, StringComparison.OrdinalIgnoreCase)) return true;
+        // another page may still be saving the mod that is open
+        for (int i = 0; i < 1200 && (_busy || EditMod.Busy); i++) await Task.Delay(100);
         if (_busy || EditMod.Busy || !await OpenAsync(name)) return false;
         Show(InfoBarSeverity.Informational, $"Opened \"{name}\"", "");
         return true;

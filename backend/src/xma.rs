@@ -13,6 +13,7 @@ use std::f32::consts::PI;
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail, ensure};
+use rayon::prelude::*;
 
 use crate::xma_tables::*;
 
@@ -769,27 +770,28 @@ pub fn encode(samples: &[f32], bits: usize) -> Result<Encoded> {
     x.extend(samples.iter().map(|v| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }));
     x.resize(all * FRAME, 0.0);
 
+    // each frame by itself, all of them at once: nearly all of the work
+    let fitted: Vec<(Vec<Vec<f32>>, i32, usize)> = (0..all)
+        .into_par_iter()
+        .map(|f| {
+            let plan = plan(&x, f);
+            let (loud, len) = fit(&plan, bits, f == 0);
+            (plan, loud, len)
+        })
+        .collect();
     let (mut data, mut starts) = (Vec::with_capacity(all * bits / 7), Vec::new());
     let mut at = 0;
     while at < all {
-        let mut frames: Vec<(Vec<Vec<f32>>, i32)> = Vec::new();
         let mut used = 0;
-        while at + frames.len() < all && frames.len() < 63 {
-            let plan = plan(&x, at + frames.len());
-            let (loud, len) = fit(&plan, bits, at + frames.len() == 0);
-            if used + len > PACKET * 8 - 32 {
-                break;
-            }
-            used += len;
-            frames.push((plan, loud));
-        }
+        let n = fitted[at..].iter().take(63).take_while(|f| { used += f.2; used <= PACKET * 8 - 32 }).count();
+        let frames = &fitted[at..at + n];
         ensure!(!frames.is_empty(), "a frame does not fit a packet");
         let mut w = Writer::default();
         w.put(6, frames.len() as u32);
         w.put(15, 0);
         w.put(3, 1);
         w.put(8, 0);
-        for (i, (plan, loud)) in frames.iter().enumerate() {
+        for (i, (plan, loud, _)) in frames.iter().enumerate() {
             w.join(&put_frame(plan, *loud, at + i == 0, i + 1 == frames.len()));
         }
         while w.len < PACKET * 8 {

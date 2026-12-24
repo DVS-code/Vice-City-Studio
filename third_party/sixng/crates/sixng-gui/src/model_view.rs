@@ -7568,7 +7568,7 @@ fn export_load_shaped(
         tex_remap: Default::default(), part_remap: Default::default(), ped_tints: Default::default(),
         part_skins: e.name.as_ref().filter(|_| !skins.is_empty()).map(|n| (n.to_ascii_lowercase(), skins.to_vec())).into_iter().collect(),
         part_colours: Default::default(),
-        link_store: false,
+        link_store: false, lean: false,
     };
     let item = export::export_entry(a, e, &opts)?;
     let lods = lods_in(&dir);

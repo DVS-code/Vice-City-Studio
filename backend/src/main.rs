@@ -127,7 +127,18 @@ fn main() {
     // which strands a hair style is made of stands in the archive's table of contents
     let _ = sixng_core::hairlink::CONTENTS.set(toc::hashes);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    // a panic is told as any other error is, with where it was, or the app could only say that nothing came
+    static WHERE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let told = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let (Ok(mut at), Some(l)) = (WHERE.lock(), info.location()) {
+            let what = info.payload().downcast_ref::<String>().cloned().or_else(|| info.payload().downcast_ref::<&str>().map(|s| s.to_string()));
+            *at = format!("{} ({}:{})", what.unwrap_or_default(), l.file().rsplit(['/', '\\']).next().unwrap_or_default(), l.line());
+        }
+        told(info);
+    }));
+    let done = std::panic::catch_unwind(|| run(&args)).unwrap_or_else(|_| Err(anyhow::anyhow!("it can't be read as it is: {}", WHERE.lock().map(|w| w.clone()).unwrap_or_default())));
+    match done {
         Ok(value) => {
             println!("{value}");
         }
@@ -136,6 +147,13 @@ fn main() {
             std::process::exit(if index::stopped() { index::STOPPED } else { 1 });
         }
     }
+}
+
+/// Writes a file aside and gives it its name once it is whole: one that is cut short would be read as if it were all.
+pub(crate) fn write_whole(to: &Path, data: &[u8]) -> Result<()> {
+    let aside = to.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&aside, data)?;
+    Ok(std::fs::rename(&aside, to)?)
 }
 
 /// Parsed command line: positional words, `--key value` options, and bare `--flag`s.
@@ -593,6 +611,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let input = PathBuf::from(args.word(0, "in")?);
             let mut bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            // a converted car's file isn't laid out as the game's is
+            let virt = mesh_store::virt_of(&bytes, virt);
             let read = |name: &str| args.path(name).and_then(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display())));
             let report = geometry_edit::set_uvs(&mut bytes, virt, &read("before")?, &read("gltf")?)?;
             let out = args.path("out")?;
@@ -608,6 +628,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let input = PathBuf::from(args.word(0, "in")?);
             let bytes = std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let virt: usize = args.opt("virt")?.parse().context("--virt")?;
+            let virt = mesh_store::virt_of(&bytes, virt);
             let before = args.path("before")?;
             let glb = std::fs::read(&before).with_context(|| format!("reading {}", before.display()))?;
             let (glb, changed, pieces) = geometry_edit::read_uvs(&bytes, virt, &glb)?;
@@ -1083,7 +1104,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 "sound-index" => sounds::index(&ctx.game, names, &ctx.index_dir())?,
                 "sound-wav" => sounds::wav(&ctx.game, names, args.opt("bank")?, args.opt("id")?, &args.path("out")?)?,
                 "sound-set-up" => sounds::set_up(&ctx.game, names, args.opt("car")?)?,
-                "sound-engine" => sounds::engine(&ctx.game, names, &ctx.index_dir(), args.opt("car")?, args.opts.get("mod").map(Path::new), &args.path("out")?)?,
+                "sound-engine" => sounds::engine(&ctx.game, names, &ctx.index_dir(), args.opt("car")?, args.opts.get("level").map_or(Ok(0), |l| l.parse()).context("--level (0 to 3)")?, args.opts.get("mod").map(Path::new), &args.path("out")?)?,
                 "sound-try" => sounds::attempt(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
                 _ => sounds::build(&ctx.game, names, &serde_json::from_slice(&plan()?).context("--plan")?, &args.path("out")?)?,
             }

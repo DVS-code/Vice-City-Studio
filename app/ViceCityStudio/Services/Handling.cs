@@ -386,10 +386,14 @@ public static class Handling
     /// </summary>
     public static async Task<List<UpgradeSlot>> UpgradesAsync(string vehicle)
     {
-        var (game, _, _) = await OpenAsync();
-        var info = await LoadAsync($"{Metadata}{vehicle.ToLowerInvariant()}/vehicleinfo.zmt");
+        // all at once: what isn't kept yet is converted in one run
+        var (gameTask, infoTask, collectionsTask) = (OpenAsync(), LoadAsync($"{Metadata}{vehicle.ToLowerInvariant()}/vehicleinfo.zmt"), LoadAsync($"{Metadata}_common/modsetcollections.zmt"));
+        var kinds = UpgradeKinds.ToDictionary(k => k.File, k => LoadAsync($"{Metadata}_common/power_mod_{k.File}.zmt"));
+        await Task.WhenAll(kinds.Values.Cast<Task>().Concat(new Task[] { gameTask, infoTask, collectionsTask }));
+        var (game, _, _) = await gameTask;
+        var info = await infoTask;
         var sets = Hashes(info.Descendants("_0xAEB6536D").FirstOrDefault()).ToHashSet();
-        var collections = await LoadAsync($"{Metadata}_common/modsetcollections.zmt");
+        var collections = await collectionsTask;
         // groups of mods (_0xAB8E6E7D; _0x59A59C3E beside it lists slots): the vehicle's own, and its sets'
         var groups = info.Descendants(ModGroups).SelectMany(Hashes)
             .Concat(Typed(collections, "_0x02EBC22C").Where(c => sets.Contains(WheelCatalog.Hash(c.Element("name")!.Value))).SelectMany(c => Hashes(c.Element(ModGroups))))
@@ -397,7 +401,7 @@ public static class Handling
         var slots = new List<UpgradeSlot>();
         foreach (var (kind, title) in UpgradeKinds)
         {
-            var doc = await LoadAsync($"{Metadata}_common/power_mod_{kind}.zmt");
+            var doc = await kinds[kind];
             var elements = Typed(doc, "_0xB8A87455").ToDictionary(e => WheelCatalog.Hash(e.Element("name")!.Value), e => WheelCatalog.Hash(e.Element("HASH")!.Value));
             var items = Typed(doc, "_0x0CAEF606").ToDictionary(e => WheelCatalog.Hash(e.Element("name")!.Value), e => Hashes(e.Element("_0x61E1E572")).ToList());
             var levels = Typed(doc, "_0x63368D27").Where(g => groups.Contains(WheelCatalog.Hash(g.Element("name")!.Value)))

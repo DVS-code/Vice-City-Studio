@@ -269,9 +269,16 @@ public sealed class AppSettings
         string.Equals(Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
             Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
+    private static readonly object Saving = new();
+
     public void Save()
     {
-        Directory.CreateDirectory(DataFolder);
-        File.WriteAllText(SettingsFile, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        lock (Saving)
+        {
+            Directory.CreateDirectory(DataFolder);
+            // a file cut short would start over with the defaults
+            File.WriteAllText(SettingsFile + ".new", JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(SettingsFile + ".new", SettingsFile, true);
+        }
     }
 }

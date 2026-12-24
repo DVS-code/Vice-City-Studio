@@ -928,6 +928,7 @@ public sealed partial class MenuEditorPage : Page
         MenuNode Find(string name) => _doc!.Nodes.First(n => n.Name == name);
         switch (a[1])
         {
+            case "wait": for (int i = 0; i < 600 && _menus.Count == 0; i++) await Task.Delay(100); await Task.Delay(1000); return $"{_menus.Count} menus";
             case "list": return $"{_menus.Count} menus, {MenuFiles.Colors.Count} colours, {MenuFiles.Textures.Count} textures: {string.Join(", ", _menus.GroupBy(m => m.Group).Select(g => $"{g.Key} {g.Count()}"))}";
             case "open": await OpenAsync(a[2]); await Task.Delay(3000); return $"{_doc!.Nodes.Count} elements, {_drawn!.Drawn.Count} drawn";
             case "all":
@@ -958,6 +959,29 @@ public sealed partial class MenuEditorPage : Page
             case "add": AddNew(a[2], a[3]); return _node!.Name + " in " + _node.Parent!.Name;
             case "duplicate": Duplicate_Click(this, null!); return _node!.Name;
             case "remove": Remove_Click(this, null!); return $"{_doc!.Nodes.Count} elements";
+            case "undo-saved":   // undo-saved | <png>: whether going back after a save takes words, a colour and a picture out of the mod again
+            {
+                const string Color1 = "COLOR_BACKGROUND_DARK";
+                foreach (var m in _menus)
+                {
+                    await OpenAsync(m.Entry);
+                    MenuNode? text = _doc!.Nodes.FirstOrDefault(n => n.String("Text") is { Length: > 0 } l && _doc.WordsOf(l) != null), picture = null;
+                    foreach (var n in _doc.Nodes)
+                        if (picture == null && n.String("Texture") is { Length: > 0 } t && MenuDocument.TextureOf(n) == t && await _doc.PictureAsync(t, n.String("TextureDictionary")) != null) picture = n;
+                    if (text == null || picture == null) continue;
+                    var (label, texture) = (text.String("Text")!, MenuDocument.TextureOf(picture)!);
+                    async Task<string> Now() => $"{_doc.WordsOf(label)} / {(await MenuTheme.LoadAsync()).ColorOf(Color1)} / {(await _doc.PictureAsync(texture, picture.String("TextureDictionary")) is { } p ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(p)))[..8] : "none")}";
+                    var told = new List<string> { m.Entry, await Now() };
+                    Select(text); SetWords("VCS test");
+                    SetGameColor(Color1, Color.FromArgb(255, 200, 10, 10));
+                    Select(picture); await ReplaceAsync(a[2]);
+                    told.Add($"{await Mod.SaveAsync()}: {await Now()}");
+                    while (_doc.CanUndo) Undo_Click(this, null!);
+                    told.Add($"{await Mod.SaveAsync()}: {await Now()}");
+                    return string.Join("\n", told);
+                }
+                return "no menu has all three";
+            }
             case "undo": Undo_Click(this, null!); return $"{_doc!.Nodes.Count} elements, undo {_doc.CanUndo}";
             case "redo": Redo_Click(this, null!); return $"{_doc!.Nodes.Count} elements";
             case "act":

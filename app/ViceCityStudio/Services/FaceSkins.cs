@@ -206,6 +206,14 @@ public sealed class FaceSkins
     /// <summary>Writes each face into the mod and the project beside it; faces put back lose their picture.</summary>
     public async Task SaveAsync(string modFolder)
     {
+        // what is changed while this is written stays unsaved
+        Unsaved = false;
+        try { await WriteAsync(modFolder); }
+        catch { Unsaved = true; throw; }
+    }
+
+    private async Task WriteAsync(string modFolder)
+    {
         var folder = Path.Combine(modFolder, Folder);
         foreach (var key in _dropped)
         {
@@ -219,7 +227,6 @@ public sealed class FaceSkins
         if (Edits.Count == 0)
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
-            Unsaved = false;
             return;
         }
         Directory.CreateDirectory(folder);
@@ -231,7 +238,9 @@ public sealed class FaceSkins
             File.Copy(file, to, true);
             return to;
         }
-        foreach (var e in Edits)
+        // a face that is begun meanwhile waits for the next time
+        var edits = Edits.ToList();
+        foreach (var e in edits)
         {
             if (e.Base != null) e.Base = Own(e.Base);
             foreach (var m in e.Marks) m.File = Own(m.File);
@@ -239,7 +248,7 @@ public sealed class FaceSkins
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             await File.WriteAllBytesAsync(target, await ComposeAsync(e));
         }
-        var saved = Edits.Select(e => new FaceEdit
+        var saved = edits.Select(e => new FaceEdit
         {
             Character = e.Character, Part = e.Part, Store = e.Store, Name = e.Name, Width = e.Width, Height = e.Height,
             Base = e.Base == null ? null : Path.GetFileName(e.Base),
@@ -250,6 +259,5 @@ public sealed class FaceSkins
         var used = Edits.SelectMany(e => e.Marks.Select(m => m.File).Append(e.Base)).OfType<string>().Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var f in Directory.EnumerateFiles(folder))
             if (!Path.GetFileName(f).Equals(FileName, StringComparison.OrdinalIgnoreCase) && !used.Contains(Path.GetFileName(f))) File.Delete(f);
-        Unsaved = false;
     }
 }

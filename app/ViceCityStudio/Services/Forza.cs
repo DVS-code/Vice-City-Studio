@@ -126,13 +126,14 @@ public static partial class Forza
         return rims.Concat(Cars(folder).Select(c => new ForzaCar { Path = c.Path, Title = c.Title, Detail = $"The car's own wheel · {c.Detail}" })).ToList();
     }
 
-    /// <summary>One file at a time: the preview and the list of game cars ask for the same car at once.</summary>
-    private static readonly object Reading = new();
+    /// <summary>A file once at a time: the preview and the list of game cars ask for the same car at once.</summary>
+    private static object Reading(string zip) => Files.GetOrAdd(zip, _ => new());
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Files = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The left front wheel in a rim's or a car's zip as a glTF in the work folder, its face at +x. Not for the UI thread.</summary>
     public static string WheelToGlb(string zip)
     {
-        lock (Reading) return ReadWheel(zip);
+        lock (Reading(zip)) return ReadWheel(zip);
     }
 
     private static string ReadWheel(string zip)
@@ -234,7 +235,7 @@ public static partial class Forza
     /// <summary>The car in a zip as a glTF in the work folder. Not for the UI thread.</summary>
     public static string ToGlb(string zip)
     {
-        lock (Reading) return ReadCar(zip);
+        lock (Reading(zip)) return ReadCar(zip);
     }
 
     private static string ReadCar(string zip)

@@ -1,4 +1,5 @@
 using System.Numerics;
+using GTA6TechStudio.Models;
 using System.Text.Json.Nodes;
 
 namespace GTA6TechStudio.Services;
@@ -132,6 +133,8 @@ public sealed class UvModel
 
     private static string In(string folder, string entry) => Path.Combine(folder, entry.Replace('/', Path.DirectorySeparatorChar));
 
+    private static readonly Dictionary<string, (DateTime Of, List<ArchiveItem> Items)> Lists = new();
+
     /// <summary>Opens the model in its finest form, with the UVs the mod has for it.</summary>
     public static async Task<UvModel> OpenAsync(string entry, Action<string>? say = null)
     {
@@ -139,7 +142,11 @@ public sealed class UvModel
         var archive = entry[..entry.LastIndexOf('/')];
         var ending = Path.GetExtension(entry);
         say?.Invoke("Looking it up…");
-        var items = await Vicerpf.ListAsync(archive, recursive: false);
+        var top = Path.Combine(s.GameFolder, archive[..(archive.IndexOf(".rpf", StringComparison.OrdinalIgnoreCase) + 4)].Replace('/', Path.DirectorySeparatorChar));
+        var changed = File.GetLastWriteTimeUtc(top);
+        if (!Lists.TryGetValue(top + "|" + archive, out var kept) || kept.Of != changed)
+            Lists[top + "|" + archive] = kept = (changed, await Vicerpf.ListAsync(archive, recursive: false));
+        var items = kept.Items;
         var stem = Stem(entry[(entry.LastIndexOf('/') + 1)..]);
         var family = Endings.Select(e => items.FirstOrDefault(i => i.FileName.Equals(stem + e + ending, StringComparison.OrdinalIgnoreCase)))
             .Where(i => i is { Virtual: > 0 }).Select(i => i!).ToList();
@@ -147,13 +154,11 @@ public sealed class UvModel
         if (family.Count == 0) throw new ToolException($"{entry} is not a model of the game.");
 
         var root = Path.Combine(s.WorkFolder, "uv");
-        var top = Path.Combine(s.GameFolder, archive[..(archive.IndexOf(".rpf", StringComparison.OrdinalIgnoreCase) + 4)].Replace('/', Path.DirectorySeparatorChar));
         var newest = new[] { top, ToolRunner.ToolPath(Vicerpf.Exe) }.Max(File.GetLastWriteTimeUtc);
         bool Fresh(string path) => File.Exists(path) && File.GetLastWriteTimeUtc(path) > newest;
 
         say?.Invoke("Reading the model…");
-        var parts = new List<Part>();
-        foreach (var i in family)
+        async Task<Part> Raw(ArchiveItem i)
         {
             var raw = In(root, i.Path);
             if (!Fresh(raw))
@@ -162,8 +167,9 @@ public sealed class UvModel
                 if (!File.Exists(raw)) throw new ToolException(got.Combined);
                 File.SetLastWriteTimeUtc(raw, DateTime.UtcNow);
             }
-            parts.Add(new Part(i.Path, i.Virtual, raw));
+            return new Part(i.Path, i.Virtual, raw);
         }
+        var parts = (await Task.WhenAll(family.Select(Raw))).ToList();
         var glb = parts[0].Raw + ".glb";
         if (!Fresh(glb))
         {
@@ -199,6 +205,7 @@ public sealed class UvModel
             foreach (var at in read["pieces"]!.AsArray().Select(p => (Mesh: p![0]!.GetValue<int>(), Primitive: p[1]!.GetValue<int>())).OrderBy(p => p))
             {
                 if (scene.Meshes.FirstOrDefault(m => m.Mesh == at.Mesh && m.Primitive == at.Primitive) is not { } mesh || mesh.Triangles == 0) continue;
+                if (mesh.Geometry.Positions!.Count < 3) continue;   // a piece of the game's car that a converted one leaves empty
                 var prim = stock.Array("meshes")[at.Mesh]!["primitives"]![at.Primitive]!;
                 int accessor = prim["attributes"]!["TEXCOORD_0"]!.GetValue<int>();
                 if (!shared.TryGetValue(accessor, out var uv)) shared[accessor] = uv = (Uvs(stock, accessor), Uvs(doc, accessor));
@@ -329,6 +336,14 @@ public sealed class UvModel
     /// <summary>Writes the model and its other distances into the mod; without changes they leave it.</summary>
     public async Task SaveAsync()
     {
+        // what is changed while this is written stays unsaved
+        _unsaved = false;
+        try { await WriteAsync(); }
+        catch { _unsaved = true; throw; }
+    }
+
+    private async Task WriteAsync()
+    {
         var edited = Path.Combine(App.Settings.WorkFolder, "uv", "edited.glb");
         await Task.Run(() =>
         {
@@ -364,7 +379,6 @@ public sealed class UvModel
             else if (File.Exists(to)) File.Delete(to);
             if (Own) _revisions[i] = GameFile.Revision(to);
         }
-        _unsaved = false;
     }
 
     private void Put(UvPiece p)

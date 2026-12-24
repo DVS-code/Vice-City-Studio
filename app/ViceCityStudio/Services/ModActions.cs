@@ -91,7 +91,11 @@ public static class ModActions
     public static void Install(string modFolder)
     {
         var name = NameOf(modFolder);
-        if (!ModInstaller.IsValidName(name)) return;
+        if (!ModInstaller.IsValidName(name))
+        {
+            if (Any(modFolder)) throw new IOException($"The scripts of \"{name}\" were not installed: a mod with scripts needs a name of letters, numbers, - or _.");
+            return;
+        }
         var to = Installed(name);
         if (Directory.Exists(Path.Combine(to, "scripts"))) Directory.Delete(Path.Combine(to, "scripts"), true);
         foreach (var old in new[] { List, Cars }.Select(f => Path.Combine(to, f)).Where(File.Exists)) File.Delete(old);

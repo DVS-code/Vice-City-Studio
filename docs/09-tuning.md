@@ -24,17 +24,20 @@ the difference in power and torque. The arrow beside it puts its settings back i
 
 ## The sound
 
-You hear the car's own recordings from the game. With a car you [converted](07-cars.md), you hear the ones in its mod, so
-an engine sound you brought from Forza plays here too. Cars without recordings that can be played here, such as electric
-ones, get a sound made up from their torque curve.
+You hear the car as it sounds with the mod you have open: the game's own recordings, or those the mod puts in their place. Cars without
+recordings that can be played here, such as electric ones, get a sound made up from their torque curve.
 
-The speaker button has the volume, and made-up engines to try: threes, fours, fives, straight sixes, V6s, V8s and more, with
-and without a turbo. That choice changes only what you hear here. To change a car's sound in the game, use the
-[Sound Editor](07-sounds.md).
+The tab **Sound and backfire** on the right has everything about sound, on three cards. **Engine sound** and **Turbo** are of the car you picked.
+**Backfire** is of every car in the game.
+
+- **Forza Horizon 6 engine…** plays any of Forza's engines here, and puts one on a converted car.
+- **Change its recordings…** opens this car in the [Sound Editor](07-sounds.md).
+- **Play another engine, only here** has made-up engines to try: threes, fours, V6s, V8s and more. It changes nothing in the mod.
+- The speaker button in the view is the volume of the app. It changes nothing in the mod either.
 
 ### Forza Horizon 6 engines
 
-With Forza Horizon 6 on this PC, **Forza Horizon 6 engine…** under the speaker button plays any of its engines on the rollers: pick the
+With Forza Horizon 6 on this PC, **Forza Horizon 6 engine…** on the **Engine sound** card plays any of its engines on the rollers: pick the
 kind (I6 turbo, V6 twin turbo, rotary and so on), the engine and its exhaust. The app finds the game by itself.
 
 - **Modded or vanilla**: if the game has a `mediapc\audio` folder, where sound mods go, you are asked which sounds you want. Without that
@@ -48,11 +51,11 @@ kind (I6 turbo, V6 twin turbo, rotary and so on), the engine and its exhaust. Th
 
 The **Turbo** card sets how the car's turbo sounds in the game. It is there for cars the game has a turbo for, and is saved into the mod.
 
-- **Volume**: louder or quieter, in decibels. It goes to +3 and no further, and there is a limit on the turbo as a whole, to spare your ears.
+- **Turbo volume**: louder or quieter, in decibels. It goes to +3 and no further, and there is a limit on the turbo as a whole, to spare your ears.
   The car has the sound of its best turbo upgrade.
-- **Bring it forward**: the game has its turbos so quiet that the engine drowns them out. This makes the turbo loud enough to hear. A car that
-  gets a Forza engine sound has it on from the start. Up to 0.6.5's first version this was called **Clear** and was far too loud: save such a
-  mod again.
+- **Loud enough to hear over the engine**: the game has its turbos so quiet that the engine drowns them out. This makes the turbo loud enough to hear. A car that
+  gets a Forza engine sound has it on from the start. It was called **Bring it forward** in 0.6.5, and **Clear** before that, when it was far too loud: save such
+  a mod again.
 - **Whistle**: the turbo spinning up. **The game's**, or one of Forza Horizon 6's, read from your own copy of it. It follows the engine's speed and is
   hardly heard when it idles. Two cars can have one of Forza's at the same time.
 - **Blow-off valve**: the whoosh when you lift off at high revs, for a car with an engine sound from Forza. With a sound mod in Forza you can pick its
@@ -60,7 +63,7 @@ The **Turbo** card sets how the car's turbo sounds in the game. It is there for 
   the engine's own sound and less clean.
 - **Reset** gives the car the game's own turbo back.
 
-On the dyno you hear the turbo of a car with a Forza engine sound. It sounds the same at every upgrade that has a turbo. The game has only a few turbos that no
+On the dyno you hear Forza's whistles as loud as they are in the game, and the volume follows the slider at once. The game's own turbos aren't played there. A turbo sounds the same at every upgrade that has one. The game has only a few turbos that no
 car uses, and each car you change takes one, so four cars can have their own at a time. The other cars keep theirs.
 
 ## What the numbers are
@@ -78,12 +81,14 @@ car uses, and each car you change takes one, so four cars can have their own at 
 The **Backfire** card changes the flame cars blow out of their exhaust and the pops they make. The game has one backfire
 for every car, so this changes it for all of them, trucks too.
 
-1. **Flame**: click a colour, or the last button for any other. The first is the game's own orange.
-2. **Size**: how big the flame is against the game's. 2 is twice as big.
+1. **Flame colour**: click a colour, or the last button for any other. The first is the game's own orange.
+2. **Flame size**: how big the flame is against the game's. 2 is twice as big.
 3. **Pops**: one of Forza Horizon 6's backfire sounds (V8, I4, Rotary and others), from your copy of the game, or
    **The game's own**.
 4. **On the cars with**: each car of the game has either bangs or crackles, or no pops. Change both, or only one kind.
-5. **Save**, then **Install in game**. **Reset** puts the game's own backfire back.
+5. **Pops volume**: how much louder or quieter the pops are than the game's, up to 12 dB. It starts at +8 dB when you pick pops of Forza
+   or the car has an engine sound of Forza, so that they are heard over the engine. For a mod saved with 0.6.5 or older, save the car again.
+6. **Save**, then **Install in game**. **Reset** puts the game's own backfire back.
 
 ### On the dyno
 

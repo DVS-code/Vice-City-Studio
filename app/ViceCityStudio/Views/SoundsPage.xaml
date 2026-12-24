@@ -89,7 +89,7 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="SlotTitle" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     <Button x:Name="OwnButton" Grid.Column="1" Content="Its own again" Click="Own_Click"/>
-                    <Button x:Name="LikeButton" Grid.Column="2" Content="Take from another…" Click="Like_Click"/>
+                    <Button x:Name="LikeButton" Grid.Column="2" Content="Take from another…" Click="Like_Click" ToolTipService.ToolTip="Only this sound; the others stay"/>
                 </Grid>
                 <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0">
                     <ListView x:Name="SoundList" SelectionChanged="SoundList_SelectionChanged">

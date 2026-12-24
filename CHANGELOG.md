@@ -1,3 +1,35 @@
+## 0.6.6 - 2026-12-23
+
+Cars that came out stretched, backfires you can hear again, work that no longer gets lost, and shorter waits in most editors.
+
+**Fixed**
+
+- **"The game couldn't be read ahead"**: a dolphin the game has no parts for stopped the reading, at every start. It is skipped now, and the reading is done once.
+- **Stretched cars**: a model whose brakes were named as wheels came out too tall or too long, with its wheels beside the arches. The converter now checks that what is named a wheel looks like one, and finds the wheels by their shape or by the arches otherwise. Convert such a car again.
+- **Backfire pops are heard again**: the pops were the same as in 0.6.4, but the engine sounds of 0.6.5 are louder and covered them. **Pops volume** is new, and the pops start 8 dB louder with Forza's pops or on a car with an engine sound from Forza. For a mod you have already, save the car again and install it.
+- **Work that got lost**: many editors could drop changes you made while they were saving, or when you opened something else. Closing the app with unsaved changes asks first.
+- **Menu Editor**: undoing a text, picture or colour after saving now takes it out of the mod too.
+- **UV Editor**: it opens converted cars now. In 0.6.5 it failed for every one of them.
+- **Save Editor**: values you typed stay when you look at another tab.
+- **Outfit Editor**: clothes you bring in go onto the outfit you made them for, also when you click another one meanwhile.
+- **Car Converter**: a file you choose while it is busy is opened afterwards.
+- An install that is interrupted no longer leaves half a file behind, and a full drive is said before it starts.
+
+**Sound**
+
+- The Car Tuning Shop has a tab **Sound and backfire**, with a card each for the engine, the turbo and the backfire. Each says whether it is about this car or every car.
+- **You hear what the game plays**: the dyno plays the mod you have open for the game's own cars too, and turbo whistles at the pitch and loudness measured in the game.
+- **Change its recordings…** opens the car in the Sound Editor.
+
+**Faster**
+
+- Saving a converted car: 18 seconds instead of 41 for one with an engine sound from Forza, on our test PC. Building the parts of a car now takes about 5 seconds instead of 30.
+- **Map Editor**: a place you open for the first time takes 57 seconds instead of 78, and the map stays open for 3 minutes when you go to another page.
+- **Outfit Editor**: Jason's clothes change in about 2 seconds instead of 9, and the outfits show before the list of clothes is read.
+- **Installs** leave room in the game's archives, so the next one seldom has to write a whole archive again. Your next install also brings a newer mod loader.
+- The app starts and opens its pages a little sooner.
+- The first car on the dyno, the wheel editor, texture lists, uninstalling a mod and the check before an install take a fraction of the time they did.
+
 ## 0.6.5 - 2026-12-23
 
 Badges on converted cars, doors for one-piece models, clothes and engine sounds from GTA V, characters that look like they do in the game, and an Animation Editor you can pose in. **Save a car you converted again** in the Part Editor and install it to get them.

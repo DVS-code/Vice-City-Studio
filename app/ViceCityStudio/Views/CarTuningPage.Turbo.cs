@@ -34,7 +34,7 @@ public sealed partial class CarTuningPage
         try
         {
             var folder = EditMod.Folder;
-            var car = EngineSounds.VoiceOf(folder) ?? $"{Vehicles.Joaat(vehicle.Name):x8}";
+            var car = EngineSounds.SoundsOf(folder, vehicle.Name);
             var edits = new SoundEdits();
             edits.Load(folder);
             var of = await Sounds.SetUpAsync(car);
@@ -79,7 +79,7 @@ public sealed partial class CarTuningPage
     private void ShowTune()
     {
         int db = (int)TurboSlider.Value;
-        TurboSlider.Header = db == 0 ? "Volume: the game's" : $"Volume: {db.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
+        TurboSlider.Header = db == 0 ? "Turbo volume: the game's" : $"Turbo volume: {db.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
         TurboReset.IsEnabled = TuneNow is { } t && (!t.Nothing || t.Valve != null);
         UpdateButtons();
     }
@@ -89,6 +89,8 @@ public sealed partial class CarTuningPage
         if (_tuneFilling || _tuneSaved is not { } saved || _setUp == null) return;
         var tune = saved with { Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = (ValveBox.SelectedItem as Valve)?.Name, Whistle = (WhistleBox.SelectedItem as Valve)?.Name };
         if (tune == saved) _tunes.Remove(saved.Car); else _tunes[saved.Car] = tune;
+        // heard at once on the dyno; another whistle, once it is saved
+        if (_synth is RecordedEngine { Whistle: not null } playing) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
         ShowTune();
     }
 
@@ -123,6 +125,7 @@ public sealed partial class CarTuningPage
         _tunes.Clear();
         FillTune();
         EditMod.Raise();
+        ReloadVoice();
     }
 
 #if DEBUG
@@ -137,9 +140,9 @@ public sealed partial class CarTuningPage
             case "valve": ValveBox.SelectedItem = ((List<Valve>)ValveBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;
             case "whistle": WhistleBox.SelectedItem = ((List<Valve>)WhistleBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;
             case "reset": TurboReset_Click(this, null!); break;
-            case "show": TurboCard.StartBringIntoView(); await Task.Delay(800); break;
+            case "show": Tabs.SelectedItem = SoundTab; await Task.Delay(100); TurboCard.StartBringIntoView(); await Task.Delay(800); break;
         }
-        return $"{TuneNow}; saved {_tuneSaved}; {(_setUp?.Turbo is { } l ? string.Join(", ", l.Select(x => $"{x.Volume} + {x.Own} dB")) : "no turbo")}; {_setUp?.Spares} spares; unsaved {Mod.Unsaved}; {TurboSlider.Header}";
+        return $"{TuneNow}; saved {_tuneSaved}; {(_setUp?.Turbo is { } l ? string.Join(", ", l.Select(x => $"{x.Volume} + {x.Own} dB")) : "no turbo")}; {_setUp?.Spares} spares; unsaved {Mod.Unsaved}; {TurboSlider.Header}; heard at {(_synth as RecordedEngine)?.Whistle:0.#} dB";
     }
 #endif
 }

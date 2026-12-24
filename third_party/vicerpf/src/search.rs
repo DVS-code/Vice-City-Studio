@@ -234,7 +234,7 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64, resources: bool) ->
     let archives = ctx.archives(dir)?;
     let jobs: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().filter(|e| !a.is_archive(e)).map(move |e| (a, e))).collect();
     let names = convert::joaat_names(exe)?;
-    let lookup = |h: u32| names.get(&h).cloned();
+    let lookup = |h: u32| names.get(h);
     eprintln!("{} entries; reading ...", jobs.len());
     // what each entry was indexed as: name only, PSIN, text table, texture dictionary, text, RBF0, other
     // PSO resource, or a PSO resource by name only (without `resources`)

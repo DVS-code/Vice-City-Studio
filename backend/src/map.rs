@@ -382,7 +382,7 @@ impl World {
         if let Some(known) = held.as_ref() {
             return Ok(Arc::clone(known));
         }
-        let keep = self.work.join("index").join(format!("mapfiles1.{}.txt", self.state()?));
+        let keep = self.work.join("index").join(format!("mapfiles2.{}.txt", self.state()?));
         let text = match std::fs::read_to_string(&keep) {
             Ok(text) => text,
             Err(_) => {
@@ -393,7 +393,7 @@ impl World {
                     .filter(|(entry, _)| entry.ext.as_deref() == Some("zmap"))
                     .filter_map(|(entry, stream)| Some(format!("{:x}\t{}\n", stream?, entry.path)))
                     .collect();
-                std::fs::write(&keep, &text)?;
+                crate::write_whole(&keep, text.as_bytes())?;
                 text
             }
         };
@@ -937,7 +937,7 @@ pub fn member_glb(game: &Path, work: &Path, archive: &str, key: u64) -> Result<(
     let options = sixng_core::export::ExportOptions {
         out: dir.clone(), png: true, dds: false, raw: false, force: true, skip_embedded_textures: false, body_shape: Vec::new(), head_skin: 0, paint: None,
         tex_remap: Default::default(), ped_tints: Default::default(), part_skins: Default::default(), part_remap: Default::default(), part_colours: Default::default(),
-        link_store: false,
+        link_store: false, lean: true,
     };
     let item = sixng_core::export::export_entry(&a, &selected, &options)?;
     anyhow::ensure!(item.error.is_none(), "{member}: {}", item.error.unwrap_or_default());

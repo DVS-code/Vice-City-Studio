@@ -126,13 +126,26 @@ public static class BackfirePreview
     }
 }
 
-/// <summary>The backfire's pops, played as they come (<see cref="Pop"/>) at <see cref="EngineSource.Volume"/>, as the engine's recordings are.</summary>
+/// <summary>
+/// The backfire's pops, played as they come (<see cref="Pop"/>), as loud beside the engine's recordings as the game has them: recordings of the
+/// game (2026-12-23) have them 4 dB quieter against the engine than the files are, 2 dB up or down by chance, and pitched down by about two
+/// semitones, each otherwise.
+/// </summary>
 public sealed class PopSource : EngineSource
 {
     private readonly ConcurrentQueue<float[]> _new = new();
     private readonly List<(float[] X, int At)> _playing = new();
+    private readonly Random _random = new(11);
 
-    public void Pop(float[] samples) => _new.Enqueue(samples);
+    /// <param name="louder">how much louder than the game's the mod has them, in decibels</param>
+    public void Pop(float[] samples, double louder = 0)
+    {
+        double by = Math.Pow(10, (louder - 4 + 4 * _random.NextDouble() - 2) / 20);
+        double pace = Math.Pow(2, (-2 + 2.5 * (_random.NextDouble() + _random.NextDouble() - 1)) / 12);
+        var x = new float[(int)(samples.Length / pace)];
+        for (int i = 0; i < x.Length; i++) x[i] = (float)(RecordedEngine.At(samples, i * pace) * by);
+        _new.Enqueue(x);
+    }
 
     /// <summary>Whether a pop is still playing or waiting to.</summary>
     public bool Busy => !_new.IsEmpty || _playing.Count > 0;

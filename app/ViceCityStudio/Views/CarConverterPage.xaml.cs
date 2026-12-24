@@ -161,13 +161,13 @@ public sealed partial class CarConverterPage : Page
 
     // ---------- what the model is made of ----------
 
-    /// <summary>Warns of a model whose doors, bonnet and boot can't open: an .obj, or one without them as objects of their own.</summary>
+    /// <summary>Tells of a model whose doors, bonnet and boot are no objects of their own: they are cut out along the body's gaps, where it has any.</summary>
     private void WarnAboutModel(string path, CarWorkshopSnapshot? read)
     {
         string? warning = null;
         var ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".obj")
-            warning = "An .obj has no separate doors, hood or trunk: nothing will open. Use a .glb in parts.";
+            warning = "An .obj has no named parts: its doors, hood and trunk open only where the body has gaps around them.";
         else if (read != null)
         {
             var names = read.Scene.Meshes.Select(m => m.Piece.ToLowerInvariant()).Distinct().ToList();
@@ -175,9 +175,9 @@ public sealed partial class CarConverterPage : Page
                 back = names.Any(n => n.Contains("trunk") || n.Contains("tailgate") || n.Contains("bootlid") || n.Contains("hatch") || n.Contains("boot"));
             var missing = new[] { door ? null : "doors", front ? null : "hood", back ? null : "trunk" }.OfType<string>().ToList();
             if (read.Stats.Parts <= 1)
-                warning = "This model is one single part: nothing on it will open.";
+                warning = "This model is one single part: its doors, hood and trunk open only where the body has gaps around them.";
             else if (missing.Count > 0)
-                warning = $"No part named for the {string.Join(", ", missing)}: {(missing.Count == 1 ? "it" : "they")} won't open.";
+                warning = $"No part named for the {string.Join(", ", missing)}: {(missing.Count == 1 ? "it opens" : "they open")} only where the body has gaps around them.";
         }
         ModelWarning.Message = warning ?? "";
         ModelWarning.IsOpen = warning != null;
@@ -430,9 +430,17 @@ public sealed partial class CarConverterPage : Page
         _ => new(0.3f, 0.32f, 0.35f, 1),
     };
 
+    /// <summary>A pack was chosen while something else ran.</summary>
+    private bool _packWaits;
+
     private void SetBusy(string? text)
     {
         _busy = text != null;
+        if (!_busy && _packWaits)
+        {
+            _packWaits = false;
+            DispatcherQueue.TryEnqueue(async () => { if (PackReader(ModelPath) is { } read) await ImportPackAsync(ModelPath, read); });
+        }
         Busy.IsActive = _busy;
         BusyText.Text = text ?? "";
         UpdateButtons();
@@ -492,7 +500,7 @@ public sealed partial class CarConverterPage : Page
     /// <summary>Makes a glTF of a pack's car, which then is the model.</summary>
     private async Task ImportPackAsync(string path, Func<string, Task<string?>> read)
     {
-        if (_busy) return;
+        if (_busy) { _packWaits = true; return; }   // read when what runs is done
         SetBusy($"Reading {Path.GetFileName(path)}…");
         string? glb = null;
         try
@@ -875,18 +883,20 @@ public sealed partial class CarConverterPage : Page
     private async Task ConvertAsync()
     {
         if (_donor is not { } donor || _busy) return;
-        SetBusy("Converting…");
+        SetBusy($"Reading {Path.GetFileName(ModelPath)}…");
         ResultBar.IsOpen = false;
         try
         {
             var path = ModelPath;
+            // as they are set now: another model may be picked while this one is converted
+            var (addOn, sound, mods) = (AddOnName, ChosenEngine(), ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : (bool?)null);
             var model = await Task.Run(() => ModelFile.Open(path));
             var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
+            SetBusy($"Fitting it to the {donor.Title}…");
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 SelectedTurns(), name, _finishes);
             _asksFor = false;
-            PartsPage.Open(donor, car, AddOnName is { } addOn ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", AddOnName, ChosenEngine(),
-                ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : null);
+            PartsPage.Open(donor, car, addOn != null ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", addOn, sound, mods);
         }
         catch (Exception ex)
         {

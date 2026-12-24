@@ -68,9 +68,23 @@ public sealed partial class SoundsPage : Page
         _edits.Load(EditMod.Folder);
     }
 
+    private string? _asked;
+
+    private void ShowAsked()
+    {
+        if (_asked is not { } name || _cars.FirstOrDefault(r => r.Detail == name) is not { } row) return;
+        _asked = null;
+        CarBox.Text = "";
+        Find();
+        CarList.SelectedItem = row;
+    }
+
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        // from the Car Tuning Shop, with its car
+        if (e.Parameter is string asked && e.NavigationMode == NavigationMode.New) _asked = asked;
+        if (_opened) ShowAsked();
         if (_opened || !App.Settings.GameFolderValid) return;
         _opened = true;
         Busy("Reading the game's sounds…");
@@ -93,6 +107,7 @@ public sealed partial class SoundsPage : Page
             Find();
             Marks();
             CarList.SelectedItem = _cars.FirstOrDefault(r => r.Mark > 0) ?? _cars.FirstOrDefault();
+            ShowAsked();
         }
         catch (Exception ex)
         {
@@ -396,7 +411,7 @@ public sealed partial class SoundsPage : Page
         RisingItem.Content = sound.Ramp && Math.Abs(sound.RpmTo!.Value / sound.RpmFrom!.Value - 1) < 0.15 ? "goes through these speeds" : rises ? "speeds up" : "slows down";
         _filling = true;
         GainSlider.Value = change?.Gain ?? 0;
-        GainSlider.Header = change is { Gain: not 0 } ? $"Loudness: {change.Gain:+0;-0} dB" : "Loudness";
+        GainSlider.Header = change is { Gain: not 0 } ? $"Loudness: {change.Gain:+0;-0} dB" : change?.Source == null ? "Loudness: the game's" : "Loudness: as in the file";
         FromBox.Value = change?.From ?? 0;
         ToBox.Value = change?.To ?? double.NaN;
         SpeedBox.SelectedIndex = change?.Steady != null ? 1 : 0;

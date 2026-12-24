@@ -165,7 +165,7 @@ public static class Outfits
     };
 
     private static List<OutfitPerson>? _people;
-    private static readonly Dictionary<string, List<Garment>> Closets = new();
+    private static readonly Dictionary<string, Task<List<Garment>>> Closets = new();
     private static readonly Dictionary<string, Dictionary<string, int>> Places = new();
     private static readonly Dictionary<string, MadeGarment> Made = new();
 
@@ -200,9 +200,12 @@ public static class Outfits
     /// <summary>Every garment that fits a body, in all the colours it is worn in.</summary>
     public static async Task<List<Garment>> ClosetAsync(string fit, Action<string>? status)
     {
-        if (!Closets.TryGetValue(fit, out var list))
-            Closets[fit] = list = (await RunAsync("Reading the clothes", status, "outfit-closet", "--fit", fit))["garments"].Deserialize<List<Garment>>(Json)!;
-        return list;
+        // two that want it at once wait for the same reading
+        if (!Closets.TryGetValue(fit, out var reading)) Closets[fit] = reading = Read();
+        try { return await reading; }
+        catch { Closets.Remove(fit); throw; }
+
+        async Task<List<Garment>> Read() => (await RunAsync("Reading the clothes", status, "outfit-closet", "--fit", fit))["garments"].Deserialize<List<Garment>>(Json)!;
     }
 
     /// <summary>The garments that one from outside can take the place of.</summary>
@@ -488,19 +491,26 @@ public sealed class OutfitEdits
         if (twice != null) throw new ToolException($"{string.Join(" and ", twice.Select(g => g.Title))} take the place of the same garment. Choose another for one of them.");
 
         var output = Path.Combine(App.Settings.WorkFolder, "outfits", $"build-{Guid.NewGuid():N}");
-        var files = new List<string>();
-        var savedGarments = new List<OwnGarment>();
-        try
-        {
-            var prints = new Dictionary<string, List<GarmentSheet>>();
-            foreach (var g in garments) prints[g.Id] = await PrintsAsync(g);
-            if (people.Count > 0) files.AddRange(await Outfits.BuildAsync(people, prints, output));
-            foreach (var f in files) Copy(Path.Combine(output, Local(f)), Path.Combine(folder, Local(f)));
-        }
+        try { await WriteAsync(folder, output, before, people, garments); }
         finally
         {
             if (Directory.Exists(output)) Directory.Delete(output, true);
         }
+        Unsaved = !ReferenceEquals(now, _now);
+    }
+
+    private static async Task WriteAsync(string folder, string output, Kept before, List<PersonChanges> people, List<OwnGarment> garments)
+    {
+        var files = new List<string>();
+        var savedGarments = new List<OwnGarment>();
+        // copied once everything is made: one garment that can't be must not leave the mod half changed
+        var copies = new List<(string From, string To)>();
+        void Copy(string from, string to) => copies.Add((from, to));
+
+        var prints = new Dictionary<string, List<GarmentSheet>>();
+        foreach (var g in garments) prints[g.Id] = await PrintsAsync(g);
+        if (people.Count > 0) files.AddRange(await Outfits.BuildAsync(people, prints, output));
+        foreach (var f in files) Copy(Path.Combine(output, Local(f)), Path.Combine(folder, Local(f)));
         foreach (var g in garments)
         {
             // made on another PC: its files are in the mod and stay as they are
@@ -546,13 +556,13 @@ public sealed class OutfitEdits
             files.Add(relative);
             return p with { Picture = relative };
         }).ToList();
+        await Task.Run(() => copies.ForEach(c => CopyFile(c.From, c.To)));
         foreach (var old in before.Files.Except(files, StringComparer.OrdinalIgnoreCase))
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
         if (people.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { People = people, Garments = savedGarments, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
-        Unsaved = !ReferenceEquals(now, _now);
     }
 
     /// <summary>What is printed on a garment; on a PC without its file, what was when the mod was saved.</summary>
@@ -561,7 +571,7 @@ public sealed class OutfitEdits
 
     private static string Local(string path) => path.Replace('/', Path.DirectorySeparatorChar);
 
-    private static void Copy(string from, string to)
+    private static void CopyFile(string from, string to)
     {
         if (string.Equals(Path.GetFullPath(from), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);

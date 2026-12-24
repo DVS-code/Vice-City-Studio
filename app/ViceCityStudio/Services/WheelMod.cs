@@ -374,6 +374,23 @@ public sealed class WheelMod
     /// <summary>A size on the vehicle's first version; null when nothing of the recipe says it, or a fixed size does.</summary>
     public double? SizeOf(string vehicle, WheelSize size, int axle) => LookOf(vehicle).Of(size.Id, axle) ?? (FirstOf(vehicle) is { } r ? Have(r.Parts, size, axle).Value : null);
 
+    /// <summary>The wheels as they are, with an axle's further out and taller by metres than the game has them: what a converted car asks for.
+    /// Less than a centimetre is left alone.</summary>
+    public WheelLook Fitted(string vehicle, IReadOnlyList<WheelStance> stance)
+    {
+        var look = LookOf(vehicle);
+        if (FirstOf(vehicle) is not { } recipe) return look;
+        for (int axle = WheelCatalog.Front; axle <= WheelCatalog.Rear && axle < stance.Count; axle++)
+            foreach (var (id, more) in new[] { ("track", stance[axle].Out), ("size", stance[axle].Taller) })
+            {
+                var size = Catalog.Sizes.First(s => s.Id == id);
+                var have = Have(recipe.Parts, size, axle);
+                if (have.Fixed != null) continue;
+                look = look.With(id, axle, Math.Abs(more) < 0.01 ? null : size.Nearest(axle, Math.Clamp((have.Value ?? 0) + more, size.Min, size.Max))?.Value ?? 0);
+            }
+        return look;
+    }
+
     private (double? Value, WheelOption? Fixed) Have(uint[] parts, WheelSize size, int axle)
     {
         double? sum = null, own = null, both = null;
@@ -466,11 +483,13 @@ public sealed class WheelMod
     public async Task SaveAsync()
     {
         if (File.Exists(XmlIn(Folder))) await DropXmlAsync();
+        // what is changed while this is written stays unsaved
+        var looks = Looks;
         var changes = VehicleChanges.Open(Folder);
         await Task.Run(() => Write(Folder, changes, Looks.Keys.Union(_read.Keys).Where(IsUnsaved)));
         await changes.SaveAsync();
-        _saved = _at;
-        _read = new(Looks);
+        _saved = ReferenceEquals(looks, Looks) ? _at : -1;
+        _read = new(looks);
     }
 
     /// <summary>Whether a vehicle's wheels are changed and not saved so yet.</summary>

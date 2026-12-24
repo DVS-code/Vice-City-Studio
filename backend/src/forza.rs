@@ -1033,7 +1033,29 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         .collect();
     // one size for all: the converter takes their mean, and an arch that covers its wheel says little
     radii.sort_by(f32::total_cmp);
-    let radius = radii.get(radii.len() / 2).copied();
+    let mut radius = radii.get(radii.len() / 2).copied();
+    // how wide the arches are says it better, where they can be told: some cars' wheels hang far under theirs (the HSV GTS by 20 cm), and go
+    // up into them
+    let (upright, idx): (Vec<Vec<[f32; 3]>>, Vec<&[u32]>) =
+        sets.iter().filter(|s| worn(s.0)).flat_map(|s| s.1).filter(|((_, look), _)| *look == "Paint").map(|(_, s)| (s.pos.iter().map(|p| [p[0], p[2], p[1]]).collect(), &s.idx[..])).unzip();
+    let body: Vec<(&[[f32; 3]], &[u32])> = upright.iter().map(|p| &p[..]).zip(idx).collect();
+    if let Some((_, _, arches)) = bbox(upright.iter().flatten()).and_then(|all| crate::car_convert::wheels::arches_of(&body, all)) {
+        let over = |z: f32| arches.iter().min_by(|a, b| (a.at - z).abs().total_cmp(&(b.at - z).abs())).filter(|a| (a.at - z).abs() < 0.12);
+        let tyre = arches[0].tyre().min(arches[1].tyre());
+        if wheels.values().all(|(m, _)| over(m[3][2]).is_some()) && (0.26..0.46).contains(&tyre) {
+            radius = Some(tyre);
+            for (m, _) in wheels.values_mut() {
+                let top = over(m[3][2]).map_or(0.0, |a| a.top);
+                if top - m[3][1] - tyre > 0.1 {
+                    m[3][1] = top - tyre - 0.06;
+                }
+            }
+        }
+    }
+    // and no car's tyres are larger than this beside it (the Aventador's arches are measured at their liners' far edge)
+    let at = |f: fn(f32, f32) -> f32, from: f32| wheels.values().map(|(m, _)| m[3][2]).fold(from, f);
+    let base = at(f32::max, f32::MIN) - at(f32::min, f32::MAX);
+    radius = radius.map(|r| if base > 1.0 && r > 0.15 * base { 0.13 * base } else { r });
     let shapes = sets.entry(None).or_default();
     for (at, (matrix, entry)) in &wheels {
         let (radius, width) = (radius.unwrap(), 0.24);

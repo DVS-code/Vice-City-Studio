@@ -137,7 +137,7 @@ public sealed partial class PartsPage
         if (_project is not { } project || _vehicle is not { } vehicle) return;
         // a converted car is in no other tool before it is saved
         if (project.IsConverted && _folder == null) return;
-        CarUpgrades.Put(vehicle.Name, project.IsConverted ? _folder : null, Fitted(), _savedAs != null);
+        CarUpgrades.Put(vehicle.Name, project.IsConverted ? _folder : null, Fitted(), SavedAs != null);
     }
 
     private FittedUpgrades? Fitted()
@@ -171,7 +171,7 @@ public sealed partial class PartsPage
     /// <summary>Reads the models that are on and haven't been drawn yet; then shows them.</summary>
     private async Task ReadFittedAsync()
     {
-        if (_reading || _busy || _project is not { } project) return;
+        if (_reading || Held || _project is not { } project) return;
         var todo = project.Parts.Where(p => p.Option != null && _fitted.Contains(p.Option) && !p.Hidden && ShapeOf(p) == null && !_unread.Contains(ShapeKey(p))).ToList();
         if (todo.Count == 0) return;
         _reading = true;
@@ -179,17 +179,13 @@ public sealed partial class PartsPage
         SetBusy("Fitting it…");
         try
         {
-            foreach (var p in todo)
+            foreach (var (p, ex) in await ShapesAsync(todo))
             {
-                try { await ReadShapeAsync(p); }
-                catch (Exception ex)
-                {
-                    App.Log($"upgrades: {p.Label}: {ex}");
-                    _unread.Add(ShapeKey(p));
-                    wrong.Add($"{p.Label}: {ex.Message}");
-                }
-                if (_project != project) return;
+                App.Log($"upgrades: {p.Label}: {ex}");
+                _unread.Add(ShapeKey(p));
+                wrong.Add($"{p.Label}: {ex.Message}");
             }
+            if (_project != project) return;
         }
         finally
         {
@@ -322,7 +318,7 @@ public sealed partial class PartsPage
     /// <summary>Fits an option, or an upgrade, to the car in the view, and picks it; with null the slot is as the car has it.</summary>
     private void Wear(uint slot, string? key)
     {
-        if (_project == null || _busy) return;
+        if (_project == null || Held) return;
         (_slot, _upgrade) = (slot, key);
         _unread.Clear();
         if (key == null) _worn.Remove(slot);
@@ -471,14 +467,14 @@ public sealed partial class PartsPage
 
     private void PutInto(string spare, CarOption option)
     {
-        if (_project == null || _busy) return;
+        if (_project == null || Held) return;
         _project.Fit(spare, option);
         Picked(option.Slot, option.Key);
     }
 
     private void Swap_Click(object sender, RoutedEventArgs e)
     {
-        if (_project == null || _busy || _upgrade is not { } key) return;
+        if (_project == null || Held || _upgrade is not { } key) return;
         _project.Swap(key, BodyBone());
         FillBones();
         // the car has it on now: seen without what went into the option
@@ -492,14 +488,14 @@ public sealed partial class PartsPage
     /// <summary>Fits what was just changed and picks it.</summary>
     private void Picked(uint slot, string key)
     {
-        _savedAs = null;
+        SavedAs = null;
         ResultBar.IsOpen = false;
         Wear(slot, key);
     }
 
     private void ResetUpgrade()
     {
-        if (_project == null || _busy || _upgrade is not { } key) return;
+        if (_project == null || Held || _upgrade is not { } key) return;
         if (OptionOf(key) is { } option) _project.Restock(option);
         else _project.Change(In(key).Select(p => p.Id).ToList(), p => p with { Pose = PartPose.None });
         Picked(_slot!.Value, key);

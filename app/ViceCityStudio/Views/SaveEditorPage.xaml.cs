@@ -133,6 +133,8 @@ public sealed partial class SaveEditorPage : Page
         _items = _stats = null;
         _section = null;
         _logs.Clear();
+        _typed.Clear();   // typed for the save that was open
+        _allowOver = null;
         SlotBar.Children.Clear();
         SaveBadge.Content = null;
         if (_info == null)
@@ -363,11 +365,27 @@ public sealed partial class SaveEditorPage : Page
         box?.Say(text);
     }
 
+    /// <summary>Values typed on a tab and not applied yet, by box: they are there again when the tab is.</summary>
+    private readonly Dictionary<string, Dictionary<string, double>> _typed = new();
+
+    private void KeepTyped(string tab, string key, NumberBox box)
+    {
+        double was = box.Value;
+        if (_typed.GetValueOrDefault(tab)?.TryGetValue(key, out var typed) == true) box.Value = Math.Min(typed, box.Maximum);
+        box.ValueChanged += (_, _) =>
+        {
+            if (!_typed.TryGetValue(tab, out var all)) _typed[tab] = all = new();
+            if (double.IsNaN(box.Value) || box.Value == was) all.Remove(key);
+            else all[key] = box.Value;
+        };
+    }
+
     /// <summary>Sends an edit, shows what it did and reads the tab again.</summary>
     private Task EditAsync(string path, object body, string log, string done) => Try(async () =>
     {
         var reply = await SaveTool.PostAsync(path, body);
         SetLog(log, reply.Log());
+        _typed.Remove(log);
         _items = _stats = null;
         _section = null;
         await UpdateChangesAsync();

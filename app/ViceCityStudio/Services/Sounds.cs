@@ -91,7 +91,12 @@ public sealed record CarTune(string Car, double? Turbo = null, bool Clear = fals
 public sealed record TurboLevel(double Volume, double Own);
 
 /// <summary>What can be set of a car's sound: its turbo (null: the game has none for it), and how many unused turbos the game has to give to cars.</summary>
-public sealed record SoundSetUp(List<TurboLevel>? Turbo, int Spares);
+/// <c>Forza</c>: how much louder a whistle from Forza is made; <c>Most</c>: the loudest a turbo can be (decibels).
+public sealed record SoundSetUp(List<TurboLevel>? Turbo, int Spares, double Forza = 0, double Most = 0)
+{
+    /// <summary>How loud the game plays a whistle from Forza that is set <paramref name="more"/> decibels louder; null: the car has no turbo.</summary>
+    public double? Whistle(double more) => Turbo is { Count: > 0 } t ? Math.Min(t[^1].Volume + t[^1].Own + Forza + more, Most) : null;
+}
 
 /// <summary>The sounds of the game's cars (gta6ts-core, sounds.rs).</summary>
 public static class Sounds
@@ -129,19 +134,30 @@ public static class Sounds
         return Looks[r.Key] = Look(file, await RunAsync("Reading the recording", null, "sound-wav", "--bank", r.Bank, "--id", r.Id, "--out", file));
     }
 
-    /// <summary>The recordings a vehicle's engine is heard with: the mod's in <paramref name="folder"/> (a converted car's), or the game's. Null: it has none.</summary>
-    public static async Task<EngineRecordings?> EngineAsync(string vehicle, string? folder)
+    /// <summary>The recordings a vehicle's engine is heard with in the game: the mod's in <paramref name="folder"/> (a converted car's), or the game's. Null: it has none.
+    /// <paramref name="exhaust"/>: with one of the game's exhaust upgrades, 1 to 3; 0: as it comes.</summary>
+    public static async Task<EngineRecordings?> EngineAsync(string vehicle, string? folder, int exhaust = 0)
     {
         var output = Path.Combine(Folder, $"engine-{Guid.NewGuid():N}");
         try
         {
-            var args = new List<string> { "sound-engine", "--car", vehicle, "--out", output };
+            var args = new List<string> { "sound-engine", "--car", vehicle, "--out", output, "--level", $"{exhaust}" };
             if (folder != null) args.AddRange(new[] { "--mod", folder });
             var node = await RunAsync("Reading the engine's sound", null, args.ToArray());
             var parts = node["parts"]!.AsArray();
             bool changed = node["swapped"]!.GetValue<bool>() || parts.Any(p => p!["changed"]!.GetValue<bool>());
             var files = parts.Select(p => (p!["role"]!.GetValue<string>(), p["file"]!.GetValue<string>())).ToList();
-            return await Task.Run(() => EngineRecordings.Read(files, changed));
+            var heard = await Task.Run(() => EngineRecordings.Read(files, changed));
+            // Forza's whistle is in the game too when the mod has it; its valve is in the recordings
+            var car = folder == null ? null : EngineSounds.SoundsOf(folder, vehicle);
+            if (heard != null && car != null && SoundEdits.TuneOf(folder!, car) is { Whistle: { } whistle } tune)
+                try
+                {
+                    var (file, of) = (await BlowOff.WhistleAsync(whistle), await SetUpAsync(car));
+                    if (of.Whistle(tune.Turbo ?? 0) is { } loud) await Task.Run(() => heard.Boost(file, Array.Empty<string[]>(), loud));
+                }
+                catch (ToolException ex) { App.Log($"whistle {whistle}: {ex.Message}"); }
+            return heard;
         }
         finally
         {
@@ -202,11 +218,11 @@ public static class Sounds
 
     /// <summary>The changed files, laid out like the game under <paramref name="output"/>, and which spare turbo each car got.
     /// <paramref name="taken"/>: those of other mods.</summary>
-    public static async Task<(List<string> Files, Dictionary<string, string> Spares)> BuildAsync(IEnumerable<SoundSwap> swaps, IEnumerable<SoundChange> sounds, IEnumerable<CarTune> tunes, IEnumerable<string> taken, string output)
+    public static async Task<(List<string> Files, Dictionary<string, string> Spares)> BuildAsync(IEnumerable<SoundSwap> swaps, IEnumerable<SoundChange> sounds, IEnumerable<CarTune> tunes, double pops, IEnumerable<string> taken, string output)
     {
         Directory.CreateDirectory(output);
         var plan = Path.Combine(output, "plan.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes = await Task.WhenAll(tunes.Select(BlowOff.PlanAsync)), taken }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes = await Task.WhenAll(tunes.Select(BlowOff.PlanAsync)), pops, taken }, Json));
         var made = await RunAsync("Writing the sounds", null, "sound-build", "--plan", plan, "--out", output);
         var spares = new Dictionary<string, string>();
         foreach (var t in made["tuned"]!.AsArray()) if (t!["spare"] is { } s) spares[t["car"]!.GetValue<string>()] = s.GetValue<string>();
@@ -224,13 +240,15 @@ public sealed class SoundEdits
         public List<SoundSwap> Swaps { get; init; } = new();
         public List<SoundChange> Sounds { get; init; } = new();
         public List<CarTune> Tunes { get; init; } = new();
+        /// <summary>The backfire's pops, in decibels over the game's.</summary>
+        public double Pops { get; init; }
         /// <summary>The game files this made: they go when they aren't wanted any more.</summary>
         public List<string> Files { get; init; } = new();
     }
 
-    private sealed record Moment(List<SoundSwap> Swaps, List<SoundChange> Sounds, List<CarTune> Tunes);
+    private sealed record Moment(List<SoundSwap> Swaps, List<SoundChange> Sounds, List<CarTune> Tunes, double Pops);
 
-    private Moment _now = new(new(), new(), new());
+    private Moment _now = new(new(), new(), new(), 0);
     private readonly Stack<Moment> _undo = new(), _redo = new();
 
     public event Action? Altered;
@@ -240,6 +258,16 @@ public sealed class SoundEdits
     public bool CanRedo => _redo.Count > 0;
     public IReadOnlyList<SoundSwap> Swaps => _now.Swaps;
     public IReadOnlyList<SoundChange> Changes => _now.Sounds;
+
+    /// <summary>How much louder than the game's the backfire's pops of every car are, in decibels (<see cref="BackfireLook.Loud"/>).</summary>
+    public double Pops
+    {
+        get => _now.Pops;
+        set { if (value != _now.Pops) Go(_now with { Pops = value }, true); }
+    }
+
+    /// <summary>What a mod sets of a car's sound, or null.</summary>
+    public static CarTune? TuneOf(string folder, string car) => Read(folder).Tunes.FirstOrDefault(t => t.Car == car);
 
     /// <summary>What is set of a car's sound besides its recordings.</summary>
     public CarTune Tune(string car) => _now.Tunes.FirstOrDefault(t => t.Car == car) ?? new(car);
@@ -330,7 +358,7 @@ public sealed class SoundEdits
     public void Load(string folder)
     {
         var kept = Read(folder);
-        _now = new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList());
+        _now = new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList(), kept.Pops);
         _undo.Clear();
         _redo.Clear();
         Unsaved = false;
@@ -354,12 +382,12 @@ public sealed class SoundEdits
             files.Add(file);
         }
         var tunes = now.Tunes;
-        if (now.Swaps.Count > 0 || make.Count > 0 || tunes.Count > 0)
+        if (now.Swaps.Count > 0 || make.Count > 0 || tunes.Count > 0 || now.Pops != 0)
         {
             var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"build-{Guid.NewGuid():N}");
             try
             {
-                var (made, spares) = await Sounds.BuildAsync(now.Swaps, make, tunes, TakenTurbos(tunes), output);
+                var (made, spares) = await Sounds.BuildAsync(now.Swaps, make, tunes, now.Pops, TakenTurbos(tunes), output);
                 tunes = tunes.Select(t => t with { Spare = spares.GetValueOrDefault(t.Car) }).ToList();
                 foreach (var f in made)
                 {
@@ -378,7 +406,7 @@ public sealed class SoundEdits
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
-        if (files.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Files = files }, Outfits.Json));
+        if (files.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Pops = now.Pops, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
         Unsaved = !ReferenceEquals(now, _now);
         if (!Unsaved) _now = now with { Tunes = tunes };

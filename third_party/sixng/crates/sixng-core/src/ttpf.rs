@@ -641,14 +641,21 @@ fn readable(store: &Ttpf, t: &TtpfTex) -> Result<(Vec<u8>, u32)> {
 }
 
 /// What `write_png` returns, without writing the PNG (VCS change, for the map: see VCS-CHANGES.md): the path the PNG
-/// would have, and its stats, from those saved before or else from the same mip `write_png` decodes (saved as
-/// `<hash>.json`, alone). The PNG is not there unless an export wrote it before: who needs the picture itself writes it
+/// would have, and its stats, from those saved before or else from the same mip `write_png` decodes (kept in memory
+/// and in one file for all, [`Linked`]). The PNG is not there unless an export wrote it before: who needs the picture itself writes it
 /// with `write_png`. (Stats from a smaller mip were tried: on 70 of 2,654 textures they flipped the alpha decision,
 /// and reading the store, not decoding, is what takes the time.)
 pub fn link_png(store: &Ttpf, t: &TtpfTex, dir: &Path) -> Result<(PathBuf, PngStats)> {
     let p = dir.join(format!("{:016x}.png", t.hash));
+    let linked = Linked::of(dir);
+    // Two threads may work out the same one (one in ten did): waiting for each other would hang, since a thread of the
+    // pool takes up another model while its decoder waits for the pool.
+    if let Some(st) = lock(&linked.known).get(&t.hash) {
+        return Ok((p, st.clone()));
+    }
     let js = dir.join(format!("{:016x}.json", t.hash));
     if let Some(st) = saved_stats(store, t, &js) {
+        lock(&linked.known).insert(t.hash, st.clone());
         return Ok((p, st));
     }
     let (data, mip) = readable(store, t)?;
@@ -656,13 +663,56 @@ pub fn link_png(store: &Ttpf, t: &TtpfTex, dir: &Path) -> Result<(PathBuf, PngSt
     let mut st = stats(&rgba, w, h);
     st.mip = mip;
     st.mips = Some(t.mips());
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{:016x}.{:?}.tmp.json", t.hash, std::thread::current().id()).replace(['(', ')'], ""));
-    std::fs::write(&tmp, serde_json::to_vec(&st)?)?;
-    if std::fs::rename(&tmp, &js).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if lock(&linked.known).insert(t.hash, st.clone()).is_none() {
+        linked.keep(dir, t.hash, &st)?;
     }
     Ok((p, st))
+}
+
+/// The stats [`link_png`] worked out in one folder of PNGs: in memory, and a line each in `linked.jsonl` there. A file for
+/// each texture took a seventh of the time of a new place in the map (VCS change).
+struct Linked {
+    known: std::sync::Mutex<HashMap<u64, PngStats>>,
+    file: std::sync::Mutex<Option<File>>,
+}
+
+/// The lock, also after a thread that held it failed: what these guard is whole at any time.
+fn lock<T>(of: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+impl Linked {
+    fn of(dir: &Path) -> std::sync::Arc<Linked> {
+        type All = HashMap<PathBuf, std::sync::Arc<Linked>>;
+        static ALL: std::sync::OnceLock<std::sync::Mutex<All>> = std::sync::OnceLock::new();
+        let mut all = lock(ALL.get_or_init(Default::default));
+        if let Some(linked) = all.get(dir) {
+            return std::sync::Arc::clone(linked);
+        }
+        // a line cut short, or two written into each other, is left out: that texture is worked out again
+        let text = std::fs::read(dir.join("linked.jsonl")).unwrap_or_default();
+        let known = text
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<(String, PngStats)>(line).ok())
+            .filter_map(|(hash, st)| Some((u64::from_str_radix(&hash, 16).ok()?, st)))
+            .collect();
+        let linked = std::sync::Arc::new(Linked { known: std::sync::Mutex::new(known), file: std::sync::Mutex::new(None) });
+        all.insert(dir.to_path_buf(), std::sync::Arc::clone(&linked));
+        linked
+    }
+
+    fn keep(&self, dir: &Path, hash: u64, st: &PngStats) -> Result<()> {
+        use std::io::Write;
+        // in front of the line too: one cut short before it doesn't take this one with it
+        let line = format!("\n{}\n", serde_json::to_string(&(format!("{hash:016x}"), st))?);
+        let mut file = lock(&self.file);
+        if file.is_none() {
+            std::fs::create_dir_all(dir)?;
+            *file = Some(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("linked.jsonl"))?);
+        }
+        file.as_mut().context("no file")?.write_all(line.as_bytes())?;
+        Ok(())
+    }
 }
 
 /// Decode mip 0 of a texture to `<dir>/<hash>.png` (plus a `.json` with

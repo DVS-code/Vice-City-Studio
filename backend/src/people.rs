@@ -91,6 +91,15 @@ impl People {
         hairlink::get(&self.work, &self.archive, &self.index.entries).map_err(|e| anyhow!(e))
     }
 
+    /// Makes what the first character with outfits would: which strands belong to which style, and the models of the pieces that name none.
+    pub(crate) fn prepare(game: &Path, work: &Path) -> Result<()> {
+        let people = Self::open(game, work)?;
+        characters::prepare_outfits(game, work, |_, _| {})?;
+        people.hair()?;
+        pedlook::asset_drawables(&people.archive, &people.index).map_err(|e| anyhow!(e))?;
+        Ok(())
+    }
+
     /// Where the finest copy of every model is. Most are stored three times under one name, the last of them for far away.
     pub(crate) fn best(&self) -> HashMap<String, u64> {
         best(self.index.entries.iter().filter(|e| e.rtype.as_deref() == Some("dr")).filter_map(|e| Some((e.name.as_ref()?.to_ascii_lowercase(), e.usize, e.off))))
@@ -532,6 +541,71 @@ fn stand_ins(links: &hairlink::HairLinks, marker: &str) -> Vec<hairlink::Link> {
         }
     }
     out.into_iter().cloned().collect()
+}
+
+/// Points in cells of a centimetre, to find the nearest one of thousands (a beard asks for each of its strands: 7 s when every
+/// point was looked at).
+struct Nearest {
+    points: Vec<V3>,
+    cells: HashMap<[i32; 3], Vec<u32>>,
+    /// The lowest and highest cell with a point.
+    box_: ([i32; 3], [i32; 3]),
+}
+
+impl Nearest {
+    const CELL: f32 = 0.01;
+
+    fn cell(q: &V3) -> [i32; 3] {
+        q.map(|x| (x / Self::CELL).floor() as i32)
+    }
+
+    fn new(points: Vec<V3>) -> Nearest {
+        let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+        let mut box_ = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (i, q) in points.iter().enumerate() {
+            let c = Self::cell(q);
+            cells.entry(c).or_default().push(i as u32);
+            box_ = ([0, 1, 2].map(|k| box_.0[k].min(c[k])), [0, 1, 2].map(|k| box_.1[k].max(c[k])));
+        }
+        Nearest { points, cells, box_ }
+    }
+
+    /// The number of the point nearest to `q`, the first of those as near.
+    fn to(&self, q: &V3) -> Option<usize> {
+        let c = Self::cell(q);
+        // the first ring of cells around `q` that can have a point, and the last
+        let first = (0..3).map(|k| (self.box_.0[k].saturating_sub(c[k])).max(c[k].saturating_sub(self.box_.1[k])).max(0)).max()?;
+        let last = (0..3).map(|k| (c[k].saturating_sub(self.box_.0[k])).max(self.box_.1[k].saturating_sub(c[k])).max(0)).max()?;
+        if self.points.is_empty() {
+            return None;
+        }
+        // so far off that rings take longer than looking at all
+        if last > 60 {
+            return (0..self.points.len()).min_by(|a, b| dist2(&self.points[*a], q).total_cmp(&dist2(&self.points[*b], q)));
+        }
+        let mut best: Option<(f32, u32)> = None;
+        for r in first..=last {
+            // nothing in this ring is nearer than its inner side
+            if best.is_some_and(|b| b.0 < ((r - 1).max(0) as f32 * Self::CELL).powi(2)) {
+                break;
+            }
+            for x in -r..=r {
+                for y in -r..=r {
+                    // inside the ring only its two ends
+                    let step = if x.abs() == r || y.abs() == r { 1 } else { (2 * r).max(1) };
+                    for z in (-r..=r).step_by(step as usize) {
+                        for &i in self.cells.get(&[c[0] + x, c[1] + y, c[2] + z]).into_iter().flatten() {
+                            let at = (dist2(&self.points[i as usize], q), i);
+                            if best.is_none_or(|b| at.0 < b.0 || at.0 == b.0 && at.1 < b.1) {
+                                best = Some(at);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1 as usize)
+    }
 }
 
 /// How much of the skin's colour hair cut this short takes on (`l01`, `l02`, ... in its name). Jason's crop (`l02`) is three times as light
@@ -1763,8 +1837,9 @@ impl Glb {
                 continue;
             }
             // how far a point stands off the face, and which way that is
+            let points = Nearest::new(near.iter().map(|s| s.0).collect());
             let off = |q: &V3| -> Option<(f32, V3)> {
-                let (at, n) = near.iter().min_by(|a, b| dist2(&a.0, q).total_cmp(&dist2(&b.0, q)))?;
+                let (at, n) = near[points.to(q)?];
                 Some(((0..3).map(|k| (q[k] - at[k]) * n[k]).sum::<f32>(), *n))
             };
             let mut moved = false;
@@ -2341,6 +2416,27 @@ fn is_skin(part: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_nearest_point_is_the_one_a_look_at_all_finds() {
+        let mut seed = 7u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 10_000) as f32 / 10_000.0
+        };
+        let points: Vec<V3> = (0..600).map(|_| [next() * 0.12, next() * 0.2, (next() * 20.0).floor() * 0.005]).collect();
+        let near = Nearest::new(points.clone());
+        for i in 0..400 {
+            // some of them far outside
+            let wide = if i % 4 == 0 { 1.5 } else { 0.2 };
+            let q = [next() * wide - 0.03, next() * wide - 0.03, next() * wide - 0.03];
+            let all = (0..points.len()).min_by(|a, b| dist2(&points[*a], &q).total_cmp(&dist2(&points[*b], &q)));
+            assert_eq!(near.to(&q), all, "{q:?}");
+        }
+        assert_eq!(Nearest::new(Vec::new()).to(&[0.0; 3]), None);
+    }
 
     /// A GLB of one triangle of the drawable `part`.
     fn triangle(part: &str, height: f32, material: Value) -> Glb {

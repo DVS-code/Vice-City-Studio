@@ -71,9 +71,12 @@ public sealed partial class TextureEditorPage : Page
         await OpenAsync(row.Path, ask: true);
     }
 
+    private int _opens;
+
     private async Task<bool> OpenAsync(string entry, bool ask)
     {
         if (_file?.Entry.Equals(entry, StringComparison.OrdinalIgnoreCase) == true) return true;
+        var open = ++_opens;
         if (ask && _view?.Changed == true && !await App.ConfirmAsync("Open another texture file?", "Its unsaved changes are kept only when you save them first.", "Open"))
         {
             _opening = true;
@@ -84,13 +87,14 @@ public sealed partial class TextureEditorPage : Page
         if (!App.Settings.GameFolderValid) return false;
         BusyPanel.Visibility = Visibility.Visible;
         EmptyPanel.Visibility = Visibility.Collapsed;
-        BusyText.Text = $"Opening {Path.GetFileName(entry)}â€¦";
+        BusyText.Text = $"Opening {Path.GetFileName(entry)}…";
         try
         {
             var file = await GameFiles.OpenAsync(entry);
             if (file.Kind != FileKind.Textures) throw new ToolException($"{entry} is not a texture file.");
             var view = new TextureFileView(file);
             await view.LoadAsync();
+            if (open != _opens) return false; // another was picked meanwhile
             view.StateChanged += UpdateButtons;
             _file = file;
             _view = view;
@@ -109,7 +113,7 @@ public sealed partial class TextureEditorPage : Page
         }
         finally
         {
-            BusyPanel.Visibility = Visibility.Collapsed;
+            if (open == _opens) BusyPanel.Visibility = Visibility.Collapsed;
             EmptyPanel.Visibility = _view == null ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -141,7 +145,11 @@ public sealed partial class TextureEditorPage : Page
         UpdateButtons();
     }
 
-    private async void Reload_Click(object sender, RoutedEventArgs e) => await ReloadAsync();
+    private async void Reload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_view?.Changed == true && !await App.ConfirmAsync("Read the file again?", "Its unsaved changes are lost.", "Read again")) return;
+        await ReloadAsync();
+    }
 
     private void Undo_Click(object sender, RoutedEventArgs e) { _view?.Undo(); UpdateButtons(); }
 
@@ -151,6 +159,7 @@ public sealed partial class TextureEditorPage : Page
     {
         if (_file is not { } file || !await App.ConfirmAsync($"Back to the original {file.Name}?", "All your changes to this file are removed.", "Remove changes")) return;
         EditMod.Revert(file);
+        _file = null; // the same file, but read again
         await OpenAsync(file.Entry, ask: false);
     }
 

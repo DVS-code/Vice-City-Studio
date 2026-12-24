@@ -17,6 +17,7 @@
 use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS, INLINE_COLUMNS};
 use anyhow::{bail, ensure, Context, Result};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -238,8 +239,9 @@ fn file_chunks(bytes: &[u8], fmt: u8, compress: bool) -> Result<(Vec<u8>, Vec<u6
     // cuts a larger one there is not known; such a file is refused, not guessed at
     ensure!(fmt == 3 || bytes.len() <= CHUNK, "a file of {} bytes under a format-{fmt} chunk table: more than one chunk is not seen in the game's archives", bytes.len());
     let (mut out, mut table) = (Vec::new(), Vec::new());
-    for piece in bytes.chunks(CHUNK) {
-        let (codec, data) = pack(piece, compress)?;
+    let packed: Vec<_> = bytes.par_chunks(CHUNK).map(|piece| (piece, pack(piece, compress))).collect();
+    for (piece, packed) in packed {
+        let (codec, data) = packed?;
         push_chunk(&mut out, 0, &mut table, &data, piece.len(), codec, fmt)?;
     }
     Ok((out, table))
@@ -262,10 +264,11 @@ fn resource_chunks(bytes: &[u8], virt: usize, fmt: u8, compress: bool) -> Result
     block_chunks(virt, cap, &mut sizes);
     block_chunks(bytes.len() - virt, cap, &mut sizes);
     let (mut out, mut table, mut at) = (vec![0u8; LEAD], Vec::new(), 0);
-    for n in sizes {
-        let (codec, data) = pack(&bytes[at..at + n], compress)?;
-        push_chunk(&mut out, LEAD, &mut table, &data, n, codec, fmt)?;
-        at += n;
+    let pieces: Vec<&[u8]> = sizes.into_iter().map(|n| { at += n; &bytes[at - n..at] }).collect();
+    let packed: Vec<_> = pieces.par_iter().map(|p| pack(p, compress)).collect();
+    for (p, packed) in pieces.iter().zip(packed) {
+        let (codec, data) = packed?;
+        push_chunk(&mut out, LEAD, &mut table, &data, p.len(), codec, fmt)?;
     }
     Ok((out, table))
 }
@@ -294,20 +297,28 @@ struct Item {
 /// Whether `rebuild` would write `a` with `changes`: everything it does but write the data, so its
 /// refusals show without copying the archive.
 pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
-    plan(exe, a, changes).map(|_| ())
+    let (toc, items, runs, deps) = items_of(exe, a, changes, true)?;
+    lay_out(&toc, &a.header, &items, &runs, &deps, 0).map(|_| ())
 }
+
+/// Room left after the TOC of an archive that is a file of its own: with none, one more entry made `patch` give up, and the
+/// whole file (up to 77 GB) was written again. The game takes zeros there, as patched archives have them.
+const SPARE: usize = 1 << 20;
 
 /// The new TOC of `a` with `changes`, its items and where each goes.
 fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<Item>, Vec<u64>)> {
-    let (toc, items, runs, deps) = items_of(exe, a, changes)?;
-    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, &deps)?;
+    let (toc, items, runs, deps) = items_of(exe, a, changes, false)?;
+    // a file of its own is patched later, and its new TOC goes before the first entry
+    let spare = if a.base == 0 { SPARE } else { 0 };
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, &deps, spare)?;
     Ok((toc_bytes, items, offsets))
 }
 
 /// What `a` with `changes` holds: its old TOC (as the items' arrays name it), the items, the runs of its
 /// arrays and what `VCSDEP` tags add.
 type Planned = (Vec<u8>, Vec<Item>, Vec<(u64, usize, usize)>, Deps);
-fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<Planned> {
+/// `dry`: nothing is written, so nothing is compressed that does not have to be.
+fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>, dry: bool) -> Result<Planned> {
     let (toc, raws) = a.raw_toc(exe)?;
     let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
@@ -386,6 +397,12 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<Planned> {
         }
     }
     let mut items = Vec::new();
+    // the new contents, packed all at once below: where each goes, and what `new_item` takes
+    let mut jobs: Vec<(usize, u64, RawValues, Change, Form, u64)> = Vec::new();
+    let later = |items: &mut Vec<Item>, jobs: &mut Vec<_>, raw: RawValues, c: Change, form: Form, align: u64| {
+        jobs.push((items.len(), c.name, raw, c, form, align));
+        items.push(Item { raw: Vec::new(), src: Ok((0, 0)), size: 0, ty: None, align });
+    };
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
     // of each type stored as resources, the location of its first entry: what a new one starts from
@@ -424,7 +441,7 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<Planned> {
                 if let Some(want) = wants.get(&(e.name, e.ty)) {
                     own_deps(&mut raw, want, &toc, &runs, &index_of, &mut deps).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?;
                 }
-                items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?)
+                later(&mut items, &mut jobs, raw, c, form, align);
             }
         }
     }
@@ -454,7 +471,7 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<Planned> {
                     own_deps(&mut raw, want, &toc, &runs, &index_of, &mut deps).with_context(|| format!("{}: entry {name:016x}", a.label))?;
                 }
                 let form = Form::Resource(*fmt);
-                items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
+                later(&mut items, &mut jobs, raw, c, form, 0x1000);
                 continue;
             }
             // never a deflate stream: the archive's own chunk table format instead
@@ -468,7 +485,15 @@ fn items_of(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<Planned> {
         // a location record of the archive's own kind; its fields are filled in at layout
         let loc = if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
-        items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
+        later(&mut items, &mut jobs, raw, c, form, 0x1000);
+    }
+    let packed: Vec<_> = jobs.into_par_iter().map(|(i, name, raw, mut c, form, align)| {
+        // (a deflate stream must shrink: that is found by trying)
+        c.raw |= dry && !matches!(form, Form::Deflate);
+        (i, name, new_item(raw, c, form, &has, align))
+    }).collect();
+    for (i, name, item) in packed {
+        items[i] = item.with_context(|| format!("{}: entry {name:016x}", a.label))?;
     }
     if let Some(x) = deps.extra.iter_mut().find(|x| x.0 == COL_DEPS) { x.1.resize(align(x.1.len(), 8), 0); }
     Ok((toc, items, runs, deps))
@@ -500,7 +525,7 @@ pub struct Patch {
 pub fn patch(exe: &Exe, a: &Archive, changes: Vec<Change>, len: u64) -> Result<Option<Patch>> {
     ensure!(a.base == 0, "{}: a nested archive is not patched in place", a.label);
     ensure!(a.header.raw[0x2E] == 0, "{}: its TOC is encrypted, so it is not one vicerpf wrote", a.label);
-    let (toc, items, runs, deps) = items_of(exe, a, changes)?;
+    let (toc, items, runs, deps) = items_of(exe, a, changes, false)?;
     let h = &a.header;
     let cols = columns_of(&toc, h);
     let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
@@ -531,14 +556,14 @@ pub fn patch(exe: &Exe, a: &Archive, changes: Vec<Change>, len: u64) -> Result<O
     Ok(Some(Patch { toc: t, at: start, data, room, dead: (start + (at - start)).saturating_sub(live) }))
 }
 
-/// Header and TOC for `items`, and where each goes: right after the TOC, each at its alignment.
-fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)], deps: &Deps) -> Result<(Vec<u8>, Vec<u64>)> {
+/// Header and TOC for `items`, and where each goes: `spare` bytes after the TOC, each at its alignment.
+fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)], deps: &Deps, spare: usize) -> Result<(Vec<u8>, Vec<u64>)> {
     let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
     // column descriptors as they are
     let cols = columns_of(toc, h);
     // the TOC's size does not depend on the offsets: lay it out once with zeros, then for real
     let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs, deps)?;
-    let mut at = align(probe.len(), 16) as u64;
+    let mut at = align(probe.len() + spare, 16) as u64;
     let mut offsets = vec![0u64; items.len()];
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by_key(|&i| match &items[i].src { Ok((o, _)) => (0, *o), Err(_) => (1, i as u64) });
@@ -564,20 +589,59 @@ pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write
     let mut src = std::fs::File::open(&a.path)?;
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by_key(|&i| offsets[i]);
-    for i in order {
-        ensure!(offsets[i] >= pos, "layout error: entry at 0x{:X} before 0x{pos:X}", offsets[i]);
-        out.write_all(&vec![0u8; (offsets[i] - pos) as usize])?;
-        match &items[i].src {
-            Ok((off, len)) => {
-                src.seek(SeekFrom::Start(a.base + off))?;
-                let n = std::io::copy(&mut (&mut src).take(*len), out)?;
-                ensure!(n == *len, "{}: short read", a.label);
+    // one thread reads while this one writes, 4 MB at a time
+    const BLOCK: usize = 4 << 20;
+    std::thread::scope(|s| {
+        let (give, take) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+        let (order, items, offsets) = (&order, &items, &offsets);
+        let reads = s.spawn(move || -> Result<()> {
+            let mut block: Vec<u8> = Vec::with_capacity(BLOCK);
+            // what is left of a block that is full goes to the writer; it has stopped when it takes no more
+            let full = |block: &mut Vec<u8>| block.len() < BLOCK || give.send(std::mem::replace(block, Vec::with_capacity(BLOCK))).is_ok();
+            // where the file is read next: entries that lie one after another need no seek
+            let mut at = None;
+            for &i in order {
+                ensure!(offsets[i] >= pos, "layout error: entry at 0x{:X} before 0x{pos:X}", offsets[i]);
+                let mut gap = (offsets[i] - pos) as usize;
+                while gap > 0 {
+                    let n = gap.min(BLOCK - block.len());
+                    block.resize(block.len() + n, 0);
+                    gap -= n;
+                    if !full(&mut block) { return Ok(()); }
+                }
+                match &items[i].src {
+                    Ok((off, len)) => {
+                        let from = a.base + off;
+                        if at != Some(from) { src.seek(SeekFrom::Start(from))?; }
+                        let mut left = *len;
+                        while left > 0 {
+                            let (n, had) = (left.min((BLOCK - block.len()) as u64) as usize, block.len());
+                            block.resize(had + n, 0);
+                            src.read_exact(&mut block[had..]).with_context(|| format!("{}: short read", a.label))?;
+                            left -= n as u64;
+                            if !full(&mut block) { return Ok(()); }
+                        }
+                        at = Some(from + len);
+                    }
+                    Err(bytes) => for b in bytes.chunks(BLOCK) {
+                        block.extend_from_slice(b);
+                        if !full(&mut block) { return Ok(()); }
+                    }
+                }
+                pos = offsets[i] + stored_len(&items[i]);
             }
-            Err(bytes) => out.write_all(bytes)?,
+            let _ = give.send(block);
+            Ok(())
+        });
+        let mut wrote = Ok(());
+        for b in &take {
+            wrote = out.write_all(&b);
+            if wrote.is_err() { break; }
         }
-        pos = offsets[i] + stored_len(&items[i]);
-    }
-    Ok(())
+        drop(take);
+        reads.join().map_err(|_| anyhow::anyhow!("{}: reading it failed", a.label))??;
+        Ok(wrote?)
+    })
 }
 
 fn stored_len(it: &Item) -> u64 {
@@ -587,7 +651,7 @@ fn stored_len(it: &Item) -> u64 {
 /// An entry with new contents, stored in `form` (the form of the entry they replace): its values with
 /// the cipher and the trailer digest dropped and the chunk table replaced. `Change::raw` asks for no
 /// compression: every chunk stored as it is.
-fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool, alignment: u64) -> Result<Item> {
+fn new_item(mut raw: RawValues, c: Change, form: Form, has: &(dyn Fn(u64) -> bool + Sync), alignment: u64) -> Result<Item> {
     let size = c.bytes.len() as u64;
     // the cipher (new contents are not encrypted), the chunk table (written below) and the digest (of
     // the old contents) go; every other column stays, e.g. 0x90456C0FBC4D5746, which the game reads at
@@ -1141,7 +1205,7 @@ mod tests {
         }
         let runs: Vec<_> = runs.iter().map(|r| (r.0, base + r.1, base + r.2)).collect();
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
-        let (mut f, offs) = lay_out(&toc, &h, &items, &runs, &Deps::default()).unwrap();
+        let (mut f, offs) = lay_out(&toc, &h, &items, &runs, &Deps::default(), 0).unwrap();
         for (it, &o) in items.iter().zip(&offs) {
             let Err(b) = &it.src else { panic!("new contents") };
             f.resize(f.len().max(o as usize + b.len()), 0);
@@ -1427,7 +1491,7 @@ mod tests {
         let sizes = [0x800usize, 0x900, 0x100, 0x600, 0x2000, 0x10];
         let mut items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
         items[5].align = 0x8000; // an entry's own alignment is kept
-        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[], &Deps::default()).unwrap();
+        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[], &Deps::default(), 0).unwrap();
         for (&o, &n) in offs.iter().zip(&sizes) {
             assert!(o % 0x1000 == 0 || o % 0x1000 + n as u64 <= 0x1000, "0x{n:X} bytes at 0x{o:X}");
         }

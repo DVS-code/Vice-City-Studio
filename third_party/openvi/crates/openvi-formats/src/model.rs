@@ -116,11 +116,11 @@ pub(crate) fn stale(output: &Path, inputs: &[PathBuf]) -> bool {
         .any(|changed| changed > built)
 }
 
-/// Export options: PNG textures (textures embedded in models included), nothing else.
+/// Export options: PNG textures (textures embedded in models included), nothing else (`lean`: VCS change).
 pub(crate) fn options(out: &Path, force: bool) -> Result<ExportOptions> {
     Ok(serde_json::from_value(json!({
         "out": out, "png": true, "dds": false, "raw": false, "force": force,
-        "skip_embedded_textures": false, "body_shape": [],
+        "skip_embedded_textures": false, "body_shape": [], "lean": true,
     }))?)
 }
 

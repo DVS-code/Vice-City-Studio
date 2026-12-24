@@ -75,7 +75,7 @@ public static class Community
                 var (status, body) = await AskAsync(HttpMethod.Post, "/api/device/token", null, Json(new JsonObject { ["device"] = device }), Short, stop);
                 if (status == HttpStatusCode.OK) return body!["token"]!.GetValue<string>();
             }
-            catch (HttpRequestException) { }   // the connection comes and goes; the code runs out by itself
+            catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !stop.IsCancellationRequested)) { }   // the connection comes and goes; the code runs out by itself
         }
     }
 

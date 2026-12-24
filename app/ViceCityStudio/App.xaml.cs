@@ -51,12 +51,15 @@ public partial class App : Application
     public static string LogPath => Path.Combine(AppSettings.DataFolder, "app.log");
 
     /// <summary>Appends a time-stamped line to the diagnostic log; never throws.</summary>
+    private static readonly object LogLock = new();
+
     public static void Log(string message)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
-            File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+            // two at once would lose one: the file is open for the other
+            lock (LogLock) File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
         }
         catch { }
     }
@@ -77,6 +80,18 @@ public partial class App : Application
             }
         }
         MainWindow = new MainWindow();
+        MainWindow.AppWindow.Closing += async (_, e) =>
+        {
+            if (_leaving || Closing() is not { } ask) return;
+            e.Cancel = true;
+            if (_asking) return;
+            _asking = true;
+            bool leave = await ConfirmAsync(ask.Title, ask.Text, "Close anyway", careful: true);
+            _asking = false;
+            if (!leave) return;
+            _leaving = true;
+            MainWindow.Close();
+        };
         MainWindow.Closed += (_, _) =>
         {
             SaveTool.Stop();
@@ -84,12 +99,49 @@ public partial class App : Application
             Services.GameIndex.Stop();
         };
         MainWindow.Activate();
+        _ = Task.Run(Services.GraphicsCards.Log);
+#if DEBUG
+        Log($"window after {(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds:0} ms");
+#endif
         // after the first frame: reading the game ahead never holds up the window
 #if DEBUG
         // a test that times the editors without it
         if (Environment.GetEnvironmentVariable("VCS_NO_INDEX") is not { Length: > 0 })
 #endif
         MainWindow.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Services.GameIndex.Start);
+    }
+
+    private bool _leaving, _asking;
+
+    /// <summary>What closing the window now would lose; null: nothing.</summary>
+    internal static (string Title, string Text)? Closing()
+    {
+        if (Vicerpf.Installing) return ("A mod is being installed", "Closing now leaves the install unfinished.");
+        var open = EditMod.Open.Values.Select(o => o()).OfType<string>().ToList();
+        return open.Count == 0 ? null : ("Close without saving?", $"These changes are not saved:\n{string.Join("\n", open)}");
+    }
+
+    /// <summary>Windows shows one dialog at a time: the next one waits for it.</summary>
+    private static readonly SemaphoreSlim Dialogs = new(1);
+
+    private static async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
+    {
+        await Dialogs.WaitAsync();
+        try
+        {
+            // a dialog of a page's own doesn't wait in line: it is let finish
+            for (int i = 0; ; i++)
+            {
+                try { return await dialog.ShowAsync(); }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException && i < 1200) { await Task.Delay(250); }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"dialog {dialog.Title}: {ex.Message}");
+            return ContentDialogResult.None;
+        }
+        finally { Dialogs.Release(); }
     }
 
     public static async Task ShowMessageAsync(string title, string message)
@@ -113,7 +165,7 @@ public partial class App : Application
             },
             CloseButtonText = "OK"
         };
-        try { await dialog.ShowAsync(); } catch { }
+        await ShowAsync(dialog);
     }
 
     public static async Task<bool> ConfirmAsync(string title, string message, string primary, bool careful = false)
@@ -135,6 +187,6 @@ public partial class App : Application
             CloseButtonText = "Cancel",
             DefaultButton = careful ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; } catch { return false; }
+        return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 }

@@ -52,11 +52,18 @@ public static class ModInstaller
     {
         var aside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(folder))!, $".deleting-{Guid.NewGuid():N}");
         Directory.Move(folder, aside);
-        // a link's own files are somewhere else, and stay
-        var all = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        if (!File.GetAttributes(aside).HasFlag(FileAttributes.ReparsePoint))
-            foreach (var f in new DirectoryInfo(aside).EnumerateFileSystemInfos("*", all).Where(f => f.Attributes.HasFlag(FileAttributes.ReadOnly)))
-                f.Attributes &= ~FileAttributes.ReadOnly;
+        Writable(new DirectoryInfo(aside));
+
+        // a link's own files are somewhere else, and stay (files kept by OneDrive are no links, though they are reparse points)
+        static void Writable(DirectoryInfo folder)
+        {
+            if (folder.LinkTarget != null) return;
+            foreach (var f in folder.EnumerateFileSystemInfos())
+            {
+                if (f.LinkTarget == null && f.Attributes.HasFlag(FileAttributes.ReadOnly)) f.Attributes &= ~FileAttributes.ReadOnly;
+                if (f is DirectoryInfo d) Writable(d);
+            }
+        }
         Directory.Delete(aside, true);
     }
 
@@ -142,8 +149,10 @@ public static class ModInstaller
             long need = Directory.EnumerateDirectories(folder, "*.rpf").Select(Path.GetFileName)
                 .Where(n => !File.Exists(Path.Combine(rpf, n!)))
                 .Select(n => new FileInfo(Path.Combine(App.Settings.GameFolder, n!))).Where(f => f.Exists).Sum(f => f.Length);
+            // what an install that was cut off left there goes when the next one starts
+            if (need > 0 && Directory.Exists(rpf)) need -= new DirectoryInfo(rpf).EnumerateFiles("*.partial", SearchOption.AllDirectories).Sum(f => f.Length);
             var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(App.Settings.ModsFolder))!);
-            if (need == 0 || drive.AvailableFreeSpace > need + (1L << 30)) return null;
+            if (need <= 0 || drive.AvailableFreeSpace > need + (1L << 30)) return null;
             return $"Error: {drive.Name} needs {Math.Ceiling(need / 1e9) + 1:0} GB of free space, and has {drive.AvailableFreeSpace / 1e9:0}. The game's archives with changes in them are copied there.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

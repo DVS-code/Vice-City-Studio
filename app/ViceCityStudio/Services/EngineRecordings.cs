@@ -30,12 +30,30 @@ public sealed class EngineRecordings
     /// <summary>A turbo's whistle at its full speed, going round and round; and its blow-off valve, for little boost to a lot. At the player's rate.</summary>
     internal float[]? Whistle { get; private set; }
     internal float[][][] Valves { get; private set; } = Array.Empty<float[][]>();
+    /// <summary>How loud the game plays the whistle, in decibels (<see cref="SoundSetUp.Whistle"/>); null: as loud as in Forza.</summary>
+    internal double? Boosted { get; private set; }
 
-    /// <summary>Gives the engine a turbo's own sounds.</summary>
-    public void Boost(string? whistle, IReadOnlyList<string[]> valves)
+    /// <summary>Gives the engine a turbo's own sounds. <paramref name="game"/>: its whistle is heard as the game plays it, this loud.</summary>
+    public void Boost(string? whistle, IReadOnlyList<string[]> valves, double? game = null)
     {
         Whistle = whistle == null ? null : Read(whistle);
+        Boosted = game;
+        if (game != null && Whistle is { Length: > 0 } w) AsInMod(w);
         Valves = valves.Select(v => v.Select(Read).ToArray()).ToArray();
+    }
+
+    /// <summary>What the backend makes of a whistle for the game (sounds.rs, <c>whistle_sound</c>): one loudness for all, and the game cuts it
+    /// above 3.8 kHz.</summary>
+    private static void AsInMod(float[] x)
+    {
+        double has = Math.Sqrt(x.Average(v => (double)v * v));
+        if (has < 1e-5) return;
+        float by = (float)Math.Min(0.09 / has, 0.8 / x.Max(Math.Abs)), k = 1 - MathF.Exp(-2 * MathF.PI * 3800 / EngineSynth.Rate), a = 0, b = 0;
+        for (int i = 0; i < x.Length; i++)
+        {
+            a += (x[i] * by - a) * k;
+            x[i] = b += (a - b) * k;
+        }
     }
 
     public EngineRecordings As(bool fromMod) { FromMod = fromMod; return this; }
@@ -145,6 +163,16 @@ public sealed class RecordedEngine : EngineSource
     private float[]? _blow;
     private int _blowAt;
     private float _spool, _blowLevel;
+
+    // The same as the game plays it, measured with tones in place of the whistle (2026-12-23): at 33 dB its loudness to the ear is 15 dB under the
+    // engine's at full throttle, and 25 dB more made it 33.5 louder. It has one pitch at all speeds, and grows for a second once the boost is there.
+    private const float GameLevel = 0.4f, GameSlope = 33.5f / 25, GamePitch = 0.975f;
+    private float _boost;
+
+    /// <summary>How loud the game plays the whistle, in decibels, as the mod sets it; null: as in Forza.</summary>
+    public double? Whistle { get => _loud; set => (_loud, _gain) = (value, value is { } db ? GameLevel * (float)Math.Pow(10, (db - 33) * GameSlope / 20) : 0); }
+    private double? _loud;
+    private volatile float _gain;
     private double _round;
     private bool _open;
 
@@ -154,7 +182,7 @@ public sealed class RecordedEngine : EngineSource
         var idle = _voices.Where(v => v.Idle).SelectMany(v => v.Part.Speed).Order().ToList();
         _idle = idle.Count == 0 ? 0 : idle[idle.Count / 2] * 120;
         _coasts = _voices.Any(v => !v.Idle && !v.Accel);
-        (_whistle, _valves) = (from.Whistle, from.Valves);
+        (_whistle, _valves, Whistle) = (from.Whistle, from.Valves, from.Boosted);
     }
 
     /// <summary>A turn at about this speed: not the same one twice, which would buzz.</summary>
@@ -164,6 +192,8 @@ public sealed class RecordedEngine : EngineSource
         int n = p.Order.Length;
         // an engine idling is recorded at one speed: it goes on as it was recorded
         if (v.Idle) return v.Now < 0 ? _random.Next(n) : (v.Now + 1) % n;
+        // so does one that runs down, while it keeps pace: a blow-off valve is heard in its turns one after another
+        if (!v.Accel && v.Now >= 0 && v.Now + 1 < n && Math.Abs(p.Speed[v.Now + 1] / speed - 1) < 0.06f) return v.Now + 1;
         int low = 0, high = n - 1;
         while (low < high)
         {
@@ -213,14 +243,16 @@ public sealed class RecordedEngine : EngineSource
             y = b[_blowAt] * _blowLevel;
             if (++_blowAt >= b.Length) _blow = null;
         }
-        if (_whistle is { Length: > 4096 } w && _spool > 0.02f)
+        bool game = _loud != null;
+        _boost = Math.Clamp(_boost + (_load > 0.3f && revs > 0.35f ? 1f : -1.6f) / EngineSynth.Rate, 0, 1);
+        if (_whistle is { Length: > 4096 } w && (game ? _boost > 0 : _spool > 0.02f))
         {
             // its last part goes over into its first
             int over = 2048, long_ = w.Length - over;
-            _round = (_round + 0.42 + 0.45 * _spool) % long_;
+            _round = (_round + (game ? GamePitch : 0.42 + 0.45 * _spool)) % long_;
             float s = At(w, _round);
             if (_round < over) s = s * (float)(_round / over) + At(w, _round + long_) * (1 - (float)(_round / over));
-            y += s * _spool * _spool * WhistleLevel;
+            y += s * (game ? _boost * _boost * _gain : _spool * _spool * WhistleLevel);
         }
         return y;
     }

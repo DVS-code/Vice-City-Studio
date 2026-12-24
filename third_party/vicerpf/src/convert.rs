@@ -20,21 +20,14 @@
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
 use anyhow::{ensure, Context, Result};
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use vicerpf_core::{hash, names, rpf::Archive};
+use rayon::prelude::*;
+use vicerpf_core::{hash, names, rpf::{Archive, Entry}};
 
 /// joaat -> string, for every string of the executable that could be a name.
-pub fn joaat_names(exe: &Path) -> Result<HashMap<u32, String>> {
-    let data = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let mut map = HashMap::new();
-    names::tokens(&data, |t| {
-        if t.len() < 64 && !t.contains(' ') {
-            map.entry(hash::joaat(t)).or_insert_with(|| t.to_string());
-        }
-    });
-    Ok(map)
+pub fn joaat_names(exe: &Path) -> Result<names::Words> {
+    Ok(names::Words::new(std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?))
 }
 
 fn xml_attr(s: &str) -> String {
@@ -105,6 +98,16 @@ struct Count {
 }
 
 impl Count {
+    fn add(&mut self, o: Count) {
+        for (a, b) in [(&mut self.xml, o.xml), (&mut self.json, o.json), (&mut self.png, o.png), (&mut self.dds, o.dds), (&mut self.opus, o.opus), (&mut self.wav, o.wav),
+            (&mut self.glb, o.glb), (&mut self.plugin, o.plugin), (&mut self.skipped, o.skipped), (&mut self.failed, o.failed)] {
+            *a += b;
+        }
+        for (why, n) in o.not_read {
+            *self.not_read.entry(why).or_default() += n;
+        }
+    }
+
     /// `err` said on stderr under `what`, and counted as not converted when it is a NotRead, else as failed.
     fn miss(&mut self, what: &str, err: anyhow::Error) {
         eprintln!("{what}: {err:#}");
@@ -120,7 +123,14 @@ impl Count {
 
 fn write(p: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))
+    // under its name only once it is whole: who keeps converted files goes by whether they are there
+    let mut part = p.as_os_str().to_owned();
+    part.push(format!(".{}.part", std::process::id()));
+    let done = std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, p));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.with_context(|| format!("writing {}", p.display()))
 }
 
 /// `base` with `ext` added to its file name.
@@ -436,7 +446,7 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>, wheels: &[String], from: Option<&Path>) -> Result<()> {
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>, wheels: &[String], from: Option<&Path>, more: &[String]) -> Result<()> {
     if !wheels.is_empty() {
         let parts = wheels.iter().map(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).with_context(|| format!("{w} is no part's hash"))).collect::<Result<Vec<_>>>()?;
         let _ = WHEELS.set(parts);
@@ -458,9 +468,31 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         store(Path::new(file), Some(stem), out, &ctx.names, dds, &mut n)?;
         return report(ctx, &n);
     }
-    let names = joaat_names(exe)?;
-    let lookup = |h: u32| names.get(&h).cloned();
+    // only read when something asks: textures and models never do
+    std::fs::metadata(exe).with_context(|| format!("reading {}", exe.display()))?;
+    let names = std::sync::OnceLock::new();
+    let lookup = |h: u32| names.get_or_init(|| joaat_names(exe).unwrap_or_else(|_| names::Words::new(Vec::new()))).get(h);
     let dict = Dict(&lookup);
+    if !more.is_empty() {
+        let all: Vec<&String> = more.iter().collect();
+        let first = path.to_string();
+        let done: Vec<Count> = std::iter::once(&first).chain(all).collect::<Vec<_>>().into_par_iter().map(|path| {
+            let (dict, mut n) = (Dict(&lookup), Count::default());
+            let one = || -> Result<(Archive, Entry)> {
+                let (a, e) = ctx.open(path)?;
+                Ok((a, e.with_context(|| format!("--and takes entries: {path} is an archive"))?))
+            };
+            match one() {
+                Ok((a, e)) => convert_one(ctx, &a, &e, None, out, &dict, dds_too, &mut n),
+                Err(err) => n.miss(path, err),
+            }
+            n
+        }).collect();
+        for one in done {
+            n.add(one);
+        }
+        return report(ctx, &n);
+    }
     let (a, e) = ctx.open(path)?;
     ensure!(from.is_none() || e.is_some(), "--from takes an entry: {path} is an archive");
     if let Some((patterns, skeleton)) = join {
@@ -490,21 +522,28 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             if a.is_archive(e) {
                 continue;
             }
-            let (data, virt) = match from {
-                Some(file) => from_file(file, e.virt)?,
-                None => match a.read(&ctx.exe, e) { Ok(d) => (d, e.virt), Err(_) => { n.failed += 1; continue } },
-            };
-            let name = ctx.name(e);
-            let mut base = out.to_path_buf();
-            for part in a.label.split('/').chain(name.split('/')) {
-                base.push(crate::safe(part));
-            }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, virt, &base, &dict, dds_too, &mut n)) {
-                n.miss(&format!("{}/{name}", a.label), err);
-            }
+            let given = from.map(|file| from_file(file, e.virt)).transpose()?;
+            convert_one(ctx, a, e, given, out, &dict, dds_too, &mut n);
         }
     }
     report(ctx, &n)
+}
+
+/// One entry of `a` written below `out`, its contents from `given` (`from_file`) or the archive.
+#[allow(clippy::too_many_arguments)]
+fn convert_one(ctx: &Ctx, a: &Archive, e: &Entry, given: Option<(Vec<u8>, u64)>, out: &Path, dict: &Dict, dds_too: bool, n: &mut Count) {
+    let (data, virt) = match given {
+        Some(d) => d,
+        None => match a.read(&ctx.exe, e) { Ok(d) => (d, e.virt), Err(_) => { n.failed += 1; return } },
+    };
+    let name = ctx.name(e);
+    let mut base = out.to_path_buf();
+    for part in a.label.split('/').chain(name.split('/')) {
+        base.push(crate::safe(part));
+    }
+    if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, virt, &base, dict, dds_too, n)) {
+        n.miss(&format!("{}/{name}", a.label), err);
+    }
 }
 
 /// `--from`: an entry's contents from a file, and its virtual size: the one a `VCSVIRT` tag after them gives,
