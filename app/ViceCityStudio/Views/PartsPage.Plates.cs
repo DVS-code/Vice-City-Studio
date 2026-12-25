@@ -185,7 +185,7 @@ public sealed partial class PartsPage
         if (_project == project) ChangePlate(l => l with { Picture = picture });
     }
 
-    private void PlateNoPicture_Click(object sender, RoutedEventArgs e) => ChangePlate(l => l with { Picture = null });
+    private void PlateNoPicture_Click(object sender, RoutedEventArgs e) => ChangePlate(l => l with { Picture = null, Bare = false });
 
     private async void PlateFill_Click(object sender, RoutedEventArgs e) => await FillPlateAsync(PlateFill.IsChecked == true);
 
@@ -203,6 +203,10 @@ public sealed partial class PartsPage
         if (_syncing || PlateFront.SelectedIndex < 0) return;
         ChangePlate(l => l with { Front = PlateFront.SelectedIndex switch { 1 => true, 2 => false, _ => null } });
     }
+
+    private void PlateBare_Click(object sender, RoutedEventArgs e) => ChangePlate(l => l with { Bare = PlateBare.IsChecked == true });
+
+    private void PlateNoFrame_Click(object sender, RoutedEventArgs e) => ChangePlate(l => l with { NoFrame = PlateNoFrame.IsChecked == true });
 
     private void PlateReset_Click(object sender, RoutedEventArgs e) => ChangePlate(_ => PlateLook.Stock);
 
@@ -229,7 +233,11 @@ public sealed partial class PartsPage
         var look = Look;
         PlateTitle.Text = look.Part is { } part ? Plates.DesignOf(part)?.Name ?? "License plate" : "As in the game";
         PlateImage.Source = ImageOf(Plates.Picture(look.Part ?? _plateStock.Style, PlateTextShown(look), 512, look.Picture), 512);
-        PlateOwn.Text = look.Picture is { } own ? $"{own.Title}. The letters are those of the plate picked on the left." : "The game's picture. An own one covers the whole plate: twice as wide as high fits best.";
+        PlateBare.Visibility = look.Picture != null ? Visibility.Visible : Visibility.Collapsed;
+        PlateBare.IsChecked = look.Bare;
+        PlateNoFrame.IsChecked = look.NoFrame;
+        PlateText.IsEnabled = !IsBare(look);
+        PlateOwn.Text = look is { Picture: { } bare, Bare: true } ? bare.Title : look.Picture is { } own ? $"{own.Title}. The letters are those of the plate picked on the left." : "The game's picture. An own one covers the whole plate: twice as wide as high fits best.";
         PlatePick.Content = look.Picture == null ? "Own picture…" : "Other picture…";
         PlateNoPicture.IsEnabled = look.Picture != null;
         PlateFill.Visibility = look.Picture != null ? Visibility.Visible : Visibility.Collapsed;
@@ -247,7 +255,9 @@ public sealed partial class PartsPage
         ShowPlateRow(false);
     }
 
-    private string? PlateTextShown(PlateLook look) => look.Text is { } own ? Plates.Placed(own) : _plateStock.Text;
+    private bool IsBare(PlateLook look) => look.Bare && look.Picture != null || Plates.IsBare(look.Part ?? _plateStock.Style);
+
+    private string? PlateTextShown(PlateLook look) => IsBare(look) ? "" : look.Text is { } own ? Plates.Placed(own) : _plateStock.Text;
 
     // ---- in the view ----
 
@@ -342,6 +352,8 @@ public sealed partial class PartsPage
             case "picture": await UsePlatePictureAsync(a[2]); break;
             case "fill": await FillPlateAsync(a[2] == "on"); break;
             case "no-picture": PlateNoPicture_Click(this, null!); break;
+            case "bare": ChangePlate(l => l with { Bare = a[2] == "on" }); break;
+            case "no-frame": ChangePlate(l => l with { NoFrame = a[2] == "on" }); break;
             case "reset": PlateReset_Click(this, null!); break;
             case "move": PlateMove_Click(this, null!); break;
             case "frame" when PlateKeeper is { } k:

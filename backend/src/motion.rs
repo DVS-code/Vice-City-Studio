@@ -1123,4 +1123,24 @@ pub(crate) mod tests {
         }
         assert!(!is_the_games(&m, &skel));
     }
+
+    /// GTA V's bones have some of this game's names for others: its first finger joint is called what the bone in the palm is here.
+    #[test]
+    fn a_bone_that_has_anothers_name_is_what_it_is_said_to_be() {
+        let (skel, (mut m, mut names)) = (game(), other());
+        let want = retarget(&m, &names, &skel).unwrap();
+        for (is, called) in [("SKEL_L_UpperArm", "SKEL_L_Forearm"), ("SKEL_L_Forearm", "SKEL_L_Hand"), ("SKEL_L_Hand", "SKEL_L_Finger10")] {
+            let n = m.nodes.iter_mut().find(|n| names.get(&n.name).is_some_and(|b| b == is)).unwrap();
+            names.remove(&n.name);
+            n.name = called.into();
+            names.insert(called.into(), is.into());
+        }
+        let out = retarget(&m, &names, &skel).unwrap();
+        for b in &skel.bones {
+            for t in [0.0, 0.5, 1.0] {
+                let ((p, q), (p2, q2)) = (want[&joaat(&b.name)].at(t), out[&joaat(&b.name)].at(t));
+                assert!(near(&p, &p2, 1e-5) && same_turn(q, q2), "{} at {t}", b.name);
+            }
+        }
+    }
 }

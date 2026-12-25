@@ -891,11 +891,13 @@ public sealed partial class CarConverterPage : Page
             var path = ModelPath;
             // as they are set now: another model may be picked while this one is converted
             var (addOn, sound, mods) = (AddOnName, ChosenEngine(), ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : (bool?)null);
+            bool rims = OwnRimsBox.IsChecked == true;
             var model = await Task.Run(() => ModelFile.Open(path));
             var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
             SetBusy($"Fitting it to the {donor.Title}…");
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 SelectedTurns(), name, _finishes);
+            if (!rims) car = car with { OwnWheel = null };
             _asksFor = false;
             PartsPage.Open(donor, car, addOn != null ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", addOn, sound, mods);
         }

@@ -99,10 +99,10 @@ public static class Liveries
         return plan;
     }
 
-    /// <summary>What a build did, model by model.</summary>
-    /// <summary>A built livery. <c>CloseOnly</c>: only the car's most detailed model carries it, which the game draws only
-    /// with the camera right at the car (its middle model, drawn from a few metres away, has nothing to print with).</summary>
-    public sealed record Built(List<string> Lines, int Added, List<string> Files, bool CloseOnly);
+    /// <summary>A built livery and what was done, model by model. <c>CloseOnly</c>: only the car's most detailed model carries it, which the game draws only
+    /// with the camera right at the car (its middle model, drawn from a few metres away, has nothing to print with). <c>Missed</c>: how much of the paint that
+    /// should carry it is without, 0 to 1, where that is the most: the game's models hold only so many triangles.</summary>
+    public sealed record Built(List<string> Lines, int Added, List<string> Files, bool CloseOnly, double Missed = 0);
 
     /// <summary>
     /// Writes the car's models with the livery, and its picture, into the mod's folder. Fails when the mod changes the
@@ -151,19 +151,22 @@ public static class Liveries
         var lines = new List<string>();
         var files = new List<string> { Path.GetRelativePath(folder, picture).Replace('\\', '/') };
         int added = 0;
+        double missed = 0;
         foreach (var e in node["entries"] as JsonArray ?? new())
         {
             var name = Path.GetFileName((string?)e!["entry"]);
             if (e["out"] is { } o) files.Add(Path.GetRelativePath(folder, (string)o!).Replace('\\', '/'));
             var levels = (e["levels"] as JsonArray ?? new()).Select(l => l!["added"] is { } a ? $"{a.GetValue<int>()} triangles" : (string?)l["note"] ?? "").ToList();
             added += (e["levels"] as JsonArray ?? new()).Sum(l => l!["added"]?.GetValue<int>() ?? 0);
+            foreach (var l in (e["levels"] as JsonArray ?? new()).Where(l => l!["skipped"] != null))
+                if ((double)l!["skipped"]! is var no and > 0) missed = Math.Max(missed, no / (no + (double)l["added"]!));
             lines.Add(e["note"] is { } n ? $"{name}: {(string?)n}" : $"{name}: {string.Join("; ", levels)}");
         }
         // a model of the last build that the car no longer gets a livery in must not stay
         TakeOut(project.Built.Except(files, StringComparer.OrdinalIgnoreCase), folder);
         project.Built = files;
         await project.SaveAsync(folder);
-        return new Built(lines, added, files, (string?)node["reach"] == "close");
+        return new Built(lines, added, files, (string?)node["reach"] == "close", missed);
     }
 
     /// <summary>

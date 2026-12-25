@@ -666,6 +666,31 @@ fn copy(rd: &mut Reader, out: &mut Regions, added: &mut Added, (root, root_at): 
     Ok(())
 }
 
+/// The records at an item's root list by their type and name.
+fn named_records(rd: &Reader, a: &Items) -> std::collections::HashSet<(u32, u32)> {
+    (0..a.count).filter_map(|i| Some((rd.inside(&a.el, a.base + i * a.stride).ok()?.0, rd.name_at(&a.el, a.base + i * a.stride)?))).collect()
+}
+
+/// The root's list of records.
+fn root_records(rd: &Reader, (t, at): (u32, usize)) -> Result<Items> {
+    let m = rd.doc.structs.get(&t).context("a root that is not in the schema")?.1.iter().find(|m| m.ty == 92 && m.name != 0x100).context("a root without a list")?;
+    let a = rd.items(t, m, at + m.off as usize)?;
+    ensure!(a.el.ty == 7, "the root's list is not one of records");
+    Ok(a)
+}
+
+/// The names of the records of `other` that `list` has already, of the same type (both decoded, with the size of their virtual blocks).
+pub fn same_records(list: (&[u8], u64), other: (&[u8], u64)) -> Result<Vec<u32>> {
+    let of = |(d, virt): (&[u8], u64)| -> Result<std::collections::HashSet<(u32, u32)>> {
+        let doc = Doc::parse(d, virt)?.context("not a PSO resource")?;
+        let (root, at, _) = doc.root.context("a PSO resource without a root")?;
+        let rd = Reader::new(&doc);
+        Ok(named_records(&rd, &root_records(&rd, (root, at))?))
+    };
+    let (list, other) = (of(list)?, of(other)?);
+    Ok(other.intersection(&list).map(|n| n.1).collect())
+}
+
 /// No region of the game's resources is larger.
 const REGION: usize = 1 << 20;
 
@@ -673,19 +698,11 @@ const REGION: usize = 1 << 20;
 /// document's of the same type, and what points into them is moved along. `there`: they may be in the list already.
 fn records(rd: &Reader, out: &mut Regions, added: &mut Added, (root, root_at): (u32, usize), other: &Doc, there: bool) -> Result<()> {
     let doc = rd.doc;
-    let list = |rd: &Reader, (t, at): (u32, usize)| -> Result<Items> {
-        let m = doc.structs.get(&t).context("a root that is not in the schema")?.1.iter().find(|m| m.ty == 92 && m.name != 0x100).context("a root without a list")?;
-        let a = rd.items(t, m, at + m.off as usize)?;
-        ensure!(a.el.ty == 7, "the root's list is not one of records");
-        Ok(a)
-    };
     let from = Reader::new(other);
     let (ot, oat, oblock) = other.root.context("no root")?;
     ensure!(ot == root, "a resource of another kind");
-    let (mine, theirs) = (list(rd, (root, root_at))?, list(&from, (ot, oat))?);
-    let named = |rd: &Reader, a: &Items| -> Vec<(u32, u32)> { (0..a.count).filter_map(|i| Some((rd.inside(&a.el, a.base + i * a.stride).ok()?.0, rd.name_at(&a.el, a.base + i * a.stride)?))).collect() };
-    let have: std::collections::HashSet<(u32, u32)> = named(rd, &mine).into_iter().collect();
-    ensure!(there || !named(&from, &theirs).iter().any(|n| have.contains(n)), "a record of it is in the list already");
+    let (mine, theirs) = (root_records(rd, (root, root_at))?, root_records(&from, (ot, oat))?);
+    ensure!(there || named_records(rd, &mine).is_disjoint(&named_records(&from, &theirs)), "a record of it is in the list already: a new car with another name helps");
     let alike = |a: &Member, b: &Member| (a.name, a.off, a.ty, a.refi, a.extra) == (b.name, b.off, b.ty, b.refi, b.extra);
 
     // each region of the other: where it goes

@@ -1,3 +1,80 @@
+## 0.7.0 - 2026-12-25
+
+Converted cars bring their own rims and fit their driver, FiveM cars keep their badges and second colour, and many fixes for cars, clothes and maps. To get the fixes for a car you converted before, open it in the Part Editor, save it and install it again; where it says so, convert it again.
+
+**Part Editor**
+
+- **Shine**: choose what a paint flashes in the light, beside **Paint colour**. A near-black with a violet shine makes a midnight purple
+- **Paint finish**: matte, satin, metallic, chrome and the game's other paints, beside **Shine**
+- **License plates**: a plate with your own picture can leave out the game's letters, and any plate can go without its frame
+- **License plates, lamps and seats that you moved no longer jump back** in the game after a kerb or a crash
+- **Lamp glass looks as bright as the game's own**: red, amber and clear lamps came out too dark or too dirty
+- A converted car no longer keeps the game car's front plate floating before its bumper
+- After converting and saving, it says when a hood, trunk or door has nothing of your model to open with
+- Saving an opened car under another name keeps its wheels
+- **Paint colour** often shone in the wrong colour: the game's nearest paint, whose shine it takes, was looked up wrong. Open the project, save it and install it again
+- **Make it the car's own** now holds for every one of the car in the game. Most versions come with a shop's spoiler or hood, which was there instead of yours. Put the part on again and save to get it
+- **Copper**, a new finish for exhausts
+- An add-on wing or lip no longer hides the trunk and the bumper it stands on. Forza cars converted before are put right when you open them
+- Two body kits no longer show through each other while you try them on
+- A model made where it belongs on the car stays there, where it was put on the roof and made bigger or smaller
+- Black trim, metals and cloth are shown in their own colours, not in the car's
+- **Pieces**: pick single things off a converted car and remove only those, where removing a part used to take everything of that material with it. Open the hood, trunk or doors to reach what is inside, click again for the piece behind, or make a piece a part of its own to move it or change its finish. Works on cars you converted before too. See [Part Editor](docs/06-parts.md#single-pieces)
+
+**Car Converter**
+
+- **Bring its own rims**: a converted car now wears its own rims. Turn it off under **How it fits** to keep the game car's. **Convert the car again**
+- **The steering wheel is in the driver's hands and turns with them**, and the front seats go where the driver sits. **Convert the car again**
+- **Cars made for FiveM (GTA V)** keep their badges and lettering, their second paint colour and their police lights, and the cabin of right-hand-drive cars is mirrored as with Forza's. **Convert the car again**
+- License plates no longer sink into the car's own plate holder. **Convert the car again**
+- Windows no longer show the game car's inner glass through yours
+- **The engine bay stays in the car when the hood opens**: on cars whose hood isn't a part of its own, hoses, covers and trim under the hood went up with it. **Convert the car again** to get the fix, or move the pieces by hand with **Pieces**
+- A car whose hoods are all upgrades no longer gets the rim of its engine bay as a hood
+- Rear wings that stayed in the air when the trunk opened now go up with it (33 of Forza's cars, such as the M4 GTS, GT-R Nismo and Mustang GTD). **Convert the car again**
+- **Paint that could come out blotchy** on some cars, such as a Mustang GT on the Dominator GT: new paint took over shading marks from one spot of the game car. Open the project in the Part Editor and save it again
+- Models in one piece whose hood is far larger than the game car's, with the tops of the fenders on it, now get an opening hood. **Convert the car again**
+- On the '85 Sentinel, tail lights on the trunk lid now go up with the trunk instead of staying in the air. **Convert the car again**
+- **Engines, grilles and metal trim no longer flake to white**: they had surfaces that the game wears down on some cars. For cars you converted before, open the project in the Part Editor and save it again
+
+**Wheel Editor**
+
+- **The Wheels tab could put another mod's rim on your car** when you had that mod open in the Wheel Editor before
+- A new imported rim takes a place that none of your other mods use, so two cars don't get each other's rims in the game. **If two of your cars have the same rim**, remove the rim from one of them, import it again and save
+
+**Livery Editor**
+
+- Pictures on doors whose model is inside out are no longer printed on from the wrong side
+- It says when a car has too many triangles for the livery to cover all of it
+- The edges of pictures no longer have a dark rim
+- The 3D view and the template show black trim, metals and cloth in their own colours, so you see what the livery doesn't cover
+
+**Map Editor**
+
+- **Go to** also finds objects by name, nearest first
+- **Add object** shows a picture of each model
+- Large models of your own are split instead of refused. It says when materials don't fit, and suggests a scale when a model looks made in centimetres
+- Textures that repeat many times on your own models are no longer squashed, and texture offset, scale and rotation from Blender are kept
+- Objects the game has several times on one spot now move and delete together
+- A damaged map list in a mod is no longer taken for empty and overwritten
+
+**Clothes and animations**
+
+- Converted clothes no longer have gaps where their pieces meet, keep more of their detail, and follow the right bones when seen from further away. **Convert them again**
+- Converted clothes no longer show stray stitches across the cloth
+- Clear parts of a model's pictures are left out, so a logo keeps a rough outline instead of a solid square
+- Prints that cover a whole garment are entered at their full size
+- Animations made on GTA V's skeleton now move the right finger joints and the neck
+
+**Fixes**
+
+- Edited vehicle models keep their shape when the game bends them, instead of pulling moved parts back to their old place
+- A car added as a new one gets skeleton numbers of its own, so the game can't mix it up with the car it was made from
+- A new car whose name would clash with something inside the game is refused with a clear message before anything is built
+- Uninstalling a mod that adds a car warns you to move the car out of your saves first
+- Installing while the game runs stops at once and says so, where it failed after minutes of building
+- Saving a car could, rarely, never finish
+- Forza cars made by modders came out far too small or in the wrong place when parts were left lying metres away from the car. **Convert the car again**
+
 ## 0.6.9 - 2026-12-24
 
 Installed mods take megabytes instead of up to 109 GB, and the liveries of the tuning shops can be replaced with your own.

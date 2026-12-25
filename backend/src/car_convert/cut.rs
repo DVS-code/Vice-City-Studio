@@ -19,8 +19,16 @@ const CELL: f32 = 0.01;
 /// is looked for up to `FAR` from it (a coupé's door on a saloon ends well into the rear one).
 const BAND: f32 = 0.22;
 const FAR: f32 = 0.5;
-/// How deep behind the model's outermost surface a panel goes (its own inner side; the engine bay is deeper).
+/// How deep behind the model's outermost surface a panel goes (its own inner side). Much of an engine bay is no deeper: `whose`.
 const DEEP: f32 = 0.07;
+/// What lies under a lid is looked at down to here: most of it higher, it can be the lid's.
+const UNDER: f32 = 0.12;
+/// A piece whose triangles lie this near the model's outermost surface is seen from outside.
+const SEEN: f32 = 0.015;
+/// What touches: a clip and what it holds.
+const TOUCHES: f32 = 0.02;
+/// How much of the donor's bonnet the model's own covers, at least: 0.71 and up on 21 cars, 0.56 and less without theirs.
+const COVERS: f32 = 0.63;
 /// Two triangles at a smaller angle than this (its cosine, 30 degrees) are one smooth surface.
 const SMOOTH: f32 = 0.866;
 /// The most of the line around a panel that may run across smooth surface: of all of it, and in metres.
@@ -278,8 +286,9 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
     };
     let mut done = Vec::new();
     let mut taken: HashMap<(usize, usize), usize> = HashMap::new();
-    for (pi, panel) in panels.iter().enumerate() {
-        let Some(view) = View::of(panel) else { continue };
+    let mut todo: std::collections::VecDeque<(usize, std::borrow::Cow<Panel>, bool)> = panels.iter().enumerate().map(|(i, p)| (i, std::borrow::Cow::Borrowed(p), false)).collect();
+    while let Some((pi, panel, again)) = todo.pop_front() {
+        let Some(view) = View::of(&panel) else { continue };
         let mut has = View { skin: vec![f32::MIN; view.skin.len()], ..view_like(&view) };
         for (p, _) in parts.iter().zip(&named).filter(|(p, n)| n.as_deref() == Some(&base(&panel.name)) && is(p) == Some(Is::Skin)) {
             p.idx.chunks_exact(3).for_each(|t| has.draw(&[0, 1, 2].map(|k| p.pos[t[k] as usize]), |c, d| *c = c.max(d)));
@@ -289,6 +298,8 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
             continue;
         }
         let door = panel.name.starts_with("door_");
+        // a boot's wing stands over its lid, which would then be under something
+        let bonnet = panel.name.starts_with("bonnet");
         // the model's own outermost surface over the donor's panel
         let mut own = View { inside: Vec::new(), skin: vec![f32::MIN; view.skin.len()], ..view_like(&view) };
         let near = |c: usize, d: f32| view.skin[c] == f32::MIN || (d - view.skin[c]).abs() < 0.4;
@@ -426,8 +437,94 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
         // its outer side: what is seen of it
         let area: f32 = tris.iter().zip(&inn).filter(|(t, i)| **i && dot(t.n, view.out).abs() > 0.3).map(|(t, _)| t.area * dot(t.n, view.out).abs()).sum();
         let smooth = if round > 0.0 { across / round } else { 1.0 };
-        let good = smooth <= MOST_SMOOTH.0 && across <= MOST_SMOOTH.1 && area > 0.35 * view.area;
+        let mut good = smooth <= MOST_SMOOTH.0 && across <= MOST_SMOOTH.1 && area > 0.35 * view.area;
+        if !good && bonnet && !again {
+            let loose = parts.iter().zip(&named).filter(|(p, n)| n.is_none() && is(p) == Some(Is::Skin) && opt.finish_of(p) == "paint").map(|x| x.0);
+            if let Some(corners) = whole_front(loose, &panel, &view) {
+                todo.push_front((pi, std::borrow::Cow::Owned(Panel { name: panel.name.clone(), corners }), true));
+                continue;
+            }
+        }
         done.push(Cut { panel: panel.name.clone(), open: good, smooth, area });
+        // what lies under a bonnet is all the bonnet's or all the engine bay's
+        let mut under: Vec<Lump> = Vec::new();
+        let facing = |i: usize, k: usize| {
+            let t = &parts[i].idx[3 * k..3 * k + 3];
+            t.iter().map(|&v| dot(parts[i].nrm[v as usize], view.out)).sum::<f32>() / 3.0
+        };
+        let deep = |p: [[f32; 3]; 3]| {
+            let mid: [f32; 3] = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+            view.cell(mid).filter(|&c| view.inside[c] > 0.0 && own.skin[c] > f32::MIN).map(|c| own.skin[c] - dot(mid, view.out))
+        };
+        if good && bonnet {
+            // of one part each: the bay's trim often shares its rim with the wings
+            let mut up: Vec<usize> = (0..tris.len()).collect();
+            for &(a, b, _) in ties.iter().filter(|t| tris[t.0 as usize].of.0 == tris[t.1 as usize].of.0) {
+                let (a, b) = (root(&mut up, a as usize), root(&mut up, b as usize));
+                up[b] = a;
+            }
+            let mut lids: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+            for i in 0..tris.len() {
+                lids.entry(root(&mut up, i)).or_default().push(i);
+            }
+            let lids: Vec<(Vec<usize>, Lump)> = lids
+                .into_values()
+                .map(|of| {
+                    let mut l = Lump { of: of.iter().map(|&i| tris[i].of).collect(), ..Default::default() };
+                    of.iter().for_each(|&i| l.add(tris[i].p, tris[i].area, facing(tris[i].of.0, tris[i].of.1), deep(tris[i].p)));
+                    (of, l)
+                })
+                .collect();
+            let most = lids.iter().map(|x| x.1.seen).fold(0.0, f32::max);
+            for (of, mut l) in lids {
+                if l.seen < 0.4 * most {
+                    // a scoop or a grille is seen, and is with what it touches; so is a wiper
+                    if l.seen > 0.5 * l.over {
+                        l.outside = true;
+                        l.mine = Some(false).filter(|_| of.iter().filter(|&&i| inn[i]).map(|&i| tris[i].area).sum::<f32>() <= 0.6 * l.area);
+                    }
+                    under.push(l);
+                    continue;
+                }
+                // the car's skin: the line runs through it
+                for mine in [true, false] {
+                    let mut l = Lump { mine: Some(mine), ..Default::default() };
+                    of.iter().filter(|&&i| inn[i] == mine).for_each(|&i| l.add(tris[i].p, tris[i].area, facing(tris[i].of.0, tris[i].of.1), deep(tris[i].p)));
+                    under.push(l);
+                }
+            }
+            for (i, of, ..) in whole.iter().filter(|w| opt.finish_of(&parts[w.0]) != "glass" && !is_lamp(opt.finish_of(&parts[w.0]))) {
+                let mut l = Lump { of: of.iter().map(|&k| (*i, k)).collect(), whole: true, ..Default::default() };
+                for &k in of {
+                    let c: [[f32; 3]; 3] = std::array::from_fn(|j| parts[*i].pos[parts[*i].idx[3 * k + j] as usize]);
+                    l.add(c, len(cross(sub(c[1], c[0]), sub(c[2], c[0]))) / 2.0, facing(*i, k), deep(c));
+                }
+                under.push(l);
+            }
+            // what never comes along (the engine) is something to touch as well
+            for (i, p) in parts.iter().enumerate().filter(|(i, p)| p.kind != Kind::Wheel && !matches!(p.tag, Some(super::Tag::Upgrade(..))) && named[*i].is_none() && is(p).is_none() && !matches!(opt.finish_of(p), "none" | "rubber")) {
+                let mut l = Lump { mine: Some(false), ..Default::default() };
+                for (k, t) in p.idx.chunks_exact(3).enumerate() {
+                    let c: [[f32; 3]; 3] = std::array::from_fn(|j| p.pos[t[j] as usize]);
+                    if deep(c).is_some_and(|d| d < 2.0 * UNDER) {
+                        l.add(c, 0.0, facing(i, k), None);
+                    }
+                }
+                under.push(l);
+            }
+            whose(&mut under);
+            let at: HashMap<(usize, usize), usize> = tris.iter().enumerate().map(|(n, t)| (t.of, n)).collect();
+            for l in under.iter().filter(|l| !l.whole) {
+                l.of.iter().for_each(|k| inn[at[k]] = l.mine == Some(true));
+            }
+            // a car whose bonnets are all upgrades has none of its own: what is there is the rim of its engine bay
+            let mut lid = View { inside: Vec::new(), skin: vec![f32::MIN; view.skin.len()], ..view_like(&view) };
+            tris.iter().zip(&inn).filter(|x| *x.1).for_each(|(t, _)| lid.draw(&t.p, |c, d| *c = c.max(d)));
+            let over = |of: &[f32]| of.iter().zip(&view.inside).filter(|(s, i)| **i > 0.0 && **s > f32::MIN).count() as f32;
+            let covers = over(&lid.skin) / over(&view.skin).max(1.0);
+            good = covers > COVERS;
+            done.last_mut().unwrap().open = good;
+        }
         if good {
             for (t, _) in tris.iter().zip(&inn).filter(|x| *x.1) {
                 taken.insert(t.of, pi);
@@ -436,7 +533,15 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
             let b = bbox(corners.iter()).unwrap();
             // a boot's window opens with it on a hatchback only: its boot is as high as that
             let hatch = !door && b.1[2] - b.0[2] > 0.7;
+            for l in under.iter().filter(|l| l.whole && l.mine == Some(true)) {
+                for k in &l.of {
+                    taken.entry(*k).or_insert(pi);
+                }
+            }
             for (i, of, inn, all) in &whole {
+                if bonnet && opt.finish_of(&parts[*i]) != "glass" && !is_lamp(opt.finish_of(&parts[*i])) {
+                    continue;
+                }
                 if *inn > 0.75 * all && (door || hatch || opt.finish_of(&parts[*i]) != "glass") {
                     of.iter().for_each(|k| {
                         taken.entry((*i, *k)).or_insert(pi);
@@ -504,6 +609,140 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
     parts.retain(|p| !p.idx.is_empty());
     parts.extend(more);
     done
+}
+
+/// The bonnet of a model on which it is far larger than the donor's (the Viper's has the tops of the wings on it), so that no line
+/// near the donor's is one of the model's: a piece of paint by itself that lies over the donor's. Its corners.
+fn whole_front<'a>(paint: impl Iterator<Item = &'a Part>, donor: &Panel, view: &View) -> Option<Vec<[f32; 3]>> {
+    let b = bbox(donor.corners.iter())?;
+    let all = view.skin.iter().zip(&view.inside).filter(|(s, i)| **i > 0.0 && **s > f32::MIN).count() as f32;
+    let mut best: Option<(f32, Vec<[f32; 3]>)> = None;
+    for p in paint {
+        for of in islands(&p.pos, &p.idx) {
+            let corners: Vec<[f32; 3]> = of.iter().flat_map(|&k| &p.idx[3 * k..3 * k + 3]).map(|&v| p.pos[v as usize]).collect();
+            let c = bbox(corners.iter()).unwrap();
+            // with a wing's side or a bumper it would reach further down, with a roof or a door further back
+            if c.0[2] < b.0[2] - 0.1 || c.1[2] > b.1[2] + 0.2 || c.0[1] < b.0[1] - 0.8 || c.1[1] > b.1[1] + 0.3 || c.1[0] - c.0[0] < 0.8 * (b.1[0] - b.0[0]) {
+                continue;
+            }
+            let mut over = View { skin: vec![f32::MIN; view.skin.len()], ..view_like(view) };
+            corners.chunks_exact(3).for_each(|t| over.draw(t, |c, d| *c = c.max(d)));
+            let covers = over.skin.iter().zip(&view.inside).zip(&view.skin).filter(|((s, i), w)| **s > f32::MIN && **i > 0.0 && **w > f32::MIN).count() as f32 / all.max(1.0);
+            if covers > COVERS && best.as_ref().is_none_or(|b| covers > b.0) {
+                best = Some((covers, corners));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Something loose at a lid: under it, or a part of what is seen from outside.
+#[derive(Default)]
+struct Lump {
+    /// its triangles, by part and number
+    of: Vec<(usize, usize)>,
+    whole: bool,
+    /// on the lid, or beside it, and not under it
+    outside: bool,
+    area: f32,
+    /// how much of it is the car's outermost surface, and how much lies close under the lid
+    seen: f32,
+    close: f32,
+    /// how much is over the lid's outline, at any depth
+    over: f32,
+    /// what of the outermost surface faces the lid's way, less what faces the other
+    outer: f32,
+    /// its area seen along the way the lid faces, less what faces the other way
+    faces: f32,
+    corners: Vec<[[f32; 3]; 3]>,
+    /// the lid's, or the car's; none: not known
+    mine: Option<bool>,
+}
+
+impl Lump {
+    fn add(&mut self, p: [[f32; 3]; 3], area: f32, facing: f32, deep: Option<f32>) {
+        self.area += area;
+        self.faces += area * facing;
+        self.over += if deep.is_some() { area } else { 0.0 };
+        if deep.is_some_and(|d| d < SEEN) {
+            self.seen += area;
+            self.outer += area * facing;
+        }
+        self.close += if deep.is_some_and(|d| d < UNDER) { area } else { 0.0 };
+        self.corners.push(p);
+    }
+}
+
+/// Tells for each lump whose it is. The lid's lining and frame face down into the car, for nobody sees their other side, and
+/// what is in the car's bay faces up. A pipe or a clip faces every way: it is with what it is nearest to.
+fn whose(lumps: &mut [Lump]) {
+    // some models are inside out, or have both sides
+    let (outer, seen) = lumps.iter().filter(|l| l.mine == Some(true)).fold((0.0, 0.0), |s, l| (s.0 + l.outer, s.1 + l.seen));
+    let sign = if outer < -0.3 * seen { -1.0 } else if outer < 0.3 * seen { 0.0 } else { 1.0 };
+    for l in lumps.iter_mut().filter(|l| l.mine.is_none() && !l.outside) {
+        l.mine = match sign * l.faces / l.area.max(1e-12) {
+            _ if l.close < 0.5 * l.area => Some(false),
+            f if f > 0.15 => Some(false),
+            f if f < -0.3 => Some(true),
+            _ => None,
+        };
+    }
+    // points all over the triangles, a centimetre apart, in cells as wide as what touches
+    let cell = |p: [f32; 3]| p.map(|c| (c / TOUCHES).floor() as i32);
+    let mut cells: HashMap<[i32; 3], Vec<(u32, [f32; 3])>> = HashMap::new();
+    let mut points: Vec<Vec<[f32; 3]>> = Vec::new();
+    for (n, l) in lumps.iter().enumerate() {
+        let mut own: std::collections::HashSet<[i32; 3]> = Default::default();
+        let mut mine = Vec::new();
+        for t in &l.corners {
+            let (a, b) = (sub(t[1], t[0]), sub(t[2], t[0]));
+            let steps = ((len(a).max(len(b)).max(len(sub(t[2], t[1])))) / 0.01).ceil().clamp(1.0, 200.0) as usize;
+            for i in 0..=steps {
+                for j in 0..=steps - i {
+                    let (u, v) = (i as f32 / steps as f32, j as f32 / steps as f32);
+                    let p: [f32; 3] = std::array::from_fn(|k| t[0][k] + a[k] * u + b[k] * v);
+                    if own.insert(p.map(|c| (c / 0.005).floor() as i32)) {
+                        cells.entry(cell(p)).or_default().push((n as u32, p));
+                        mine.push(p);
+                    }
+                }
+            }
+        }
+        points.push(mine);
+    }
+    // from the open ones: how near each other lump is
+    let mut near: HashMap<(usize, usize), f32> = HashMap::new();
+    // and how many of its points are: an airbox only touches the lining, a hose lies along it
+    let mut along: HashMap<(usize, usize), usize> = HashMap::new();
+    for n in (0..lumps.len()).filter(|&n| lumps[n].mine.is_none()) {
+        for p in &points[n] {
+            let c = cell(*p);
+            let mut met: std::collections::BTreeSet<usize> = Default::default();
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        for (m, q) in cells.get(&[c[0] + x, c[1] + y, c[2] + z]).into_iter().flatten().filter(|q| q.0 as usize != n) {
+                            let d = len(sub(*p, *q));
+                            if d < TOUCHES {
+                                let e = near.entry((n, *m as usize)).or_insert(d);
+                                *e = e.min(d);
+                                met.insert(*m as usize);
+                            }
+                        }
+                    }
+                }
+            }
+            met.into_iter().for_each(|m| *along.entry((n, m)).or_default() += 1);
+        }
+    }
+    let mut near: Vec<((usize, usize), f32)> = near.into_iter().collect();
+    near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    // the nearest first; what then is known tells of the next
+    let mut links = vec![0; lumps.len()];
+    while let Some(&((n, m), _)) = near.iter().find(|((n, m), d)| lumps[*n].mine.is_none() && lumps[*m].mine.is_some_and(|lid| !lid || links[*m] < 2 && *d < 0.01 && along[&(*n, *m)] as f32 > 0.15 * points[*n].len() as f32)) {
+        lumps[n].mine = lumps[m].mine;
+        links[n] = links[m] + 1;
+    }
 }
 
 /// What stands on a door though the donor's outline isn't there: the window (a convertible's door has none) and the
@@ -617,5 +856,84 @@ mod tests {
         let done = open(&mut parts, &panels, &HashMap::new(), &opt);
         assert!(done.iter().all(|c| !c.open), "{done:?}");
         assert_eq!(parts.len(), 2);
+    }
+
+    #[test]
+    fn a_bonnet_far_larger_than_the_donors_is_cut_as_it_is() {
+        // smooth paint in 4 cm squares, down at its sides to `low`
+        let front = |name: &str, x: (f32, f32), y: (f32, f32), low: f32| {
+            let (mut pos, mut idx): (Vec<[f32; 3]>, Vec<u32>) = Default::default();
+            let (nx, ny) = (((x.1 - x.0) / 0.04).round() as i32, ((y.1 - y.0) / 0.04).round() as i32);
+            for a in 0..nx {
+                for b in 0..ny {
+                    let at = |a: i32, b: i32| {
+                        let x = x.0 + a as f32 * 0.04;
+                        [x, y.0 + b as f32 * 0.04, 0.8 - (0.8 - low) * (x.abs() / 1.0).powi(4)]
+                    };
+                    let n = pos.len() as u32;
+                    pos.extend([at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)]);
+                    idx.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+                }
+            }
+            Part { name: name.into(), kind: Kind::Paint, material: name.into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        };
+        let opt = Options { fit: None, yaw: None, finishes: ["front", "scuttle"].iter().map(|n| (n.to_string(), "paint".to_string())).collect() };
+        let c = |x: f32, y: f32| [x, y, 0.8];
+        let mut corners = vec![c(-0.6, 0.8), c(0.6, 0.8), c(0.6, 2.0), c(-0.6, 0.8), c(0.6, 2.0), c(-0.6, 2.0)];
+        corners.iter_mut().filter(|c| c[1] > 1.9).for_each(|c| c[2] = 0.6);
+        let panels = [Panel { name: "bonnet".into(), corners }];
+        // its sides end above the wheels
+        let mut parts = vec![front("front", (-1.0, 1.0), (0.2, 2.2), 0.55), front("scuttle", (-1.0, 1.0), (0.0, 0.16), 0.55)];
+        let done = open(&mut parts, &panels, &HashMap::new(), &opt);
+        assert!(done.len() == 1 && done[0].open, "{done:?}");
+        assert_eq!(parts.iter().map(|p| (p.name.as_str(), p.opens.is_some())).collect::<Vec<_>>(), [("scuttle", false), ("front", true)]);
+        // with the wings' sides on it, it is the car's front and no bonnet
+        let mut parts = vec![front("front", (-1.0, 1.0), (0.2, 2.2), 0.1)];
+        let done = open(&mut parts, &panels, &HashMap::new(), &opt);
+        assert!(!done[0].open && parts.iter().all(|p| p.opens.is_none()), "{done:?}");
+    }
+
+    #[test]
+    fn the_engine_bay_stays_when_the_bonnet_opens() {
+        // a sheet of 4 cm squares at height z; `up`: the way its triangles face
+        let sheet = |name: &str, x: (f32, f32), y: (f32, f32), z: f32, up: f32| {
+            let (mut pos, mut idx): (Vec<[f32; 3]>, Vec<u32>) = Default::default();
+            let (nx, ny) = (((x.1 - x.0) / 0.04).round() as i32, ((y.1 - y.0) / 0.04).round() as i32);
+            for a in 0..nx {
+                for b in 0..ny {
+                    let at = |a: i32, b: i32| [x.0 + a as f32 * 0.04, y.0 + b as f32 * 0.04, z];
+                    let n = pos.len() as u32;
+                    pos.extend([at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)]);
+                    idx.extend(if up > 0.0 { [n, n + 1, n + 2, n, n + 2, n + 3] } else { [n, n + 2, n + 1, n, n + 3, n + 2] });
+                }
+            }
+            Part { name: name.into(), kind: Kind::Paint, material: name.into(), colour: None, nrm: vec![[0.0, 0.0, up]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        };
+        let opt = Options { fit: None, yaw: None, finishes: ["skin", "wing", "lining", "cover", "clip", "pipe"].iter().map(|n| (n.to_string(), if *n == "skin" || *n == "wing" { "paint" } else { "plastic" }.to_string())).collect() };
+        let c = |x: f32, y: f32| [x, y, 0.8];
+        let panels = [Panel { name: "bonnet".into(), corners: vec![c(-0.6, 0.8), c(0.6, 0.8), c(0.6, 2.0), c(-0.6, 0.8), c(0.6, 2.0), c(-0.6, 2.0)] }];
+        let mut parts = vec![
+            sheet("skin", (-0.6, 0.6), (0.8, 2.0), 0.8, 1.0),
+            sheet("wing", (0.64, 0.92), (0.8, 2.0), 0.8, 1.0),
+            sheet("lining", (-0.4, 0.4), (1.0, 1.8), 0.77, -1.0),
+            sheet("cover", (-0.4, 0.4), (1.0, 1.8), 0.75, 1.0),
+            // neither way: on edge
+            Part { nrm: vec![[1.0, 0.0, 0.0]; 4 * 2 * 2], ..sheet("clip", (0.0, 0.08), (1.2, 1.28), 0.765, 1.0) },
+            Part { nrm: vec![[1.0, 0.0, 0.0]; 4 * 2 * 2], ..sheet("pipe", (0.2, 0.28), (1.2, 1.28), 0.753, 1.0) },
+        ];
+        let done = open(&mut parts, &panels, &HashMap::new(), &opt);
+        assert!(done[0].open, "{done:?}");
+        let mut on: Vec<&str> = parts.iter().filter(|p| p.opens.is_some()).map(|p| p.name.as_str()).collect();
+        on.sort();
+        assert_eq!(on, ["clip", "lining", "skin"]);
+        // its bonnets are upgrades: the rim of the bay is none
+        let mut parts = vec![
+            sheet("skin", (-0.6, -0.44), (0.8, 2.0), 0.78, 1.0),
+            sheet("skin", (-0.44, 0.44), (0.8, 0.96), 0.78, 1.0),
+            sheet("skin", (0.44, 0.6), (0.8, 2.0), 0.78, 1.0),
+            sheet("wing", (0.64, 0.92), (0.8, 2.0), 0.8, 1.0),
+        ];
+        let done = open(&mut parts, &panels, &HashMap::new(), &opt);
+        assert!(!done[0].open && parts.iter().all(|p| p.opens.is_none()), "{done:?}");
     }
 }

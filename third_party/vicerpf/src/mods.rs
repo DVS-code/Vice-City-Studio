@@ -98,6 +98,18 @@ pub(crate) fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io
     f()
 }
 
+/// Whether the archive `p`, if it is there, could be put aside now: a game that runs has it open, and building the new one first takes minutes.
+fn in_the_way(p: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if p.is_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // DELETE is what a rename asks for
+        patiently(|| std::fs::OpenOptions::new().access_mode(0x0001_0000).open(p)).map(drop).with_context(|| format!("the game is running, or another program has {} open: close it and try again. Nothing was changed", p.display()))?;
+    }
+    let _ = p;
+    Ok(())
+}
+
 fn read_json(p: &Path) -> Result<Value> {
     serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).with_context(|| format!("{} is not JSON", p.display()))
 }
@@ -592,7 +604,10 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
         let reusable = !input.is_empty()
             && st.deployed.iter().any(|d| d.eq_ignore_ascii_case(&active[&key]))
             && previous.split_once('|').is_some_and(|(old, old_stamp)| old == input && Some(old_stamp) == stamp.as_deref());
-        if !reusable { to_build.push((rel, path)); }
+        if !reusable {
+            in_the_way(&out)?;
+            to_build.push((rel, path));
+        }
     }
     let built = if to_build.is_empty() { Vec::new() } else { modpack::build_with(ctx, game, to_build, &rpf, false, Some(&st.dir()))? };
     let exts = plugin_exts(ctx);
@@ -1364,6 +1379,29 @@ mod tests {
         redeploy(&ctx, &g, &small).unwrap();
         assert!(thin::Map::of(&small.join("rpf").join("n.rpf")).unwrap().is_none());
         assert_eq!(std::fs::read(small.join("rpf").join("n.rpf")).unwrap(), std::fs::read(whole.join("rpf").join("n.rpf")).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An archive that a running game has open stops an install before anything is built.
+    #[cfg(windows)]
+    #[test]
+    fn an_open_archive_stops_an_install_at_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let before = snapshot(&root);
+        // read and write shared, as the game has it
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(root.join("rpf").join("a.rpf")).unwrap();
+        let m2 = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2")]);
+        let e = install(&ctx, &g, &root, &m2, false).unwrap_err();
+        assert!(format!("{e:#}").contains("the game is running"), "{e:#}");
+        drop(held);
+        assert_eq!(snapshot(&root), before);
+        install(&ctx, &g, &root, &m2, false).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

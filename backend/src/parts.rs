@@ -16,6 +16,7 @@
 
 mod dials;
 mod glow;
+mod held;
 pub(crate) use dials::Kind as Gauge;
 
 use rayon::prelude::*;
@@ -140,6 +141,9 @@ fn flat(m: &Mat4) -> Vec<f32> {
     m.iter().flatten().copied().collect()
 }
 
+/// The lamp in the middle of a trunk lid.
+pub(crate) const LID_LAMP: &str = "taillight_m";
+
 /// A slot of the bones' table without a name.
 const FREE: u32 = 0xFFFF_FFFF;
 
@@ -182,6 +186,10 @@ impl Model {
     pub(crate) fn open_from(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>) -> Result<(Self, Vec<u64>)> {
         let (d, virt, uses) = resource(reader, game, entry, from)?;
         Ok((Self::new(d, virt).with_context(|| from.map_or_else(|| entry.to_owned(), |f| f.display().to_string()))?, uses))
+    }
+    /// What the game slides for the person on the seat bone `i`, with the seat and its back on it; the bone itself where nothing does.
+    fn seat_rig(&self, i: usize) -> usize {
+        std::iter::successors(Some(i), |&i| self.bones[i].parent).find(|&i| self.bones[i].name.to_ascii_lowercase().starts_with("seat_base_")).unwrap_or(i)
     }
     /// The door, bonnet or boot `bone` opens with, if it hangs on one: zion2's brake, reversing and plate lamps are on its
     /// boot (2026-12-21).
@@ -273,8 +281,14 @@ impl Model {
     fn dark(&mut self, moves: &[LightMove]) -> Result<usize> {
         let small = self.shrink(moves)?;
         let off: Vec<usize> = self.bones.iter().enumerate().filter(|(_, b)| b.name.len() > 2 && !keeps_name(&b.name) && moves.iter().any(|m| m.off && m.bone.eq_ignore_ascii_case(&b.name))).map(|(i, _)| i).collect();
-        if off.is_empty() {
-            return Ok(small);
+        let names = off.iter().map(|&i| (i, format!("x_{}", &self.bones[i].name[2..]))).collect::<Vec<_>>();
+        self.rename(&names)?;
+        Ok(small + names.len())
+    }
+    /// Gives bones another name, of the same length.
+    fn rename(&mut self, to: &[(usize, String)]) -> Result<()> {
+        if to.is_empty() {
+            return Ok(());
         }
         let r = Res(&self.d, self.virt);
         let s = self.l.drawables.iter().filter_map(|&o| r.ptr(o + 0x18)).find(|&s| r.u16(s + 0x6C) == Some(self.bones.len())).context("the model's skeleton")?;
@@ -284,9 +298,10 @@ impl Model {
         let mut keys: Vec<(u32, u32)> = (0..slots).filter_map(|i| Some((r.u32(table + 8 * i)?, r.u32(table + 8 * i + 4)?))).filter(|k| k.0 != FREE).collect();
         ensure!(keys.len() == used, "the bones' table has {} names where {used} are said", keys.len());
         let names: Vec<Option<usize>> = (0..self.bones.len()).map(|i| r.ptr(at + 0x50 * i + 0x30)).collect();
-        for &i in &off {
-            let (was, name) = (self.bones[i].hash, format!("x_{}", &self.bones[i].name[2..]));
-            let to = hash::joaat(&name);
+        for (i, name) in to {
+            let (i, was) = (*i, self.bones[*i].hash);
+            ensure!(name.len() == self.bones[i].name.len(), "{name} isn't as long as {}", self.bones[i].name);
+            let to = hash::joaat(name);
             ensure!(!keys.iter().any(|k| k.0 == to), "the model has a bone {name} already");
             let key = keys.iter_mut().find(|k| **k == (was, i as u32)).with_context(|| format!("{} isn't in the bones' table", self.bones[i].name))?;
             key.0 = to;
@@ -299,7 +314,7 @@ impl Model {
             if let Some(p) = names[i].filter(|p| names.iter().filter(|n| **n == Some(*p)).count() == 1) {
                 self.d[p..p + name.len()].copy_from_slice(name.as_bytes());
             }
-            (self.bones[i].hash, self.bones[i].name) = (to, name);
+            (self.bones[i].hash, self.bones[i].name) = (to, name.clone());
         }
         // the table anew: a name's place in it is its hash's, or the next free one after that
         let mut out = vec![(FREE, FREE); slots];
@@ -316,7 +331,29 @@ impl Model {
                 self.d[table + 8 * i + 4..table + 8 * i + 8].copy_from_slice(&bone.to_le_bytes());
             }
         }
-        Ok(small + off.len())
+        Ok(())
+    }
+    /// Gives a car without a tail or brake lamp on its trunk lid one there (`LID_LAMP`), out of a bone of the lid that nothing is
+    /// on. The game hangs a light on a bone by its name; which bone hangs on which can't be changed. Of the 95 cars without such a
+    /// lamp only sentinelclassic2 has a bone to spare; its data names `taillight_m` though the car has none, and other cars have
+    /// that very lamp on their lid (sultan, dominator9).
+    fn lend_lid_lamp(&mut self) -> Result<bool> {
+        let lamp = |n: &str| is_light(n) && (n.starts_with("taillight") || n.starts_with("brakelight"));
+        if self.bones.iter().any(|b| b.name.eq_ignore_ascii_case(LID_LAMP) || lamp(&b.name.to_ascii_lowercase()) && self.opens(&b.name).as_deref() == Some("boot")) {
+            return Ok(false);
+        }
+        let Some(i) = self.bones.iter().position(|b| b.name.eq_ignore_ascii_case("boot_badges")) else { return Ok(false) };
+        if self.opens("boot_badges").as_deref() != Some("boot") || self.bones.iter().any(|b| b.parent == Some(i)) {
+            return Ok(false);
+        }
+        for g in self.l.models.iter().filter(|(_, m)| m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().copied()).collect::<HashSet<_>>() {
+            let m = self.mesh(g)?;
+            if m.idx.chunks_exact(3).any(|t| m.triangle_bone(t) == Some(i as u16)) {
+                return Ok(false);
+            }
+        }
+        self.rename(&[(i, LID_LAMP.into())])?;
+        Ok(true)
     }
 
     /// The geometries of detail list `level`, each with the hash of its shader.
@@ -386,7 +423,7 @@ impl Model {
                     let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t).ok()?, mip).ok()?;
                     Some((rgba, w as usize, h as usize))
                 });
-                picture.get().unwrap().as_ref().is_some_and(|(rgba, w, h)| {
+                (*picture).as_ref().is_some_and(|(rgba, w, h)| {
                     let i = 4 * (((at[1] * *h as f32) as usize).min(h - 1) * w + ((at[0] * *w as f32) as usize).min(w - 1));
                     rgba[i..i + 3].iter().all(|c| *c > 200)
                 })
@@ -405,7 +442,7 @@ impl Model {
                 let relief = RELIEF.contains(&t.param_hash.as_str());
                 (relief || SHADES.contains(&t.param_hash.as_str())).then(|| u64::from_str_radix(&t.hash64, 16).ok().map(|h| (relief, h)))?
             }).collect();
-            if let Some(at) = *once(&PLAIN, sheets.clone(), || plain_place(game, &sheets)).get().unwrap() {
+            if let Some(at) = *once(&PLAIN, sheets.clone(), || plain_place(game, &sheets)) {
                 places.insert(g, at);
             }
         }
@@ -518,7 +555,8 @@ struct ScenePiece {
 /// and tyres stay nodes `wheel <n>`. The report lists the pieces, and the add-on parts with the place each hangs at.
 /// `from`: a mod's file in place of the game's model.
 pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb: &[u8], vehicle_name: Option<&str>) -> Result<(Vec<u8>, Value)> {
-    let m = Model::open_from(reader, game, entry, from)?.0;
+    let mut m = Model::open_from(reader, game, entry, from)?.0;
+    m.lend_lid_lamp()?;
     let g = gltf::Gltf::from_slice(glb).context("reading the glTF")?;
     let blob = g.blob.clone().unwrap_or_default();
     let doc = &g.document;
@@ -625,7 +663,7 @@ pub fn scene(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, glb
             "on": bone.and_then(|b| b.parent).and_then(|p| m.piece_above(p, |n| pieces.contains_key(n))),
         }));
     }
-    let lights: Vec<Value> = m.bones.iter().filter(|b| shines(&b.name) || marks(&b.name)).map(|b| json!({ "bone": b.name, "at": cc::to_gltf([b.world[3][0], b.world[3][1], b.world[3][2]]), "place": flat(&to_app(&b.world)) })).collect();
+    let lights: Vec<Value> = m.bones.iter().filter(|b| shines(&b.name) || marks(&b.name)).map(|b| json!({ "bone": b.name, "at": cc::to_gltf([b.world[3][0], b.world[3][1], b.world[3][2]]), "place": flat(&to_app(&b.world)), "opens": m.opens(&b.name) })).collect();
     let kit: Vec<Value> = match vehicle_name {
         Some(v) => attachments(&vehicle::vehicle_info(reader, game, v)?)
             .into_iter()
@@ -690,7 +728,8 @@ pub fn name_hash(name: &str) -> String {
 
 /// Splits a car model into parts for the donor `entry`: car_convert::split, told the donor's pieces and size.
 pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_glb: &Path, opt: &cc::Options, out: &Path) -> Result<Value> {
-    let m = Model::open(reader, game, entry)?;
+    let mut m = Model::open(reader, game, entry)?;
+    m.lend_lid_lamp()?;
     let (mut boxes, mut glass): (HashMap<String, Vec<[f32; 3]>>, HashMap<String, Vec<[f32; 3]>>) = Default::default();
     for (b, shader) in m.level(0) {
         let x = m.mesh(b)?;
@@ -701,6 +740,10 @@ pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_
             }
             boxes.entry(name).or_default().extend(t.iter().map(|&i| x.pos[i as usize]));
         }
+    }
+    if let Some(b) = m.bones.iter().find(|b| b.name == LID_LAMP && !glass.keys().any(|n| n.trim_end_matches("_glass") == LID_LAMP) && !boxes.contains_key(&b.name)) {
+        // one that was lent has no glass yet
+        glass.insert(LID_LAMP.into(), vec![[b.world[3][0], b.world[3][1], b.world[3][2]]]);
     }
     // its doors, bonnet and boot: each one's pieces together, under the name of the largest
     let mut panels: BTreeMap<String, (usize, cc::Panel)> = BTreeMap::new();
@@ -725,13 +768,18 @@ pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_
         .iter()
         .filter_map(|n| m.bones.iter().find(|b| b.name == *n))
         .map(|b| [b.world[3][0], b.world[3][1], b.world[3][2]])
-        .map(|at| cc::Seat { at, room: cc::room(at, body.chunks_exact(3).map(|t| [&t[0], &t[1], &t[2]])) })
+        .map(|at| {
+            let tris = || body.chunks_exact(3).map(|t| [&t[0], &t[1], &t[2]]);
+            cc::Seat { at, room: cc::room(at, tris()), back: cc::back(at, tris()) }
+        })
         .collect();
+    // what the driver holds, by the piece that turns
+    let steering = m.bones.iter().find(|b| b.name == "steeringwheel").and_then(|b| Some(cc::Steering { piece: b.name.clone(), world: b.world, corners: boxes.get(&b.name)?.clone() }));
     let middles = |boxes: HashMap<String, Vec<[f32; 3]>>| -> HashMap<String, [f32; 3]> {
         boxes.into_iter().filter_map(|(n, ps)| cc::bbox(ps.iter()).map(|b| (n, std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0)))).collect()
     };
     let hinges: HashMap<String, String> = glass.keys().filter_map(|n| Some((n.clone(), m.opens(n)?))).collect();
-    cc::split(model, donor_glb, ge::drawable_box(&m.d, &m.l, 0), &middles(boxes), &middles(glass), &hinges, &panels, &seats, opt, out)
+    cc::split(model, donor_glb, ge::drawable_box(&m.d, &m.l, 0), &middles(boxes), &middles(glass), &hinges, &panels, &seats, steering.as_ref(), opt, out)
 }
 
 /// The cars a model can go onto, the ones shaped most like it first.
@@ -895,6 +943,18 @@ fn lens_tint(look: &str) -> Option<u8> {
     }
 }
 
+/// Stream 25's last byte for new glass of this tint where the game car's has `stock`: the dirt on clear glass, and how strong a colour is.
+/// The game's own (2026-12-25, the middle of each car's): clear headlights 6, and over 85 on a quarter of the cars, which looks milky on
+/// smooth new glass; tail lamps 25, with red bulbs behind them that a converted lamp hasn't got, so it takes what the stronger quarter has.
+fn lens_shade(tint: u8, stock: u8) -> u8 {
+    match tint {
+        0x02 => stock.min(12),
+        0x0a => stock.max(71),
+        0x0e => stock.max(177),
+        _ => stock,
+    }
+}
+
 /// The third byte of stream 24 of a lamp's glass, for a lamp that has none to copy it from.
 fn lens_kind(bone: &str) -> u8 {
     match bone {
@@ -908,7 +968,7 @@ fn lens_kind(bone: &str) -> u8 {
 }
 
 /// A smooth spot on the lens picture (70fdc96dc6b44b63: ribs, dots and scratches): where the stock bulbs lie.
-const LENS_SPOT: [f32; 2] = [0.315, 0.425];
+const LENS_SPOT: [f32; 2] = [0.2739, 0.4312];
 
 /// Whether a bone is one of the lamps on the outside of a vehicle: the game hangs the light itself on it.
 pub(crate) fn is_light(bone: &str) -> bool {
@@ -1085,6 +1145,8 @@ struct EntryDone {
     bytes: usize,
     grown: usize,
     notes: Vec<String>,
+    /// how many bones its held list has moved along with (held.rs)
+    held: usize,
     /// the triangles printed with the livery picture
     livery: usize,
     /// the points of light of its new lamps, by their bones (glow.rs), for the vehicle's class list
@@ -1106,6 +1168,22 @@ struct Look {
 /// wings 3b-40, door edges 4a-4d.
 fn is_panel(id: u8) -> bool {
     matches!(id, 1..=5 | 0x3b..=0x40 | 0x4a..=0x4d)
+}
+
+/// Takes the marks of the place a finish was taken from off a point's colours (streams 24 and 25). Beside the surface's number the stock cars
+/// have marks that change along a panel (edges, creases), and a whole new part has those of the one point it takes its finish from: on 105 of
+/// 142 cars that point is a marked one. Mustang GT on dominator9 (seventh byte 184 where most have 128) had blotchy paint; cars with 128 there
+/// didn't, whatever their first three were. What most of the stock paint has: (0, 0, 0, id) and (any, 128, 128, 63 or 155).
+fn unmarked(slot: usize, c: &mut [u8; 4]) {
+    match slot {
+        24 => c[..3].fill(0),
+        _ => {
+            c[1..3].fill(128);
+            if !matches!(c[3], 63 | 155) {
+                c[3] = 63;
+            }
+        }
+    }
 }
 
 fn surface_bytes(id: u8) -> [(usize, [u8; 4]); 2] {
@@ -1198,16 +1276,20 @@ const SCRAP: u16 = u16::MAX;
 const RELIEF: [&str; 3] = ["84c69350", "58b6e707", "1e77bf4c"];
 const SHADES: [&str; 5] = ["346394ea", "7d4f12e2", "4d56d7fe", "2bb2ede8", "c6f46e79"];
 
-type Once<K, V> = std::sync::Mutex<std::collections::BTreeMap<K, std::sync::Arc<std::sync::OnceLock<V>>>>;
+type Once<K, V> = std::sync::Mutex<std::collections::BTreeMap<K, std::sync::Arc<V>>>;
 /// The sheets `Model::whites` looks at and the places of `plain_place`: a car's models share them, and there can be hundreds.
 static SHEETS: Once<u64, Option<(Vec<u8>, usize, usize)>> = Once::new(std::collections::BTreeMap::new());
 static PLAIN: Once<Vec<(bool, u64)>, Option<[f32; 2]>> = Once::new(std::collections::BTreeMap::new());
 
-/// What `make` gives for `key`, made once in this run.
-fn once<K: Ord, V>(kept: &Once<K, V>, key: K, make: impl FnOnce() -> V) -> std::sync::Arc<std::sync::OnceLock<V>> {
-    let cell = kept.lock().unwrap().entry(key).or_default().clone();
-    cell.get_or_init(make);
-    cell
+/// What `make` gives for `key`, kept for this run. Two threads that ask at once may both make it, and nobody waits: `make` shares its work
+/// out to the pool, and a thread that waits for that takes on another model, which can ask for the same key. In a cell that made the others
+/// wait (until 0.6.9) it then waited for itself, and the save never ended.
+fn once<K: Ord, V>(kept: &Once<K, V>, key: K, make: impl FnOnce() -> V) -> std::sync::Arc<V> {
+    let seen = kept.lock().unwrap().get(&key).cloned();
+    seen.unwrap_or_else(|| {
+        let made = std::sync::Arc::new(make());
+        kept.lock().unwrap().entry(key).or_insert(made).clone()
+    })
 }
 
 /// The middle of the widest bit of a material's sheets (those with bumps are marked) that is flat and has no pattern. A part without
@@ -1733,7 +1815,7 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 /// How far `p` is from triangle `t`, and the weights of its corners at the nearest point (Ericson, Real-Time
 /// Collision Detection, 5.1.5).
-fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
+pub(crate) fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
     let (a, b, c) = (t[0], t[1], t[2]);
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (ms::dot(ab, ap), ms::dot(ac, ap));
@@ -1835,6 +1917,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
         if let Some(p) = t.texture_out.parent() {
             std::fs::create_dir_all(p)?;
         }
+        crate::livery::edges(&mut picture);
         picture.save(&t.texture_out).with_context(|| format!("writing {}", t.texture_out.display()))?;
         livery = Some((hash, spot));
     }
@@ -1842,7 +1925,10 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     for path in &plan.empty {
         let there: Vec<String> = crate::vehicle::details(path).into_iter().filter(|e| toc::has(reader, game, e)).collect();
         ensure!(!there.is_empty(), "no entry {path}");
-        empty.push(ModelPlan { entries: there, details: false, edits: vec![Edit { remove: true, ..Default::default() }], lights: Vec::new() });
+        // eleven cars have their front plate on a small mount of its own (elegy_bumpf_00_platemount, comet7_platemount_f): it would stay
+        // in the air where the game car's bumper was
+        let plate = LightMove { bone: "plate_f".into(), matrix: None, off: true };
+        empty.push(ModelPlan { entries: there, details: false, edits: vec![Edit { remove: true, ..Default::default() }], lights: vec![plate] });
     }
     let vents = plan.models.first().map_or_else(|| Ok(HashMap::new()), |main| vents(reader, game, main, plan.models[1..].iter().chain(&empty)))?;
     // the models don't share anything: all at once
@@ -1850,16 +1936,24 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     let done: Vec<Vec<EntryDone>> = models.into_par_iter().map(|m| -> Result<Vec<EntryDone>> {
         let all: Vec<String> = if m.details { m.entries.iter().flat_map(|e| crate::vehicle::details(e)).filter(|e| toc::has(reader, game, e)).collect() } else { m.entries.clone() };
         ensure!(!all.is_empty(), "no entry {}", m.entries.join(", "));
-        let first = Model::open(reader, game, &all[0])?;
+        let on_lid = m.edits.iter().flat_map(|e| e.bones.iter().chain(e.add.iter().filter_map(|a| a.bone.as_ref()))).chain(m.lights.iter().filter(|l| !l.off).map(|l| &l.bone)).any(|b| b.eq_ignore_ascii_case(LID_LAMP));
+        let mut first = Model::open(reader, game, &all[0])?;
+        if on_lid {
+            first.lend_lid_lamp()?;
+        }
         let (near, glow) = (Near::of(&first, &m.edits)?, glow::plan(m, &sources, &first)?);
         drop(first);
         let done: Vec<Option<EntryDone>> = all.par_iter().enumerate().map(|(ei, entry)| -> Result<Option<EntryDone>> {
             let mut x = Model::open(reader, game, entry)?;
+            if on_lid {
+                x.lend_lid_lamp()?;
+            }
             let mut lights: Vec<LightMove> = m.lights.iter().chain(vents.get(entry).into_iter().flatten()).cloned().collect();
             if plan.seats > 0.0 && plan.models.first().is_some_and(|f| std::ptr::eq(f, m)) {
                 // the game sits people on these
                 let down = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -plan.seats, 0.0, 1.0];
-                lights.extend(x.bones.iter().filter(|b| is_seat(&b.name)).map(|b| LightMove { bone: b.name.clone(), matrix: Some(down.clone()), off: false }));
+                let seats: BTreeSet<&str> = (0..x.bones.len()).filter(|&i| is_seat(&x.bones[i].name)).map(|i| x.bones[x.seat_rig(i)].name.as_str()).collect();
+                lights.extend(seats.into_iter().map(|b| LightMove { bone: b.into(), matrix: Some(down.clone()), off: false }));
             }
             let before = x.d.len();
             let sets = ge::bone_sets(&x.d, x.virt, &x.l);
@@ -1947,7 +2041,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 glow::dress(&mut x, &list).with_context(|| entry.to_owned())?;
             }
             let moved = x.moved(&lights)?;
-            for l in lights.iter().filter(|l| !x.bones.iter().any(|b| b.name.eq_ignore_ascii_case(&l.bone))) {
+            for l in lights.iter().filter(|l| !(l.off && l.bone.eq_ignore_ascii_case(LID_LAMP)) && !x.bones.iter().any(|b| b.name.eq_ignore_ascii_case(&l.bone))) {
                 r.notes.push(format!("no lamp {} in this model", l.bone));
             }
             // the points of a geometry that follows one bone are told from that bone: they stay where they are on the car
@@ -2005,6 +2099,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                     crate::livery::point(&mut x.d, x.virt, si, hash).with_context(|| format!("{entry}: shader {si}"))?;
                 }
             }
+            r.held = held::follow(&mut x, &moved).with_context(|| entry.to_owned())?;
             x.place(&moved, &lights)?;
             x.dark(&lights).with_context(|| entry.to_owned())?;
             let l = ge::layout(&x.d, x.virt)?;
@@ -2173,7 +2268,8 @@ impl Level<'_> {
                         m.set_normal(v, ms::unit(std::array::from_fn(|r| ms::dot(nm[r], n))));
                     }
                     m.turn_tangent(v, &rows, det < 0.0);
-                    if let Some(b) = m.bound(v) {
+                    // out of its cell of the cage it goes with its bone, or it would be back in its old place after a hit
+                    if let Some(b) = m.bound(v).or_else(|| m.bone(v)) {
                         m.bind(v, b);
                     }
                 }
@@ -2352,7 +2448,7 @@ impl Level<'_> {
                     break;
                 };
                 // a lamp's glass: the tint asked for, and the lamp's own number and shade where it has glass to tell them
-                let lens = tint.map(|tint| (tint, glass.0.unwrap_or_else(|| lens_kind(name.map_or("", |n| n))), glass.1));
+                let lens = tint.map(|tint| (tint, glass.0.unwrap_or_else(|| lens_kind(name.map_or("", |n| n))), lens_shade(tint, glass.1)));
                 let shader = self.geoms.iter().find(|g| g.0 == to.geometry).map(|g| g.1);
                 let body = shader.is_some_and(|s| BODY.contains(&s));
                 let worn = shader.and_then(|s| self.wear.0.get(&s));
@@ -2410,9 +2506,15 @@ impl Level<'_> {
                         }
                     }
                     if self.clean && lens.is_none() && !shines {
-                        if let Some(s) = m.streams.iter_mut().find(|s| s.slot == 24 && s.size == 4) {
-                            if is_panel(s.data[4 * at + 3]) {
-                                s.data[4 * at + 3] = 0;
+                        for slot in [24, 25] {
+                            if let Some(s) = m.streams.iter_mut().find(|s| s.slot == slot && s.size == 4) {
+                                let c: &mut [u8; 4] = (&mut s.data[4 * at..4 * at + 4]).try_into().unwrap();
+                                if slot == 24 && is_panel(c[3]) {
+                                    c[3] = 0;
+                                }
+                                if body {
+                                    unmarked(slot, c);
+                                }
                             }
                         }
                     }
@@ -3046,6 +3148,45 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_part_has_no_marks_of_the_point_it_was_taken_from() {
+        // dominator9's first paint point, a plain one, and coquette2's
+        for (was, is) in [([136, 0, 0, 0, 157, 128, 184, 63], [0, 0, 0, 0, 157, 128, 128, 63]), ([0, 0, 0, 7, 83, 128, 128, 155], [0, 0, 0, 7, 83, 128, 128, 155]), ([254, 254, 254, 0, 255, 128, 255, 87], [0, 0, 0, 0, 255, 128, 128, 63])] {
+            let was: [u8; 8] = was;
+            let (mut a, mut b): ([u8; 4], [u8; 4]) = (was[..4].try_into().unwrap(), was[4..].try_into().unwrap());
+            unmarked(24, &mut a);
+            unmarked(25, &mut b);
+            assert_eq!([a, b].concat(), is);
+        }
+    }
+
+    #[test]
+    fn what_is_kept_never_waits_for_itself() {
+        use rayon::prelude::*;
+        use std::time::{Duration, Instant};
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap();
+            let busy = |micros: u64| {
+                let from = Instant::now();
+                while from.elapsed() < Duration::from_micros(micros) {
+                    std::hint::spin_loop();
+                }
+            };
+            // as a save: three models of five files at once, each asks for the same pictures, and to make one takes the pool. Cells that made
+            // the others wait hung in 3 of 20 rounds; with many more files than threads they never did
+            let make = |k: usize| (0..32usize).into_par_iter().with_max_len(1).map(|i| { busy(30); i * k }).sum::<usize>();
+            for round in 0..200 {
+                let kept: Once<usize, usize> = Default::default();
+                let file = |f: usize| { busy((f + round) as u64 % 11 * 20); (0..3).map(|k| *once(&kept, k, || make(k))).sum::<usize>() };
+                let sum: usize = pool.install(|| (0..3usize).into_par_iter().with_max_len(1).map(|m| (0..5usize).into_par_iter().with_max_len(1).map(|f| file(m * 7 + f * 13)).sum::<usize>()).sum());
+                assert_eq!(sum, 15 * 496 * 3);
+            }
+            done.send(()).unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(60)).expect("a round never ended");
+    }
+
+    #[test]
     fn a_new_part_takes_the_wear_of_the_surface_it_covers() {
         let s = window();
         let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
@@ -3325,6 +3466,37 @@ mod tests {
         }
     }
 
+    /// How strong the stock lamps' glass is, by its tint: stream 25's last byte over the triangles of every vehicle's near model. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn how_strong_lamp_glass_is() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let of: Vec<BTreeMap<(u8, u8), Vec<u8>>> = vehicle::list(&reader, &game).unwrap().par_iter().filter_map(|v| {
+            let x = Model::open(&reader, &game, v.high.as_ref()?).ok()?;
+            let mut out: BTreeMap<(u8, u8), Vec<u8>> = BTreeMap::new();
+            for (g, _) in x.level(0).into_iter().filter(|g| g.1 == LAMP_GLASS) {
+                let m = ms::read(&x.d, x.virt, x.l.buffers[g].g).ok()?;
+                let c = m.stream(25).filter(|s| s.size == 4)?.data.clone();
+                for t in m.idx.chunks_exact(3) {
+                    let v = t[0] as usize;
+                    out.entry((c[4 * v], colours_of(&m, v).unwrap_or_default()[2])).or_default().push(c[4 * v + 3]);
+                }
+            }
+            Some(out)
+        }).collect();
+        // the middle of each vehicle's, then over the vehicles
+        let mut all: BTreeMap<(u8, u8), Vec<u8>> = BTreeMap::new();
+        for (k, mut v) in of.into_iter().flatten().filter(|x| x.1.len() > 40) {
+            v.sort_unstable();
+            all.entry(k).or_default().push(v[v.len() / 2]);
+        }
+        for (k, mut v) in all {
+            v.sort_unstable();
+            println!("tint {:02x} kind {:02x}: {} vehicles, 10 % {} 25 % {} middle {} 75 % {} 90 % {}", k.0, k.1, v.len(), v[v.len() / 10], v[v.len() / 4], v[v.len() / 2], v[v.len() * 3 / 4], v[v.len() * 9 / 10]);
+        }
+    }
+
     /// A lamp that is off is a bone under another name: the game finds it by its old one no more, and all the others as before.
     #[test]
     #[ignore = "needs the game"]
@@ -3384,6 +3556,30 @@ mod tests {
         assert!(axes.iter().all(|a| (a - 0.001).abs() < 1e-6), "{axes:?}");
     }
 
+    /// The one car with a bone to spare gets a lamp on its lid in every file it has; cars with one there, or with something on the bone, don't.
+    #[test]
+    #[ignore = "needs the game"]
+    fn a_lid_without_a_lamp_is_lent_one() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let mut got = Vec::new();
+        for v in vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| v.class.starts_with("cars_")) {
+            let Some(high) = v.high.as_ref() else { continue };
+            for entry in vehicle::details(high).into_iter().filter(|e| toc::has(&reader, &game, e)) {
+                let mut x = Model::open(&reader, &game, &entry).unwrap();
+                let (size, bones) = (x.d.len(), x.bones.len());
+                if x.lend_lid_lamp().unwrap() {
+                    let y = Model::new(x.d.clone(), x.virt).unwrap();
+                    assert!(x.d.len() == size && y.bones.len() == bones && y.opens(LID_LAMP).as_deref() == Some("boot") && !y.bones.iter().any(|b| b.name == "boot_badges"), "{entry}");
+                    got.push(entry.rsplit('/').next().unwrap().to_owned());
+                }
+            }
+        }
+        got.sort();
+        println!("{got:?}");
+        assert!(!got.is_empty() && got.iter().all(|e| e.starts_with("sentinelclassic2")), "{got:?}");
+    }
+
     /// Every vehicle's bones with their hashes, as JSON into VCS_OUT (VCS_GAME, VCS_NAMES). Only looks.
     #[test]
     #[ignore = "needs the game"]
@@ -3428,6 +3624,61 @@ mod tests {
                 ids.sort_by_key(|i| std::cmp::Reverse(i.1));
                 let t: Vec<String> = shaders.get(of[&g]).map(|s| s.textures.iter().map(|t| format!("{}={}", t.param_hash, t.hash64)).collect()).unwrap_or_default();
                 println!("  {g} shader{} {s:08x} {:?} of {} {} triangles, ids {:x?}; {}", of[&g], shaders.get(of[&g]).map(|s| &s.name_hash), shaders.len(), x.idx.len() / 3, &ids[..ids.len().min(4)], t.join(" "));
+            }
+        }
+    }
+
+    /// The paint of VCS_CARS (names with commas between; VCS_FILE: another file of one of them): the materials it is on, the places it has on
+    /// their sheets and what the sheets show there. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn paint_of_the_cars() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let cars = std::env::var("VCS_CARS").unwrap();
+        let own = std::env::var("VCS_FILE").ok().map(PathBuf::from);
+        let stores = sixng_core::ttpf::global(&game);
+        for v in vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| cars.split(',').any(|c| c == v.name)) {
+            let (m, _) = Model::open_from(&reader, &game, v.high.as_ref().unwrap(), own.as_deref()).unwrap();
+            println!("== {}", v.name);
+            let res = sixng_core::resource::Resource { sys: m.d[..m.virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
+            let shaders = sixng_core::drawable::find_shaders(&res);
+            let of: HashMap<usize, usize> = m.l.models.iter().filter(|(lv, m)| *lv == 0 && m.drawable == 0).flat_map(|(_, m)| m.geoms.iter().copied().zip(m.shaders.iter().copied())).collect();
+            let mut told = HashSet::new();
+            for (g, _) in m.level(0).into_iter().filter(|g| BODY.contains(&g.1)) {
+                let x = m.mesh(g).unwrap();
+                let paint: HashSet<usize> = x.idx.iter().map(|&v| v as usize).filter(|&v| colours_of(&x, v).is_some_and(|c| c[3] <= 5 || is_panel(c[3]))).collect();
+                if paint.len() < 100 {
+                    continue;
+                }
+                let most = |set: usize, by: f32| {
+                    let mut n: HashMap<[i32; 2], usize> = HashMap::new();
+                    paint.iter().filter_map(|&v| x.uv_at(v, set)).for_each(|uv| *n.entry([(uv[0] * by).round() as i32, (uv[1] * by).round() as i32]).or_default() += 1);
+                    let mut n: Vec<_> = n.into_iter().collect();
+                    n.sort_by_key(|n| std::cmp::Reverse(n.1));
+                    (n.len(), n.into_iter().take(3).map(|(k, n)| (k[0] as f32 / by, k[1] as f32 / by, n)).collect::<Vec<_>>())
+                };
+                let mut marks: HashMap<Vec<u8>, usize> = HashMap::new();
+                for &v in &paint {
+                    let of = |slot: usize| x.streams.iter().find(|s| s.slot == slot && s.size == 4).map_or(vec![], |s| s.data[4 * v..4 * v + 4].to_vec());
+                    *marks.entry([of(24), of(25)].concat()).or_default() += 1;
+                }
+                let mut marks: Vec<_> = marks.into_iter().collect();
+                marks.sort_by_key(|n| std::cmp::Reverse(n.1));
+                println!("  geometry {g} shader {} paint {}: 28 {:?} | 29 {} places | 30 {:?} | 31 {:?} | colours {:?}", of[&g], paint.len(), most(28, 512.0), most(29, 512.0).0, most(30, 512.0), most(31, 512.0), &marks[..marks.len().min(3)]);
+                let place = most(28, 512.0).1.first().map(|p| [p.0, p.1]).unwrap_or_default();
+                let s = &shaders[of[&g]];
+                if told.insert(of[&g]) {
+                    for t in &s.textures {
+                        let texel = u64::from_str_radix(&t.hash64, 16).ok().and_then(|h| stores.get(h)).and_then(|(store, t)| {
+                            let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t).ok()?, 0).ok()?;
+                            let i = 4 * (((place[1].clamp(0.0, 1.0) * h as f32) as usize).min(h as usize - 1) * w as usize + ((place[0].clamp(0.0, 1.0) * w as f32) as usize).min(w as usize - 1));
+                            Some(format!("{w}x{h} {:?}", &rgba[i..i + 4]))
+                        });
+                        println!("      {}={} {}", t.param_hash, t.hash64, texel.unwrap_or_default());
+                    }
+                    println!("      constants {:?}", s.constants.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>());
+                }
             }
         }
     }
@@ -3719,6 +3970,103 @@ mod tests {
         for (id, x) in sum {
             println!("{id:02x} cars {} tris {} bones {:?} shaders {:x?} rest {:?}", x.0.len(), x.1, top(&x.2, 7), top(&x.3, 3), top(&x.4, 2));
         }
+    }
+
+    /// What hangs on each car's trunk lid and where its rear lamps are (bone, what it opens with, its triangles). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn lids_of_the_cars() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all: Vec<_> = vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| v.class.starts_with("cars_") && v.high.is_some()).collect();
+        let mut lines: Vec<String> = all
+            .par_iter()
+            .filter_map(|v| {
+                let x = Model::open(&reader, &game, v.high.as_ref().unwrap()).ok()?;
+                let mut on: HashMap<String, usize> = HashMap::new();
+                for (g, _) in x.level(0) {
+                    let m = x.mesh(g).ok()?;
+                    m.idx.chunks_exact(3).for_each(|t| *on.entry(x.bone_name(m.triangle_bone(t))).or_default() += 1);
+                }
+                let tell = |b: &Bone| format!("{}:{}", b.name, on.get(&b.name).unwrap_or(&0));
+                let lid: Vec<String> = x.bones.iter().filter(|b| x.opens(&b.name).as_deref() == Some("boot")).map(tell).collect();
+                let lamps: Vec<String> = x.bones.iter().filter(|b| is_light(&b.name) && x.opens(&b.name).as_deref() != Some("boot")).map(|b| b.name.clone()).collect();
+                Some(format!("{}|{}|{}", v.name, lid.join(" "), lamps.join(" ")))
+            })
+            .collect();
+        lines.sort();
+        lines.iter().for_each(|l| println!("LID {l}"));
+    }
+
+    /// How a built car (VCS_FILE) stands beside the stock one: where its bones are, how low its body and its wheels reach. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn stance_of_the_cars() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let cars = std::env::var("VCS_CARS").unwrap();
+        let own = std::env::var("VCS_FILE").ok().map(PathBuf::from);
+        for v in vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| cars.split(',').any(|c| c == v.name)) {
+            let was = Model::open(&reader, &game, v.high.as_ref().unwrap()).unwrap();
+            let (is, _) = Model::open_from(&reader, &game, v.high.as_ref().unwrap(), own.as_deref()).unwrap();
+            let far = was.bones.iter().zip(&is.bones).map(|(a, b)| (0..3).map(|k| (a.world[3][k] - b.world[3][k]).abs()).fold(0.0, f32::max)).fold(0.0, f32::max);
+            println!("== {}: bones {} and {}, the most one is moved {far:.4}", v.name, was.bones.len(), is.bones.len());
+            for (what, m) in [("stock", &was), ("built", &is)] {
+                for b in m.bones.iter().filter(|b| matches!(b.name.as_str(), "wheel_lf" | "wheel_rf" | "wheel_lr" | "wheel_rr")) {
+                    println!("  {what} {} at {:.3?}", b.name, &b.world[3][..3]);
+                }
+                let mut low: BTreeMap<usize, (f32, f32, usize)> = BTreeMap::new();
+                for (_, d) in m.l.models.iter().filter(|(l, _)| *l == 0) {
+                    for x in d.geoms.iter().filter_map(|&g| m.mesh(g).ok()) {
+                        let l = low.entry(d.drawable).or_insert((f32::MAX, f32::MIN, 0));
+                        l.2 += x.idx.len() / 3;
+                        x.idx.iter().map(|&v| x.pos[v as usize][2]).for_each(|z| (l.0, l.1) = (l.0.min(z), l.1.max(z)));
+                    }
+                }
+                println!("  {what} drawables, lowest and highest: {low:.3?}");
+                // and what is on its lid, by shader
+                let mut lid: BTreeMap<(String, bool, bool), usize> = BTreeMap::new();
+                for (g, shader) in m.level(0) {
+                    let x = m.mesh(g).unwrap();
+                    x.idx.chunks_exact(3).map(|t| m.bone_name(x.triangle_bone(t))).filter(|n| m.opens(n).as_deref() == Some("boot")).for_each(|n| *lid.entry((n, shader == LAMP_GLASS, shader == 0x29648098)).or_default() += 1);
+                }
+                println!("  {what} lid (bone, lamp glass, shines): {lid:?}; empty: {:?}", m.bones.iter().filter(|b| m.opens(&b.name).as_deref() == Some("boot") && !lid.keys().any(|k| k.0 == b.name)).map(|b| &b.name).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    /// The marks (the bytes beside the surface's number) that a new part in body paint takes from each of the game's cars, and what most of
+    /// the stock paint has. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn marks_new_paint_takes() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all: Vec<_> = vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| v.class.starts_with("cars_") && v.high.is_some()).collect();
+        let one = |v: &vehicle::Vehicle| -> Result<String> {
+            let x = Model::open(&reader, &game, v.high.as_ref().unwrap())?;
+            let geoms = x.level(0);
+            let meshes: HashMap<usize, Mesh> = geoms.iter().map(|g| Ok((g.0, x.mesh(g.0)?))).collect::<Result<_>>()?;
+            let skins = x.skins();
+            let bare = |g: usize| skins.get(&g).is_none_or(|s| matches!(s.0, 0 | NO_PICTURE) && (s.1 == 0 || BUMPS.contains(&s.1)));
+            let marks = |g: usize, v: usize| -> Option<[u8; 8]> { [24, 25].iter().filter_map(|&k| meshes[&g].stream(k).filter(|s| s.size == 4).map(|s| s.data[4 * v..4 * v + 4].to_vec())).collect::<Vec<_>>().concat().try_into().ok() };
+            let (mut best, mut count) = (None::<((bool, usize), usize, usize)>, HashMap::<[u8; 7], usize>::new());
+            for (g, shader) in geoms.iter().filter(|g| bare(g.0)) {
+                let m = &meshes[g];
+                let on: Vec<usize> = m.idx.chunks_exact(3).map(|t| t[0] as usize).filter(|&v| colours_of(m, v).is_some_and(|c| c[3] == 0)).collect();
+                let n = (BODY.contains(shader), on.len());
+                if n.1 > 0 && best.is_none_or(|b| n > b.0) {
+                    best = Some((n, *g, on[0]));
+                }
+                on.iter().filter_map(|&v| marks(*g, v)).for_each(|b| *count.entry([b[0], b[1], b[2], b[3], b[5], b[6], b[7]]).or_default() += 1);
+            }
+            let Some((_, g, v)) = best else { return Ok("no bare paint".into()) };
+            let most = count.iter().max_by_key(|c| (c.1, c.0));
+            Ok(format!("{:?} most {:?}", marks(g, v), most))
+        };
+        let mut lines: Vec<String> = all.par_iter().map(|v| format!("{} {}", v.name, one(v).unwrap_or_else(|e| format!("{e:#}")))).collect();
+        lines.sort();
+        lines.iter().for_each(|l| println!("{l}"));
     }
 
     /// Research (2026-12-21): where UV set 30 of the body paint lies at each detail level of a built model (`VCS_FILE`).

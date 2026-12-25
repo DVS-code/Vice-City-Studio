@@ -550,7 +550,9 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 _ => bail!("--scale is one factor or three (x,y,z)"),
             };
             let pivot: geometry_edit::Pivot = args.opts.get("about").map_or(Ok(geometry_edit::Pivot::Own), |s| s.parse())?;
+            let before = bytes.clone();
             let report = geometry_edit::scale(&mut bytes, virt, k, pivot)?;
+            geometry_edit::keep_shape(&mut bytes, virt, &before)?;
             let out = args.path("out")?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -566,9 +568,10 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let virt: usize = args.opt("virt")?.parse().context("--virt")?;
             let gltf = args.path("gltf")?;
             let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
-            let before = bytes.len();
+            let before = bytes.clone();
             let report = geometry_edit::import(&mut bytes, virt, &glb)?;
-            ensure!(bytes.len() == before, "the entry changed length");
+            geometry_edit::keep_shape(&mut bytes, virt, &before)?;
+            ensure!(bytes.len() == before.len(), "the entry changed length");
             let out = args.path("out")?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -585,20 +588,23 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let virt: usize = args.opt("virt")?.parse().context("--virt")?;
             let gltf = args.path("gltf")?;
             let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
-            let moved = if geometry_edit::same_mesh(&bytes, virt, &glb)? {
+            let mut moved = if geometry_edit::same_mesh(&bytes, virt, &glb)? {
                 let mut d = bytes.clone();
                 // a vertex the glTF has no more: its UVs were changed, which only a new mesh can hold
                 geometry_edit::import(&mut d, virt, &glb).ok().filter(|r| r.lost == 0).map(|r| (d, r))
             } else {
                 None
             };
+            if let Some((d, _)) = &mut moved {
+                geometry_edit::keep_shape(d, virt, &bytes)?;
+            }
             let (out_bytes, report, rebuilt) = match moved {
                 Some((d, r)) => (d, serde_json::to_value(r)?, false),
                 None => {
-                    let before = bytes.len();
-                    let mut d = bytes;
+                    let mut d = bytes.clone();
                     let r = geometry_edit::replace_all(&mut d, virt, &glb)?;
-                    (mesh_store::finish(d, virt, before), serde_json::to_value(r)?, true)
+                    geometry_edit::keep_shape(&mut d, virt, &bytes)?;
+                    (mesh_store::finish(d, virt, bytes.len()), serde_json::to_value(r)?, true)
                 }
             };
             let out = args.path("out")?;
@@ -655,12 +661,13 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 }
                 None => None,
             };
-            // --material <n|none>: only that material's meshes (a piece of the model), --cutout keeping its picture's
-            // alpha; --collision: the piece that only carries the model's collision
+            // --material <n|none>: only that material's meshes (a piece of the model; --part <n>: which, when they are
+            // split into several), --cutout keeping its picture's alpha; --collision: the piece that only carries the model's collision
             let piece = match args.opts.get("material") {
-                _ if args.flag("collision") => Some(map::Piece { material: None, cutout: false, collision: true }),
+                _ if args.flag("collision") => Some(map::Piece { material: None, part: 0, cutout: false, collision: true }),
                 Some(m) => Some(map::Piece {
                     material: if m == "none" { None } else { Some(m.parse().context("--material is a number or none")?) },
+                    part: args.opts.get("part").map_or(Ok(0), |v| v.parse()).context("--part")?,
                     cutout: args.flag("cutout"),
                     collision: false,
                 }),
@@ -704,11 +711,12 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let virt: usize = args.opt("virt")?.parse().context("--virt")?;
             let gltf = args.path("gltf")?;
             let glb = std::fs::read(&gltf).with_context(|| format!("reading {}", gltf.display()))?;
-            let before = bytes.len();
+            let before = bytes.clone();
             let lod: usize = args.opts.get("lod").map_or(Ok(0), |v| v.parse()).context("--lod")?;
             ensure!(lod < 4, "--lod is 0 (high) to 3");
             let report = geometry_edit::replace(&mut bytes, virt, &glb, lod, args.flag("clear"))?;
-            let bytes = mesh_store::finish(bytes, virt, before);
+            geometry_edit::keep_shape(&mut bytes, virt, &before)?;
+            let bytes = mesh_store::finish(bytes, virt, before.len());
             let out = args.path("out")?;
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;

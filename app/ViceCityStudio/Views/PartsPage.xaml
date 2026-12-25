@@ -192,6 +192,8 @@
                         Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal" Spacing="2">
                         <ToggleButton x:Name="SelectMode" Content="Select" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="Q"/>
+                        <ToggleButton x:Name="PiecesMode" Content="Pieces" Style="{StaticResource ModeStyle}" Click="PiecesMode_Click"
+                                      ToolTipService.ToolTip="Pick single things off a converted or added part (P)"/>
                         <ToggleButton x:Name="MoveMode" Content="Move" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="G"/>
                         <ToggleButton x:Name="TurnMode" Content="Rotate" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="R"/>
                         <ToggleButton x:Name="SizeMode" Content="Scale" Style="{StaticResource ModeStyle}" Click="Mode_Click" ToolTipService.ToolTip="S"/>
@@ -274,6 +276,7 @@
                                 <Button x:Name="PlateNoPicture" Grid.Column="1" Content="The game's" HorizontalAlignment="Stretch" Click="PlateNoPicture_Click"/>
                             </Grid>
                             <CheckBox x:Name="PlateFill" Content="Stretch it over the whole plate" Click="PlateFill_Click"/>
+                            <CheckBox x:Name="PlateBare" Content="No letters on it" Click="PlateBare_Click" ToolTipService.ToolTip="For a picture that has its own letters"/>
                             <TextBlock x:Name="PlateOwn" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                         </StackPanel>
                         <ComboBox x:Name="PlateFront" Header="Plate at the front" HorizontalAlignment="Stretch" SelectionChanged="PlateFront_SelectionChanged">
@@ -281,6 +284,7 @@
                             <x:String>Yes</x:String>
                             <x:String>No</x:String>
                         </ComboBox>
+                        <CheckBox x:Name="PlateNoFrame" Content="No frame around it" Click="PlateNoFrame_Click"/>
                         <TextBlock x:Name="PlateNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
@@ -292,6 +296,28 @@
                         </Grid>
                     </StackPanel>
                 </ScrollViewer>
+                <StackPanel x:Name="PiecePanel" Visibility="Collapsed" Spacing="12" Margin="0,0,12,0">
+                    <StackPanel>
+                        <TextBlock x:Name="PieceTitle" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="PieceDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel x:Name="PieceButtons" Spacing="8">
+                        <Button Content="Remove" HorizontalAlignment="Stretch" Click="RemovePieces_Click" ToolTipService.ToolTip="Delete"/>
+                        <Button Content="Make it a part of its own" HorizontalAlignment="Stretch" Click="OwnPart_Click" ToolTipService.ToolTip="To move, size or replace it, or to give it another finish"/>
+                        <Button Content="Pick what is inside it too" HorizontalAlignment="Stretch" Click="Inside_Click" ToolTipService.ToolTip="Bolts, bulbs and the like, of every material"/>
+                    </StackPanel>
+                    <Grid x:Name="OpenBar" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="OpenHood" Content="Open hood" Tag="bonnet_mesh" Padding="4,5,4,6" HorizontalAlignment="Stretch" Click="OpenBar_Click"/>
+                        <ToggleButton x:Name="OpenTrunk" Grid.Column="1" Content="Trunk" Tag="boot_mesh" Padding="4,5,4,6" HorizontalAlignment="Stretch" Click="OpenBar_Click"/>
+                        <ToggleButton x:Name="OpenDoors" Grid.Column="2" Content="Doors" Tag="door_" Padding="4,5,4,6" HorizontalAlignment="Stretch" Click="OpenBar_Click"/>
+                    </Grid>
+                    <CheckBox x:Name="FinerCheck" Content="Smaller pieces" Click="Finer_Click" ToolTipService.ToolTip="For things that hang together: splits them at sharp edges too"/>
+                </StackPanel>
                 <ScrollViewer x:Name="PartPanel" Visibility="Collapsed" Padding="0,0,12,0">
                     <StackPanel Spacing="12">
                         <StackPanel>
@@ -336,7 +362,7 @@
 
                         <StackPanel x:Name="UpgradePanel" Spacing="8" Visibility="Collapsed">
                             <Button x:Name="SwapButton" Content="Make it the car's own" HorizontalAlignment="Stretch" Click="Swap_Click"
-                                    ToolTipService.ToolTip="It goes on the car, and the part it stands in for becomes the upgrade"/>
+                                    ToolTipService.ToolTip="It goes on every one of this car, and the part it stands in for becomes the upgrade"/>
                             <DropDownButton x:Name="HidesButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                 <TextBlock x:Name="HidesText" TextTrimming="CharacterEllipsis" MaxWidth="230"/>
                                 <DropDownButton.Flyout>
@@ -406,6 +432,7 @@
                         </StackPanel>
 
                         <StackPanel x:Name="NewPartPanel" Spacing="12">
+                            <Button x:Name="PickPiecesButton" Content="Pick single pieces of it" HorizontalAlignment="Stretch" Click="PickPieces_Click"/>
                             <ComboBox x:Name="FinishBox" Header="Finish" HorizontalAlignment="Stretch" SelectionChanged="FinishBox_SelectionChanged"/>
                             <ComboBox x:Name="BoneBox" Header="Attached to" HorizontalAlignment="Stretch" SelectionChanged="BoneBox_SelectionChanged"/>
                         </StackPanel>
@@ -430,9 +457,23 @@
                             </StackPanel>
                             <Button.Flyout>
                                 <Flyout Opening="Paint_Opening">
-                                    <StackPanel Spacing="8">
-                                        <ColorPicker x:Name="PaintPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Paint_Changed"/>
-                                        <Button x:Name="PaintResetButton" Content="The game's colours" HorizontalAlignment="Stretch" Click="PaintReset_Click"/>
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="MaxWidth" Value="720"/>
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <StackPanel x:Name="PaintColours" Orientation="Horizontal" Spacing="16">
+                                        <StackPanel Spacing="8" Width="312">
+                                            <TextBlock Text="Paint"/>
+                                            <ColorPicker x:Name="PaintPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Paint_Changed"/>
+                                            <ComboBox x:Name="CoatBox" Header="Finish" HorizontalAlignment="Stretch" SelectionChanged="Coat_Changed" ToolTipService.ToolTip="The preview here doesn't show it"/>
+                                            <Button x:Name="PaintResetButton" Content="The game's colours" HorizontalAlignment="Stretch" Click="PaintReset_Click"/>
+                                        </StackPanel>
+                                        <StackPanel Spacing="8" Width="312">
+                                            <TextBlock Text="Shine" ToolTipService.ToolTip="What the paint flashes in the light: the game's nearest shine to this colour."/>
+                                            <ColorPicker x:Name="ShinePicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Shine_Changed"/>
+                                            <Button x:Name="ShineResetButton" Content="As the paint" HorizontalAlignment="Stretch" Click="ShineReset_Click"/>
+                                        </StackPanel>
                                     </StackPanel>
                                 </Flyout>
                             </Button.Flyout>

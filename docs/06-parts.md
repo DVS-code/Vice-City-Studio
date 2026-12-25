@@ -14,6 +14,21 @@ in a mod of their own, with the Mod name at the bottom right of that tab. Its ot
 
 - **Copy to other side**, **Flip left and right**, **Duplicate** and **Remove** are on the right too. **Reset** puts a part back.
 
+## Single pieces
+
+A converted car has one part for each material in a place: everything of dark metal on the body is one part. To take off a single
+thing, choose **Pieces** at the top (or press P).
+
+- Click a thing on the car. It turns yellow. Click the same spot again to get what is behind it.
+- Ctrl + click picks more, also of other parts and materials.
+- **Open hood**, **Trunk** and **Doors** let you reach the engine bay, the trunk and the cabin.
+- **Pick what is inside it too** adds the small things within it, such as its bolts and brackets.
+- **Smaller pieces** splits things that hang together, at their sharp edges.
+- **Remove** (or Delete) takes off only what is yellow.
+- **Make it a part of its own** keeps it as a new part, so you can move it, scale it, replace it or give it another finish.
+
+Undo brings pieces back. This works on cars you converted before too: open them with **Open saved**. The game's own parts are one piece.
+
 ## New parts
 
 - **Replace** puts another part in the place of the selected one; **Add part** puts a new one on the vehicle.
@@ -36,7 +51,8 @@ The **Upgrades** tab has the parts the game's tuning shops can fit to this car: 
 
 A car [converted from Forza](07-cars.md#its-upgrades) brings its own upgrades. They are in this list, with two more things to do:
 
-- **Make it the car's own** puts an upgrade on the car for good. The part it replaces becomes the upgrade.
+- **Make it the car's own** puts an upgrade on the car for good. The part it replaces becomes the upgrade. Every one of this car in
+  the game then has it: the game's own versions no longer come with a shop part in its place.
 - **More of this car's upgrades**, at the end of the list, has those that found no free place. **Put into a tuning option** gives one a place. Body kits are here too: an upgrade of the game is one part, so put a kit on the car itself with **Make it the car's own**.
 
 If a converted car has no hood or bumper of its own because a mod turned it into an upgrade, the app says so when you convert, open or save it, and one click puts that upgrade on the car. It tells you in the same way when tail lights, brake lights or indicators are switched off.
@@ -79,6 +95,7 @@ The **License plates** tab chooses what is on the car's plates.
 2. **Text** takes up to 8 letters, numbers and spaces. Leave it empty for a text of the game's.
 3. **Own picture…** puts a picture of yours on the plate. One twice as wide as it is high fits best. **Stretch it over the whole plate** is for pictures of another shape.
 4. **Plate at the front** adds or leaves out the one at the front.
+5. **No letters on it**, with a picture of your own, leaves out the game's text. **No frame around it** takes the holder off.
 
 - **Move it…** opens the Lights and places tab, where you move the plates.
 - The plate shows on the car in the other vehicle tools too.
@@ -100,6 +117,11 @@ Give the mod a name, press **Save mod**, then **Install in game**. **Open saved*
 
 **Paint colour** paints every one of this car in the game in the colour you choose, in place of the game's own mix of colours. The colour
 is seen from any distance, so it is a good base under a [livery](09-livery.md).
+
+**Shine**, beside it, is what the paint flashes where the light catches it. It takes the game's own shine that is nearest to the colour you
+pick. A near-black paint with a violet shine (`1A0A34` with `8639BD`) gives a midnight purple. The view doesn't show the shine, the game does.
+
+**Finish**, beside that, is what kind of paint it is, from matte to chrome. The view doesn't show it either.
 
 **Clean paint** keeps the game car's rust, dirt and mud off the parts you put on, and stops the game painting one door or
 the hood in another colour. It is on for a converted car.

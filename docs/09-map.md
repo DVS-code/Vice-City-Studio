@@ -9,7 +9,7 @@ The first time you look at a part of the map, its models are prepared, which tak
 ## Looking around
 
 - Drag to look. **W A S D** fly, **Q** and **E** go down and up, Shift is faster. The wheel changes the speed.
-- **Go to** takes you to coordinates (`x, y` or `x, y, z`) or into an interior by its name. A click on the small map goes there too.
+- **Go to** takes you to coordinates (`x, y` or `x, y, z`) or into an interior by its name. It also finds objects: type a part of an object's name and pick one from the list, nearest first. Objects placed in groups, such as most trees, and those inside interiors aren't listed. A click on the small map goes there too.
 
 ## Layers
 
@@ -29,7 +29,8 @@ The first time you look at a part of the map, its models are prepared, which tak
 ## Editing
 
 - Click an object to select it. Move, turn or resize it with the arrows, rings and boxes, or type numbers on the right.
-- **Add object** adds another: search for it, and it is put where the middle of the view points.
+- **Add object** adds another: search for it, and it is put where the middle of the view points. The list shows a picture of each model.
+- The game has some objects several times on one spot. They change together.
 - **Duplicate** (Ctrl+D), **Put on ground**, **Delete** (Del) and **Reset** are on the right. Ctrl+Z and Ctrl+Y undo and redo.
 - **Save**, then **Install in game**.
 
@@ -83,7 +84,8 @@ The .glb is copied into the mod's folder (for an .obj, the .glb made of it). Whe
 
 What to know:
 
-- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, 1024 by 1024 pixels, and is a new one of its own. A material with no picture or colour is drawn in the game's grey concrete. Up to 63 materials a model.
+- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, 1024 by 1024 pixels, and is a new one of its own. A material with no picture or colour is drawn in the game's grey concrete. A model can have 64 pieces: one for each material, more for heavy ones.
+- A picture may repeat as often as you like, until cutting the model for it would add more than 200,000 triangles.
 - **Cut-outs**: where a picture's alpha is see-through (leaves, fences, a truss drawn on a flat card), the game leaves that part out, when its material isn't set to Opaque (in Blender: Alpha Clip or Alpha Blend). Half see-through parts are drawn either solid or not at all, not as glass.
 - Each material is built as a model of its own, all placed together: the game draws one picture per model.
 - Export with the faces pointing out (Blender's default). A face turned inward is drawn dark.

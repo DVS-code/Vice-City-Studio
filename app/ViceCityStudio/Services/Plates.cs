@@ -14,7 +14,9 @@ namespace GTA6TechStudio.Services;
 /// <param name="Text">up to eight letters, numbers and spaces</param>
 /// <param name="Front">whether there is one at the front</param>
 /// <param name="Picture">an own picture all over it; the text is as on the style</param>
-public sealed record PlateLook(string? Style = null, string? Text = null, bool? Front = null, PlatePicture? Picture = null)
+/// <param name="Bare">nothing of the game's is written on the own picture</param>
+/// <param name="NoFrame">without the game's frame round it</param>
+public sealed record PlateLook(string? Style = null, string? Text = null, bool? Front = null, PlatePicture? Picture = null, bool Bare = false, bool NoFrame = false)
 {
     public static readonly PlateLook Stock = new();
     [JsonIgnore] public bool IsStock => this == Stock;
@@ -75,6 +77,9 @@ public static class Plates
     private static uint Id(string s) => s == "-" ? 0 : uint.Parse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
     private static string? Or(string s) => s.Length == 0 || s == "-" ? null : s;
+
+    /// <summary>Whether the game writes no text on a style: the dealers' signs.</summary>
+    public static bool IsBare(uint? part) => DesignOf(part)?.Group == "Dealers";
 
     public static PlateDesign? DesignOf(uint? part) => part == null ? null : Designs.FirstOrDefault(d => d.Part == part || d.Small == part);
 
@@ -139,7 +144,10 @@ public static class Plates
         uint? style = look.Part;
         if (look.Picture is { } picture && rear)
         {
-            var of = data.Plates.Styles.GetValueOrDefault(look.Part ?? StockOf(data, vehicle).Style ?? Usual);
+            uint now = look.Part ?? StockOf(data, vehicle).Style ?? Usual;
+            // a dealers' sign has no letters: the picture goes on one of those then, of the same size
+            if (look.Bare && Designs.FirstOrDefault(d => IsBare(d.Part)) is { } sign) now = IsSmall(now) ? sign.Small : sign.Part;
+            var of = data.Plates.Styles.GetValueOrDefault(now);
             if (of is not { PicturesAs: { } named, Pictures: { } set }) of = data.Plates.Styles[Usual];
             (named, set) = (of.PicturesAs!.Value, of.Pictures!.Value);
             uint Name(string what) => Vehicles.Joaat($"vcs_plate_{what}_{picture.Texture}_{of.Part:x8}".ToLowerInvariant());
@@ -201,6 +209,8 @@ public static class Plates
         }
         if (look.Front == false) parts.RemoveAll(plates.Fronts.Contains);
         else if (look.Front == true && front && !parts.Any(plates.Fronts.Contains)) parts.AddRange(plates.Fronts.Take(1));
+        // 240 of the game's own versions have a plate without one
+        if (look.NoFrame) parts.RemoveAll(plates.Mounts.Contains);
         return parts.ToArray();
     }
 

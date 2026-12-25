@@ -258,6 +258,9 @@ impl Level<'_> {
                         let v = m.push_from(stock, like, spot) as usize;
                         m.set_normal(v, normal);
                         m.set_uv(v, [cut[0] + cut[2] * q[0], cut[1] + cut[3] * q[1]], 28..=28);
+                        if let Some(b) = m.bone(v) {
+                            m.bind(v, b);
+                        }
                     }
                     let n = rim.len() as u32;
                     for i in 0..n {

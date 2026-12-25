@@ -183,6 +183,37 @@ public static class CharacterConverter
         return null;
     }
 
+    /// <summary>GTA V's own skeleton, told by its one neck bone: GTA VI has three, by other names.</summary>
+    private static bool IsGtaV(IEnumerable<string> names)
+    {
+        var all = names.ToHashSet();
+        return all.Contains("SKEL_Neck_1") && !all.Contains("SKEL_Neck0");
+    }
+
+    /// <summary>
+    /// The GTA VI bone that a bone of GTA V's skeleton is, where the names mislead: that one has one neck bone, four in the back, and none inside
+    /// the palm, so its first finger joints are the second here. Null where both games mean the same by the name.
+    /// </summary>
+    private static string? FromGtaV(string name) => name switch
+    {
+        "SKEL_Neck_1" => "SKEL_Neck0",
+        "SKEL_Spine0" => "SKEL_Spine1",
+        "SKEL_Spine1" => "SKEL_Spine3",
+        "SKEL_Spine2" => "SKEL_Spine4",
+        "SKEL_Spine3" => "SKEL_Spine5",
+        _ => Regex.Match(name, "^(SKEL_[LR]_Finger[1-4])([0-2])$") is { Success: true } f ? f.Groups[1].Value + (f.Groups[2].Value[0] - '0' + 1) : null
+    };
+
+    /// <summary>Which of the game's bones the bones of a file are, by their names; those that already have the game's names for them are left out.</summary>
+    public static Dictionary<string, string> GameBones(IReadOnlyCollection<string> names)
+    {
+        bool gtaV = IsGtaV(names);
+        var bones = new Dictionary<string, string>();
+        foreach (var name in names.Where(n => n.Length > 0))
+            if ((!name.StartsWith("SKEL_") ? Gta6Bone(Canonical(name)) : gtaV ? FromGtaV(name) : null) is { } bone) bones[name] = bone;
+        return bones;
+    }
+
     private static readonly string[] Required =
     {
         "SKEL_Pelvis", "SKEL_Head", "SKEL_L_UpperArm", "SKEL_L_Forearm", "SKEL_L_Hand", "SKEL_R_UpperArm", "SKEL_R_Forearm",
@@ -762,19 +793,8 @@ public static class CharacterConverter
     /// </summary>
     private static void ApplyChains(GltfDocument doc, int[] joints, int[] parents, Dictionary<int, string?> target)
     {
-        // GTA V's own skeleton: one neck bone, four in the back, and no bones inside the palm
-        if (joints.Any(j => doc.NodeName(j) == "SKEL_Neck_1"))
-            foreach (var j in joints)
-                target[j] = doc.NodeName(j) switch
-                {
-                    "SKEL_Neck_1" => "SKEL_Neck0",
-                    "SKEL_Spine0" => "SKEL_Spine1",
-                    "SKEL_Spine1" => "SKEL_Spine3",
-                    "SKEL_Spine2" => "SKEL_Spine4",
-                    "SKEL_Spine3" => "SKEL_Spine5",
-                    var n when Regex.Match(n, @"^(SKEL_[LR]_Finger[1-4])([0-2])$") is { Success: true } f => f.Groups[1].Value + (f.Groups[2].Value[0] - '0' + 1),
-                    _ => target[j]
-                };
+        if (IsGtaV(joints.Select(doc.NodeName)))
+            foreach (var j in joints) target[j] = FromGtaV(doc.NodeName(j)) ?? target[j];
 
         foreach (var (word, bones) in new[] { ("arm", new[] { "UpperArm", "Forearm", "Hand" }), ("leg", new[] { "Thigh", "Calf", "Foot" }) })
             foreach (var side in new[] { "L", "R" })

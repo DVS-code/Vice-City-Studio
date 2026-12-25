@@ -974,6 +974,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
     let mut pictures: Vec<prints::Print> = Vec::new();
     let mut wheels: BTreeMap<&str, (Mat4, String)> = BTreeMap::new();
     let mut sets: BTreeMap<Option<Tag>, Shapes> = BTreeMap::new();
+    let mut wings: Vec<(Option<Tag>, Shapes)> = Vec::new();
     let on = car.scene.shown(&ids).into_iter().map(|shown| (units.get(&shown.model).map(|k| Tag::Unit(k.to_string(), forza_parts::is_loose(&car.scene.models[shown.model], k))), Version { original: false, shown }));
     let more = up.list.iter().enumerate().flat_map(|(i, u)| u.models.iter().map(move |v| (Some(Tag::Upgrade(i, u.kind.into())), *v)));
     let mut done: HashSet<String> = HashSet::new();
@@ -1042,16 +1043,31 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         {
             skipped.push(format!("{short}: its gauges: {e:#}"));
         }
-        if let Err(e) = add(&read[&key], m, v.shown.level, &assembly, forza_parts::plain(&m.path).contains("/interior/"), livery, sets.entry(tag.clone()).or_default(), &mut pictures) {
+        let wing = assembly == "trunk" && !matches!(tag, Some(Tag::Upgrade(..))) && ["wing", "spoiler", "aileron"].iter().any(|w| short.starts_with(w));
+        let to = if wing {
+            wings.push((tag.clone(), Shapes::default()));
+            &mut wings.last_mut().unwrap().1
+        } else {
+            sets.entry(tag.clone()).or_default()
+        };
+        if let Err(e) = add(&read[&key], m, v.shown.level, &assembly, forza_parts::plain(&m.path).contains("/interior/"), livery, to, &mut pictures) {
             skipped.push(format!("{short}: {e:#}"));
         }
     }
     drop(read);
     let worn = |t: &Option<Tag>| !matches!(t, Some(Tag::Upgrade(..)));
+    let boot = bbox(sets.iter().filter(|s| worn(s.0)).flat_map(|s| s.1).filter(|(k, _)| k.0 == "Trunk").flat_map(|(_, s)| s.pos.iter()));
+    for (tag, shapes) in wings {
+        let on_lid = boot.is_some_and(|b| bbox(shapes.values().flat_map(|s| s.pos.iter())).is_some_and(|w| rides(w, b)));
+        for ((part, look), s) in shapes {
+            let part = if on_lid && part == "Body" { "Trunk".into() } else { part };
+            sets.entry(tag.clone()).or_default().entry((part, look)).or_default().add(&s, &IDENTITY);
+        }
+    }
     if !sets.iter().filter(|s| worn(s.0)).any(|s| s.1.keys().any(|(_, look)| *look == "Paint")) {
         // bare carbon all over: that is the bodywork
         for shapes in sets.values_mut() {
-            for (part, _) in shapes.keys().filter(|(part, look)| *look == "Carbon" && part != "Cabin").cloned().collect::<Vec<_>>() {
+            for (part, _) in shapes.keys().filter(|(part, look)| *look == "Carbon" && !CABIN.contains(&part.as_str())).cloned().collect::<Vec<_>>() {
                 let s = shapes.remove(&(part.clone(), "Carbon")).unwrap();
                 shapes.insert((part, "Paint"), s);
             }
@@ -1061,7 +1077,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
 
     let right = wheel.is_some_and(|x| x > 0.1);
     if right && !keep_side {
-        sets.values_mut().flatten().filter(|(k, _)| k.0 == "Cabin").for_each(|(_, s)| s.mirror());
+        sets.values_mut().flatten().filter(|(k, _)| CABIN.contains(&k.0.as_str())).for_each(|(_, s)| s.mirror());
         cluster.swap_sides();
     }
     told["wheel"] = json!(match wheel {
@@ -1270,6 +1286,20 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
     }))
 }
 
+/// The parts of a car's cabin: what the driver holds and sits on is by itself, to be put where the game car's are.
+const CABIN: [&str; 3] = ["Cabin", "SteeringWheel", "SeatFront"];
+
+fn cabin_part(path: &str) -> &'static str {
+    let name = forza_parts::short(path).to_lowercase();
+    if name.starts_with("steeringwheel") {
+        CABIN[1]
+    } else if ["seatl", "seatr", "seatf", "seatbeltl", "seatbeltr"].iter().any(|n| name.starts_with(n)) {
+        CABIN[2]
+    } else {
+        CABIN[0]
+    }
+}
+
 /// Where a car's steering wheel is across it (negative: on the left), by the skeleton one of its models comes with.
 fn steering(bytes: &[u8], model: &Model) -> Option<f32> {
     let blobs = bundle(bytes).ok()?;
@@ -1296,6 +1326,18 @@ fn whole(bytes: &[u8], level: u16) -> Result<(Vec<[f32; 3]>, Vec<u32>)> {
     Ok((pos, idx))
 }
 
+/// Whether a wing stands on the lid of the boot: some hang on the body's bone (the M4 GTS's), and would stay in the air as the
+/// lid opens. Over the lid for the most part of its length, and not below it (+z: the front).
+fn rides(wing: ([f32; 3], [f32; 3]), lid: ([f32; 3], [f32; 3])) -> bool {
+    let over = wing.1[2].min(lid.1[2]) - wing.0[2].max(lid.0[2]);
+    over > 0.5 * (wing.1[2] - wing.0[2]) && lid.1[2] - lid.0[2] > 0.25 && wing.1[1] > lid.1[1] - 0.05 && wing.0[1] > lid.0[1]
+}
+
+/// Modders also take a mesh off by putting it metres under the car, or beside it. Its middle, on the car.
+fn off_the_car(mid: [f32; 3]) -> bool {
+    mid[0].abs() > 4.0 || !(-1.5..5.0).contains(&mid[1])
+}
+
 /// Adds one model's meshes to the shapes of the parts they move with.
 #[allow(clippy::too_many_arguments)]
 fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<prints::Print>) -> Result<()> {
@@ -1315,6 +1357,9 @@ fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, li
         let shape = triangles(mesh, &blobs)?;
         let Some(bx) = bbox(shape.pos.iter()) else { continue };
         let mid = apply(&m, std::array::from_fn(|k| (bx.0[k] + bx.1[k]) / 2.0));
+        if off_the_car(mid) {
+            continue;
+        }
         // a whip aerial: the car's height would be its
         if model.path.to_lowercase().contains("antenna") && (bx.1[1] - bx.0[1]) > 0.15 {
             continue;
@@ -1353,10 +1398,13 @@ fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, li
                 part = Some(format!("Door{}", named.unwrap_or_else(|| corner(mid[0], mid[2]))));
             } else if name.contains("hood") || name.contains("trunk") {
                 part = Some(lid().into());
+            } else if inside && name.contains("steeringwheel") {
+                // in many cars it is in the model of its column
+                part = Some(CABIN[1].into());
             }
             at = usize::try_from(*parent).ok().and_then(|p| bones.get(p));
         }
-        let part = part.unwrap_or_else(|| if inside { "Cabin" } else { "Body" }.into());
+        let part = part.unwrap_or_else(|| if inside { cabin_part(&model.path) } else { "Body" }.into());
         // the lamps of the whole car in one mesh: each end's are its own, and what lies between is gloss black trim
         if matches!(look, "Headlight" | "Taillight") && by_place(assembly, &model.path) {
             if assembly == "platform" && mesh.bucket != SEE_THROUGH && mid[2].abs() < 0.9 && bx.1[2] - bx.0[2] < 1.0 {
@@ -1613,6 +1661,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wing_rides_on_the_lid_it_stands_over() {
+        let lid = ([-0.6, 0.45, -2.39], [0.6, 0.9, -1.67]);
+        assert!(rides(([-0.6, 0.9, -2.33], [0.6, 1.15, -2.04]), lid));
+        // over the rear window, and low at the bumper
+        assert!(!rides(([-0.5, 1.2, -1.75], [0.5, 1.35, -1.3]), lid));
+        assert!(!rides(([-0.7, 0.2, -2.45], [0.7, 0.4, -2.1]), lid));
+    }
+
+    #[test]
     fn lamps_of_both_ends_part() {
         let p = |z: f32| [0.0, 0.0, z];
         let at = [2.0, 2.1, 1.9, -2.0, -2.1, -1.9, 0.1, 0.2, -0.1];
@@ -1688,6 +1745,13 @@ mod tests {
         assert!((b.1[1] - 0.33).abs() < 1e-4 && (b.1[0] - 0.24).abs() < 1e-4 && b.0[0].abs() < 1e-4);
         let top = pos.iter().position(|p| (p[1] - 0.33).abs() < 1e-5 && p[2].abs() < 1e-5).unwrap();
         assert!(nrm[top][1] > 0.8, "{:?}", nrm[top]);
+    }
+
+    /// What a mod put away under the ground is not the car's; its lowest and highest parts are.
+    #[test]
+    fn what_a_mod_put_away_is_left_out() {
+        assert!(off_the_car([0.5, -5.4, 1.8]) && off_the_car([0.0, 9.0, 0.0]) && off_the_car([6.0, 0.4, 0.0]));
+        assert!(!off_the_car([0.0, -0.4, 2.2]) && !off_the_car([1.1, 3.2, -6.0]));
     }
 
     /// A mod's kit in one file: its hood is told from its bumper by where it lies, and a scoop alone is no hood.

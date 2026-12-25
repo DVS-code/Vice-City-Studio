@@ -48,7 +48,7 @@ public sealed partial class PartsPage
 
     private async Task<string> TestStepAsync(string[] a, string folder)
     {
-        PartState Part(string n) => _project!.Parts.Last(p => p.Bone == n || p.Label == n);
+        PartState Part(string n) => _project!.Parts.LastOrDefault(p => p.OnCar && !p.Hidden && p.Label == n) ?? _project.Parts.Last(p => p.Bone == n || p.Label == n);
         switch (a[0])
         {
             case "open":
@@ -63,9 +63,30 @@ public sealed partial class PartsPage
                 _orbit.Look(v[0], v[1], v[2], new(v[3], v[4], v[5]));
                 break;
             }
-            case "colour":   // colour | <RRGGBB on the screen, or nothing for the game's>
+            case "colour":   // colour | <RRGGBB on the screen, or nothing for the game's> | <RRGGBB of its shine> | <its finish>
                 SetPaint(a.Length > 1 && a[1].Length == 6 ? a[1] : null);
+                if (a.Length > 2) SetShine(a[2].Length == 6 ? a[2] : null);
+                if (a.Length > 3) SetCoat(PaintCoat.Of(a[3])?.Id);
                 return PaintText.Text;
+            case "paint-colours":   // paint-colours | <file>: a picture of what the button opens, and how much of it is seen
+            {
+                PaintButton.Flyout.ShowAt(PaintButton);
+                await Task.Delay(900);
+                var picture = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+                await picture.RenderAsync(PaintColours);
+                var bytes = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(await picture.GetPixelsAsync());
+                using (var stream = File.Create(a[1]))
+                {
+                    var png = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream.AsRandomAccessStream());
+                    png.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied, (uint)picture.PixelWidth, (uint)picture.PixelHeight, 96, 96, bytes);
+                    await png.FlushAsync();
+                }
+                Microsoft.UI.Xaml.DependencyObject at = PaintColours;
+                while (at is not null and not ScrollViewer) at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at);
+                var said = $"{PaintColours.ActualWidth:0} x {PaintColours.ActualHeight:0}, scrolls {(at as ScrollViewer)?.ScrollableWidth:0} x {(at as ScrollViewer)?.ScrollableHeight:0}";
+                PaintButton.Flyout.Hide();
+                return said;
+            }
             case "hide":   // hide | <bone>,<bone>: what hangs on them, in the view only until undone
                 var gone = _project!.Parts.Where(p => !p.Hidden && a[1].Split(',').Contains(p.Bone)).Select(p => p.Id).ToList();
                 Change(gone, p => p with { Hidden = true });
@@ -128,7 +149,8 @@ public sealed partial class PartsPage
                 await AddPickedAsync(new PickedPart { Vehicle = v, Entry = entry, Name = entry == null ? a[2] : Models.VehiclePart.Stem(entry), Title = a[2] }, a.Length > 3);
                 return State();
             }
-            case "finish": FinishBox.SelectedIndex = int.Parse(a[1]); return Primary!.Finish ?? "auto";
+            case "bone": BoneBox.SelectedItem = ((List<Choice>)BoneBox.ItemsSource).First(c => c.Value == a[1]); return $"on {Primary!.Bone}";   // bone | <what it is attached to>
+            case "finish": FinishBox.SelectedIndex = int.TryParse(a[1], out int nth) ? nth : ((List<Choice>)FinishBox.ItemsSource).FindIndex(c => c.ToString() == a[1]); return Primary!.Finish ?? "auto";
             case "group": GroupBox.SelectedItem = a[1]; return $"{_rows.Count} listed: {string.Join(", ", _rows.Select(r => r.Label))}";
             case "lights": return string.Join("; ", _project!.Parts.Where(p => p.Light).Select(p => $"{p.Bone} {Pivot(p) + p.Pose.Move:0.00} from {Pivot(p):0.00}"));
             case "plates": return await ((PartsPage)ShellPage.Current.TestPage).TestPlatesAsync(a);
@@ -140,6 +162,36 @@ public sealed partial class PartsPage
             case "other": OtherSide_Click(this, null!); return State();
             case "flip": Flip_Click(this, null!); break;
             case "remove": RemoveSelected(); return State();
+            // piece | on, finer, own, remove or inside; piece | pick|<part's label>|<number by size>[|more]; piece | click|<x>,<y>[|more]
+            case "piece":
+            {
+                switch (a[1])
+                {
+                    case "on": SetPieces(true); break;
+                    case "finer": FinerCheck.IsChecked = FinerCheck.IsChecked != true; Finer_Click(this, null!); break;
+                    case "own": await CutAsync(keep: true); break;
+                    case "remove": await CutAsync(keep: false); break;
+                    case "inside": Inside_Click(this, null!); break;
+                    case "again": if (!ClickBehind()) return "nothing behind"; break;
+                    case "open":   // piece | open|<hood, trunk or doors>
+                        var button = a[2] == "hood" ? OpenHood : a[2] == "trunk" ? OpenTrunk : OpenDoors;
+                        button.IsChecked = button.IsChecked != true;
+                        OpenBar_Click(button, null!);
+                        await Task.Delay(1000);
+                        break;
+                    case "click":
+                        var xy = a[2].Split(',').Select(x => float.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+                        Viewport_Clicked(new(xy[0], xy[1]), a.Length > 3);
+                        break;
+                    case "pick":
+                        var part = _project!.Parts.First(p => p.Label == a[2] && HasPieces(p) && (OnUpgrades ? KeyOf(p) == _upgrade : p.OnCar));
+                        var loose = Loose(ShapeOf(part)!);
+                        Pick(part, new[] { Enumerable.Range(0, loose.Count).OrderByDescending(n => loose.Triangles[n]).ElementAt(int.Parse(a[3])) }, a.Length > 4);
+                        break;
+                }
+                return $"{PieceTitle.Text} | {PieceDetail.Text.Replace("\n", " ")} | {PiecePanel.Visibility} | mode {_pieces} | selected {string.Join(", ", Selected.Select(p => p.Label))} | {_project!.Parts.Count(p => !p.IsStock)} own parts, "
+                    + $"{_project.Parts.Where(p => !p.IsStock).Sum(p => ShapeOf(p)?.Triangles ?? 0)} triangles";
+            }
             case "undo": Undo_Click(this, null!); return State();
             case "redo": Redo_Click(this, null!); return State();
             case "box":

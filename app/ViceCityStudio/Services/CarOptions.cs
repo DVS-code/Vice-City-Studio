@@ -112,6 +112,30 @@ public static class CarOptions
     public static uint BoneOf(string bone) => bone.StartsWith("0x") ? Convert.ToUInt32(bone[2..], 16) : Vehicles.Joaat(bone);
 
     /// <summary>
+    /// Takes the options of these kinds out of what the game's versions of the vehicle come with: most have a shop's spoiler or hood on, which would
+    /// be there instead of the part that was made the car's own. A shop still has them. The other kinds are as in the game again.
+    /// </summary>
+    public static async Task WriteFittedAsync(VehicleChanges changes, string vehicle, IReadOnlySet<string> own)
+    {
+        const string kit = "E89B8540";
+        var data = await VehicleData.GetAsync();
+        var id = Vehicles.Joaat(vehicle);
+        if (!data.Options.TryGetValue(id, out var all)) return;
+        var kinds = all.Where(o => SlotOf(o.Slot).Kind != null).DistinctBy(o => o.Part).ToDictionary(o => o.Part, o => SlotOf(o.Slot).Kind!);
+        var to = changes.Of(id);
+        foreach (var r in data.Recipes.Where(r => r.Vehicle == id))
+        {
+            var at = $"{Items}[{r.Name:X8}]/{kit}";
+            bool had = to.Lists.TryGetValue(at, out var list);
+            var now = had ? list.Now.Select(h => Convert.ToUInt32(h[2..], 16)).ToList() : r.Parts.ToList();
+            now.RemoveAll(p => kinds.TryGetValue(p, out var k) && own.Contains(k));
+            now.AddRange(r.Parts.Where(p => kinds.TryGetValue(p, out var k) && !own.Contains(k) && !now.Contains(p)));
+            to.Lists.Remove(at);
+            if (!now.ToHashSet().SetEquals(r.Parts)) to.Lists[at] = (DataChanges.Hashes(r.Parts), DataChanges.Hashes(now));
+        }
+    }
+
+    /// <summary>
     /// Puts into a mod what its options hide, in place of what it had; <paramref name="changes"/> are saved after that.
     /// </summary>
     /// <param name="hides">the bones an option hides, or null for those it does in the game</param>

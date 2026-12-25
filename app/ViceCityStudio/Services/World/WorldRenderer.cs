@@ -30,7 +30,7 @@ public readonly record struct ToolCorner(Vector3 At, uint Colour);
 /// Draws the world with Direct3D 11 into a SwapChainPanel. The viewport of the other pages (Helix) makes an element of every
 /// model; here ten thousand are drawn, so models are drawn in groups and everything else in single calls.
 /// </summary>
-public sealed unsafe class WorldRenderer : IDisposable
+public sealed unsafe partial class WorldRenderer : IDisposable
 {
     [ComImport, Guid("63aad0b8-7c24-40ff-85a8-640d944cc325"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface ISwapChainPanelNative { [PreserveSig] int SetSwapChain(IntPtr swapChain); }
@@ -568,6 +568,7 @@ public sealed unsafe class WorldRenderer : IDisposable
         Release(ref _colourTexture);
         Release(ref _depth);
         Release(ref _depthTexture);
+        DropPictureTargets();
         foreach (var x in new IDisposable?[] { _chain, _places, _lines, _corners, _roads, _lamps, _frame, _draw, _sampler, _solid, _wire, _pushed, _writes, _reads, _none, _off, _over, _add, _white, _sunView, _sunDepth, _sunTexture, _compare, _sunRaster, _sunWrites }) x?.Dispose();
         foreach (var x in _vs.Values) x.Dispose();
         foreach (var x in _ps.Values) x.Dispose();

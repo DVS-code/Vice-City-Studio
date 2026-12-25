@@ -113,6 +113,8 @@ public sealed record PartState
     public string? Option { get; init; }
     /// <summary>Of a converted car: the kind of part it belongs to, which goes as a whole when an upgrade takes its place.</summary>
     public string? Unit { get; init; }
+    /// <summary>An upgrade that was made the car's own: no version of the car in the game comes with another part in its place.</summary>
+    public bool Always { get; init; }
     /// <summary>The bone it has when it is on the car.</summary>
     public string? Seat { get; init; }
     /// <summary>The upgrade it came as, or the part it is of.</summary>
@@ -225,15 +227,32 @@ public sealed class PartProject
         Set(Parts.Where(p => p.IsStock).Select(p => p.Option != null ? Emptied(p) : p.Light ? (lights.TryGetValue(p.Bone, out var l) ? p with { Home = l } : p with { Home = null }).AsItWas() : keep(p) ? p : p with { Hidden = true }).Concat(body.Select(p => p with { Id = _nextId++ })).ToArray(), "");
 
     /// <summary>Takes parts off: stock pieces are hidden, added ones go and bring back what they replaced.</summary>
-    public void Remove(IReadOnlyCollection<int> ids)
+    public void Remove(IReadOnlyCollection<int> ids) => Set(Without(Parts, ids), "");
+
+    /// <summary>Cuts parts in two, in one step: what is left of each, and what was taken off it as a part of its own. Neither: it is taken off whole.</summary>
+    /// <returns>the new parts</returns>
+    public List<int> Cut(IReadOnlyDictionary<int, (PartState? Left, PartState? Taken)> cuts)
     {
-        var gone = Parts.Where(p => !p.IsStock && ids.Contains(p.Id)).ToList();
+        var made = new List<int>();
+        var now = Parts.SelectMany(p =>
+        {
+            if (!cuts.TryGetValue(p.Id, out var c)) return new[] { p };
+            if (c.Taken == null) return new[] { c.Left ?? p };
+            made.Add(_nextId);
+            return new[] { c.Left!, c.Taken with { Id = _nextId++ } };
+        }).ToArray();
+        Set(Without(now, cuts.Where(c => c.Value.Left == null).Select(c => c.Key).ToList()), "");
+        return made;
+    }
+
+    private static PartState[] Without(PartState[] parts, IReadOnlyCollection<int> ids)
+    {
+        var gone = parts.Where(p => !p.IsStock && ids.Contains(p.Id)).ToList();
         // an upgrade a converted car brought is kept: taken out of its option, it is beside the car
         var leaves = gone.Where(p => p.Option != null && !p.IsSpare).GroupBy(p => p.Option).SelectMany(g => g.Select(p => (p.Id, To: Leaving(g)(p)))).Where(x => x.To != null).ToDictionary(x => x.Id, x => x.To!);
-        var left = Parts.Where(p => !gone.Contains(p) || leaves.ContainsKey(p.Id)).Select(p => leaves.GetValueOrDefault(p.Id) ?? p).ToList();
+        var left = parts.Where(p => !gone.Contains(p) || leaves.ContainsKey(p.Id)).Select(p => leaves.GetValueOrDefault(p.Id) ?? p).ToList();
         var back = gone.SelectMany(p => p.Replaces).Except(left.SelectMany(p => p.Replaces)).ToHashSet();
-        var now = left.Select(p => !p.IsStock || p.Light ? p : ids.Contains(p.Id) ? p with { Hidden = true } : p.OnCar && back.Contains(p.Bone) ? p with { Hidden = false } : p).ToArray();
-        Set(now, "");
+        return left.Select(p => !p.IsStock || p.Light ? p : ids.Contains(p.Id) ? p with { Hidden = true } : p.OnCar && back.Contains(p.Bone) ? p with { Hidden = false } : p).ToArray();
     }
 
     /// <summary>Every part as the game has it.</summary>
@@ -276,13 +295,16 @@ public sealed class PartProject
     /// <summary>The kinds of parts on the car that go for what is in an option: none for a part that only adds to it, null when that isn't known.</summary>
     public IReadOnlyList<string>? TakesOf(string option) => Parts.FirstOrDefault(p => !p.IsStock && !p.Hidden && p.Option == option && p.Takes != null)?.Takes;
 
+    /// <summary>The kinds of the parts that were made the car's own.</summary>
+    public IReadOnlySet<string> AlwaysOn() => Parts.Where(p => p.Always && p.OnCar && !p.Hidden && p.Unit != null).Select(p => p.Unit!).ToHashSet();
+
     /// <summary>What is in an option goes on the car, and what it stands for there goes into the option.</summary>
     public void Swap(string option, string body)
     {
         var takes = TakesOf(option) ?? Array.Empty<string>();
         Set(Parts.Select(p => p.IsStock ? p
-            : p.Option == option ? p with { Option = null, Bone = p.Seat ?? body, Takes = null }
-            : p.OnCar && p.Unit != null && takes.Contains(p.Unit) ? p with { Option = option, Seat = p.Bone, Bone = option, Takes = takes } : p).ToArray(), "");
+            : p.Option == option ? p with { Option = null, Bone = p.Seat ?? body, Takes = null, Always = true }
+            : p.OnCar && p.Unit != null && takes.Contains(p.Unit) ? p with { Option = option, Seat = p.Bone, Bone = option, Takes = takes, Always = false } : p).ToArray(), "");
     }
 
     /// <summary>The bodywork no car drives without.</summary>
@@ -302,6 +324,11 @@ public sealed class PartProject
                 .Select(k => (k, Parts.Where(p => !p.IsStock && !p.Light && !p.Hidden && p.Option != null && p.Unit == k).OrderBy(Rank).FirstOrDefault()?.Option))
                 .Where(l => l.Item2 != null).Select(l => (l.k, l.Item2!)).ToList();
     }
+
+    /// <summary>The hood, trunk and front doors of the vehicle that nothing of a converted car goes with, as the game names them: they don't open.</summary>
+    public IReadOnlyList<string> Shut() => !IsConverted ? Array.Empty<string>()
+        : new[] { "bonnet", "boot", "door_dside_f", "door_pside_f" }.Where(lid => Parts.Any(p => p.IsStock && (p.Bone == lid || p.Bone == lid + "_mesh"))
+            && !Parts.Any(p => (!p.IsStock || !p.Hidden) && p.OnCar && !p.Light && p.Bone.StartsWith(lid, StringComparison.Ordinal))).ToList();
 
     /// <summary>The lamps a driver needs that were on when the car was converted and have been switched off since.</summary>
     public IReadOnlyList<PartState> SwitchedOff() => Parts.Where(p => p is { Light: true, Hidden: true, Home.Hidden: false }
@@ -487,7 +514,7 @@ public sealed class PartProject
     /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
     /// <param name="Forza">what the Forza car it was converted from had changed, and the upgrades it came with (backend/src/forza_parts.rs)</param>
     /// <param name="Clean">the new parts' paint takes no wear and is of one colour (<see cref="Clean"/>)</param>
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null);
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null, string? Shine = null, string? Coat = null);
 
     /// <summary>The new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car has them, and no
     /// panel (bonnet, door, bumper) that the game paints another colour. Mods saved before it was there have it off.</summary>
@@ -503,9 +530,19 @@ public sealed class PartProject
     /// <summary>The colour the game paints every one of the vehicle in (RRGGBB as on the screen, <see cref="VehiclePaint"/>), or null for its own.</summary>
     public string? Colour { get; set; }
 
-    /// <summary>A saved mod's <see cref="Colour"/>.</summary>
-    public static string? ColourOf(string path) =>
-        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).Colour is { Length: 6 } c && c.All(char.IsAsciiHexDigit) ? c : null;
+    /// <summary>What that paint shines in (RRGGBB), or null for the shine of the game's nearest paint.</summary>
+    public string? Shine { get; set; }
+
+    /// <summary>What the paint is like (<see cref="PaintCoat"/>), or null for what each of the vehicle's versions has.</summary>
+    public string? Coat { get; set; }
+
+    /// <summary>A saved mod's <see cref="Colour"/>, <see cref="Shine"/> and <see cref="Coat"/>.</summary>
+    public static (string? Colour, string? Shine, string? Coat) ColourOf(string path)
+    {
+        static string? Of(string? c) => c is { Length: 6 } && c.All(char.IsAsciiHexDigit) ? c : null;
+        var saved = JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.");
+        return (Of(saved.Colour), Of(saved.Shine), PaintCoat.Of(saved.Coat)?.Id);
+    }
 
     /// <summary>The new car's name in the game, or null for the vehicle's.</summary>
     public string? Title { get; set; }
@@ -535,7 +572,7 @@ public sealed class PartProject
     /// so each keeps its name, and what undo can bring back stays too (until the mod is opened and saved again).</param>
     public void Save(string path, string? paint, string? addOn = null, string? replaces = null)
     {
-        static bool IsKept(PartState p) => p is { Source.FromGame: false, Whole: true };
+        static bool IsKept(PartState p) => p is { Source.FromGame: false } && (p.Whole || LoosePieces.IsOwn(p.Source.From));
         var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var old = replaces == null ? null : Path.GetFullPath(Path.Combine(replaces, "vcs-sources"));
         var stay = Parts.Concat(_undo.SelectMany(u => u.Parts)).Concat(_redo.SelectMany(r => r)).Where(IsKept).Select(p => p.Source!.From)
@@ -558,7 +595,7 @@ public sealed class PartProject
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;
-        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour);
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour, Colour == null ? null : Shine, Coat);
         File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
     }
 
@@ -574,6 +611,10 @@ public sealed class PartProject
                 throw new InvalidDataException($"Invalid saved part path: {source.From}");
             s.Parts[i] = part with { Source = source with { From = Path.Combine(Path.GetDirectoryName(path)!, "vcs-sources", file) } };
         }
+        // until 0.6.9 a wing or a lip that is only put on top was saved as if the trunk or the bumper went for it
+        var onTop = (s.Forza?["upgrades"]?.AsArray() ?? new()).Where(u => u?["takes"]?.AsArray().Count == 0 && u["original"]?.GetValue<bool>() != true).Select(u => u!["n"]?.ToString()).OfType<string>().ToHashSet();
+        for (int i = 0; i < s.Parts.Length; i++)
+            if (s.Parts[i] is { Set: { } set, Takes.Count: > 0 } part && onTop.Contains(set)) s.Parts[i] = part with { Takes = Array.Empty<string>() };
         return (s.Vehicle, s.Paint, s.Parts, s.Forza);
     }
 

@@ -20,53 +20,99 @@ pub struct Picture {
     pub w: usize,
     pub h: usize,
     pub rgb: Vec<[u8; 3]>,
+    /// where nothing of what it is on is seen: the holes of lace, the space round a logo. Empty for one without.
+    clear: Vec<bool>,
     fine: Option<Box<Picture>>,
 }
 
 impl Picture {
     pub fn new(w: usize, h: usize, rgba: &[u8]) -> Self {
-        let mut p = Self::at_most(512, w, h, rgba);
+        Self::cut(w, h, rgba, 0)
+    }
+
+    /// One that lets see through it where its alpha is below `least`.
+    pub fn cut(w: usize, h: usize, rgba: &[u8], least: u8) -> Self {
+        let mut p = Self::at_most(512, w, h, rgba, least);
         if w.max(h) > 512 {
-            p.fine = Some(Box::new(Self::at_most(2048, w, h, rgba)));
+            p.fine = Some(Box::new(Self::at_most(2048, w, h, rgba, least)));
         }
         p
     }
 
-    fn at_most(most: usize, w: usize, h: usize, rgba: &[u8]) -> Self {
+    fn at_most(most: usize, w: usize, h: usize, rgba: &[u8], least: u8) -> Self {
         let step = (w.max(h)).div_ceil(most).max(1);
         let (nw, nh) = ((w / step).max(1), (h / step).max(1));
         let mut rgb = Vec::with_capacity(nw * nh);
+        let mut clear = Vec::with_capacity(nw * nh);
         for y in 0..nh {
             for x in 0..nw {
                 let mut sum = [0u32; 3];
                 let mut n = 0;
                 for (dy, dx) in (0..step).flat_map(|a| (0..step).map(move |b| (a, b))) {
                     let o = ((y * step + dy).min(h - 1) * w + (x * step + dx).min(w - 1)) * 4;
+                    if rgba[o + 3] < least {
+                        continue;
+                    }
                     (0..3).for_each(|k| sum[k] += rgba[o + k] as u32);
                     n += 1;
                 }
-                rgb.push(sum.map(|s| (s / n) as u8));
+                rgb.push(sum.map(|s| (s / n.max(1)) as u8));
+                clear.push(n == 0);
             }
         }
-        Self { w: nw, h: nh, rgb, fine: None }
+        if !clear.contains(&true) {
+            clear.clear();
+        }
+        Self { w: nw, h: nh, rgb, clear, fine: None }
+    }
+
+    fn pixel(&self, uv: [f32; 2]) -> usize {
+        let of = |t: f32, n: usize| ((t - t.floor()) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        of(uv[1], self.h) * self.w + of(uv[0], self.w)
+    }
+
+    pub fn has_holes(&self) -> bool {
+        !self.clear.is_empty()
+    }
+
+    /// Is there nothing to see at this place?
+    pub fn is_clear(&self, uv: [f32; 2]) -> bool {
+        !self.clear.is_empty() && self.clear[self.pixel(uv)]
+    }
+
+    /// The first place found on a triangle where there is something to see, looked for at every pixel of the small picture, or closer.
+    pub fn seen_on(&self, t: [[f32; 2]; 3]) -> Option<[f32; 2]> {
+        if self.clear.is_empty() {
+            return Some(t[0]);
+        }
+        let long = [(0, 1), (1, 2), (2, 0)].map(|(a, b)| ((t[a][0] - t[b][0]) * self.w as f32).hypot((t[a][1] - t[b][1]) * self.h as f32)).into_iter().fold(0.0, f32::max);
+        // a picture laid many times over one triangle shows all of itself on it
+        let n = (long.ceil() as usize).clamp(3, 1024);
+        let at = |i: usize, j: usize| std::array::from_fn(|k| (t[0][k] * i as f32 + t[1][k] * j as f32 + t[2][k] * (n - i - j) as f32) / n as f32);
+        (0..=n).flat_map(|i| (0..=n - i).map(move |j| (i, j))).map(|(i, j)| at(i, j)).find(|uv| !self.is_clear(*uv))
     }
 
     pub fn at(&self, uv: [f32; 2]) -> [u8; 3] {
-        let of = |t: f32, n: usize| ((t - t.floor()) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
-        self.rgb[of(uv[1], self.h) * self.w + of(uv[0], self.w)]
+        self.rgb[self.pixel(uv)]
     }
 
-    /// The colour at a place of the picture at its best, between its pixels too.
-    pub fn sharp(&self, uv: [f32; 2]) -> [f32; 3] {
+    /// The colour at a place of the picture at its best, between its pixels too. None where there is nothing to see.
+    pub fn sharp(&self, uv: [f32; 2]) -> Option<[f32; 3]> {
         let p = self.fine.as_deref().unwrap_or(self);
+        if p.is_clear(uv) {
+            return None;
+        }
         let (x, y) = ((uv[0] - uv[0].floor()) * p.w as f32 - 0.5, (uv[1] - uv[1].floor()) * p.h as f32 - 0.5);
-        let mut out = [0.0; 3];
+        let (mut out, mut all) = ([0.0; 3], 0.0);
         for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let part = (1.0 - (x - x.floor() - dx as f32).abs()) * (1.0 - (y - y.floor() - dy as f32).abs());
-            let c = p.rgb[(y.floor() as i64 + dy).rem_euclid(p.h as i64) as usize * p.w + (x.floor() as i64 + dx).rem_euclid(p.w as i64) as usize];
-            (0..3).for_each(|k| out[k] += c[k] as f32 * part);
+            let i = (y.floor() as i64 + dy).rem_euclid(p.h as i64) as usize * p.w + (x.floor() as i64 + dx).rem_euclid(p.w as i64) as usize;
+            if !p.clear.get(i).is_some_and(|c| *c) {
+                (0..3).for_each(|k| out[k] += p.rgb[i][k] as f32 * part);
+                all += part;
+            }
         }
-        out
+        Some(out.map(|c| c / all))
     }
 }
 
@@ -129,6 +175,16 @@ pub fn read(path: &Path) -> Result<Source> {
         face_out(p);
     }
     Ok(s)
+}
+
+/// Below this alpha (of 255) nothing is seen of what is drawn see-through.
+pub const FAINT: u8 = 13;
+
+/// Leaves out the triangles that nothing is seen of. The clothes that take a garment here have no material that is cut out by its picture,
+/// so what shows on a part of a triangle keeps all of it.
+pub fn leave_out_clear(p: &mut Part) {
+    let Some(picture) = &p.picture else { return };
+    p.idx = p.idx.chunks_exact(3).filter(|t| picture.seen_on([0, 1, 2].map(|k| p.uv[t[k] as usize])).is_some()).flatten().copied().collect();
 }
 
 /// Turns round the triangles that face against their normals.
@@ -245,7 +301,20 @@ fn read_gltf(path: &Path) -> Result<Source> {
         if why.contains("KHR_draco") || why.contains("meshopt") { anyhow::anyhow!("the model is compressed ({why}): open it in Blender and export it again") } else { anyhow::anyhow!("reading {}: {why}", path.display()) }
     })?;
     let mut out = Source::default();
-    let pictures: Vec<Option<Rc<Picture>>> = images.iter().map(|i| i.as_ref().and_then(|i| Some(Rc::new(Picture::new(i.width as usize, i.height as usize, &rgba(i)?))))).collect();
+    // each as the materials take it: whole, or cut out below an alpha
+    let mut made: HashMap<(usize, u8), Option<Rc<Picture>>> = HashMap::new();
+    let mut picture = |image: usize, least: u8| {
+        made.entry((image, least))
+            .or_insert_with(|| {
+                let i = images.get(image)?.as_ref()?;
+                let mut px = rgba(i)?;
+                if let Some(a) = alpha(i).filter(|_| least > 0) {
+                    px.chunks_exact_mut(4).zip(a).for_each(|(p, a)| p[3] = a);
+                }
+                Some(Rc::new(Picture::cut(i.width as usize, i.height as usize, &px, least)))
+            })
+            .clone()
+    };
 
     // every node's place
     let mut place: HashMap<usize, (Mat4, Option<usize>)> = HashMap::new();
@@ -319,7 +388,13 @@ fn read_gltf(path: &Path) -> Result<Source> {
             if part.uv.len() != pos.len() {
                 part.uv.clear();
             }
-            part.picture = texture.and_then(|t| pictures.get(t.texture().source().index())?.clone()).filter(|_| !part.uv.is_empty());
+            let least = match p.material().alpha_mode() {
+                gltf::material::AlphaMode::Opaque => 0,
+                gltf::material::AlphaMode::Mask => (p.material().alpha_cutoff().unwrap_or(0.5) * 255.0).ceil().clamp(0.0, 255.0) as u8,
+                gltf::material::AlphaMode::Blend => FAINT,
+            };
+            part.picture = texture.and_then(|t| picture(t.texture().source().index(), least)).filter(|_| !part.uv.is_empty());
+            leave_out_clear(&mut part);
 
             let weights: Option<Vec<Vec<(u16, f32)>>> = skin.as_ref().and_then(|joints| {
                 let (j, w) = (r.read_joints(0)?.into_u16(), r.read_weights(0)?.into_f32());
@@ -363,6 +438,17 @@ fn read_gltf(path: &Path) -> Result<Source> {
         }
     }
     Ok(out)
+}
+
+/// How far a picture covers what it is on, for the forms that say it.
+fn alpha(i: &gltf::image::Data) -> Option<Vec<u8>> {
+    use gltf::image::Format::*;
+    let (n, at) = match i.format {
+        R8G8B8A8 => (4, 3),
+        R16G16B16A16 => (8, 7),
+        _ => return None,
+    };
+    Some(i.pixels.chunks_exact(n).map(|p| p[at]).collect())
 }
 
 pub(crate) fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
@@ -436,4 +522,44 @@ fn read_forza(path: &Path, bytes: &[u8]) -> Result<Source> {
         .collect();
     let bones = g.bones.into_iter().map(|(name, parent, at)| Bone { name, parent: usize::try_from(parent).ok(), at: turn(at) }).collect();
     Ok(Source { parts, bones, ..Source::default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheet of four squares by two with a picture of which the left half is clear.
+    fn half_clear(least: u8) -> Part {
+        let rgba: Vec<u8> = (0..64 * 64).flat_map(|i| if i % 64 < 32 { [0, 0, 0, 0] } else { [200, 40, 40, 255] }).collect();
+        let mut p = Part { picture: Some(Rc::new(Picture::cut(64, 64, &rgba, least))), ..Part::default() };
+        for i in 0..5 {
+            for j in 0..3 {
+                p.pos.push([i as f32, j as f32, 0.0]);
+                p.uv.push([(i as f32 / 4.0).min(0.999), (j as f32 / 2.0).min(0.999)]);
+            }
+        }
+        p.idx = (0..4u32).flat_map(|i| (0..2u32).flat_map(move |j| { let v = i * 3 + j; [v, v + 3, v + 1, v + 1, v + 3, v + 4] })).collect();
+        p
+    }
+
+    #[test]
+    fn what_is_clear_is_left_out() {
+        let mut p = half_clear(128);
+        leave_out_clear(&mut p);
+        // those on the line touch what is seen
+        assert!(p.idx.chunks_exact(3).all(|t| t.iter().any(|&v| p.uv[v as usize][0] >= 0.5)));
+        assert!((8..=12).contains(&(p.idx.len() / 3)), "{}", p.idx.len() / 3);
+        let picture = p.picture.unwrap();
+        assert!(picture.sharp([0.25, 0.5]).is_none());
+        // the black of what is clear doesn't run into the red
+        assert_eq!(picture.sharp([0.501, 0.5]), Some([200.0, 40.0, 40.0]));
+    }
+
+    #[test]
+    fn a_picture_that_isnt_cut_out_is_whole() {
+        let mut p = half_clear(0);
+        leave_out_clear(&mut p);
+        assert_eq!(p.idx.len() / 3, 16);
+        assert_eq!(p.picture.unwrap().sharp([0.25, 0.5]), Some([0.0; 3]));
+    }
 }

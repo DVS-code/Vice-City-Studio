@@ -175,11 +175,11 @@ public sealed partial class ModManagerPage : Page
     private async void Uninstall_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string name }) return;
-        if (!await App.ConfirmAsync("Uninstall", $"Remove {name} and rebuild the archives of the other mods?", "Uninstall")) return;
+        if (!await App.ConfirmAsync("Uninstall", $"Remove {name} and rebuild the archives of the other mods?{ModInstaller.ParkedNote(name)}", "Uninstall")) return;
         SetBusy(true, $"Uninstalling {name}…");
         var result = await Vicerpf.ModUninstallAsync(name, Log);
         await RefreshAsync();
-        StatusText.Text = result.Ok ? $"{name} removed." : "Uninstall failed: nothing was changed.";
+        StatusText.Text = result.Ok ? $"{name} removed." : result.Combined.Contains("the game is running") ? "Close the game first: nothing was changed." : "Uninstall failed: nothing was changed.";
     }
 
     private async void Delete_Click(object sender, RoutedEventArgs e)
@@ -196,7 +196,7 @@ public sealed partial class ModManagerPage : Page
             return (files.Count, files.Sum(f => f.Length));
         });
         if (!await App.ConfirmAsync($"Uninstall and delete {name}?", $"This takes the mod out of the game and deletes its folder, with everything you made in it:\n\n{folder}\n{count:N0} files, {size / 1e6:N1} MB\n\n"
-            + "It does not go to the Recycle Bin and can't be undone. Your other mods stay installed.", "Uninstall and delete", careful: true)) return;
+            + "It does not go to the Recycle Bin and can't be undone. Your other mods stay installed." + ModInstaller.ParkedNote(name), "Uninstall and delete", careful: true)) return;
         SetBusy(true, $"Removing {name}…");
         var wrong = await ModInstaller.RemoveAsync(name, Log);
         if (wrong != null) Log(wrong);

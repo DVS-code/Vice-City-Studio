@@ -326,6 +326,12 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   use (`map-textures`), at that texture's size. A test cube wound clockwise drew dark on its sides: glTF wants
   counter-clockwise faces.
 
+### One spot, several entries (2026-12-25, **[offline]**)
+
+- The map has some objects several times on one spot, in several files or twice in one, sometimes with the quaternion's signs turned round (the same turn). All have to change together.
+- What the index has within 12 m of 0,0 is in a space of its own, not on the map. The index holds only what is placed one by one: most trees are in groups.
+- `prop_am_barrel_metal_01a`'s farthest version is `prop_am_barrel_metal_01_batch_slod`: the name doesn't follow from the model's, so it stays where it was.
+
 ### Map Editor search boxes and models from an .obj, 2026-12-21, **[offline]**
 
 - An AppBarButton has AllowFocusOnInteraction False, and what is in its Flyout takes that on: the FlyoutPresenter and the
@@ -353,7 +359,7 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
     box's edge it slid off (st12, st13). Shadows: the pieces cast them on themselves and the ground.
   - `own_pieces` counts a material a cut-out when it isn't Opaque and at least 0.5% of its picture has alpha < 128 (a picture's alpha is
     kept for those, made solid for the others); `garment_source::rgba` drops alpha, so map.rs has its own `rgba`. UVs are stored as
-    i16/8192 (±4): `near_uvs` moves each island of a piece by whole repeats towards 0.
+    i16/8192 (±4): `near_uvs` moves each island of a piece by whole repeats towards 0, and `map/tile.rs` cuts triangles every 7 repeats, which wider ones are first.
   - Rig: `agents/test-kit/rigs/stage.lua` (`SX SY SZ SD`, `DROP`). The save's player is taken back to (-1117.6, 6772.9) ~10 s after
     head.lua's teleport and the world streams around the player, not the camera: the rig holds the player's car near the model with
     `entity.move`. Pressing A after the game is up reloads the save: `rigs/start.txt` presses it at 20, 30, 40 s only.
@@ -381,6 +387,12 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   and on some vertices the upper bits carry other data, marked by `0xB21` at the top of the fourth number. Copied
   onto other vertices it pulls them away, so garment.rs clears it. Stream 33 (on some levels, 16 bytes) starts with
   what looks like a half float, never 0 in stock; garment.rs keeps it from the nearest stock vertex.
+- **A garment that is cut over several geometries is thinned before it is cut, never after** (2026-12-25): each piece thinned by itself had open borders, 7 to 31 m of them on
+  five Forza garments, now 0 to 5.3 m (the jersey's come from `parts::lighten_mesh`). It is dealt out in patches, not bands **[offline]**.
+- Level 0 of many garments uses bones that aren't in the people's skeleton; the lower levels list only known ones. Lower levels took the bones of the nearest stock vertex, up to 0.30 m
+  off; they are taken from that level's own cloth now (stock 0.15 to 0.17 m) **[offline]**.
+- Vertex slot 30 places the stitches: strips at u 0.40 to 0.46 and 0.56 to 0.63, v 40 to 60 a metre; plain cloth is mostly at u 0.26 to 0.37, where an import lies now. Slot 31:
+  38 % of the cloth is near (0.5, 0.365), its meaning unknown. The stitch picture itself wasn't looked at **[offline]**.
 - Pictures printed into a garment's triangles (2026-12-18, runs pr3 to pr7; given up 2026-12-19 for the game's own way, "Prints on clothes" below) **[game]**:
   - The vertex cap holds here too: one extra vertex for each material wanted (10 to 25% more per geometry) drew
     huge planes in the tee's colours around Jason (pr7).
@@ -548,6 +560,7 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   example 30, 15 and 10 frames a second; the window's rate makes uneven lengths fit (10 fps at rate 1.0102).
 - An import takes the file's own key times when they are evenly spaced, else 30 a second. Sampling a 10 fps animation on
   plain 10 fps steps was 6.6 degrees off.
+- A file with `SKEL_Neck_1` and no `SKEL_Neck0` is on GTA V's skeleton: its fingers and neck are counted another way (`CharacterConverter.FromGtaV`).
 - Another skeleton's movement is taken over as each bone's turn from the rest pose (top of `motion.rs`). The app names the
   bones (`CharacterConverter.Canonical`, `Gta6Bone`). A file with the game's names but other axes goes the same way.
 - `pedskel::get` finds nothing until `names::set_work_dir` is called.
@@ -687,6 +700,74 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   what is outside out of them. Evidence: `agents/evidence-2026-12-22/silvia`.
 - Surface 13 (engine paint) has the recipe's engine colour and its chips: wipers with it came out white and chipped. Forza names some wipers' material so.
 
+### Which surfaces wear (2026-12-24, **[game]**)
+
+- A board of 32 plates, one surface each, over a converted GT-R on zion2 (`agents/test-kit/swatch.py`, `rigs/swatch.lua`), clean paint on, dirt 0, in four
+  colour schemes (931D854C, 65806164, D2C642A6, B4B288A3), alike in all four: **13 and a8 flake to bare white**; 0f, 11 and 17 are blotchy; 16 and 98 only grainy.
+  Whole: 00, 07, 09, 0a, 0b, 0c, 10, 12, 15, 18, 1d (copper), 1e, 1f, 25, 27, 2d, 39, 55, 56, 5b, a4, a5, a6, a7. 90 is nearly white.
+- Clean paint doesn't stop it: the place on the shade sheet (UV 28) moved to the paint's flaked the same in 931D854C. How a car looks is
+  picked at random when it spawns, its colour even within one scheme (65806164 came grey, then pink), so one clean picture shows nothing: compare
+  surfaces side by side on the same car (the board), or several spawns of each build (`rigs/schemes.lua`).
+- `PartFinishes` therefore gives metals 5b, a6, 27 or 1f, 18, 10, chrome 0b, 39, 0c, engine metal 10, 16, 98, engine paint a7. A list with a plastic at its end
+  takes that before it makes the first one, so the metals have none. Mods saved with the old lists get the new ones when saved again (`Earlier`).
+
+### The marks beside a surface's number (2026-12-24, **[offline]**)
+
+- A point's stream 24 is (a, b, c, surface) and stream 25 (d, e, f, g). Most of the stock paint has (0, 0, 0, id) and (any, 128, 128, 63 or 155);
+  near edges and creases the others change along the panel. A new part took all eight bytes from one point, the first of its surface: on 105 of 142
+  cars a marked one, so the whole new body had an edge's marks (`marks_new_paint_takes`). dominator9's is (136, 0, 0, 0, 157, 128, 184, 63).
+- The converted Mustang GT on dominator9 was blotchy at the nose **[game]**; the M4 GTS and GT-R, whose points were plain, were not. Its pictures' place, wear, dirt
+  and the material's constants were the same as theirs: only these bytes differed. `unmarked` (parts.rs) gives new body parts the plain ones when clean paint
+  is on. That this ends the blotches is inferred: not seen in the game yet.
+
+### What a vehicle's farthest model says about its bones: held list, damage cage, part matrices (2026-12-25)
+
+- **The held list** (`parts/held.rs`), in the farthest model only: 48 bytes a bone, in the bones' order: +0 u32 `parent << 16 | kind`, +4 its part of the vehicle, +8 u16 its cell
+  of the damage cage and 3 x u16 its place in that, +16 place in the vehicle, +28 tag 0xD418625E, +32 its turn (quaternion). It agrees with the skeleton on 80 of 80 stock
+  vehicles **[offline]**. Once the cage is in use (a kerb is enough) the game goes by it: a plate, lamp or seat moved in the skeleton alone jumped back.
+  With the list written too both plates of two cars stayed after a 1.3 m drop and three hits **[game]**.
+- **Its kinds** (56 vehicles): bit 1 it has a cell and a part, 2 it is on what opens or comes off, 0x200 it rides on its parent as one piece, 0x400 a part's own bone. The
+  first of a chain that rides has a cell and a part (0x201, 0x203), its parent never rides; all below have neither (0x200, 0x202). Without exception but `chassis_dummy`.
+- **The game climbs to the first that rides and takes its cell without a look.** A bone outside the cage was written as 0x202 under one that doesn't ride: cell 0xFFFF,
+  a read at image+0xC17787 (once +0xC17790) about 2 s after the car appears, in 4 of 6 starts **[game]**. Read in the image: 0x3D4F945 the climb, 0x47F2E90 the cell of a record, 0xC17450
+  the reader. Now such a bone is 0x201/0x203 with the nearest cell, held by its wall, and what is on it rides: 6 of 6 starts clean, 72 cars, and plates still in place after the drop and three hits **[game]**.
+- **The damage cage**: three lists of (address, u16 count, u16 room, u32): corners (12 bytes), one a cell, cells (32 bytes, eight u16 corners first, the first axis the slowest).
+- **The parts' matrices**: 64 bytes a part of the physics (groups at +0x20, 0x70 each; children at +0x28, 0x50 each), each its bone's place in the vehicle.
+- **Stream 33 of a vehicle's vertices** says what each follows when the car is dented: a bone (0x8000 | bone, its place there in 1/8192 m) or a cell. Moved or new vertices
+  need it written anew (`mesh_store.rs` `rebind`), or they go to their old place.
+- Three numbers of a skeleton at +0x60 are its own: no two of 89 stock models share them, and the three levels of a part have the same. An add-on car has new ones (`own_skeletons`, model.rs).
+- Eleven cars have the front plate on a small part of its own with its own bone `plate_f` (elegy_bumpf_00_platemount, comet7_platemount_f, dominator9): emptied, it still held a
+  plate in the air. Its bone is made a thousandth of its size.
+
+### Lamp glass, plates and paint kinds (2026-12-25, **[offline]** unless it says otherwise)
+
+- Lamp glass, stream 25: the first byte is the tint, the last its strength. Median of the stock's: clear (04) 6, red (05) 25, amber (06) 18. Ours had all far too strong.
+- **The kind of paint** is a part for each of the three layers (`C22B0BD3`, `1FD596CB`, `DD9E4400`); 3,778 of 3,879 recipes have exactly one a layer. Chrome in blue seen **[game]**.
+- **Plates without letters**: seven dealers' signs' styles have no record for letters. An own picture on one shows alone **[game]**. 240 stock versions have a plate style and no holder, so the
+  holder may be left out **[game]**.
+- A model's own panel is often 2 to 6 mm in front of where its plate was, and came through ours (Wraith, **[game]**). `car_convert/plate.rs` moves the plate out by as much as uncovers it, up to 2.5 cm.
+
+### The driver (`car_convert/driver.rs`), 2026-12-25
+
+- The bone `steeringwheel` (221 of 327 vehicles) is in the middle of the wheel, its y goes down the column. From the seat bone: 35 cm ahead (21 to 57), 33 cm up (143 cars).
+- Forza has the wheel in `steeringWheel_*.modelbin` (518 cars) or inside `steeringColumn_*` on a bone like `boneSteeringWheelSpindle`; 15 cars have none. Seats are `seatL`, `seatR`, `seatF`.
+- The model's wheel is moved, turned and scaled (0.85 to 1.25) onto the donor's and hangs on its bone, the front seats go by up to 20 cm. On two cars the hands hold it, and its spokes turn when they steer **[game]**.
+- Its own left front wheel becomes a rim (`own_wheel`, `<model>.rim.glb`), whose face is at the low end of its axle. It goes into a rim no recipe has, and waits in the work folder until the
+  car is saved: imported at once it was left in whatever mod was open.
+
+### A car hanging in the air is the test's doing (2026-12-24, **[offline]**)
+
+- In several test pictures the GT-R hangs over its shadow, wheels and all. The built files have the wheel bones of the stock cars to the millimetre (zion2,
+  dominator9, sentinelclassic2; test `stance_of_the_cars`), an RS3 did the same, and the same cars stand on their wheels once a door opened. The rig puts a car at the
+  player's middle + 0.3 m, and `entity.move` leaves it asleep there. `head.lua` now opens and shuts a door after the move.
+
+### A save that never ended (2026-12-24)
+
+- `part-build` stood still once with all its threads waiting, 4 s of work done; not again in 22 runs of the same plan. `once` (parts.rs) kept pictures in a `OnceLock`,
+  and to decode one takes rayon's pool (`texture::to_rgba`): the thread that waits for its bands takes on another model, which asks for the same picture
+  and waits for itself. That shape by itself hung in 3 of 20 rounds, with nobody waiting 0 of 3,444. In 0.6.9 and before. Never hold a lock or a
+  `OnceLock` over something that uses rayon.
+
 ### Forza's material pictures (research 2026-12-21, **[offline]**, `forza.rs` test `pictures_of_the_materials`)
 
 - A material instance (`MatI` blob) holds an `MTPR` blob whose parameters name their pictures as `Game:\media\cars\...swatchbin`
@@ -812,6 +893,29 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - `car_convert/room.rs`: when a head would go through the roof the seats go down, 10 cm at most (Countach on dominator9: 5.5 cm). The seat
   bones of the built model moved by exactly that **[offline]**. Layers up to 4 mm behind the paint are taken off.
 - A badge is kept whole when a model is made lighter (`parts.rs` `badges`).
+- **What lies under a cut hood (2026-12-24)**: the cut took everything up to 7 cm below the hood's surface, and an engine bay's covers and hoses are
+  no deeper (4,000 to 17,000 triangles too many on each of 12 cars). Now `cut.rs` `whose` gives each loose piece of one material to one side:
+  the hood's lining faces down (mean normal along the hood's -0.8 to -0.97), the bay's covers face up (+0.15 to +0.8), and what faces every way
+  (hoses, clips) goes with what it touches: with the hood only within 1 cm, along 15% of its points and at most two pieces away. Measured with
+  `agents/test-kit/hoodcut.py`, Forza cars with their hood named as body against the true hood: 21 cars, 0.83 m2 taken wrongly in all.
+  The `boot` keeps the old rule: its wing stands over the lid, which then counts as under something.
+- **A car without a hood**: the owner's ReVIved GT-R has its hoods as upgrades only, and the rim of the bay and the strut towers were cut out as one.
+  What is cut has to cover 63% of the donor's hood (`COVERS`): true hoods cover 71 to 100%, the same cars without theirs 56% at most.
+- **A hood far larger than the donor's (2026-12-24)**: the Viper ACR's, with its hood named as body, wasn't cut: it is 1.0 m to a side and ends at the
+  windshield, coquette's 0.74 m and 57 cm shorter, so every line near the donor's crosses smooth paint. Now, when the donor's outline gives no hood,
+  a piece of paint by itself over 63% of it that reaches no lower than it (10 cm) and no further back than 80 cm behind it is the outline instead
+  (`whole_front`). 0.10 m2 wrongly taken, 0.93 of 8.92 left behind; the 21 bench cars open as before, and all 22 stay shut without their hoods **[offline]**.
+  Forza's own Viper names its hood, and always had it on the donor's `bonnet`. It turns about the donor's hinge, 57 cm ahead of its back edge
+  (at most 21 cm on the other 21), so that edge dips into the car as it opens: the donor's hinge can't be moved (see above).
+- **Wings on the body's bone (2026-12-24)**: 33 of the 445 Forza cars with a wing model in `Exterior/Trunk` have it on a bone that isn't the
+  trunk's (M4 GTS, GT-R Nismo, 911 GT3 RS 2012, Mustang GTD). `forza.rs` `rides`: over the lid for most of its length, it goes to the trunk. Each model by
+  itself: the 2005 WRX has a roof vane too, which stays. No triangle lost on any of the 445 **[offline]**.
+- **A lamp lent to a trunk lid (2026-12-24, [offline])**: 95 of 143 cars have no tail or brake lamp under `boot` (28 have no `boot`), and there the trunk half of
+  a lamp stayed on the body, where it lights up. sentinelclassic2 alone has a bone to spare on its lid: `boot_badges`, empty in all three of its files. Its
+  data names `taillight_m` to `_m3` without the car having them, and stock cars have `taillight_m` on their lid (sultan, dominator9). So
+  `lend_lid_lamp` (parts.rs) gives the bone that name (as long, so in place) when the mod uses it. In the built M4 GTS the lid has 896 triangles
+  of lamp glass and 336 that shine on it. The lid's brake light goes there too and shines with the tail lights. That it lights up is UNVERIFIED in the game.
+  The other donors: as before, their skeleton would have to be reordered.
 
 ### Clean paint and opening doors in the Part Editor (0.6.3), 2026-12-21
 
@@ -829,6 +933,13 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   not `_view.Bones` (skin joints only). Doors `door_dside_f` and the rest turn about Y (65 degrees), the hood `bonnet_mesh` (50) and
   trunk `boot_mesh` (55) about X, each the way that moves the middle of its parts out or up. Open all moved 32 parts on zion2, 53
   on a converted GT-R, 19 on penumbraff **[app]**. Not looked at on a car with rear doors.
+
+### Single pieces of a converted part (`Services/LoosePieces.cs`, `Views/PartsPage.Pieces.cs`), 2026-12-24
+
+- A converted part is everything of one material in one place, one mesh. Its loose pieces are found by joining triangles whose points are at **exactly** the same position. Joining within 0.1 mm is too much: on a Forza GT-R the body paint then stays one piece of 17,218 triangles, with exact positions it is 61 (rear bumper, door sides, roof …) **[offline]**.
+- Cutting writes the rest and the taken pieces as new GLBs (`<work folder>/parts/cut`, named by their content), copied into `vcs-sources` on save like the converter's. The backend needs no change.
+- A part turns and scales about the centre of its box. A cut part has another centre, so its Move is corrected for it: the picture before and after is the same to the pixel.
+- The view keeps drawn parts by id: when a part's file changes under the same id its models must be made anew (`Sync`).
 
 ### Gauges (0.6.1, `parts/dials.rs`, `forza/gauges.rs`), 2026-12-20
 
@@ -872,6 +983,13 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   and parts under names of its own into `common_vehicle.zmt.vcsadd` and puts them on every recipe.
 - Black (0D0D0D, palette 2A13D29A) has five tint parts a layer: its own (D063CED8, puts an `84F5099B` on) and four of colour-shift paints, which put a shared
   `C328E66E` on. 0.6.8 took the first, so a car painted near-black came out glittering orange **[game]**; the one whose thing nothing else puts on is the paint's own.
+- **The shine is a part on its own**: a tint part's palette `E50EFCDE` has its colour in `8D7D1121` (as on the screen), whatever the base is. 28 of them are purple, the
+  strongest 862ECC (palette 4EC91249). The four colour-shift paints are black with a shine of gold FFE8A5, white FAFEFF, copper FDBA8F and yellow FFEE8F. `VehiclePaint`
+  takes the game's own tint part nearest to the project's `Shine` for every layer; the game mixes bases and shines itself (323B47 with 4 vehicles' C2309293) **[offline]**.
+- A converted car's race wing on the bone `spoiler` wasn't there in the game: 18 of elegy's 23 recipes come with an option of the slot spoiler, whose filled ones hide that bone.
+  `CarOptions.WriteFittedAsync` takes a slot's options out of the recipes when a part of that kind was made the car's own (`PartState.Always`) **[game]**.
+- The violet shine over a livery on near-black shows as purple flashes in the sun and near-black in the shade, as a midnight purple does **[game]**.
+- `84F5099B`'s `6CEF9D0B` and its list of four are numbers of the shine (n, n + 676): whether a palette of a mod's own would do there isn't known, so none is made.
 - **Rims**: which piece number takes which colour differs between recipes of one car (`respray_wheel_options`, `respraylayouts`): 240 is the second
   colour on zion2's 5C5447A2, the first on its others. An imported rim uses 240, 244 and 246, and its options go on every recipe (`PutPlaces`).
 - **A car made without its front right wheel (stock zion2: its wing as well) is the game's doing**: 2 of 16 untouched zion2 and 4 of 14 with a mod, the same recipe
@@ -1022,6 +1140,7 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 
 ### Prints on clothes (decor.rs), 2026-12-19, all **[offline]**
 
+- A preset has five u16 at +150, a size for each picture, 128 to 2048. They follow how much cloth the print covers, not the texture's size **[offline]**.
 - An item's tag `d9f1087b` (a list, mostly of one) names a **decoration preset** in
   `data.rpf/data/decoration_presets.zmt` (7,509 of them). Its layers name up to five pictures each in
   `data/ttdb/peds/decorations_{0..3}_3.ttpf`.
@@ -1060,7 +1179,7 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   vertex counts are 0 (ZModeler): the buffers' are right. `_hi.yft` and `.yft` are the same file in this pack.
 - The car is one skinned model, every triangle on one bone (0 mixed): doors, bonnet and boot go by bone. The wheel is a
   physics child's own drawable (`wheel_lf` only), drawn at all four, half turned on the right.
-- Not taken: hubs, brakes and suspension, badges, plates, the glass's inner copy (53,279 triangles here).
+- Not taken: hubs, brakes and suspension, plates, the glass's inner copy.
 - Clothes (`fivem/clothes.rs`, 0.6.5): `.ydd` (165) and `.ytd`, by their published layout. No real file was on the PC: checked with
   `test-kit/fake_ydd.py` only, **UNVERIFIED** with real ones. The body is laid out as this game's (hips at 0, feet about 1 m below).
 - Engine sounds (`gtav_sound.rs`, 0.6.5): `.awc`, IMA ADPCM and plain; checked with `test-kit/fake_awc.py` only, **UNVERIFIED** with real
@@ -1068,8 +1187,11 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   200, 300 and 400 Hz (4, 6 and 8 times 50 turns a second), sliding down after **[game]**.
 - `<car>_sign_N` textures are liveries, on the second UV set of the paint whose `DiffuseSampler2` names one. The paint stays
   under the livery: models without the stickers' shader get no livery, and would have holes.
-- The pack's metas aren't used: the converter has no field for seats or colours, and GTA V's drive force has no checked
-  conversion into this game's torque. Handling stays the donor's.
+- `carvariations.meta` is read for the colours only (`fivem/tidy.rs`): the first two numbers of `<indices>` are the first and second colour, of GTA V's palette of 160. Handling stays the donor's:
+  GTA V's drive force has no checked conversion into this game's torque.
+- A shader's `matDiffuseColor` of (2, n, n) stands for the car's own colour n: 1 body, 2 second, 4 rims, 5 none, 6 trim, 7 dashboard. A second skin of paint within 5 mm of another is left out.
+- Badges are pictures on see-through pieces (`vehicle_badges`, `decal`, `decal2`): cut out along the picture's edge into chrome or black pieces, up to 1,500 triangles each and 24,000 a car.
+- Police lights are stored at a tenth or a hundredth of their size and grown when they turn on. A cabin with the wheel on the right is mirrored, writing turned back.
 - Locked cars start with `FXAP` (asset escrow): refused, on purpose.
 - Windows' own tar.exe (bsdtar 3.8.9 here) unpacks .rar, .7z and .zip. **UNVERIFIED**: whether older Windows versions' do.
 

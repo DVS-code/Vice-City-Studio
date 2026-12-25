@@ -21,6 +21,21 @@ public static class ModInstaller
         return found.FirstOrDefault(d => Same(Path.GetFileName(d))) ?? (found.Count == 1 ? found[0] : null);
     }
 
+    /// <summary>Whether an installed mod adds a car to the game: a save with that car parked in it may not load once the mod is gone.</summary>
+    public static bool AddsCar(string name)
+    {
+        try
+        {
+            var mods = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(App.Settings.ModsFolder, "vicerpf", "mods.json")))?["mods"]?.AsArray();
+            return mods?.FirstOrDefault(m => m?["name"]?.GetValue<string>() == name)?["files"]?.AsArray()
+                .Any(f => f?.GetValue<string>().EndsWith("/vehiclecontent.zmt.vcsadd", StringComparison.OrdinalIgnoreCase) == true) ?? false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException) { return false; }
+    }
+
+    /// <summary>What to say before a mod that adds a car is taken out, or nothing.</summary>
+    public static string ParkedNote(string name) => AddsCar(name) ? "\n\nIf its car is parked in one of your saves, move it out in the game first, or that save may not load." : "";
+
     /// <summary>Uninstalls a mod and then deletes its folder for good. Null when done, else what went wrong.</summary>
     public static async Task<string?> RemoveAsync(string name, Action<string>? log = null)
     {

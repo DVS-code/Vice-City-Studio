@@ -22,6 +22,7 @@ public sealed record CollisionHole(string Name, List<CollisionCut> Cuts)
 public sealed class LayerEdits
 {
     public const string FileName = "layers.json";
+    private const string Holds = "collision and navigation";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     private sealed record State
@@ -79,15 +80,16 @@ public sealed class LayerEdits
     public void Undo() { if (_undo.TryPop(out var s)) { _redo.Push(_now); Become(s); } }
     public void Redo() { if (_redo.TryPop(out var s)) { _undo.Push(_now); Become(s); } }
 
+    /// <summary>Why the mod's changes aren't shown: its list can't be read. No save writes over it.</summary>
+    public string? Damaged { get; private set; }
+
     public void Load(string folder)
     {
         _undo.Clear();
         _redo.Clear();
-        _now = new();
-        var file = Path.Combine(folder, FileName);
-        if (File.Exists(file))
-            try { _now = JsonSerializer.Deserialize<State>(File.ReadAllText(file), Json) ?? new(); }
-            catch (JsonException ex) { App.Log($"{file}: {ex.Message}"); }
+        (_now, Damaged) = (new(), null);
+        try { _now = MapEdits.Kept<State>(folder, FileName, Json, Holds); }
+        catch (ToolException ex) { Damaged = ex.Message; }
         Unsaved = false;
         Altered?.Invoke();
     }
@@ -136,6 +138,8 @@ public sealed class LayerEdits
         Unsaved = false;
         try { await ProjectFolder.ReplaceAsync(folder, true, async stage =>
         {
+            // a list that can't be read isn't written over
+            MapEdits.Kept<State>(stage, FileName, Json, Holds);
             // made again whole: those from before go first
             foreach (var old in before)
             {

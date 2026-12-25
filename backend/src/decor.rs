@@ -358,7 +358,7 @@ fn draw(layers: &[&Layer], corner: V2, size: V2, pixels: u32) -> image::RgbaImag
 
 /// Gives what is clear the colour of the picture's edge beside it, still clear: where the game takes a colour between
 /// two pixels, or a smaller copy of the picture, black would show around it.
-fn spill(px: &mut [[u8; 4]], n: usize) {
+pub(crate) fn spill(px: &mut [[u8; 4]], n: usize) {
     let mut known: Vec<bool> = px.iter().map(|p| p[3] > 0).collect();
     let mut edge: Vec<usize> = (0..px.len()).filter(|&i| known[i]).collect();
     while !edge.is_empty() {
@@ -393,6 +393,8 @@ const KIND: usize = 8;
 const SET: usize = 12;
 const MATRIX: usize = 32;
 const ZONE: usize = 108;
+/// Pixels a side for each of a layer's five pictures: 128 to 2048, and not those of its texture. Of the game's with one texture of 1024, about as many
+/// say 512, 1024 and 2048, the more cloth it covers the more; of those with one of 2048, four in five say 2048.
 const SIZES: usize = 150;
 const LAYERS: usize = 160;
 const NAMES: usize = 176;
@@ -448,8 +450,8 @@ impl Decorations {
         Ok(None)
     }
 
-    /// Adds preset `new`: `picture` on clothes of `zone`, laid by `matrix`.
-    pub fn add(&mut self, new: u32, zone: u32, matrix: &[f32; 6], picture: u64) -> Result<()> {
+    /// Adds preset `new`: `picture`, of `pixels` a side, on clothes of `zone`, laid by `matrix`.
+    pub fn add(&mut self, new: u32, zone: u32, matrix: &[f32; 6], picture: u64, pixels: u32) -> Result<()> {
         ensure!(self.find(new)?.is_none(), "there is a decoration {new:08x} already");
         let like = self.find(LIKE)?.context("the decoration to copy is gone")?;
         let mut preset = self.b.d[like..like + PRESET].to_vec();
@@ -473,7 +475,7 @@ impl Decorations {
         preset[NAME..NAME + 4].copy_from_slice(&new.to_le_bytes());
         preset[MATRIX..MATRIX + 48].copy_from_slice(&three(*matrix));
         preset[ZONE..ZONE + 4].copy_from_slice(&zone.to_le_bytes());
-        preset[SIZES..SIZES + 2].copy_from_slice(&(SHEET as u16).to_le_bytes());
+        preset[SIZES..SIZES + 2].copy_from_slice(&(pixels as u16).to_le_bytes());
 
         for (list, block, raw) in [(LAYERS, layers, layer), (NAMES, named, name)] {
             let at = self.b.end(block);
@@ -768,9 +770,9 @@ mod tests {
         let mut d = Decorations::read(old.clone()).unwrap();
         let m = [17.0, 0.5, -0.5, 18.0, -7.0, -9.0];
         for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
-            d.add(0x1234_0000 + k as u32, 0x3f50_f104, &m, picture).unwrap();
+            d.add(0x1234_0000 + k as u32, 0x3f50_f104, &m, picture, SHEET << k).unwrap();
         }
-        assert!(d.add(0x1234_0000, 1, &m, 1).is_err(), "not twice");
+        assert!(d.add(0x1234_0000, 1, &m, 1, SHEET).is_err(), "not twice");
         let d = Decorations::read(d.finish()).unwrap();
         assert_eq!(d.count().unwrap(), n + 2);
         for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
@@ -778,6 +780,8 @@ mod tests {
             let layer = d.b.place(u64_at(&d.b.d, p + LAYERS + 8).unwrap()).unwrap().1;
             assert_eq!((u32_at(&d.b.d, p + LAYERS).unwrap(), u64_at(&d.b.d, layer + PICTURES).unwrap()), (1, picture));
             assert_eq!(f32::from_bits(u32_at(&d.b.d, p + MATRIX + 16).unwrap()), -0.5);
+            // as large as its sheet; the other four as they were
+            assert_eq!((0..5).map(|i| u16::from_le_bytes([d.b.d[p + SIZES + 2 * i], d.b.d[p + SIZES + 2 * i + 1]])).collect::<Vec<_>>(), [1024 << k, 512, 512, 512, 512]);
         }
         for i in 0..n {
             let (a, b) = (before.preset(i).unwrap(), d.preset(i).unwrap());
@@ -789,5 +793,32 @@ mod tests {
                 assert_eq!(old[a..a + layers], d.b.d[b..b + layers]);
             }
         }
+    }
+
+    /// What the game's presets say at their sizes, against how large their pictures are (VCS_GAME). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn sizes_of_the_games() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let all = Decorations::open(&game, Some(PathBuf::from("../data/names.txt"))).unwrap();
+        let d = &all.b.d;
+        let store = sixng_core::ttpf::global(&game);
+        let mut count: BTreeMap<String, usize> = BTreeMap::new();
+        for i in 0..all.count().unwrap() {
+            let p = all.preset(i).unwrap();
+            let said: Vec<u16> = (SIZES - 6..SIZES + 10).step_by(2).map(|k| u16::from_le_bytes([d[p + k], d[p + k + 1]])).collect();
+            let n = u32_at(d, p + LAYERS).unwrap() as usize;
+            let mut real = Vec::new();
+            if n > 0 {
+                let at = all.b.place(u64_at(d, p + LAYERS + 8).unwrap()).unwrap().1;
+                for l in (0..n).map(|k| at + k * LAYER) {
+                    real.push((0..5).filter_map(|k| store.get(u64_at(d, l + PICTURES + 8 * k).ok()?)).map(|t| (t.1.width, t.1.height)).collect::<Vec<_>>());
+                }
+            }
+            *count.entry(format!("{said:?} layers {n} pictures {real:?}")).or_default() += 1;
+        }
+        let mut list: Vec<_> = count.into_iter().collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.1));
+        list.iter().for_each(|(k, n)| println!("{n:5} {k}"));
     }
 }

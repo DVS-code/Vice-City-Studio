@@ -71,7 +71,10 @@ Choose the pack as you downloaded it (`.zip`, `.rar` or `.7z`) in the Import ste
 
 - You get the body with its interior, glass and lights. Doors, hood and trunk open.
 - **Livery**: the car's own liveries can be printed on its paint. Like every livery it shows up close; far off the car is plain, in its paint colour.
-- The wheels, brakes, handling, seats and sound are those of the game car you choose, not the pack's. Badges and number plates are left out.
+- **Badges and lettering** come along where they are small enough, in chrome or black. Number plates are the game's.
+- **Paint**: the pack's first colour is shown. What it paints in its second colour is a part of its own, **Paint second**, that you can give another finish.
+- **Rims**: the car's own, see [Its rims, seats and steering wheel](#its-rims-seats-and-steering-wheel). Brakes, handling and sound are those of the game car you choose, not the pack's.
+- **Steering wheel on the right**: the cabin is mirrored, as with a Forza car.
 - The pack's scripts are never run, and its files are only read.
 - **It can't be read?** Some makers lock their cars for FiveM (asset escrow), and those can't be converted. Packs for GTA V's story mode (a `dlc.rpf`) and for GTA V Enhanced aren't read either: look for the car's FiveM version for the older game.
 - **The engine's sound**: keep a sound pack's `.awc` beside the car, or give the card **Engine sound** a folder with them. This has only been tried with recordings made for the test.
@@ -91,6 +94,12 @@ This takes the packs of exported models that people share, where every part of a
 - This converter has not been tested in the game yet.
 
 To change a car of the game instead, see [Cars in Blender](07-editing-cars.md).
+
+## Its rims, seats and steering wheel
+
+- **Bring its own rims** (under **How it fits**) puts the model's own rims on the car. They take the place of a rim in the game that no car wears, and you can change them on the Part Editor's **Wheels** tab. The tyres stay the game's.
+- The steering wheel is moved to the driver's hands and turns with them. The front seats slide forwards or back by up to 20 cm, to where the driver sits.
+- This works when the model says what these parts are, as Forza's and FiveM's cars do. In a model of your own, give them objects named `steeringwheel` and `seat`.
 
 ## Preparing the model
 
@@ -121,7 +130,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 
 ## What stays the donor's
 
-- the rims and tyres
+- the tyres, and the rims when **Bring its own rims** is off
 - handling, sound (except an engine from Forza or GTA V) and the look of the gauges
 - the license plate, until you choose another on the Part Editor's [License plates](06-parts.md#license-plates) tab
 - what you bump into

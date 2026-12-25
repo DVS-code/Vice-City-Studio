@@ -175,22 +175,27 @@ public sealed class WorldScene : IDisposable
     public ulong KeyOf(int node) => _key[node];
     public Matrix4x4 PlaceOf(int node) => _place[node];
 
-    /// <summary>The stand-in of an object up close, or -1. <paramref name="alone"/>: it stands for nothing else.</summary>
-    public int StandInOf(ulong key, Vector3 at, out bool alone)
+    /// <summary>
+    /// The stand-in of an object up close, or -1. <paramref name="alone"/>: it stands for nothing else. Where the game has
+    /// the object several times, so it may have the stand-in: then none of them stands for anything else.
+    /// </summary>
+    public int StandInOf(ulong key, Matrix4x4 place, out bool alone)
     {
         alone = false;
         foreach (var cell in _cells.Values)
             if (cell is { Kind: 0, Parts: { } parts })
-                foreach (ref var p in parts.AsSpan())
-                    if (p.Key == key && Vector3.DistanceSquared(p.Place.Translation, at) < 1e-4f)
-                    {
-                        if (p.Parent < 0) return -1;
-                        int parent = p.Parent;
-                        alone = _children[parent] == 0 && parts.Count(q => q.Parent == parent) == 1;
-                        return parent;
-                    }
+            {
+                bool Is(Part p) => p.Key == key && MapEdits.Near(p.Place, place);
+                var parents = parts.Where(p => Is(p) && p.Parent >= 0).Select(p => p.Parent).Distinct().ToList();
+                if (parents.Count == 0) continue;
+                alone = parents.All(n => _children[n] == 0 && Same(n, parents[0]) && parts.All(p => p.Parent != n || Is(p)));
+                return parents[0];
+            }
         return -1;
     }
+
+    /// <summary>Whether two stand-ins are the same model, placed alike.</summary>
+    private bool Same(int a, int b) => _key[a] == _key[b] && MapEdits.Near(_place[a], _place[b]);
 
     private WorldTexture TextureOf(ulong key)
     {
@@ -457,7 +462,9 @@ public sealed class WorldScene : IDisposable
             foreach (var e in Edits.Changed)
             {
                 if (e.Node >= 0 && e.Node < _count) _hiddenNode[e.Node] = true;
-                if (e.StandIn >= 0 && e.StandIn < _count) _hiddenNode[e.StandIn] = true;
+                if (e.StandIn >= 0 && e.StandIn < _count)
+                    for (int n = 0; n < _count; n++)
+                        if (Same(n, e.StandIn)) _hiddenNode[n] = true;
             }
         Dirty = true;
     }
@@ -465,13 +472,13 @@ public sealed class WorldScene : IDisposable
     private void HideIn(Cell cell)
     {
         if (cell.Parts == null) return;
-        var hidden = Edits?.Changed.Where(e => e.Stock != null).Select(e => (e.Model, e.Stock!.Value.Translation)).ToList();
+        var hidden = Edits?.Changed.Where(e => e.Stock != null).Select(e => (e.Model, e.Stock!.Value)).ToList();
         foreach (ref var p in cell.Parts.AsSpan())
         {
             p.Hidden = false;
             if (hidden == null) continue;
             foreach (var (key, at) in hidden)
-                if (key == p.Key && Vector3.DistanceSquared(at, p.Place.Translation) < 1e-4f) { p.Hidden = true; break; }
+                if (key == p.Key && MapEdits.Near(at, p.Place)) { p.Hidden = true; break; }
         }
     }
 

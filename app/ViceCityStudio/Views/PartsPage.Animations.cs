@@ -60,6 +60,9 @@ public sealed partial class PartsPage
                 }
                 _openingOf[name] = found;
             }
+            // a lamp without glass in the game's own model (one lent to a trunk lid) is no piece
+            foreach (var l in _scene.Lights.Where(l => l.Opens != null && !_openingOf.ContainsKey(l.Bone)))
+                _openingOf[l.Bone] = here.FirstOrDefault(o => Is(o, l.Opens!));
         }
         return _openingOf.TryGetValue(bone, out var o) ? o : OpeningsHere.FirstOrDefault(o => Is(o, bone));
     }
@@ -68,10 +71,10 @@ public sealed partial class PartsPage
     private static bool Is(Opening o, string bone) => string.Equals(o.Bone, bone, StringComparison.OrdinalIgnoreCase)
         || o.Bone.EndsWith("_mesh") && string.Equals(o.Bone[..^5], bone, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The way a part moves as its door or lid is opened now: none when shut or not on the tab.</summary>
+    /// <summary>The way a part moves as its door or lid is opened now: none when shut, and elsewhere than on the tab and while pieces are picked.</summary>
     private Matrix4x4 OpenOf(PartState p)
     {
-        if (!OnAnims || p.Light || OpeningOf(p.Bone) is not { } o || !_open.TryGetValue(o.Bone, out var f) || f.Now <= 0) return Matrix4x4.Identity;
+        if (!OnAnims && !_pieces || p.Light || OpeningOf(p.Bone) is not { } o || !_open.TryGetValue(o.Bone, out var f) || f.Now <= 0) return Matrix4x4.Identity;
         return Swing(o, f.Now);
     }
 
@@ -173,6 +176,7 @@ public sealed partial class PartsPage
             if (d.Place == place) continue;
             foreach (var v in d.Views) v.HxTransform3D = X(place);
             d.Place = place;
+            foreach (var (_, view) in _pickViews.Where(v => v.Id == p.Id)) view.HxTransform3D = X(place);
         }
     }
 

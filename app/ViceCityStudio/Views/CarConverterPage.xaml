@@ -125,6 +125,8 @@
                                     <x:String>270°</x:String>
                                 </ComboBox>
                             </StackPanel>
+                            <CheckBox x:Name="OwnRimsBox" Content="Bring its own rims" IsChecked="True"
+                                      ToolTipService.ToolTip="They take the place of a rim in the game that no car wears"/>
                             <CheckBox x:Name="SwapEndsLeft" Content="Swap ends: its front is at the back" Checked="SwapEndsLeft_Changed" Unchecked="SwapEndsLeft_Changed"/>
                             <StackPanel x:Name="SidePanel" Spacing="4" Visibility="Collapsed">
                                 <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"

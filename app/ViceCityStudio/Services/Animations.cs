@@ -160,9 +160,7 @@ public static class Animations
     public static async Task<AnimationFile> OpenAsync(string file)
     {
         var node = await RunAsync($"Reading {Path.GetFileName(file)}", "anim-file", new[] { file }, game: false);
-        var bones = new Dictionary<string, string>();
-        foreach (var name in node["bones"]!.AsArray().Select(b => b!.GetValue<string>()).Where(n => n.Length > 0 && !n.StartsWith("SKEL_")))
-            if (CharacterConverter.Gta6Bone(CharacterConverter.Canonical(name)) is { } bone) bones[name] = bone;
+        var bones = CharacterConverter.GameBones(node["bones"]!.AsArray().Select(b => b!.GetValue<string>()).ToList());
         return new(file, node["animations"]!.AsArray().Select(a => (a!["name"]!.GetValue<string>(), a["seconds"]!.GetValue<double>())).ToList(), bones);
     }
 }

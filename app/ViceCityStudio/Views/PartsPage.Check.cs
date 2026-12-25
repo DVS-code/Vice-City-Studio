@@ -6,11 +6,11 @@ namespace GTA6TechStudio.Views;
 
 /// <summary>
 /// What a converted car would be without in the game and its maker may not expect: a hood or a bumper that is only among its upgrades, and lamps
-/// that are switched off. Said when the car has been converted, saved or installed, with a button that puts it right.
+/// that are switched off, and a hood or doors that nothing of the model opens with. Said when the car has been converted, saved or installed, with a button that puts it right.
 /// </summary>
 public sealed partial class PartsPage
 {
-    private sealed record Finding(string Title, string Text, string Fix, Func<Task> Do);
+    private sealed record Finding(string Title, string Text, string? Fix = null, Func<Task>? Do = null);
 
     /// <summary>The first thing to say about the car as it is, or null when nothing is the matter.</summary>
     private async Task<Finding?> CheckAsync()
@@ -37,6 +37,11 @@ public sealed partial class PartsPage
                     Edited();
                     await CheckedAsync(InfoBarSeverity.Success, "Switched on", $"Now on: {lamps}. Save the mod to keep it so.");
                 });
+        }
+        if (project.Shut() is { Count: > 0 } shut)
+        {
+            var lids = PartNames.List(shut.Select(l => PartNames.Friendly(l).ToLowerInvariant()).ToList());
+            return new($"Not everything opens", $"The model has no parts of its own for these, so they stay shut in the game: {lids}.");
         }
         return null;
     }
@@ -100,8 +105,9 @@ public sealed partial class PartsPage
             return;
         }
         Result(InfoBarSeverity.Warning, $"{title}. {found.Title}", message.Length > 0 ? $"{found.Text}\n{message}" : found.Text);
+        if (found.Do is not { } fix) return;
         var button = new Button { Content = found.Fix };
-        button.Click += async (_, _) => await found.Do();
+        button.Click += async (_, _) => await fix();
         ResultBar.ActionButton = button;
     }
 
@@ -110,7 +116,7 @@ public sealed partial class PartsPage
     internal async Task<string> TestCheckAsync(bool fix)
     {
         if (!fix) await CheckedAsync(InfoBarSeverity.Informational, "Checked");
-        else if (await CheckAsync() is { } found) await found.Do();
+        else if (await CheckAsync() is { Do: { } fix2 }) await fix2();
         return $"{ResultBar.Severity}: {ResultBar.Title} | {ResultBar.Message} | {(ResultBar.ActionButton as Button)?.Content ?? "-"}";
     }
 #endif

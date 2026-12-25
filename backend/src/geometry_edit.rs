@@ -675,6 +675,19 @@ impl Prim {
     }
 }
 
+/// A UV as a picture's KHR_texture_transform (null: none) moves it: sized, then turned, then moved. Blender writes a
+/// Mapping node this way. The turn is Blender's and the Khronos viewer's; the sample in the extension's text turns the
+/// other way round.
+fn picture_uv(uv: [f32; 2], moved: &serde_json::Value) -> [f32; 2] {
+    if moved.is_null() {
+        return uv;
+    }
+    let n = |key: &str, k: usize, or: f64| moved[key][k].as_f64().unwrap_or(or);
+    let (sin, cos) = moved["rotation"].as_f64().unwrap_or(0.0).sin_cos();
+    let (u, v) = (uv[0] as f64 * n("scale", 0, 1.0), uv[1] as f64 * n("scale", 1, 1.0));
+    [(cos * u + sin * v + n("offset", 0, 0.0)) as f32, (cos * v - sin * u + n("offset", 1, 0.0)) as f32]
+}
+
 /// The primitives of a glTF binary (`.glb`), where its nodes put them. Float accessors only, as vicerpf and Blender
 /// write them.
 pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
@@ -727,6 +740,7 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
     };
     // glTF's y up to the game's z up: vicerpf writes (x, z, -y)
     let game = |v: &Vec<f32>| [v[0], -v[2], v[1]];
+    let null = serde_json::Value::Null;
     let mut out = Vec::new();
     for (mesh, place) in placed_meshes(&json)? {
         for (number, p) in json["meshes"][mesh]["primitives"].as_array().into_iter().flatten().enumerate() {
@@ -743,7 +757,11 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
             ensure!(indices.iter().all(|&i| (i as usize) < positions.len()), "glb: a triangle's corner is no vertex");
             // a list that isn't one for each vertex is no use
             let whole = |i: &u64| json["accessors"][*i as usize]["count"].as_u64() == Some(positions.len() as u64);
-            let (normals_at, uvs_in) = (attrs["NORMAL"].as_u64().filter(whole), attrs["TEXCOORD_0"].as_u64().filter(whole));
+            // the UVs its picture is put on with: a set of their own, and moved, sized and turned on top of it
+            let picture = p["material"].as_u64().map_or(&null, |m| &json["materials"][m as usize]["pbrMetallicRoughness"]["baseColorTexture"]);
+            let moved = &picture["extensions"]["KHR_texture_transform"];
+            let set = moved["texCoord"].as_u64().or(picture["texCoord"].as_u64()).unwrap_or(0);
+            let (normals_at, uvs_in) = (attrs["NORMAL"].as_u64().filter(whole), attrs[format!("TEXCOORD_{set}")].as_u64().filter(whole));
             let mut prim = Prim {
                 from: (mesh, number),
                 piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
@@ -753,7 +771,7 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
                 positions,
                 indices,
                 normals: normals_at.map(|i| accessor(i, 3)).transpose()?.map(|n| n.iter().map(game).collect()),
-                uvs: uvs_in.map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| [v[0], v[1]]).collect()),
+                uvs: uvs_in.map(|i| accessor(i, 2)).transpose()?.map(|t| t.iter().map(|v| picture_uv([v[0], v[1]], moved)).collect()),
                 uvs_at: uvs_in.map(|i| {
                     let a = &json["accessors"][i as usize];
                     let v = &json["bufferViews"][a["bufferView"].as_u64().unwrap_or(0) as usize];
@@ -1819,6 +1837,27 @@ pub fn same_mesh(d: &[u8], virt: usize, glb: &[u8]) -> Result<bool> {
     Ok(left.values().all(|&n| n == 0))
 }
 
+/// Has what an edit moved in a vehicle's model `d` stay where it is once a door opens or the car is hit (mesh_store.rs `bind`): `before` is the
+/// model as it was. Nothing in other models. Returns how many vertices were tied to their bones.
+pub fn keep_shape(d: &mut [u8], virt: usize, before: &[u8]) -> Result<usize> {
+    let (l, was) = (layout(d, virt)?, layout(before, virt)?);
+    let old: Vec<_> = was.buffers.iter().map(|b| mesh_store::read(before, virt, b.g).ok()).collect();
+    if l.buffers.len() != old.len() || !old.iter().flatten().any(|m| m.bends()) {
+        return Ok(0);
+    }
+    let mut tied = 0;
+    for (b, old) in l.buffers.iter().zip(&old) {
+        let Some(old) = old else { continue };
+        let mut m = mesh_store::read(d, virt, b.g)?;
+        let n = m.rebind(old);
+        if let Some(s) = m.stream(33).filter(|_| n > 0) {
+            mesh_store::put_stream(d, virt, b.g, s)?;
+            tied += n;
+        }
+    }
+    Ok(tied)
+}
+
 /// Whether the glTF's materials are named as vicerpf names those of an entry.
 pub fn names_pieces(glb: &[u8]) -> Result<bool> {
     Ok(read_glb(glb)?.iter().any(|p| p.piece.is_some()))
@@ -1827,6 +1866,43 @@ pub fn names_pieces(glb: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_put_on_as_its_material_says() {
+        // the second set of UVs, twice as often, a quarter turn, moved by half
+        let json = |material: serde_json::Value| {
+            let mut bin = Vec::new();
+            for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            let view = |from: usize, n: usize| serde_json::json!({ "buffer": 0, "byteOffset": from, "byteLength": n });
+            let list = |view: usize, kind: &str| serde_json::json!({ "bufferView": view, "componentType": 5126, "count": 3, "type": kind });
+            let mut json = serde_json::to_vec(&serde_json::json!({
+                "asset": { "version": "2.0" }, "buffers": [{ "byteLength": bin.len() }],
+                "bufferViews": [view(0, 36), view(36, 24), view(60, 24)], "accessors": [list(0, "VEC3"), list(1, "VEC2"), list(2, "VEC2")],
+                "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": material } }],
+                "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2 }, "material": 0 }] }], "nodes": [{ "mesh": 0 }],
+            }))
+            .unwrap();
+            json.resize(json.len().next_multiple_of(4), b' ');
+            let mut glb = b"glTF".to_vec();
+            for n in [2, (28 + json.len() + bin.len()) as u32, json.len() as u32] {
+                glb.extend_from_slice(&n.to_le_bytes());
+            }
+            glb.extend_from_slice(b"JSON");
+            glb.extend_from_slice(&json);
+            glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            glb.extend_from_slice(b"BIN\0");
+            glb.extend_from_slice(&bin);
+            read_glb(&glb).unwrap()[0].uvs.clone().unwrap()
+        };
+        assert_eq!(json(serde_json::json!({ "index": 0 })), [[9.0; 2]; 3]);
+        assert_eq!(json(serde_json::json!({ "index": 0, "texCoord": 1 })), [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        let turned = json(serde_json::json!({ "index": 0, "extensions": { "KHR_texture_transform": { "texCoord": 1, "offset": [0.5, 0.0], "scale": [2.0, 2.0], "rotation": std::f64::consts::FRAC_PI_2 } } }));
+        for (is, should) in turned.iter().zip([[0.5, 0.0], [0.5, -2.0], [2.5, 0.0]]) {
+            assert!((0..2).all(|k| (is[k] - should[k]).abs() < 1e-5), "{turned:?}");
+        }
+    }
 
     #[test]
     fn a_mesh_grows_its_own_box() {

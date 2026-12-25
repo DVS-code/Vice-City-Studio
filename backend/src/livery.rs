@@ -39,10 +39,11 @@ const PICTURE_PARAMS: [&str; 1] = ["c8e8c282"];
 /// texture (held in no store: the game's own), which the livery takes so as not to be embossed with icons.
 const BUMP_PARAM: &str = "1e77bf4c";
 const PLAIN_BUMP: u64 = 0xad54_f974_b44d_d962;
-/// Finishes (the last byte of a vertex's colour) that are not paint: the Part Editor's black plastic, metals and
-/// rubber. The paint itself has a number for each panel (bogan_hi: 00 body shell, 01 bonnet, 02 and 03 bumpers, 05
+/// Finishes (the last byte of a vertex's colour) that are not paint: the Part Editor's black plastic, metals, chrome,
+/// cloth and rubber. The paint itself has a number for each panel (bogan_hi: 00 body shell, 01 bonnet, 02 and 03 bumpers, 05
 /// boot, 3b to 40 doors and wings, 4a to 4d the doors' edges); 0x28 and up are mostly the inside.
-const NOT_PAINT: [u8; 9] = [0x07, 0x09, 0x0a, 0x0f, 0x11, 0x12, 0x17, 0x1e, 0x1f];
+const NOT_PAINT: [u8; 21] =
+    [0x07, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x18, 0x1d, 0x1e, 0x1f, 0x23, 0x25, 0x27];
 /// Bones whose surfaces are not the outside's paint.
 const INSIDE: [&str; 20] = [
     "interior", "seat", "doorcard", "dial", "steering", "engine", "exhaust", "strut", "shock", "suspension", "radiator", "archliner", "wiper",
@@ -52,6 +53,17 @@ const INSIDE: [&str; 20] = [
 fn is_paint(finish: u8, bone: &str) -> bool {
     let panel = (0x3b..=0x4d).contains(&finish) || finish == 0x69;
     (finish < 0x28 || panel) && !NOT_PAINT.contains(&finish) && !INSIDE.iter().any(|w| bone.contains(w))
+}
+
+/// What a surface that isn't the car's paint looks like on the layout, linear (the app's `CarSurface` has them finer); none for the paint.
+fn trim(finish: u8) -> Option<[f32; 3]> {
+    Some(match finish {
+        0x00..=0x06 | 0x08 | 0x24 | 0x26 | 0x3b..=0x42 | 0x4a..=0x4d | 0x71 | 0x72 | 0x84 | 0x89 | 0xde => return None,
+        0x0b | 0x0c | 0x11 | 0x22 | 0x39 | 0x95 | 0xa0 | 0xab | 0xcb => [0.6, 0.62, 0.66],
+        0x0f | 0x16 | 0x17 | 0x1d | 0x21 | 0x27 | 0x57 | 0x5b | 0x63 | 0x6d | 0x70 | 0x7a | 0x81..=0x83 | 0x8b | 0x91 | 0x92 | 0x98..=0x9a | 0xa6 | 0xd0 | 0xd1 | 0xf3 | 0xf9 | 0xfa => [0.27, 0.28, 0.3],
+        0x0d | 0x0e | 0x10 | 0x18 | 0x1f | 0x20 | 0x59 | 0x5a | 0x65 | 0x66 | 0x88 | 0x9b | 0xa1 | 0xa2 | 0xca | 0xdd | 0xfd | 0xfe => [0.04, 0.042, 0.047],
+        _ => [0.009, 0.009, 0.009],
+    })
 }
 
 /// The numbers of the windows' panes (see `panes`).
@@ -192,13 +204,21 @@ impl Depth {
     }
 }
 
+/// Which way a triangle faces. Models from elsewhere have some whose corners go round the wrong way (a mirrored door): the
+/// normals of its corners say which side is out, or it would be printed from the other side of the car.
+fn faces(m: &Mesh, t: [u32; 3]) -> [f32; 3] {
+    let p = t.map(|v| m.pos[v as usize]);
+    let n = ms::unit(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])));
+    let out: f32 = t.iter().filter_map(|&v| m.normal(v as usize)).map(|o| ms::dot(o, n)).sum();
+    if out < 0.0 { n.map(|v| -v) } else { n }
+}
+
 /// The painted triangles of a level with their corners' places and the view that sees each.
 fn in_views(f: &Frame, tris: &[(usize, [u32; 3])], meshes: &HashMap<usize, Mesh>) -> Vec<([[f32; 3]; 3], usize)> {
     tris.iter()
         .filter_map(|(g, t)| {
             let p = t.map(|v| meshes[g].pos[v as usize]);
-            let n = ms::unit(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])));
-            f.view_of(n).map(|k| (p, k))
+            f.view_of(faces(&meshes[g], *t)).map(|k| (p, k))
         })
         .collect()
 }
@@ -340,6 +360,17 @@ struct Solid {
     colour: [f32; 4],
     picture: Option<std::sync::Arc<image::RgbaImage>>,
     clear: bool,
+    /// what each point is made of (part-scene's `extras.surfaces`)
+    surface: Option<Vec<u8>>,
+}
+
+/// The numbers `extras.surfaces` of a primitive names: a byte a point.
+fn surfaces(g: &gltf::Gltf, prim: &gltf::Primitive, buffers: &[gltf::buffer::Data], points: usize) -> Option<Vec<u8>> {
+    let told: Value = serde_json::from_str(prim.extras().as_ref()?.get()).ok()?;
+    let a = g.accessors().nth(told["surfaces"].as_u64()? as usize)?;
+    let v = a.view().filter(|v| a.count() == points && a.size() == 1 && v.stride().unwrap_or(1) == 1)?;
+    let from = v.offset() + a.offset();
+    Some(buffers.get(v.buffer().index())?.get(from..from + points)?.to_vec())
 }
 
 fn solids(glb: &Path) -> Result<Vec<Solid>> {
@@ -377,7 +408,8 @@ fn solids(glb: &Path) -> Result<Vec<Solid>> {
             if picture.is_none() && colour == [1.0; 4] {
                 colour = [0.6, 0.6, 0.6, 1.0]; // a surface without a colour of its own, as the app's viewport shows it
             }
-            out.push(Solid { material: m.name().unwrap_or("").into(), pos, nrm, uv, idx, colour, picture, clear: m.alpha_mode() == gltf::material::AlphaMode::Blend });
+            let surface = surfaces(&g, &prim, &buffers, pos.len());
+            out.push(Solid { material: m.name().unwrap_or("").into(), pos, nrm, uv, idx, colour, picture, clear: m.alpha_mode() == gltf::material::AlphaMode::Blend, surface });
         }
     }
     ensure!(!out.is_empty(), "the car's model is empty");
@@ -439,6 +471,7 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car
                 let t = [t[0] as usize, t[1] as usize, t[2] as usize];
                 let p = t.map(|i| s.pos[i]);
                 let n = t.map(|i| f.rsz_dir(s.nrm[i]));
+                let other = s.surface.as_ref().and_then(|ids| trim(ids[t[0]]));
                 for k in 0..5 {
                     let z = p.map(|q| g.toward(k, q));
                     raster(p.map(|q| pixel(k, q)), w, h, |px, py, b| {
@@ -448,8 +481,8 @@ pub fn guide(reader: &Reader, game: &Path, entry: &str, from: Option<&Path>, car
                         if d <= depth[at] || (clear && d <= near[at]) {
                             return;
                         }
-                        let mut c = s.colour;
-                        if let (Some(uv), Some(pic)) = (&s.uv, &s.picture) {
+                        let mut c = other.map_or(s.colour, |o| [o[0], o[1], o[2], s.colour[3]]);
+                        if let (Some(uv), Some(pic), None) = (&s.uv, &s.picture, other) {
                             let u: [f32; 2] = std::array::from_fn(|i| (0..3).map(|j| uv[t[j]][i] * b[j]).sum::<f32>());
                             let at = |v: f32, n: u32| ((v.rem_euclid(1.0) * n as f32) as u32).min(n - 1);
                             let q = pic.get_pixel(at(u[0], pic.width()), at(u[1], pic.height()));
@@ -792,6 +825,14 @@ pub fn compose(f: &Frame, layers: &[Layer], size: u32) -> Result<image::RgbaImag
     Ok(img)
 }
 
+/// Has the clear part of a livery's square picture take the colours beside it, still clear (decor.rs `spill`): the game draws the
+/// smaller copies of it from afar, and black came into the edges there.
+pub(crate) fn edges(img: &mut image::RgbaImage) {
+    let mut px: Vec<[u8; 4]> = img.pixels().map(|p| p.0).collect();
+    crate::decor::spill(&mut px, img.width() as usize);
+    img.pixels_mut().zip(px).for_each(|(p, c)| p.0 = c);
+}
+
 /// A picture with `n` by `n` of its pixels as one.
 fn shrunk(src: image::RgbaImage, n: u32) -> image::RgbaImage {
     if n < 2 {
@@ -942,6 +983,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
     if let Some(p) = plan.texture_out.parent() {
         std::fs::create_dir_all(p)?;
     }
+    edges(&mut picture);
     picture.save(&plan.texture_out).with_context(|| format!("writing {}", plan.texture_out.display()))?;
     let mut done = Vec::new();
     for (ei, entry) in plan.entries.iter().enumerate() {
@@ -1008,7 +1050,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             for (g, t) in tris {
                 let m = &meshes[&g];
                 let p = t.map(|v| m.pos[v as usize]);
-                let n = ms::unit(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])));
+                let n = faces(m, t);
                 let Some(k) = f.view_of(n) else { continue };
                 let uv = p.map(|q| f.uv(k, q));
                 if !cover.any(&uv) {

@@ -346,7 +346,8 @@ public static class Picking
     public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place) => Hit(ray, mesh, place, out _);
 
     /// <param name="triangle">the number of that triangle</param>
-    public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place, out int triangle)
+    /// <param name="all">takes every triangle met and how far it is, in no order</param>
+    public static float? Hit(ViewRay ray, MeshGeometry3D mesh, Matrix4x4 place, out int triangle, List<(int Triangle, float Far)>? all = null)
     {
         triangle = -1;
         if (!Matrix4x4.Invert(place, out var back)) return null;
@@ -386,6 +387,7 @@ public static class Picking
             float v = f * Vector3.Dot(d, q);
             if (v < 0 || u + v > 1) continue;
             float t = f * Vector3.Dot(e2, q);
+            if (t > 1e-4f) all?.Add((i / 3, t));
             if (t > 1e-4f && t < best) { best = t; triangle = i / 3; }
         }
         return best < float.MaxValue ? best : null;

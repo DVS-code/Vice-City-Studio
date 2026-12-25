@@ -702,6 +702,13 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
         ensure!(count(&v, &m.to_le_bytes()) == 0, "a record name of {name} is in {like}'s vehicleinfo already");
         swap(&mut v, &n.to_le_bytes(), &m.to_le_bytes(), true);
     }
+    // some 250 names in 32 bits, beside the 176,000 the game has in its list of all vehicles: one car in a hundred meets one, and the
+    // install would refuse it
+    let all = if info_only { None } else { read(&format!("{meta}/lights_and_vehicleinfo.zmt"))? };
+    if let Some((all, virt)) = all {
+        let met = crate::pso::items::same_records((&all, virt), (&v, vi_virt))?;
+        ensure!(met.is_empty(), "the game has something of that name inside already ({:08X}), so a car can't be called {name}: any other name will do, one with a digit at the end too", met[0]);
+    }
     for p in &parts {
         swap(&mut v, &name64(p).to_le_bytes(), &name64(&part_name(p)).to_le_bytes(), false);
     }
@@ -808,8 +815,11 @@ pub fn make(ctx: &Ctx, game: &Path, like: &str, name: &str, models: Option<&Path
             let (bytes, virt) = match (built, stock) {
                 (Some(p), Some((_, stock_virt))) => {
                     let (b, virt) = write::virtual_tag(std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
-                    let (b, _) = write::like_tag(b);
-                    (b, virt.unwrap_or(stock_virt))
+                    let (mut b, _) = write::like_tag(b);
+                    let virt = virt.unwrap_or(stock_virt);
+                    // its bones can be in other places than the donor's
+                    crate::model::own_skeletons(&mut b, virt as usize, to)?;
+                    (b, virt)
                 }
                 (None, Some(s)) => s,
                 (Some(p), None) => bail!("{}: the game has no {from}{d}.{x} in {class} for it to stand in for", p.display()),

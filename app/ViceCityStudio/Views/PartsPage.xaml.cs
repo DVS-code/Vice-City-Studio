@@ -120,7 +120,7 @@ public sealed partial class PartsPage : Page
         FillGroups();
 
         _orbit = new OrbitCamera(InputSurface);
-        _orbit.FrameRequested += FrameSelected;
+        _orbit.FrameRequested += () => { if (!ClickBehind()) FrameSelected(); };
         _orbit.Changed += UpdateGizmo;
         _orbit.Hovered += p => _gizmo.Hover(p, _orbit);
         _orbit.Clicked += Viewport_Clicked;
@@ -238,12 +238,14 @@ public sealed partial class PartsPage : Page
         _engine = _pendingEngine;
         _pendingEngine = null;
         var wheels = await FitWheelsAsync(vehicle, car.Value.Car.Stance);
+        var rims = await PutRimsAsync(vehicle, car.Value.Car.OwnWheel);
         if (OnWheels) await ShowViewAsync(); else await ShowWheelsAsync();
         // the tabs say it in full
         var tabs = new[] { _upgradeNote == null ? null : "Upgrades", _lampNote == null ? null : "Lights and places" }.OfType<string>().ToList();
         if (car.Value.Car.Stance == null) await CheckedAsync(InfoBarSeverity.Warning, "Converted", "The model's wheels were not found: check that the arches are over the wheels.");
+        else if (car.Value.Car.Warning is { } warning) await CheckedAsync(InfoBarSeverity.Warning, "Converted", warning);
         else if (tabs.Count > 0) await CheckedAsync(InfoBarSeverity.Informational, "Converted", $"See what came with the car on the {PartNames.List(tabs)} tab{(tabs.Count > 1 ? "s" : "")}.");
-        else if (await CheckAsync() != null || wheels) await CheckedAsync(InfoBarSeverity.Informational, "Converted", wheels ? "The wheels were set to fill its arches: the Wheels tab changes them." : "");
+        else if (await CheckAsync() != null || wheels || rims) await CheckedAsync(InfoBarSeverity.Informational, "Converted", rims ? "It has its own rims: the Wheels tab changes them." : wheels ? "The wheels were set to fill its arches: the Wheels tab changes them." : "");
     }
 
     /// <summary>Sets the vehicle's wheels to stand where a converted car's stood, as far as the game's own options go. The body isn't stretched to
@@ -262,6 +264,43 @@ public sealed partial class PartsPage : Page
             // the car is right without
             App.Log($"parts: the wheels of the converted car: {ex.Message}");
             return false;
+        }
+    }
+
+    /// <summary>Puts a converted car's own rims on, in the place of a rim that no vehicle of the game wears; without one left the car keeps the
+    /// game car's.</summary>
+    private async Task<bool> PutRimsAsync(VehicleInfo vehicle, string? wheel)
+    {
+        if (wheel == null) return false;
+        SetBusy("Putting its own rims on…");
+        try
+        {
+            var wheels = await CarWheels.LiveAsync();
+            var catalog = wheels.Catalog;
+            var like = catalog.ModelParts.GetValueOrDefault(wheels.RimOf(vehicle.Name) ?? 0) ?? catalog.Models.First(m => !m.Tyre && m.Family == "car");
+            // the same car converted again: its rim goes into its own place
+            var before = wheels.Imported.FirstOrDefault(i => !i.Tyre && i.From == Path.GetFileName(wheel))?.Model;
+            var now = before == null ? null : catalog.Fitting(like).FirstOrDefault(m => m.Model == before);
+            bool again = now != null;
+            var slot = now ?? wheels.FreeSlot(like);
+            if (slot == null || !again && wheels.VehiclesWith(slot.Model).Any(v => v != Vehicles.Joaat(vehicle.Name)))
+            {
+                App.Log("parts: the converted car's own rims: no rim of the game is free");
+                return false;
+            }
+            await wheels.ImportAsync(wheel, slot, false, t => BusyText.Text = t, Path.Combine(App.Settings.WorkFolder, "parts", "rims", vehicle.Name));
+            wheels.Set(vehicle.Name, wheels.LookOf(vehicle.Name) with { Rim = slot.Part });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // the car is right without
+            App.Log($"parts: the rims of the converted car: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            SetBusy(null);
         }
     }
 
@@ -530,7 +569,7 @@ public sealed partial class PartsPage : Page
         try
         {
             var scene = await Vehicles.SceneAsync(vehicle, paint);
-            var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
+            var view = await Task.Run(() => CarSurface.InColours(SceneBuilder.Build(GltfDocument.Load(scene.Glb))));
             var options = await OptionsOfAsync(vehicle, scene);
 
             foreach (var d in _drawn.Values)
@@ -540,6 +579,8 @@ public sealed partial class PartsPage : Page
             ForgetPlates();
             _drawn.Clear();
             _shapes.Clear();
+            _picks.Clear();
+            _loose.Clear();
             _materials.Clear();
             _selection.Clear();
 
@@ -671,7 +712,7 @@ public sealed partial class PartsPage : Page
     private Shape? ShapeOf(PartState p) => p.Light ? SymbolOf(p) : _shapes.GetValueOrDefault(p.IsStock ? StockKey(p.Bone) : KeyOf(p.Source!));
 
     /// <summary>The lamps are in the view on their own tab; of the tuning options those that are fitted, in place of what they hide.</summary>
-    private bool InView(PartState p) => !p.Hidden && (p.Light ? OnLights && (!_night || _selection.Contains(p.Id) || IsPlate(p)) : p.Option != null ? _fitted.Contains(p.Option) : !_covered.Contains(p.Bone));
+    private bool InView(PartState p) => !p.Hidden && (p.Light ? OnLights && (!_night || _selection.Contains(p.Id) || IsPlate(p)) : p.Option != null ? _fitted.Contains(p.Option) : !_covered.Contains(p.Bone) && !(p.Unit != null && _replaced.Contains(p.Unit)));
 
     /// <summary>A part's centre before its pose.</summary>
     private Vector3 Pivot(PartState p) => p.Light ? p.Fit.Translation : ShapeOf(p) is { } s ? Vector3.Transform((s.Min + s.Max) / 2, p.Fit) : Vector3.Zero;
@@ -768,11 +809,18 @@ public sealed partial class PartsPage : Page
         _lampsOn.Clear();
         if (_night) _lampsOn.UnionWith(LitLamps().Select(l => l.Part.Bone));
         _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option) || OnAnims);
+        KeepPieces();
 
         foreach (var p in _project.Parts)
         {
             if (ShapeOf(p) is not { } shape) continue;
-            if (!_drawn.TryGetValue(p.Id, out var d)) d = Draw(p.Id, shape);
+            if (_drawn.TryGetValue(p.Id, out var d) && d.Shape != shape)
+            {
+                // cut, or whole again
+                foreach (var v in d.Views) _viewport?.Items.Remove(v);
+                d = null;
+            }
+            d ??= Draw(p.Id, shape);
             var place = Place(p) * OpenOf(p);
             bool selected = _selection.Contains(p.Id);
             var colour = _night && IsPlate(p) ? PlateAtNight(p) : p.Light ? ColourOf(p) : Plain(p);
@@ -817,6 +865,7 @@ public sealed partial class PartsPage : Page
         UpdateButtons();
         if (_fitted.Count > 0) ReadFitted();
         TellPlates();
+        ShowPieces();
     }
 
     private void UpdateGizmo()
@@ -833,7 +882,7 @@ public sealed partial class PartsPage : Page
         RedoButton.IsEnabled = ready && _project!.CanRedo;
         ResetAllButton.IsEnabled = ready && (OnPlates ? !Look.IsStock : OnLights ? _project!.Parts.Any(p => p.Light && p.IsEdited)
             : OnUpgrades ? !_project!.IsConverted && _project.Parts.Any(p => p.Option != null && p.IsChanged) : _project!.IsChanged);
-        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null || _project.Colour != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
+        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null || _project.Colour != null || _project.Coat != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
             && (AddOnName is not { } addOn || Vehicles.AddOnProblem(addOn, _project.Vehicle) == null);
         ModeBar.Visibility = _project != null && !OnPlates && !OnAnims ? Visibility.Visible : Visibility.Collapsed;
         HintText.Text = _project == null ? "" : OnPlates ? "Drag: look around  ·  Shift+drag: pan" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
@@ -946,6 +995,7 @@ public sealed partial class PartsPage : Page
     private void Viewport_Clicked(Vector2 at, bool more)
     {
         if (_project == null || Held || OnPlates) return;
+        if (_pieces && ClickPiece(at, more)) return;
         if (OnLights)
         {
             if (LampAt(at) is var lamp && (lamp != 0 || !more)) Select(lamp, more);
@@ -997,6 +1047,12 @@ public sealed partial class PartsPage : Page
     private void FrameSelected()
     {
         if (_project == null) return;
+        if (_picks.Count > 0)
+        {
+            var picked = PickedBoxes().ToList();
+            _orbit.GoTo(new SDX.BoundingBox(Sharp(picked.Select(b => b.Min).Aggregate(Vector3.Min)), Sharp(picked.Select(b => b.Max).Aggregate(Vector3.Max))));
+            return;
+        }
         if (_selection.Count == 0)
         {
             _orbit.Frame(_view!.Bounds);
@@ -1019,6 +1075,9 @@ public sealed partial class PartsPage : Page
         MoveMode.IsChecked = mode == GizmoMode.Move;
         TurnMode.IsChecked = mode == GizmoMode.Turn;
         SizeMode.IsChecked = mode == GizmoMode.Size;
+        bool pieces = _pieces;
+        (_pieces, PiecesMode.IsChecked) = (false, false);
+        if (pieces) Sync();
         UpdateGizmo();
     }
 
@@ -1257,6 +1316,11 @@ public sealed partial class PartsPage : Page
 
     private void RemoveSelected()
     {
+        if (_picks.Count > 0)
+        {
+            _ = CutAsync(keep: false);
+            return;
+        }
         if (_project == null || Held || _selection.Count == 0) return;
         if (OnLights)
         {
@@ -1368,8 +1432,16 @@ public sealed partial class PartsPage : Page
         var source = new PartSource { From = path, Label = Path.GetFileNameWithoutExtension(path) };
         await PutAsync(source, replace, (shape, old) => old is { } box && !(OnUpgrades && Fits(shape, box))
             ? PartFit.File(shape.Min, shape.Max, box.Min, box.Max)
-            : old != null ? Matrix4x4.Identity
+            : old != null || IsInPlace(shape) ? Matrix4x4.Identity
             : PartFit.File(shape.Min, shape.Max, AboveRoof(0.5f).Min, AboveRoof(0.5f).Max));
+    }
+
+    /// <summary>Whether a model was made where it goes on the car: somewhere on it, and not around its own middle as most are.</summary>
+    private bool IsInPlace(Shape shape)
+    {
+        var (car, room) = (_view!.Bounds, new Vector3(0.25f));
+        var (min, max) = (new Vector3(car.Minimum.X, car.Minimum.Y, car.Minimum.Z) - room, new Vector3(car.Maximum.X, car.Maximum.Y, car.Maximum.Z) + room);
+        return Vector3.Max(shape.Min, min) == shape.Min && Vector3.Min(shape.Max, max) == shape.Max && ((shape.Min + shape.Max) / 2).Length() > 0.4f;
     }
 
     /// <summary>A box over the roof, where a part that replaces nothing shows up.</summary>
@@ -1510,7 +1582,8 @@ public sealed partial class PartsPage : Page
             case VirtualKey.R or VirtualKey.E when !ctrl: SetMode(GizmoMode.Turn); break;
             case VirtualKey.S when !ctrl && !OnLights: SetMode(GizmoMode.Size); break;
             case VirtualKey.F when !ctrl: FrameSelected(); break;
-            case VirtualKey.Escape: Select(0); break;
+            case VirtualKey.P when !ctrl: SetPieces(!_pieces); break;
+            case VirtualKey.Escape: _picks.Clear(); Select(0); break;
             default: return;
         }
         e.Handled = true;
@@ -1543,12 +1616,47 @@ public sealed partial class PartsPage : Page
         var (r, g, b) = _project?.Colour is { } own ? VehiclePaint.Bytes(own) : VehiclePaint.Screen(_paint ?? "808080");
         _paintFilling = true;
         PaintPicker.Color = Windows.UI.Color.FromArgb(255, r, g, b);
+        (r, g, b) = VehiclePaint.Bytes(_project?.Shine ?? _project?.Colour ?? "808080");
+        ShinePicker.Color = Windows.UI.Color.FromArgb(255, r, g, b);
+        if (CoatBox.Items.Count == 0) foreach (var name in PaintCoat.All.Select(f => f.Name).Prepend("The game's")) CoatBox.Items.Add(name);
+        CoatBox.SelectedIndex = Array.FindIndex(PaintCoat.All, f => f.Id == _project?.Coat) + 1;
         _paintFilling = false;
+    }
+
+    private void Coat_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_paintFilling && CoatBox.SelectedIndex >= 0) SetCoat(CoatBox.SelectedIndex == 0 ? null : PaintCoat.All[CoatBox.SelectedIndex - 1].Id);
+    }
+
+    /// <summary>What the paint of every one of these cars in the game is like, or as each has it.</summary>
+    private void SetCoat(string? coat)
+    {
+        if (_project == null || _working) return;
+        _project.Coat = coat;
+        SavedAs = null;
+        ShowPaint();
+        UpdateButtons();
     }
 
     private void Paint_Changed(ColorPicker sender, ColorChangedEventArgs a)
     {
         if (!_paintFilling) SetPaint($"{a.NewColor.R:X2}{a.NewColor.G:X2}{a.NewColor.B:X2}");
+    }
+
+    private void Shine_Changed(ColorPicker sender, ColorChangedEventArgs a)
+    {
+        if (!_paintFilling) SetShine($"{a.NewColor.R:X2}{a.NewColor.G:X2}{a.NewColor.B:X2}");
+    }
+
+    private void ShineReset_Click(object sender, RoutedEventArgs e) => SetShine(null);
+
+    private void SetShine(string? colour)
+    {
+        if (_project?.Colour == null || _working) return;
+        _project.Shine = colour;
+        SavedAs = null;
+        ShowPaint();
+        UpdateButtons();
     }
 
     private void PaintReset_Click(object sender, RoutedEventArgs e) => SetPaint(null);
@@ -1559,6 +1667,7 @@ public sealed partial class PartsPage : Page
         if (_project == null || _working) return;
         _paint = colour == null ? null : VehiclePaint.Linear(colour);
         _project.Colour = colour;
+        if (colour == null) _project.Shine = null;
         SavedAs = null;
         ShowPaint();
         Sync();
@@ -1568,10 +1677,12 @@ public sealed partial class PartsPage : Page
     private void ShowPaint()
     {
         var own = _project?.Colour;
-        PaintResetButton.IsEnabled = own != null;
+        PaintResetButton.IsEnabled = ShinePicker.IsEnabled = own != null;
+        ShineResetButton.IsEnabled = _project?.Shine != null;
         var (r, g, b) = VehiclePaint.Bytes(own ?? "000000");
         PaintSwatch.Background = own != null ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, r, g, b)) : null;
-        PaintText.Text = own != null ? $"Paint colour: #{own}" : "Paint colour: the game's";
+        PaintText.Text = own != null ? $"Paint colour: #{own}" + (_project!.Shine is { } shine ? $", shine #{shine}" : "") : "Paint colour: the game's";
+        if (PaintCoat.Of(_project?.Coat) is { } coat) PaintText.Text += $", {coat.Name.ToLowerInvariant()}";
     }
 
     private void AddOn_Changed(object sender, RoutedEventArgs e)
@@ -1771,14 +1882,15 @@ public sealed partial class PartsPage : Page
             if (again && addOn != null) await Handling.KeepOwnAsync(folder, build, project.Vehicle, addOn);
             ModActions.WriteCar(build, addOn, project.Vehicle);
             // the wheels it is shown with are its own from now on
-            var wheels = await CarWheels.ModOfAsync(project.Vehicle, again ? SavedPartsMods.Read(folder) : null);
+            var wheels = await CarWheels.ModOfAsync(project.Vehicle, again ? SavedPartsMods.Read(folder) : _folder is { } opened ? SavedPartsMods.Read(opened) : null);
             var changes = new VehicleChanges(build, project.Vehicle, addOn);
             if (wheels != null) await wheels.CopyToAsync(build, changes, project.Vehicle);
             await VehicleLamps.WriteAsync(build, changes, project.Vehicle, addOn ?? project.Vehicle, project.Tunes());
             await CarOptions.WriteAsync(changes, project.Vehicle, _options, project.HidesOf,
                 project.Parts.Where(p => project.IsConverted && !p.IsStock && p.OnCar && !p.Hidden).Select(p => p.Bone).ToHashSet());
+            await CarOptions.WriteFittedAsync(changes, project.Vehicle, project.AlwaysOn());
             await Plates.WriteAsync(build, changes, project.Vehicle, project.Plate, PlatePlaces().Any(p => p.Bone == "plate_r"), PlatePlaces().Any(p => p.Bone == "plate_f"));
-            await VehiclePaint.WriteAsync(build, changes, project.Vehicle, project.Colour);
+            await VehiclePaint.WriteAsync(build, changes, project.Vehicle, project.Colour, project.Shine, project.Coat);
             await changes.SaveAsync();
             _engineSaid = null;
             if (_engine != null || again)
@@ -1912,7 +2024,7 @@ public sealed partial class PartsPage : Page
             NameBox.Text = Path.GetFileName(folder);
             SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), PartProject.TitleOf(Path.Combine(folder, PartProject.FileName)));
             CleanCheck.IsChecked = PartProject.CleanOf(Path.Combine(folder, PartProject.FileName));
-            _project!.Colour = PartProject.ColourOf(Path.Combine(folder, PartProject.FileName));
+            (_project!.Colour, _project.Shine, _project.Coat) = PartProject.ColourOf(Path.Combine(folder, PartProject.FileName));
             ShowPaint();
             if (_project != null) _project.SeatsDown = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);

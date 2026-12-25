@@ -54,4 +54,10 @@ An archive that is a file of its own is rebuilt with 1 MiB of room after its TOC
 
 `--small` with `mod install`, `mod uninstall` and `mod redeploy` writes the rebuilt archives as sparse files that hold only what the game's own don't. Only Vice City Studio's mod loader (version 5 on) can serve them. See `core/src/thin.rs`.
 
+`vehicles` also writes the colour of every shine (tint) and the parts that say what a paint is like, by their slots. See `FINISH` and `SHINE` in `src/pso/cars.rs`.
+
+`mod addon` gives the new vehicle's skeletons numbers of their own (`own_skeletons` in `src/model.rs`), and refuses a name of which a record's hash is in the game's list of all vehicles already (`same_records` in `src/pso/items.rs`).
+
+An install, uninstall or redeploy stops before it builds anything when a running game has one of the archives open. See `in_the_way` in `src/mods.rs`.
+
 Its `.github` folder is left out.

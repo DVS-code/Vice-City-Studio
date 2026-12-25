@@ -26,6 +26,7 @@ use crate::car_convert::{Group, IDENTITY, Mat4, Picture, apply, bbox, mul, names
 use crate::shine::{self, Shine};
 
 pub mod clothes;
+mod tidy;
 
 /// No car comes near these; a broken file would ask for more.
 const LARGEST: usize = 1 << 30;
@@ -231,6 +232,8 @@ struct Shader {
     /// what a livery is printed with
     second: String,
     specular: String,
+    /// which of the car's colours it takes, where the material leaves that to the car: 1 body, 2 second, 4 rims, 6 trim, 7 dashboard
+    slot: Option<u8>,
 }
 
 fn shaders(r: &Res, group: u64) -> Result<Vec<Shader>> {
@@ -248,7 +251,16 @@ fn shaders(r: &Res, group: u64) -> Result<Vec<Shader>> {
             }
             Ok(String::new())
         };
+        // a colour of (2, n, n) is none but the car's own number n
+        let mut slot = None;
+        for (k, (kind, at)) in kinds.iter().enumerate() {
+            if *kind == 1 && *at != 0 && r.u32(names + 4 * k as u64)? == joaat("matdiffusecolor") {
+                let c = r.floats::<3>(*at)?;
+                slot = (c[0] == 2.0 && c[1] == c[2] && (1.0..=7.0).contains(&c[1])).then_some(c[1] as u8);
+            }
+        }
         out.push(Shader {
+            slot,
             file: r.u32(s + 0x18)?,
             blended: bucket == 1,
             diffuse: texture("diffusesampler")?,
@@ -268,6 +280,10 @@ struct Chunk {
     nrm: Vec<[f32; 3]>,
     uv: [Vec<[f32; 2]>; 2],
     idx: Vec<u32>,
+    /// in the shader of tyres, and not a wheel's
+    stray: bool,
+    /// of the front seats
+    front_seat: bool,
 }
 
 impl Chunk {
@@ -432,6 +448,9 @@ fn moves_with(bones: &[Bone], bone: usize) -> Option<String> {
         if let Some(corner) = n.strip_prefix("wheel_").and_then(|c| CORNERS.iter().find(|k| c.eq_ignore_ascii_case(k))) {
             return Some(format!("Wheel{corner}"));
         }
+        if n.starts_with("steering") {
+            return Some("SteeringWheel".into());
+        }
         if ["hub_", "suspension_", "transmission_"].iter().any(|s| n.starts_with(s)) {
             return None;
         }
@@ -441,11 +460,11 @@ fn moves_with(bones: &[Bone], bone: usize) -> Option<String> {
 }
 
 fn on_lamp(bone: &str) -> bool {
-    ["light", "indicator", "siren"].iter().any(|s| bone.contains(s)) && !["interior", "doorlight", "dashlight"].iter().any(|s| bone.starts_with(s))
+    ["light", "indicator"].iter().any(|s| bone.contains(s)) && !["interior", "doorlight", "dashlight"].iter().any(|s| bone.starts_with(s))
 }
 
-/// What a shader looks like, or None when it isn't taken over: badges and number plates are pictures on glassy
-/// pieces, and the glass has an inside of its own in this game. `along`: where its middle is between the rear (-1)
+/// What a shader looks like, or None when it isn't taken over: number plates, the pictures on glassy pieces that
+/// badges are (tidy.rs makes shapes of those), and the glass has an inside of its own in this game. `along`: where its middle is between the rear (-1)
 /// and the front (1) of the car.
 fn look(s: &Shader, bone: &str, along: f32) -> Option<&'static str> {
     let is = |names: &[&str]| names.iter().any(|n| joaat(&format!("vehicle_{n}.sps")) == s.file);
@@ -457,7 +476,15 @@ fn look(s: &Shader, bone: &str, along: f32) -> Option<&'static str> {
     if (1..=9).any(|i| is(&[&format!("paint{i}"), &format!("paint{i}_enveff")])) {
         return Some("Paint");
     }
-    if is(&["lightsemissive", "lightsemissive_siren"]) {
+    // no car of this game but the police's has lights that flash: a siren's stay off, not lit with the headlights
+    if bone.starts_with("siren") || is(&["lightsemissive_siren"]) {
+        return Some(if s.blended || is(&["vehglass"]) { "Siren glass" } else { "Chrome" });
+    }
+    // strips of light round the lamps are often made as a dashboard's
+    if is(&["dash_emissive", "dash_emissive_opaque"]) && along.abs() > 0.65 {
+        return Some(lamp);
+    }
+    if is(&["lightsemissive"]) {
         // the lit signs of a dashboard are made of it too
         return Some(if on_lamp(bone) || along.abs() > 0.65 { lamp } else { "Plastic" });
     }
@@ -490,8 +517,8 @@ fn look(s: &Shader, bone: &str, along: f32) -> Option<&'static str> {
 
 fn colour(look: &str, paint: [f32; 3]) -> [f32; 4] {
     match look {
-        "Paint" => [paint[0], paint[1], paint[2], 1.0],
-        "Glass" => [0.1, 0.12, 0.14, 0.45],
+        "Paint" | "Paint second" => [paint[0], paint[1], paint[2], 1.0],
+        "Glass" | "Siren glass" => [0.1, 0.12, 0.14, 0.45],
         "Headlight" => [0.85, 0.87, 0.9, 1.0],
         "Taillight" => [0.55, 0.02, 0.02, 1.0],
         _ => crate::forza::colour(look),
@@ -501,8 +528,8 @@ fn colour(look: &str, paint: [f32; 3]) -> [f32; 4] {
 /// The finish the converter has to give each look.
 fn finish(look: &str) -> &'static str {
     match look {
-        "Paint" => "paint",
-        "Glass" => "glass",
+        "Paint" | "Paint second" => "paint",
+        "Glass" | "Siren glass" => "glass",
         "Headlight" => "headlight",
         "Taillight" => "taillight",
         "Metal" => "metal",
@@ -519,7 +546,7 @@ fn finish(look: &str) -> &'static str {
 
 /// A material's name: its look, and its texture where that doesn't make the converter think of something else.
 pub(crate) fn material(part: &str, look: &str, texture: &str, number: usize) -> String {
-    if texture.is_empty() || matches!(look, "Paint" | "Glass" | "Tyre" | "Rim") {
+    if texture.is_empty() || matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass" | "Tyre") {
         return look.to_owned();
     }
     let clean: String = texture.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect();
@@ -637,15 +664,21 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             Some(look_of(open(sign).unwrap()?, 2048, true)?)
         }
     };
-    let paint = PAINT.map(|v| linear(v as f32 / 255.0));
+    let maker = tidy::colours(folder, &name);
+    let [paint, second] = maker.unwrap_or([PAINT; 2]).map(|c| c.map(|v| linear(v as f32 / 255.0)));
+    // a car of this game has one colour of paint: a second one that is all but black goes as black trim
+    let dark = maker.is_some_and(|c| c[0] != c[1] && c[1].iter().all(|v| *v < 0x40));
 
     let body = bbox(all.iter().flat_map(|c| c.pos.iter())).context("there is nothing to see in it")?;
     let (middle, reach) = ((body.0[1] + body.1[1]) / 2.0, ((body.1[1] - body.0[1]) / 2.0).max(1e-3));
+    let tidied = tidy(&mut all, &shaders, &bones, print.is_some());
     let mut seen: HashMap<String, Option<Look>> = HashMap::new();
     // by part, material and texture: some materials of one name have several
     let mut groups: BTreeMap<(String, String, &str), Group> = BTreeMap::new();
     let (mut left_out, mut missing) = (0usize, Vec::new());
     let mut plates: Vec<Shine> = Vec::new();
+    let mut raw: HashMap<&str, Option<Pixels>> = HashMap::new();
+    let mut badges: Vec<(String, [Chunk; 2])> = Vec::new();
     for c in &all {
         let Some(b) = bbox(c.pos.iter()) else { continue };
         let along = ((b.0[1] + b.1[1]) / 2.0 - middle) / reach;
@@ -654,12 +687,28 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             let pos: Vec<[f32; 3]> = c.pos.iter().map(|v| [-v[0], -v[1], v[2]]).collect();
             plates.extend(shine::plate(&pos, &c.idx).filter(|p| plates.iter().all(|o| o.at[1] * p.at[1] < 0.0)));
         }
+        if let Some(s) = shaders.get(c.shader).filter(|s| ["badges", "decal", "decal2"].iter().any(|n| s.file == joaat(&format!("vehicle_{n}.sps")))) {
+            if let (Some(part), Some(picture)) = (moves_with(&bones, c.bone).filter(|p| !p.starts_with("Wheel")), raw.entry(&s.diffuse).or_insert_with(|| open(&s.diffuse).and_then(Result::ok)).as_ref()) {
+if !bone.starts_with("wind") {
+                    for p in c.pieces().iter().filter(|p| tidy::worth_it(p)) {
+                        badges.push((part.clone(), tidy::badge(p, picture)));
+                    }
+                }
+                continue;
+            }
+        }
         let (Some(part), Some((s, mut look))) = (moves_with(&bones, c.bone), shaders.get(c.shader).and_then(|s| Some((s, look(s, bone, along)?)))) else {
             left_out += c.idx.len() / 3;
             continue;
         };
-        if part.starts_with("Wheel") && look != "Tyre" {
+        let part = if c.front_seat && part == "Body" { "SeatFront".into() } else { part };
+        if c.stray {
+            let shiny = ["chrome", "alu", "metal"].iter().any(|w| s.diffuse.contains(w) || s.specular.contains(w));
+            look = if shiny { "Chrome" } else { "Plastic" };
+        } else if part.starts_with("Wheel") && look != "Tyre" {
             look = "Rim";
+        } else if look == "Paint" && s.slot == Some(2) {
+            look = if dark { "Plastic" } else { "Paint second" };
         }
         // a glTF's front faces +z, which is -y here
         let turn = |v: &[f32; 3]| [-v[0], -v[1], v[2]];
@@ -682,7 +731,7 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             // over the paint, which shows where the livery is see-through and on the models for far away
             add(g, &c.uv[1], 0.001);
         }
-        let drawn = if matches!(look, "Paint" | "Glass") || s.diffuse.is_empty() {
+        let drawn = if matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass") || s.diffuse.is_empty() {
             &None
         } else {
             seen.entry(s.diffuse.clone()).or_insert_with(|| match open(&s.diffuse) {
@@ -695,7 +744,7 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         };
         let name = material(&part, look, &s.diffuse, c.shader);
         let g = groups.entry((part.clone(), name.clone(), if drawn.is_some() { &s.diffuse } else { "" })).or_insert_with(|| {
-            let mut g = Group::new(part.clone(), Some(name.clone()), colour(look, paint));
+            let mut g = Group::new(part.clone(), Some(name.clone()), colour(look, if look == "Paint second" { second } else { paint }));
             if let Some(l) = drawn {
                 g.rgba = [l.colour[0], l.colour[1], l.colour[2], 1.0];
                 (g.uv, g.picture) = (l.picture.as_ref().map(|_| Vec::new()), l.picture.clone());
@@ -703,6 +752,26 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             g
         });
         add(g, &c.uv[0], 0.0);
+    }
+    // the biggest badges first
+    badges.sort_by_key(|(_, b)| std::cmp::Reverse(bbox(b.iter().flat_map(|c| &c.pos)).map_or(0, |b| (0..3).map(|k| ((b.1[k] - b.0[k]) * 1e4) as i64).max().unwrap_or(0))));
+    let mut lettering = 0;
+    for (part, both) in badges {
+        let more = both.iter().map(|c| c.idx.len() / 3).sum::<usize>();
+        if lettering + more > MOST_LETTERING {
+            left_out += more;
+            continue;
+        }
+        lettering += more;
+        for (c, look) in both.iter().zip(["Chrome", "Plastic"]).filter(|(c, _)| !c.idx.is_empty()) {
+            let name = format!("{look} lettering");
+            let g = groups.entry((part.clone(), name.clone(), "")).or_insert_with(|| Group::new(part.clone(), Some(name), colour(look, paint)));
+            let base = g.pos.len() as u32;
+            // a hair above what it is stuck on
+            g.pos.extend(c.pos.iter().zip(&c.nrm).map(|(p, n)| { let p: [f32; 3] = std::array::from_fn(|k| p[k] + n[k] * 0.0006); [-p[0], -p[1], p[2]] }));
+            g.nrm.extend(c.nrm.iter().map(|v| [-v[0], -v[1], v[2]]));
+            g.idx.extend(c.idx.iter().map(|i| i + base));
+        }
     }
     let groups: Vec<Group> = groups.into_values().collect();
     ensure!(!groups.is_empty(), "nothing of the car could be read");
@@ -725,6 +794,9 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         "name": name,
         "triangles": groups.iter().map(|g| g.idx.len() / 3).sum::<usize>(),
         "leftOut": left_out,
+        "lettering": lettering,
+        "tidied": tidied,
+        "colours": maker.map(|c| c.map(|c| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]))),
         "liveries": liveries,
         "lights": lights,
         "wheels": CORNERS.iter().filter(|c| groups.iter().any(|g| g.name == format!("Wheel{c}"))).count(),
@@ -733,6 +805,93 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         "skipped": skipped,
         "parts": groups.iter().map(|g| json!({ "part": g.name, "look": g.material, "triangles": g.idx.len() / 3 })).collect::<Vec<_>>(),
     }))
+}
+
+/// Triangles of badges and lettering a car gets at most.
+const MOST_LETTERING: usize = 24_000;
+
+/// Puts right what a GTA V car's meshes have that this game's don't (tidy.rs), before each gets its look. `livery`: one is
+/// printed on it, so the skin that carries it stays. Says what was done.
+fn tidy(all: &mut Vec<Chunk>, shaders: &[Shader], bones: &[Bone], livery: bool) -> Value {
+    let of = |s: usize, names: &[&str]| shaders.get(s).is_some_and(|s| names.iter().any(|n| joaat(&format!("vehicle_{n}.sps")) == s.file));
+    let paint = |s: usize| shaders.get(s).is_some_and(|s| look(s, "", 0.0) == Some("Paint"));
+    let carries = |s: usize| paint(s) && shaders[s].second.contains("_sign_");
+    let bone = |c: &Chunk| bones.get(c.bone).map_or("", |b| b.name.as_str());
+    let on_wheel = |c: &Chunk| moves_with(bones, c.bone).is_some_and(|p| p.starts_with("Wheel"));
+
+    // what is looked at piece by piece
+    let steers = all.iter().filter(|c| bone(c).starts_with("steering")).flat_map(|c| &c.pos);
+    let right = bbox(steers).is_some_and(|b| (b.0[0] + b.1[0]) / 2.0 > 0.08);
+    let panes = all.iter().filter(|c| of(c.shader, &["vehglass"]) && (bone(c).starts_with("window") || bone(c).starts_with("windscreen")));
+    let cabin = bbox(panes.flat_map(|c| &c.pos)).filter(|_| right);
+    let plain = (!livery && all.iter().any(|c| carries(c.shader))).then(|| tidy::Near::new(all.iter().filter(|c| paint(c.shader) && !carries(c.shader))));
+    // between the two rows
+    let row = |n: &str| bones.iter().filter(|b| b.name.starts_with("seat_") && b.name.ends_with(n)).map(|b| b.world[3][1]).reduce(f32::max);
+    let middle = row("_f").map(|f| row("_r").map_or(f - 0.55, |r| (f + r) / 2.0));
+    let (mut grown, mut turned, mut skins, mut strays) = (0, 0, 0, 0);
+    let mut out: Vec<Chunk> = Vec::with_capacity(all.len());
+    for c in std::mem::take(all) {
+        let siren = bone(&c).starts_with("siren");
+        let tyre = of(c.shader, &["tire"]) && !on_wheel(&c);
+        let inside = cabin.is_some() && !paint(c.shader) && !of(c.shader, &["vehglass", "vehglass_inner", "vehglass_crack", "licenseplate"]) && matches!(moves_with(bones, c.bone).as_deref(), Some("Body" | "SteeringWheel"));
+        let skin = plain.is_some() && carries(c.shader);
+        let seat = middle.filter(|_| bone(&c).starts_with("seat"));
+        if !(siren || tyre || inside || skin || seat.is_some()) {
+            out.push(c);
+            continue;
+        }
+        let mut rest = Chunk { shader: c.shader, bone: c.bone, ..Chunk::default() };
+        for mut p in c.pieces() {
+            if siren {
+                grown += usize::from(tidy::grow(&mut p));
+            }
+            if skin && plain.as_ref().is_some_and(|n| n.under(&p)) {
+                skins += p.idx.len() / 3;
+                continue;
+            }
+            if let (true, Some(g), Some(b)) = (inside, cabin, bbox(p.pos.iter())) {
+                // from the pedals under the windscreen to the rear window, up to the roof
+                if b.0[0] > g.0[0] && b.1[0] < g.1[0] && b.0[1] > g.0[1] && b.1[1] < g.1[1] + 0.25 && b.1[2] < g.1[2] + 0.03 {
+                    let written = shaders.get(p.shader).is_some_and(|s| tidy::written(s.file));
+                    tidy::mirror(&mut p, written);
+                    turned += p.idx.len() / 3;
+                }
+            }
+            // the front seats go where the driver of this game's car sits
+            if let (Some(y), Some(b)) = (seat, bbox(p.pos.iter())) && b.0[1] + b.1[1] > 2.0 * y {
+                p.front_seat = true;
+                out.push(p);
+                continue;
+            }
+            // the shader of tyres is also what is matt or shiny black elsewhere
+            if tyre && !round_at_a_wheel(&p, bones) {
+                strays += p.idx.len() / 3;
+                p.stray = true;
+                out.push(p);
+                continue;
+            }
+            let base = rest.pos.len() as u32;
+            rest.idx.extend(p.idx.iter().map(|i| i + base));
+            rest.pos.extend(p.pos);
+            rest.nrm.extend(p.nrm);
+            for (to, from) in rest.uv.iter_mut().zip(p.uv) {
+                to.extend(from);
+            }
+        }
+        if !rest.idx.is_empty() {
+            out.push(rest);
+        }
+    }
+    *all = out;
+    json!({ "sirensGrown": grown, "drivenFrom": if right { "right" } else { "left" }, "cabinMoved": turned, "liverySkin": skins, "blackTrim": strays })
+}
+
+/// Whether a piece is a wheel's: as high as it is long, with a wheel's middle for its own.
+fn round_at_a_wheel(c: &Chunk, bones: &[Bone]) -> bool {
+    let Some(b) = bbox(c.pos.iter()) else { return false };
+    let (long, high) = (b.1[1] - b.0[1], b.1[2] - b.0[2]);
+    let mid = [1, 2].map(|k| (b.0[k] + b.1[k]) / 2.0);
+    high > 0.1 && (0.8..1.25).contains(&(long / high)) && bones.iter().any(|w| w.name.starts_with("wheel_") && (w.world[3][1] - mid[0]).hypot(w.world[3][2] - mid[1]) < 0.06)
 }
 
 /// The four wheels. They are models of their own, and one is often drawn at all four corners, turned round on the
@@ -773,7 +932,7 @@ mod tests {
     use super::*;
 
     fn shader(file: &str, diffuse: &str, specular: &str, blended: bool) -> Shader {
-        Shader { file: joaat(&format!("{file}.sps")), blended, diffuse: diffuse.into(), specular: specular.into(), second: String::new() }
+        Shader { file: joaat(&format!("{file}.sps")), blended, diffuse: diffuse.into(), specular: specular.into(), second: String::new(), slot: None }
     }
 
     #[test]
@@ -789,6 +948,9 @@ mod tests {
         assert_eq!(of("vehicle_mesh", "leather_dot1", "leather_specs", false, "seat", 0.0), Some("Leather"));
         assert_eq!(of("vehicle_tire", "tire_diff", "tire-s", false, "wheel_lf", 0.7), Some("Tyre"));
         assert_eq!(of("vehicle_badges", "rol_badge", "", true, "boot", -0.9), None);
+        assert_eq!(of("vehicle_dash_emissive", "drl", "", true, "bodyshell", 0.9), Some("Headlight"));
+        assert_eq!(of("vehicle_dash_emissive", "dials", "", true, "bodyshell", 0.2), Some("Interior"));
+        assert_eq!(of("vehicle_lightsemissive", "blue", "", true, "siren3", 0.0), Some("Siren glass"));
         assert_eq!(of("some_shader_of_a_mod", "", "", false, "bodyshell", 0.0), Some("Plastic"));
     }
 
@@ -798,7 +960,7 @@ mod tests {
         assert_eq!(material("Body", "Metal", "black3", 1), "Metal black3");
         assert_eq!(material("Body", "Plastic", "doorjambs_a_ao", 7), "Plastic 7");
         for part in ["Body", "Hood", "Trunk", "DoorLF"] {
-            for look in ["Paint", "Glass", "Headlight", "Taillight", "Metal", "Chrome", "Leather", "Fabric", "Carpet", "Interior", "Rubber", "Carbon", "Plastic"] {
+            for look in ["Paint", "Paint second", "Glass", "Siren glass", "Headlight", "Taillight", "Metal", "Chrome", "Leather", "Fabric", "Carpet", "Interior", "Rubber", "Carbon", "Plastic"] {
                 for texture in ["", "brake_disk_d", "doorjambs_a_ao", "lights_n", "rear_a_ao", "red glass", "chrome_s", "black3", "paint", "tyre"] {
                     let n = material(part, look, texture, 7);
                     assert_eq!(names_say(part, &n), finish(look), "{part}, {n}");
@@ -828,6 +990,37 @@ mod tests {
         assert!(Res::parse(&head(162, 1 << 17), 162, false).is_err());
         assert_eq!(pages(1 << 17), 0x200 << 4);
         assert_eq!(signs(["a_sign_10", "a_sign_2", "a_signal_1", "design_x", "a_sign_"].map(String::from).into_iter()), ["a_sign_2", "a_sign_10"]);
+    }
+
+    /// A right-hand-drive car's dials go to the left and its mirror stays; what is black in the shader of tyres is no tyre.
+    #[test]
+    fn cars_are_tidied() {
+        let bone = |name: &str, at: [f32; 3]| Bone { name: name.into(), parent: None, tag: 0, world: [IDENTITY[0], IDENTITY[1], IDENTITY[2], [at[0], at[1], at[2], 1.0]] };
+        let bones = [bone("chassis", [0.0; 3]), bone("steeringwheel", [0.0; 3]), bone("windscreen", [0.0; 3]), bone("wheel_lf", [-0.8, 1.4, 0.3])];
+        let shaders = [shader("vehicle_vehglass", "", "", true), shader("vehicle_mesh", "", "", false), shader("vehicle_dash_emissive", "", "", true), shader("vehicle_tire", "black", "", false)];
+        let piece = |shader: usize, bone: usize, lo: [f32; 3], hi: [f32; 3]| Chunk {
+            shader, bone,
+            pos: vec![lo, [hi[0], lo[1], hi[2]], hi],
+            nrm: vec![[0.0, 0.0, 1.0]; 3],
+            uv: [vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], vec![]],
+            idx: vec![0, 1, 2],
+            ..Chunk::default()
+        };
+        let mut all = vec![
+            piece(0, 2, [-0.6, -1.0, 0.6], [0.6, 0.9, 1.2]),
+            piece(1, 1, [0.2, 0.4, 0.5], [0.5, 0.5, 0.8]),
+            piece(2, 0, [0.25, 0.6, 0.6], [0.45, 0.65, 0.7]),
+            piece(1, 0, [0.8, 0.5, 0.7], [1.0, 0.6, 0.9]),
+            piece(3, 0, [-0.2, -2.0, 0.1], [0.2, -1.9, 0.2]),
+            piece(3, 0, [-0.9, 1.1, 0.0], [-0.7, 1.7, 0.6]),
+        ];
+        let told = tidy(&mut all, &shaders, &bones, false);
+        assert_eq!((told["drivenFrom"].as_str(), told["cabinMoved"].as_u64(), told["blackTrim"].as_u64()), (Some("right"), Some(2), Some(1)), "{told}");
+        let x: Vec<f32> = all.iter().map(|c| c.pos[0][0]).collect();
+        assert_eq!(x, [-0.6, -0.2, -0.25, 0.8, -0.2, -0.9]);
+        assert_eq!(all.iter().map(|c| c.stray).collect::<Vec<_>>(), [false, false, false, false, true, false]);
+        // its writing still reads from left to right
+        assert_eq!((all[2].uv[0][0][0], all[1].uv[0][0][0]), (1.0, 0.0));
     }
 
     /// One triangle on two bones' worth of palette, and one broken index.

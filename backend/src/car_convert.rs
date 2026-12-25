@@ -25,9 +25,12 @@ use serde_json::{Value, json};
 use crate::shine::Shine;
 
 mod cut;
+mod driver;
+mod plate;
 mod room;
 pub(crate) mod wheels;
 pub use cut::Panel;
+pub use driver::{Steering, back};
 pub use room::{Seat, room};
 
 // ---- the model in ----
@@ -736,10 +739,10 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
     ensure!(scale.iter().all(|s| s.is_finite() && *s > 0.0), "the fit came out as {scale:?}: the model's wheels or box are degenerate");
     let (smin, smax) = (scale.iter().cloned().fold(f32::MAX, f32::min), scale.iter().cloned().fold(f32::MIN, f32::max));
     if smax / smin > 1.2 {
-        warnings.push(format!("the axes were scaled unevenly ({:.2}, {:.2}, {:.2}): a donor nearer this car's proportions would distort it less, or use --fit uniform", scale[0], scale[1], scale[2]));
+        warnings.push(format!("It is stretched {:.0} % more one way than another to fit: pick a car nearer its proportions, or the fit that keeps them.", (smax / smin - 1.0) * 100.0));
     }
     if smax > 20.0 || smin < 0.05 {
-        warnings.push(format!("scaled by {smin:.3} to {smax:.3}: the model is in other units (centimetres?) or not a car"));
+        warnings.push(format!("It was scaled to {:.1} % of its size: check that the model is a car made in metres.", smax * 100.0));
     }
     let tf = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|a| (p[a] - from[a]) * scale[a] + to[a]) };
     // a light off the car is the scene's, not one of its lamps
@@ -755,26 +758,14 @@ fn load_and_fit(model: &Path, donor: Option<&Donor>, opt: &Options) -> Result<Fi
         if let Some(nb) = bbox(parts.iter().filter(|p| p.kind != Kind::Wheel).flat_map(|p| p.pos.iter())) {
             // either way: a body past the donor's has no collision there, one short of it leaves the donor's collision where
             // nothing is drawn
-            let sides: Vec<(f32, String)> = (0..3)
-                .flat_map(|a| {
-                    let axis = ["x", "y", "z"][a];
-                    [(d.body.0[a] - nb.0[a], format!("-{axis}")), (nb.1[a] - d.body.1[a], format!("+{axis}"))]
-                })
-                .collect();
-            let list = |v: Vec<String>| v.join(", ");
-            let over: Vec<String> = sides.iter().filter(|(o, _)| *o > 0.25).map(|(o, side)| format!("{side} by {o:.2} m")).collect();
-            let short: Vec<String> = sides.iter().filter(|(o, _)| *o < -0.25).map(|(o, side)| format!("{side} by {:.2} m", -o)).collect();
-            if !over.is_empty() {
-                warnings.push(format!(
-                    "the fitted body reaches past the donor's ({}): the collision keeps the donor's shape, so this part goes through things",
-                    list(over)
-                ));
+            // not upwards, where it is an antenna
+            let sides = (0..2).flat_map(|a| [d.body.0[a] - nb.0[a], nb.1[a] - d.body.1[a]]);
+            let (over, short) = sides.fold((0f32, 0f32), |(o, s), v| (o.max(v), s.max(-v)));
+            if over > 0.25 {
+                warnings.push(format!("The body reaches {:.0} cm past the game car's, and that part goes through things.", over * 100.0));
             }
-            if !short.is_empty() {
-                warnings.push(format!(
-                    "the fitted body falls short of the donor's ({}): the collision keeps the donor's shape, so the car hits things a little before it touches them there",
-                    list(short)
-                ));
+            if short > 0.25 {
+                warnings.push(format!("The body ends {:.0} cm inside the game car's, so it bumps into things a little early.", short * 100.0));
             }
         }
     }
@@ -889,6 +880,16 @@ fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>,
             (if same.is_empty() { of } else { same }).into_iter().min_by(|a, b| far(a.1).total_cmp(&far(b.1)).then(a.0.cmp(b.0))).map(|x| x.0.as_str())
         })
     })
+}
+
+/// `found`, or the lamp the donor was lent on its lid (`parts.rs`, `LID_LAMP`; the game's own have their glass on a bone of its own) for
+/// a red lamp of the lid that would stay behind in the air as it opens. A brake light there shines with the tail lights: those on the
+/// body still brake.
+fn lent<'a>(finish: &str, found: Option<&'a str>, lamps: &'a HashMap<String, [f32; 3]>, with: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    match lamps.get_key_value(crate::parts::LID_LAMP) {
+        Some((lid, _)) if matches!(finish, "taillight" | "brakelight") && with(lid) && !found.is_some_and(with) => Some(lid),
+        _ => found,
+    }
 }
 
 /// The pieces of a mesh that hang together, as lists of its triangles: corners at the same place are one.
@@ -1046,27 +1047,43 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
     }
 }
 
+/// How the file of a converted car's own wheel ends, beside its parts. The Wheel Editor knows it by that: its face is at the low end of its axle.
+const OWN_WHEEL: &str = ".rim.glb";
+
 /// Fits `model` onto the donor (`donor_glb`: vicerpf's glTF of it with its wheels; `body`: its box; `pieces`: its parts
 /// with their middles; `lamps`: those with the glass of its lamps) and writes it to `out` as one glTF for each finish
 /// and opening part, and for each lamp of the donor that one of the model's lights up with. The report has the model's
 /// own lights too, where they shine from on the fitted car.
 /// `hinges`: of those lamps, the door, bonnet or boot each opens with. `panels`: the donor's doors, bonnet and boot; the
 /// ones that no part of the model is named as are cut out of its body, where it has shut lines for them. `seats`: its front
-/// seats, which have to go down when the model's roof is lower.
+/// seats, which have to go down when the model's roof is lower. `steering`: its steering wheel, whose place the model's takes.
 #[allow(clippy::too_many_arguments)]
-pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, panels: &[Panel], seats: &[Seat], opt: &Options, out: &Path) -> Result<Value> {
+pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces: &HashMap<String, [f32; 3]>, lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, panels: &[Panel], seats: &[Seat], steering: Option<&Steering>, opt: &Options, out: &Path) -> Result<Value> {
     let donor = Donor { wheels: donor_wheels(&read_vicerpf_glb(&std::fs::read(donor_glb).with_context(|| format!("reading {}", donor_glb.display()))?)?), body };
     let mut f = load_and_fit(model, Some(&donor), opt)?;
     guess_paint(&mut f.parts, &mut f.fit.warnings);
     for (m, look) in &opt.finishes {
         ensure!(FINISHES.contains(&look.as_str()), "{m}: {look} is not a finish ({})", FINISHES.join(", "));
     }
+    let turned = room::glass_out(&mut f.parts, opt);
     let behind = room::backing(&mut f.parts, opt);
     f.parts.retain(|p| !p.idx.is_empty());
     let cuts = cut::open(&mut f.parts, panels, pieces, opt);
+    let driver = driver::fit(&mut f.parts, steering, seats.first().and_then(|s| Some((s.at, s.back?))));
+    std::fs::create_dir_all(out)?;
+    let own_wheel = out.join(format!("{}{OWN_WHEEL}", model.file_stem().unwrap_or_default().to_string_lossy()));
+    let _ = std::fs::remove_file(&own_wheel);
+    let own_wheel = match f.wheels.as_ref().and_then(|w| driver::wheel(&f.parts, w)) {
+        Some(groups) => {
+            write_glb(&own_wheel, &groups, "Vice City Studio (a converted car's own wheel)")?;
+            Some(own_wheel)
+        }
+        None => None,
+    };
     let seats = room::seats(&f.parts, seats);
     if seats.missing > 0.02 {
-        f.fit.warnings.push(format!("the roof is {:.0} cm too low for the people in it, even with the seats {:.0} cm down: their heads show through it; pick a donor with a lower roof", seats.missing * 100.0, seats.down * 100.0));
+        // what is seen first comes first
+                    f.fit.warnings.insert(0, format!("The roof is {:.0} cm too low for the people in it, and their heads show through: pick a car with a lower roof.", seats.missing * 100.0));
     }
     // the upgrades go where they are on the model's own car
     let (mut more, told) = match model.extension().and_then(|e| e.to_str()) {
@@ -1083,6 +1100,10 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
     // one picture for a car's livery: the game car's livery is one texture
     let livery: Option<Picture> = f.parts.iter().filter(|p| opt.finish_of(p) == "livery").filter_map(|p| p.picture.clone()).next();
     let own = bbox(f.parts.iter().flat_map(|p| &p.pos)).unwrap_or(body);
+    for l in f.lights.iter_mut().filter(|l| l.kind == "plate") {
+        let d = plate::out(&f.parts, l.at, l.to);
+        l.at = std::array::from_fn(|a| l.at[a] + l.to[a] * d);
+    }
     let fitted: Vec<Part> = std::mem::take(&mut f.parts).into_iter().chain(more).collect();
     for p in fitted.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
         let mut look = opt.finish_of(p);
@@ -1090,17 +1111,17 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
             match (&p.uv, &p.picture, &livery) {
                 (Some(_), Some(a), Some(b)) if a == b => {}
                 (Some(_), Some(_), _) => {
-                    f.fit.warnings.push(format!("{}: a second livery picture, left out (a car has one)", p.material));
+                    f.fit.warnings.push(format!("The picture of {} was left out: a car has one livery.", p.material));
                     continue;
                 }
                 _ => {
-                    f.fit.warnings.push(format!("{}: no picture or UVs for a livery, so it is paint", p.material));
+                    f.fit.warnings.push(format!("{} has no picture for a livery, so it is paint.", p.material));
                     look = "paint";
                 }
             }
         }
         if look == "gauges" && p.uv.is_none() {
-            f.fit.warnings.push(format!("{}: nothing says which gauge is where, so it is plastic", p.material));
+            f.fit.warnings.push(format!("Nothing says where the gauges of {} are, so it is plastic.", p.material));
             look = "plastic";
         }
         if is_lamp(look) {
@@ -1143,7 +1164,8 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                     vec![(at[0], tris.clone())]
                 };
                 for (x, half) in halves.iter().filter(|h| !h.1.is_empty()) {
-                    put(lamp_of(look, [*x, at[1], at[2]], lamps, mid, &with), lens(look, front), half, 0.0);
+                    let on = lent(look, lamp_of(look, [*x, at[1], at[2]], lamps, mid, &with), lamps, &with);
+                    put(on, lens(look, front), half, 0.0);
                 }
                 // many models have a lamp as one closed shape with a picture on it: see-through, it would show the
                 // inside of the body, so it gets a reflector behind it
@@ -1202,7 +1224,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         list.push(json!({ "name": name.strip_prefix(&of).unwrap_or(&name), "file": file, "finish": look, "on": on, "triangles": triangles, "unit": unit, "upgrade": upgrade, "loose": loose }));
     }
     let lights: Vec<Value> = f.lights.iter().map(|l| json!({ "kind": l.kind, "at": to_gltf(l.at), "to": to_gltf(l.to), "colour": l.colour, "count": l.count })).collect();
-    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit, "cuts": cuts, "seats": seats, "behind": behind }))
+    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit, "cuts": cuts, "seats": seats, "driver": driver::told(&driver, own_wheel.as_deref()), "behind": behind, "glassTurned": turned }))
 }
 
 /// How near the model is to a donor (`wheels`: the centres of its wheel bones, `body`: its box): 0 is the same.
@@ -1427,6 +1449,17 @@ mod tests {
     /// Doors, bonnet and boot open only when each is an object of its own: the converter hangs a part on the donor's
     /// door, bonnet or boot by its name and its side. A car joined into one mesh (a common .obj export) has none,
     /// and both doors joined in one object cross the middle and open with neither (reported by wrld, 2026-12-16).
+    #[test]
+    fn a_red_lamp_of_the_lid_goes_on_the_one_lent_there() {
+        let lamps: HashMap<String, [f32; 3]> = [("brakelight_l_glass", [-0.7, -1.9, 0.3]), ("taillight_l_glass", [-0.4, -1.9, 0.2]), ("reversinglight_l_glass", [-0.3, -1.9, 0.3]), ("taillight_m", [0.0, -1.9, 0.4])].map(|(n, p)| (n.to_string(), p)).into();
+        let of = |finish, lid: bool| {
+            let with = move |n: &str| (n == "taillight_m") == lid;
+            lent(finish, lamp_of(finish, [-0.3, -1.95, 0.3], &lamps, 0.0, &with), &lamps, &with)
+        };
+        assert_eq!((of("taillight", true), of("brakelight", true), of("reverselight", true)), (Some("taillight_m"), Some("taillight_m"), Some("reversinglight_l_glass")));
+        assert_eq!((of("taillight", false), of("brakelight", false)), (Some("taillight_l_glass"), Some("brakelight_l_glass")));
+    }
+
     #[test]
     fn a_light_is_the_lamp_of_its_end_of_the_car() {
         let car = ([-1.0, -2.5, 0.0], [1.0, 2.5, 1.9]);

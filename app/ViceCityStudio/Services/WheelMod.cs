@@ -96,23 +96,35 @@ public sealed class WheelMod
 
     public ImportedWheel? ImportOf(string model) => Imported.FirstOrDefault(i => i.Model == model);
 
+    /// <summary>The models the user's other mods have a rim or tyre of their own for.</summary>
+    private HashSet<string> ImportedElsewhere()
+    {
+        var root = App.Settings.ProjectsFolder;
+        if (!Directory.Exists(root)) return new();
+        return Directory.EnumerateDirectories(root).Where(d => !CarWheels.SameFolder(d, Folder)).SelectMany(ReadImports).Select(i => i.Model).ToHashSet();
+    }
+
     /// <summary>
     /// A model an import can take the place of, where <paramref name="like"/> goes: one that fits there, that no vehicle of this mod has
     /// otherwise, and that isn't imported already; of those, one no recipe of the game has, else (every tyre of the game is some vehicle's) the
-    /// one the fewest vehicles have, which they then all get. Null when there is none left.
+    /// one the fewest vehicles have, which they then all get. One that another of the user's mods has comes last: with both installed, the cars of
+    /// one would have the other's. Null when there is none left.
     /// </summary>
     public WheelModel? FreeSlot(WheelModel like)
     {
         var taken = Looks.Values.SelectMany(l => new[] { l.Rim, l.Tyre }).OfType<uint>().Select(p => Catalog.ModelParts.GetValueOrDefault(p)?.Model).OfType<string>().ToHashSet();
+        var elsewhere = ImportedElsewhere();
         return Catalog.Fitting(like).Where(m => !taken.Contains(m.Model) && ImportOf(m.Model) == null)
-            .OrderBy(m => VehiclesWith(m.Model).Count).ThenBy(m => m.Model, StringComparer.Ordinal).FirstOrDefault();
+            .OrderBy(m => elsewhere.Contains(m.Model)).ThenBy(m => VehiclesWith(m.Model).Count).ThenBy(m => m.Model, StringComparer.Ordinal).FirstOrDefault();
     }
 
     /// <summary>
     /// Builds the rim (or tyre) of <paramref name="file"/> into the mod being edited, in the place of <paramref name="slot"/>: a .glb, or the
     /// zip of a Forza car (its left front wheel). A rim's materials take the three colours, the largest the first. The model is in the mod at once; the vehicles that take it are saved as other changes are.
     /// </summary>
-    public async Task<(ImportedWheel Wheel, List<string> Notes)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say)
+    /// <param name="wait">a folder the model stays in until a vehicle with it is saved, instead of going into the mod at once: a converted car's own
+    /// rims, that nobody asked to have in the mod that happens to be open</param>
+    public async Task<(ImportedWheel Wheel, List<string> Notes)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say, string? wait = null)
     {
         string glb = file;
         string? face = null;
@@ -123,8 +135,10 @@ public sealed class WheelMod
             glb = await Task.Run(() => Forza.WheelToGlb(file));
             face = "high";
         }
+        else if (file.EndsWith(SplitCar.OwnWheelEnd, StringComparison.OrdinalIgnoreCase)) face = "low";
         say(slot.Tyre ? "Building the tyre…" : "Building the rim…");
-        var mod = Folder;
+        var mod = wait ?? Folder;
+        if (wait != null && Directory.Exists(ModelsIn(wait))) await Task.Run(() => Directory.Delete(ModelsIn(wait), true));
         var r = await Backend.WheelBuildAsync(glb, slot.Model, slot.Tyre, null, flip, mod, face, slot.Tyre ? null : WheelCatalog.ColourPieces);
         var notes = r["notes"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
         foreach (var n in notes) App.Log($"wheel import {slot.Model}: {n}");
@@ -132,18 +146,52 @@ public sealed class WheelMod
         // a rim built again over one of before 0.6.8 has other places for its colours: to be saved
         if (ImportOf(slot.Model) is { } before && before.Colours != w.Colours) (_saved, _again) = (-1, slot.Model);
         Imported = Imported.Where(i => i.Model != slot.Model).Append(w).ToList();
-        WriteImports(mod, Imported);
+        if (wait != null) _waiting[slot.Model] = wait;
+        else
+        {
+            _waiting.Remove(slot.Model);
+            WriteImports(mod, Mine);
+        }
         return (w, notes);
+    }
+
+    /// <summary>Imports that aren't in the mod yet, by the game's model, and the folder each is in until then.</summary>
+    private readonly Dictionary<string, string> _waiting = new();
+    private List<ImportedWheel> Mine => Imported.Where(i => !_waiting.ContainsKey(i.Model)).ToList();
+    private string FolderOf(string model) => _waiting.GetValueOrDefault(model) ?? Folder;
+    private IEnumerable<string> ModelsOf(WheelLook look) => new[] { look.Rim, look.Tyre }.OfType<uint>().Select(p => Catalog.ModelParts.GetValueOrDefault(p)?.Model).OfType<string>();
+
+    private void CopyModel(string model, string folder)
+    {
+        foreach (var d in new[] { "", "_mid", "_hi" })
+            if (Path.Combine(ModelsIn(FolderOf(model)), model + d + ".zdr") is var f && File.Exists(f))
+            {
+                Directory.CreateDirectory(ModelsIn(folder));
+                File.Copy(f, Path.Combine(ModelsIn(folder), model + d + ".zdr"), true);
+            }
+    }
+
+    /// <summary>The imports that waited and that a vehicle has go into the mod with it.</summary>
+    private void Settle()
+    {
+        var had = Looks.Values.SelectMany(ModelsOf).Where(_waiting.ContainsKey).Distinct().ToList();
+        if (had.Count == 0) return;
+        foreach (var m in had)
+        {
+            CopyModel(m, Folder);
+            _waiting.Remove(m);
+        }
+        WriteImports(Folder, Mine);
     }
 
     /// <summary>Takes an import out of the mod: the game's own model is back in its place, and no vehicle of the mod has it any more.</summary>
     public void Unimport(ImportedWheel w)
     {
-        var mod = Folder;
+        var mod = FolderOf(w.Model);
         foreach (var d in new[] { "", "_mid", "_hi" })
             if (Path.Combine(ModelsIn(mod), w.Model + d + ".zdr") is var f && File.Exists(f)) File.Delete(f);
         Imported = Imported.Where(i => i.Model != w.Model).ToList();
-        WriteImports(mod, Imported);
+        if (!_waiting.Remove(w.Model)) WriteImports(mod, Mine);
         foreach (var (vehicle, look) in Looks.ToList())
         {
             bool Is(uint? p) => p is { } x && Catalog.ModelParts.GetValueOrDefault(x)?.Model == w.Model;
@@ -154,7 +202,7 @@ public sealed class WheelMod
     /// <summary>A picture of an import, drawn as the game's rims are; null while its model isn't there.</summary>
     public async Task<string?> PictureAsync(ImportedWheel w)
     {
-        var file = Path.Combine(ModelsIn(Folder), w.Model + "_mid.zdr");
+        var file = Path.Combine(ModelsIn(FolderOf(w.Model)), w.Model + "_mid.zdr");
         if (!File.Exists(file)) return null;
         var root = Path.Combine(App.Settings.WorkFolder, "vehicles", "wheel-pictures", "imported");
         var png = Path.Combine(root, $"{Path.GetFileName(Folder)}-{w.Model}-{File.GetLastWriteTimeUtc(file).Ticks:x}.png");
@@ -208,6 +256,13 @@ public sealed class WheelMod
         bool open = _at != _saved;
         Set(vehicle, _read.GetValueOrDefault(vehicle) ?? WheelLook.Stock);
         if (open && Looks.Count == _read.Count && Looks.All(l => _read.TryGetValue(l.Key, out var was) && was.Same(l.Value))) _saved = _at;
+        // rims that waited for it went with it
+        var had = Looks.Values.SelectMany(ModelsOf).ToHashSet();
+        foreach (var m in _waiting.Keys.Where(m => !had.Contains(m)).ToList())
+        {
+            _waiting.Remove(m);
+            Imported = Imported.Where(i => i.Model != m).ToList();
+        }
     }
 
     /// <summary>Goes a step back, and says which vehicle it was on.</summary>
@@ -497,7 +552,11 @@ public sealed class WheelMod
         // what is changed while this is written stays unsaved
         var looks = Looks;
         var changes = VehicleChanges.Open(Folder);
-        await Task.Run(() => Write(Folder, changes, Looks.Keys.Union(_read.Keys).Where(IsUnsaved)));
+        await Task.Run(() =>
+        {
+            Settle();
+            Write(Folder, changes, Looks.Keys.Union(_read.Keys).Where(IsUnsaved));
+        });
         await changes.SaveAsync();
         _saved = ReferenceEquals(looks, Looks) ? _at : -1;
         _read = new(looks);
@@ -539,15 +598,10 @@ public sealed class WheelMod
             if (changes.Of(Vehicles.Joaat(vehicle)) != changes.Shared)
                 foreach (int i in _of.GetValueOrDefault(Vehicles.Joaat(vehicle)) ?? new()) changes.Shared.Lists.Remove(ListOf(Stock[i]));
             var look = LookOf(vehicle);
-            var mine = new[] { look.Rim, look.Tyre }.OfType<uint>().Select(p => Catalog.ModelParts.GetValueOrDefault(p)?.Model).OfType<string>().Select(ImportOf).OfType<ImportedWheel>().ToList();
+            var mine = ModelsOf(look).Select(ImportOf).OfType<ImportedWheel>().ToList();
+            if (CarWheels.SameFolder(folder, Folder)) Settle();
             if (mine.Count == 0 || CarWheels.SameFolder(folder, Folder)) return;
-            foreach (var w in mine)
-                foreach (var d in new[] { "", "_mid", "_hi" })
-                    if (Path.Combine(ModelsIn(Folder), w.Model + d + ".zdr") is var f && File.Exists(f))
-                    {
-                        Directory.CreateDirectory(ModelsIn(folder));
-                        File.Copy(f, Path.Combine(ModelsIn(folder), w.Model + d + ".zdr"), true);
-                    }
+            foreach (var w in mine) CopyModel(w.Model, folder);
             WriteImports(folder, ReadImports(folder).Where(i => mine.All(m => m.Model != i.Model)).Concat(mine).ToList());
         });
     }
@@ -595,8 +649,12 @@ public sealed class WheelMod
         var (colours, layers) = (ColorsOf(vehicle), LayersOf(vehicle));
         // the mod's own rims and tyres, where the vehicle has one
         var look = LookOf(vehicle);
-        var models = new[] { look.Rim, look.Tyre }.OfType<uint>().Any(p => Catalog.ModelParts.GetValueOrDefault(p) is { } m && ImportOf(m.Model) != null) && Directory.Exists(ModelsIn(Folder)) ? ModelsIn(Folder) : null;
-        var key = CarWheels.KeyOf($"{string.Join(",", parts)}|{string.Join(",", colours)}|{string.Join(",", layers)}|{(models == null ? "" : models + ModelsStamp(Folder))}");
+        var own = ModelsOf(look).Where(m => ImportOf(m) != null).ToList();
+        var from = own.Select(FolderOf).FirstOrDefault(f => f != Folder) ?? Folder;
+        // they are read from one folder: a tyre of the mod goes beside a rim that waits
+        foreach (var m in own.Where(m => FolderOf(m) != from && !File.Exists(Path.Combine(ModelsIn(from), m + "_mid.zdr")))) CopyModel(m, from);
+        var models = own.Count > 0 && Directory.Exists(ModelsIn(from)) ? ModelsIn(from) : null;
+        var key = CarWheels.KeyOf($"{string.Join(",", parts)}|{string.Join(",", colours)}|{string.Join(",", layers)}|{(models == null ? "" : models + ModelsStamp(from))}");
         return new(key, parts, models, colours, layers);
     }
 }

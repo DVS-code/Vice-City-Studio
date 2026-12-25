@@ -143,15 +143,21 @@ public sealed partial class WheelEditorPage : Page
         var last = _pendingVehicle ?? _at?.Info.Name;
         try
         {
-            var mod = await CarWheels.LiveAsync(Busy);
-            var all = mod.Take(await Vehicles.AllAsync());
-            Busy("Drawing the rims…");
-            _pictures = await WheelPictures.FolderAsync();
-            _mod = mod;
-            _at = null;
-            _importPictures.Clear();
-            foreach (var w in mod.Imported) await PictureAsync(w);
-            _vehicles = all.Select(v => new WheelVehicle { Info = v }).ToList();
+            WheelMod mod;
+            do
+            {
+                mod = await CarWheels.LiveAsync(Busy);
+                var all = mod.Take(await Vehicles.AllAsync());
+                Busy("Drawing the rims…");
+                _pictures = await WheelPictures.FolderAsync();
+                _mod = mod;
+                _at = null;
+                _importPictures.Clear();
+                foreach (var w in mod.Imported) await PictureAsync(w);
+                _vehicles = all.Select(v => new WheelVehicle { Info = v }).ToList();
+            }
+            // another mod was opened meanwhile (a car's own, by the Wheels tab): the wheels of the last one must not go into it
+            while (mod != CarWheels.Live);
             EmptyText.Text = "Pick a vehicle";
         }
         catch (Exception ex)

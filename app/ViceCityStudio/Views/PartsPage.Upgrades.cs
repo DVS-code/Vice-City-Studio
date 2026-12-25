@@ -50,6 +50,7 @@ public sealed partial class PartsPage
     private string? _upgrade;   // the one picked
     private uint? _slot;        // and its slot
     private readonly HashSet<string> _fitted = new(), _covered = new();   // the models that are on, and the car's bones that aren't drawn for them
+    private readonly HashSet<string> _replaced = new();   // the kinds of the car's own parts that aren't drawn for an upgrade beside the car
     private readonly HashSet<string> _unread = new();   // shapes that could not be read
     private bool _reading;
     /// <summary>What became of the upgrades when a converted car was put on.</summary>
@@ -97,6 +98,7 @@ public sealed partial class PartsPage
     {
         _fitted.Clear();
         _covered.Clear();
+        _replaced.Clear();
         if (_project == null) return;
         // an upgrade that went into an option, or back
         foreach (var gone in _worn.Where(w => OptionOf(w.Value) == null && In(w.Value).Count == 0).Select(w => w.Key).ToList()) _worn.Remove(gone);
@@ -104,7 +106,12 @@ public sealed partial class PartsPage
         foreach (var key in _worn.Values)
         {
             if (OptionOf(key) is { } option) foreach (var m in option.Models) _fitted.Add(m.Name);
-            else _fitted.Add(key);
+            else
+            {
+                // beside the car: no option of the game that could only hide whole bones
+                _fitted.Add(key);
+                _replaced.UnionWith(_project.TakesOf(key) ?? Array.Empty<string>());
+            }
             _covered.UnionWith(HiddenFor(key));
         }
     }
@@ -482,7 +489,7 @@ public sealed partial class PartsPage
         _upgrade = null;
         _selection.Clear();
         Edited();
-        Result(InfoBarSeverity.Informational, "On the car now", "What it replaced is in its place among the upgrades.");
+        Result(InfoBarSeverity.Informational, "On the car now", "Every one of this car in the game has it. What it replaced is in its place among the upgrades.");
     }
 
     /// <summary>Fits what was just changed and picks it.</summary>
@@ -541,7 +548,8 @@ public sealed partial class PartsPage
         var (inGame, swapped, beside, put) = (0, new List<string>(), 0, new List<string>());
         foreach (var u in upgrades.OrderBy(u => u.Original ? 0 : u.Modified ? 1 : 2))
         {
-            var takes = u.Kind == "kit" ? u.Takes : u.Takes.Append(u.Kind).Distinct().ToList();
+            // what is only put on top takes nothing off: a wing that hid its kind took the whole lid of the trunk with it
+            var takes = u.Kind == "kit" || !u.Original ? u.Takes : u.Takes.Append(u.Kind).Distinct().ToList();
             // Forza's own hood or bumper of a car that has none goes on the car: in an option the car would drive without it, and a hood there
             // would not open (the owner's GT-R, 2026-12-20: the mod changed its hood, which then was nowhere on the car)
             if (u.Original && u.Kind != "kit" && takes.All(k => !own.Contains(k) && !off.ContainsKey(k)) && !car.Any(p => p.Unit != null && takes.Contains(p.Unit)))

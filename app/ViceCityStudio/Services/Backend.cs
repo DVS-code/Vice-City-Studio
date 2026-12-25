@@ -130,7 +130,7 @@ public static class Backend
         if (piece is { Collision: true }) args.Add("--collision");
         else if (piece != null)
         {
-            args.AddRange(new[] { "--material", piece.Material?.ToString(CultureInfo.InvariantCulture) ?? "none" });
+            args.AddRange(new[] { "--material", piece.Material?.ToString(CultureInfo.InvariantCulture) ?? "none", "--part", piece.Part.ToString(CultureInfo.InvariantCulture) });
             if (piece.Cutout) args.Add("--cutout");
         }
         if (look is { } l) args.AddRange(new[] { "--texture", l.Texture, "--size", $"{l.Width}x{l.Height}", "--picture", l.Picture });
@@ -151,14 +151,18 @@ public static class Backend
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), tyre ? "Building the tyre" : "Building the rim");
     }
 
-    /// <summary>One material of an own model, built as a drawable of its own (see <c>map-own-pieces</c>).</summary>
-    public sealed record OwnPiece(int? Material, bool Cutout, bool Collision);
+    /// <summary>One material of an own model (or a part of it, when one drawable can't hold it), built as a drawable of its own (see <c>map-own-pieces</c>).</summary>
+    public sealed record OwnPiece(int? Material, int Part, bool Cutout, bool Collision);
 
-    /// <summary>The pieces an own model is built in: first the one that carries its collision and draws nothing, then one a material.</summary>
-    public static async Task<List<OwnPiece>> MapOwnPiecesAsync(string glb)
+    /// <summary>What an own model is built in, how many of its materials there is no room for, and those whose picture is stretched.</summary>
+    public sealed record OwnPieces(List<OwnPiece> Pieces, int Materials, int Left, List<string> Stretched);
+
+    /// <summary>The pieces an own model is built in: first the one that carries its collision and draws nothing, then those of its materials.</summary>
+    public static async Task<OwnPieces> MapOwnPiecesAsync(string glb)
     {
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-own-pieces", "--gltf", glb }), "Reading the model's materials");
-        return node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true)).ToList();
+        return new(node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["part"]!.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true)).ToList(),
+            node["materials"]!.GetValue<int>(), node["left"]!.GetValue<int>(), node["stretched"]!.AsArray().Select(n => n!.GetValue<string>()).ToList());
     }
 
     /// <summary>The props of an archive in levels.rpf placed a few times, with their placements (see <c>map-donors</c>).</summary>

@@ -15,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{BASE, Res, geometry, is_a, picture, shaders, stem, textures};
-use crate::garment_source::{Arm, Part, Picture, Source};
+use crate::garment_source::{Arm, FAINT, Part, Picture, Source, leave_out_clear};
 
 /// What the kinds are and where the Outfit Editor puts them; the rest of a character's isn't clothes.
 const KINDS: [(&str, &str, &str); 11] = [
@@ -107,8 +107,8 @@ fn model_of(ytd: &Path) -> Result<PathBuf> {
     all.into_iter().find(|m| name_of(m).as_ref() == Some(&n)).with_context(|| format!("the model of {} isn't beside it", ytd.display()))
 }
 
-fn small(p: super::Pixels) -> Rc<Picture> {
-    Rc::new(Picture::new(p.0 as usize, p.1 as usize, &p.2))
+fn small(p: super::Pixels, blended: bool) -> Rc<Picture> {
+    Rc::new(Picture::cut(p.0 as usize, p.1 as usize, &p.2, if blended { FAINT } else { 0 }))
 }
 
 /// A garment by its `.ydd`, in its first colour, or by the `.ytd` of a colour.
@@ -156,9 +156,10 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
     let theirs = dress.map(|t| textures(t, BASE)).transpose()?.unwrap_or_default();
     // GTA V puts the chosen colour's picture in the place of the model's, whatever that one is called
     let main = theirs.iter().find(|t| t.0.contains("_diff_")).or(theirs.first());
-    let mut read: BTreeMap<String, Option<Rc<Picture>>> = BTreeMap::new();
-    let mut look = |diffuse: &str| -> Option<Rc<Picture>> {
-        read.entry(diffuse.to_owned())
+    let mut read: BTreeMap<(String, bool), Option<Rc<Picture>>> = BTreeMap::new();
+    let mut look = |diffuse: &str, blended: bool| -> Option<Rc<Picture>> {
+        let small = |p| small(p, blended);
+        read.entry((diffuse.to_owned(), blended))
             .or_insert_with(|| {
                 let from = |list: &[(String, u64)], r: &Res| list.iter().find(|t| t.0 == diffuse).and_then(|t| picture(r, t.1).ok()).map(small);
                 dress.and_then(|t| from(&theirs, t)).or_else(|| from(&own, r)).or_else(|| main.zip(dress).and_then(|(m, t)| picture(t, m.1).ok()).map(small))
@@ -171,8 +172,8 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
     // the arms' weights go by the part's number: one without triangles is no part
     for (shader, g) in all.into_iter().filter(|(_, g)| !g.idx.is_empty()) {
         let shader = looks.get(shader).cloned().unwrap_or_default();
-        let picture = if g.uv[0].len() == g.pos.len() { look(&shader.diffuse) } else { None };
-        parts.push(Part {
+        let picture = if g.uv[0].len() == g.pos.len() { look(&shader.diffuse, shader.blended) } else { None };
+        let mut part = Part {
             name: if shader.diffuse.is_empty() { name.to_owned() } else { shader.diffuse.clone() },
             material: shader.diffuse,
             pos: g.pos.iter().map(|v| turn(*v)).collect(),
@@ -182,8 +183,12 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
             skin: Vec::new(),
             colour: if picture.is_some() { [255; 3] } else { [160; 3] },
             picture,
-        });
-        skins.push(g.skin);
+        };
+        leave_out_clear(&mut part);
+        if !part.idx.is_empty() {
+            parts.push(part);
+            skins.push(g.skin);
+        }
     }
     let arms = if head { Vec::new() } else { arms(&parts, &skins) };
     // shoes stand on the floor and hats sit on the head, whatever the body: those go by the ones they replace

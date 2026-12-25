@@ -178,6 +178,26 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
     Ok(out)
 }
 
+/// Gives the skeletons of a model numbers of their own, made of the three they have (+0x60) and `name`: every car of the game's has three that
+/// no other has, the same in its models of all details, and a copy with bones in other places that kept them could be given the skeleton of the
+/// car it was made of. Returns how many skeletons there are.
+pub fn own_skeletons(d: &mut [u8], virt: usize, name: &str) -> Result<usize> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let mut at: Vec<usize> = (0..virt.saturating_sub(0x60)).step_by(16).filter(|&o| r.v(o + 0x50).and_then(|l| r.models(l)).is_some()).filter_map(|o| r.v(o + 0x18)).filter(|&s| skeleton(&r, s).is_ok_and(|b| !b.is_empty())).collect();
+    at.sort_unstable();
+    at.dedup();
+    for &s in &at {
+        for k in 0..3 {
+            let o = s + 0x60 + 4 * k;
+            let was = u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+            let new = vicerpf_core::hash::joaat(&format!("{name}:{k}:{was:08x}"));
+            d[o..o + 4].copy_from_slice(&new.max(1).to_le_bytes());
+        }
+    }
+    Ok(at.len())
+}
+
 /// The bones of the skeleton at `s`: 0x50 bytes each at +0x28, their count at +0x6C, and at +0x30 a
 /// 4x4 inverse bind matrix for each.
 fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
@@ -1052,6 +1072,12 @@ mod tests {
         let b = &ds[0].bones;
         assert_eq!(b.iter().map(|b| (b.name.as_str(), b.hash, b.parent)).collect::<Vec<_>>(), [("root", 0x1111_1111, None), ("arm", 0x3333_3333, Some(0)), ("", 0x2222_2222, None)]);
         assert_eq!(b[1].translation, [1.0, 2.0, 3.0]);
+        // numbers of its own for each name, the same for the models of one car, and the bones as they were
+        let numbers = |d: &[u8]| d[0x2E0..0x2EC].to_vec();
+        let (mut one, mut again, mut two) = (d.clone(), d.clone(), d.clone());
+        assert_eq!([own_skeletons(&mut one, VIRT, "one").unwrap(), own_skeletons(&mut again, VIRT, "one").unwrap(), own_skeletons(&mut two, VIRT, "two").unwrap()], [1; 3]);
+        assert!(numbers(&one) == numbers(&again) && numbers(&one) != numbers(&two) && numbers(&one) != numbers(&d));
+        assert_eq!(one.iter().zip(&d).filter(|(a, b)| a != b).count(), numbers(&one).iter().zip(numbers(&d)).filter(|(a, b)| **a != *b).count());
         let g = &ds[0].geometries[0];
         assert_eq!(g.joints, [[0; 8], [1, 2, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0]]);
         assert_eq!(g.weights[1], [128, 127, 0, 0, 0, 0, 0, 0]);

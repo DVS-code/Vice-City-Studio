@@ -50,12 +50,12 @@ public static class OwnModels
     /// </summary>
     public static bool Stale(string folder, IEnumerable<MapEdit> edits)
     {
-        var donors = File.Exists(Path.Combine(folder, DonorsFile)) ? JsonNode.Parse(File.ReadAllText(Path.Combine(folder, DonorsFile)))?.AsObject() : null;
+        var donors = Assigned(folder);
         foreach (var e in edits.Where(e => e.Own != null && !e.Deleted).DistinctBy(e => e.Name))
         {
             var glb = Path.Combine(folder, e.Own!);
             var box = Path.ChangeExtension(glb, ".json");
-            var entry = donors?[e.Name]?.GetValue<string>() is { } donor ? $"{Carrier[..Carrier.LastIndexOf('/')]}/{donor}.zdr" : Entry(e.Name);
+            var entry = donors.TryGetValue(e.Name, out var donor) ? $"{Carrier[..Carrier.LastIndexOf('/')]}/{donor}.zdr" : Entry(e.Name);
             var drawable = Path.Combine(folder, entry.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(glb)) continue;
             if (!File.Exists(drawable) || !File.Exists(box) || File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(drawable)) return true;
@@ -116,12 +116,7 @@ public static class OwnModels
     private static Donor Known(string name, Dictionary<string, Donor> byName) =>
         byName.TryGetValue(name, out var d) ? d : new Donor(name, $"0x{Vehicles.Joaat(name):X8}", $"{Carrier[..Carrier.LastIndexOf('/')]}/{name}.zdr", new());
 
-    private static Dictionary<string, string> Assigned(string folder)
-    {
-        var file = Path.Combine(folder, DonorsFile);
-        try { return File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? new() : new(); }
-        catch (JsonException) { return new(); }
-    }
+    private static Dictionary<string, string> Assigned(string folder) => MapEdits.Kept<Dictionary<string, string>>(folder, DonorsFile);
 
     /// <summary>The donors other saved mods have (not this one, nor a save of it under way).</summary>
     private static HashSet<string> TakenElsewhere(string folder)
@@ -136,7 +131,9 @@ public static class OwnModels
         {
             var name = Path.GetFileName(dir);
             if (name.Equals(self, StringComparison.OrdinalIgnoreCase) || name.Contains(".saving-", StringComparison.Ordinal)) continue;
-            taken.UnionWith(Assigned(dir).Values);
+            // another mod's list that is damaged doesn't keep this one from being saved
+            try { taken.UnionWith(Assigned(dir).Values); }
+            catch (ToolException) { }
         }
         return taken;
     }
@@ -182,7 +179,7 @@ public static class OwnModels
         donors.SelectMany(d => d.Placements.Select(p => new MapEdit
         {
             Name = d.Name, Archetype = Vehicles.Joaat(d.Name), Stock = Matrix4x4.CreateTranslation(p.Position[0], p.Position[2], -p.Position[1]),
-            Now = Matrix4x4.CreateTranslation(p.Position[0], p.Position[2], -p.Position[1]), Deleted = true, Targets = p.Targets,
+            Now = Matrix4x4.CreateTranslation(p.Position[0], p.Position[2], -p.Position[1]), Deleted = true, AnyTurn = true, Targets = p.Targets,
         }));
 
     /// <summary>A plain concrete block, in a pack of props the game loads everywhere.</summary>
@@ -207,12 +204,7 @@ public static class OwnModels
     public sealed record Look(string Texture, string Store, uint Width, uint Height);
 
 
-    private static Dictionary<string, Look> Looks(string folder)
-    {
-        var file = Path.Combine(folder, LooksFile);
-        try { return File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, Look>>(File.ReadAllText(file)) ?? new() : new(); }
-        catch (JsonException) { return new(); }
-    }
+    private static Dictionary<string, Look> Looks(string folder) => MapEdits.Kept<Dictionary<string, Look>>(folder, LooksFile);
 
     private static void SaveLooks(string folder, Dictionary<string, Look> looks)
     {
@@ -239,10 +231,41 @@ public static class OwnModels
     /// <summary>The name of piece <paramref name="k"/> of an own model (the first is the model's own name).</summary>
     public static string PieceName(string name, int k) => k == 0 ? name : $"{name}_m{k}";
 
-    /// <summary>The highest number a piece may have.</summary>
+    /// <summary>How many pieces a model is built in at most, as map.rs has it.</summary>
     private const int MostPieces = 64;
 
-    private static readonly Dictionary<string, (DateTime When, List<Backend.OwnPiece?> Pieces)> KnownPieces = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, (DateTime When, Backend.OwnPieces Built)> KnownPieces = new(StringComparer.OrdinalIgnoreCase);
+
+    private static async Task<Backend.OwnPieces> BuiltAsync(string glb)
+    {
+        var when = File.GetLastWriteTimeUtc(glb);
+        if (KnownPieces.TryGetValue(glb, out var known) && known.When == when) return known.Built;
+        var built = await Backend.MapOwnPiecesAsync(glb);
+        KnownPieces[glb] = (when, built);
+        return built;
+    }
+
+    /// <summary>What of the model of <paramref name="file"/> (in the mod's folder) doesn't come into the game as it is; null when all does.</summary>
+    public static async Task<string?> LossAsync(string folder, string file)
+    {
+        var built = await BuiltAsync(Path.Combine(folder, file));
+        var notes = new List<string>();
+        // in a prop's place it is built in one piece
+        if (AddOns && built.Left > 0) notes.Add($"{built.Left} of its {built.Materials} materials don't fit and are left out.");
+        if (built.Stretched.Count > 0) notes.Add($"The picture of {string.Join(", ", built.Stretched.Take(3))}{(built.Stretched.Count > 3 ? " and others" : "")} repeats too often and is stretched.");
+        return notes.Count == 0 ? null : string.Join("\n", notes);
+    }
+
+    /// <summary>
+    /// What to size a model by that looks made in centimetres or millimetres, which a .glb can't say (it is in metres); null
+    /// when it doesn't look so. Ground may be that wide: a flat one is left alone.
+    /// </summary>
+    public static (float By, string Unit)? Unit(Vector3 size)
+    {
+        float wide = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+        if (size.Y < wide * 0.05f) return null;
+        return wide >= 2000 ? (0.001f, "millimetres") : wide >= 60 ? (0.01f, "centimetres") : null;
+    }
 
     /// <summary>
     /// The pieces the model of <paramref name="file"/> (in the mod's folder) is built in: one a material, as an add-on;
@@ -251,12 +274,8 @@ public static class OwnModels
     public static async Task<List<Backend.OwnPiece?>> PiecesAsync(string folder, string file, bool addOn)
     {
         if (!addOn) return new() { null };
-        var glb = Path.Combine(folder, file);
-        var when = File.GetLastWriteTimeUtc(glb);
-        if (KnownPieces.TryGetValue(glb, out var known) && known.When == when) return known.Pieces;
-        var pieces = (await Backend.MapOwnPiecesAsync(glb)).Take(MostPieces).Select(p => (Backend.OwnPiece?)p).ToList();
+        var pieces = (await BuiltAsync(Path.Combine(folder, file))).Pieces.Select(p => (Backend.OwnPiece?)p).ToList();
         if (pieces.Count == 0) pieces.Add(null);
-        KnownPieces[glb] = (when, pieces);
         return pieces;
     }
 

@@ -36,6 +36,8 @@ public sealed class SceneLight
     public float[] At { get; set; } = new float[3];
     /// <summary>The bone's whole place, with the way it is turned.</summary>
     public float[] Place { get; set; } = Array.Empty<float>();
+    /// <summary>The door, hood or trunk it opens with.</summary>
+    public string? Opens { get; set; }
 }
 
 /// <summary>A vehicle as a glTF with a mesh a piece.</summary>
@@ -71,7 +73,13 @@ public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, str
 /// <param name="Told">all the converter found out about a Forza car's parts</param>
 /// <param name="SeatsDown">how far the game car's seats have to go down for the people in them to fit under the roof, metres</param>
 /// <param name="Stance">what the front and the rear wheels of the game car have to change by to be where the model's were; null: those weren't found</param>
-public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null);
+/// <param name="Warning">the first thing about the fit that will be seen in the game, as the backend says it</param>
+/// <param name="OwnWheel">the model's own wheel by itself, a .glb; null: it has none, or its rims stay behind</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null, string? OwnWheel = null, string? Warning = null)
+{
+    /// <summary>How the name of <see cref="OwnWheel"/> ends: a wheel whose face is at the low end of its axle.</summary>
+    public const string OwnWheelEnd = ".rim.glb";
+}
 
 /// <param name="Out">each wheel of the axle further out, metres</param>
 /// <param name="Taller">more radius, metres; 0 when the model's tyres aren't known</param>
@@ -257,8 +265,8 @@ public static class Vehicles
     public static async Task<string> FilePartAsync(string file)
     {
         // the converter's own pieces are what the backend would make of them
-        if (file.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(file) is { } of
-            && (Path.GetFileName(of) == "vcs-sources" || of.StartsWith(Path.Combine(S.WorkFolder, "parts", "cars"), StringComparison.OrdinalIgnoreCase))) return file;
+        if (LoosePieces.IsOwn(file) || file.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(file) is { } of
+            && (of.StartsWith(Path.Combine(S.WorkFolder, "parts", "cars"), StringComparison.OrdinalIgnoreCase))) return file;
         var glb = Path.Combine(S.WorkFolder, "parts", "seen", $"{Path.GetFileNameWithoutExtension(file)}-{Joaat(file):x8}.glb");
         if (File.Exists(glb) && File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(file)) return glb;
         ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "part-source", "--game", S.GameFolder, file, "--out", glb }), $"Opening {Path.GetFileName(file)}");
@@ -286,7 +294,8 @@ public static class Vehicles
         if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
         return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0,
-            node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json));
+            node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json), (string?)node["driver"]?["wheel"],
+            (string?)(node["fit"]?["warnings"] as JsonArray)?.FirstOrDefault());
     }
 
     /// <summary>

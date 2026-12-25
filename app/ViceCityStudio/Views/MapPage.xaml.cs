@@ -20,10 +20,12 @@ namespace GTA6TechStudio.Views;
 public sealed partial class MapPage : Page
 {
     /// <summary>One object of a map file, as the backend's `who` tells it.</summary>
-    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float Away, string? Level)
+    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float[] Turn, float[] Size, float Away, string? Level)
     {
         public uint Hash => Convert.ToUInt32(Archetype, 16);
         public MapTarget Target => new(File, Kind, Hash, Position);
+        /// <summary>Its placement in the game's space.</summary>
+        public Matrix4x4 Place => Matrix4x4.CreateScale(Size[0], Size[1], Size[2]) * Matrix4x4.CreateFromQuaternion(new(Turn[0], Turn[1], Turn[2], Turn[3])) * Matrix4x4.CreateTranslation(Position[0], Position[1], Position[2]);
     }
 
     private sealed record ModelKey(string Name, ulong Key, string Archetype);
@@ -159,6 +161,8 @@ public sealed partial class MapPage : Page
         Select(null, null);
         _edits.Load(EditMod.Folder);
         _layers.Load(EditMod.Folder);
+        DamagedBar.Message = _edits.Damaged ?? _layers.Damaged ?? "";
+        DamagedBar.IsOpen = DamagedBar.Message.Length > 0;
         ShowNotes(null);
         SelectLayer(null);
         SelectNode(null);
@@ -266,6 +270,7 @@ public sealed partial class MapPage : Page
         _closes++;
         CompositionTarget.Rendering -= Tick;
         Select(null, null);
+        CloseFinds();
         _client?.Dispose();
         _scene?.Dispose();
         _renderer?.Dispose();
@@ -359,6 +364,7 @@ public sealed partial class MapPage : Page
 
         _picked.Clear();
         _paint.Clear();
+        PaintMark();
         if (_selected is { Deleted: false } s && _selectedModel is { } m)
         {
             _picked.Add((m, s.Now));
@@ -435,29 +441,6 @@ public sealed partial class MapPage : Page
             if (float.TryParse(p, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && MathF.Abs(v) < 50000) list.Add(v);
             else return null;
         return list.ToArray();
-    }
-
-    private void GoBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
-    {
-        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info == null) return;
-        var text = sender.Text.Trim();
-        sender.ItemsSource = Numbers(text) != null || text.Length < 2 ? null
-            : _info.Interiors.Select(i => i.Name).Where(n => n.Contains(text, StringComparison.OrdinalIgnoreCase)).Distinct().Take(40).ToList();
-    }
-
-    private void GoBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
-    {
-        var text = (args.ChosenSuggestion as string ?? args.QueryText).Trim();
-        if (Numbers(text) is { } n)
-        {
-            GoFlyout.Hide();
-            GoTo(n[0], n[1], n.Length > 2 ? n[2] : null);
-        }
-        else if (_info?.Interiors.FirstOrDefault(i => i.Name.Equals(text, StringComparison.OrdinalIgnoreCase)) is { } place)
-        {
-            GoFlyout.Hide();
-            GoTo(place.Position[0], place.Position[1], place.Position[2] + 1.5f);
-        }
     }
 
     // ---------- layers ----------
@@ -704,29 +687,36 @@ public sealed partial class MapPage : Page
         var at = draft.Stock!.Value.Translation;
         var found = await WhoAsync(at);
         if (_selected?.Id != draft.Id || _scene is not { } scene) return;
-        var main = found.Where(f => f.Hash == draft.Archetype).OrderBy(f => f.Kind == "entity" ? 0 : 1).FirstOrDefault();
-        if (main == null)
+        // the game has some objects several times at one place, most in a file each: all that stand as this one does look
+        // like one, and change together
+        var here = MapEdits.GameMatrix(draft.Stock!.Value);
+        var same = found.Where(f => f.Hash == draft.Archetype && MapEdits.Near(f.Place, here)).OrderBy(f => f.Kind == "entity" ? 0 : 1).ToList();
+        if (same.Count == 0)
         {
             ThingDetail.Text = "Which map file holds this one isn't known, so it can't be edited.";
             return;
         }
-        var targets = new List<MapTarget> { main.Target };
+        var main = same[0];
+        var targets = same.Select(f => f.Target).ToList();
         // the same at a distance, when it is drawn in groups there
         targets.AddRange(found.Where(f => new[] { "_batchlod", "_imposter" }.Any(x => f.Name.Equals(main.Name + x, StringComparison.OrdinalIgnoreCase))).Select(f => f.Target));
         int standIn = -1;
-        if (draft.Node < 0 && scene.StandInOf(draft.Model, at, out bool alone) is var n and >= 0 && alone)
+        if (draft.Node < 0 && scene.StandInOf(draft.Model, draft.Stock.Value, out bool alone) is var n and >= 0 && alone)
         {
             var theirs = await scene.ModelAsync(scene.KeyOf(n));
             var place = scene.PlaceOf(n).Translation;
             var others = place == at ? found : await WhoAsync(place);
             if (_selected?.Id != draft.Id) return;
-            if (others.FirstOrDefault(f => f.Hash == HashOf(theirs.Name)) is { } one)
+            var stands = MapEdits.GameMatrix(scene.PlaceOf(n));
+            if (others.Where(f => f.Hash == HashOf(theirs.Name) && MapEdits.Near(f.Place, stands)).Select(f => f.Target).ToList() is { Count: > 0 } them)
             {
-                targets.Add(one.Target);
+                targets.AddRange(them);
                 standIn = n;
             }
         }
-        Select(draft with { Targets = targets, StandIn = standIn }, model);
+        // one target for those of one file: they are found there together
+        targets = targets.DistinctBy(t => (t.File, t.Kind, t.Archetype)).ToList();
+        Select(draft with { Targets = targets, StandIn = standIn, Times = same.Count }, model);
     }
 
     private void Select(MapEdit? edit, WorldModel? model, int level = 0)
@@ -740,6 +730,7 @@ public sealed partial class MapPage : Page
         ThingPanel.Visibility = edit == null ? Visibility.Collapsed : Visibility.Visible;
         ModeBar.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
         ExportButton.IsEnabled = edit != null && model is { IsNothing: false };
+        ShowOwnNotes(edit, model);
         if (edit == null) return;
         ThingName.Text = edit.Name;
         EditPanel.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
@@ -747,7 +738,9 @@ public sealed partial class MapPage : Page
         ResetButton.IsEnabled = !edit.IsNew && edit.IsChanged;
         ThingDetail.Text = level > 0 ? $"{LevelName(level)}: it stands in for what is there up close."
             : edit.Targets.Count == 0 ? "Looking it up…"
-            : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File) + (edit.Targets.Count > 1 ? "\nIts distant versions change with it." : "");
+            : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File)
+                + (edit.Times > 1 ? $"\nThe game has it {edit.Times} times at this spot: all change together." : "")
+                + (edit.Targets.Any(t => t.Archetype != edit.Archetype) ? "\nIts distant versions change with it." : "");
         ToolTipService.SetToolTip(ThingDetail, edit.Targets.Count > 0 ? string.Join("\n", edit.Targets.Select(t => t.File).Distinct()) : null);
         Fill();
     }
@@ -1040,40 +1033,6 @@ public sealed partial class MapPage : Page
         if (_gizmo.Mode == GizmoMode.None) SetMode(GizmoMode.Move);
     }
 
-    private static readonly string[] StandIns = { "_lod", "_slod", "_slod1", "_slod2", "_slod3", "_slod4", "_batchlod", "_l1", "_l2", "_l3" };
-
-    /// <summary>The map's models that can be added (no stand-ins), for the map they were read of.</summary>
-    private (WorldInfo Info, string[] Names)? _addable;
-    private int _addAsk;
-
-    private async void AddBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
-    {
-        if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput || _info is not { } info) return;
-        var words = sender.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var ask = ++_addAsk;
-        if (words.Length == 0 || words[0].Length < 2) { sender.ItemsSource = null; return; }
-        // the map has some 318,000 models: they are looked through off the UI thread, and only the last key's answer shows
-        var known = _addable is { } a && a.Info == info ? a.Names : null;
-        var (names, found) = await Task.Run(() =>
-        {
-            var names = known ?? info.Models.Where(n => !StandIns.Any(x => n.EndsWith(x, StringComparison.OrdinalIgnoreCase))).ToArray();
-            return (names, names.Where(n => words.All(w => n.Contains(w, StringComparison.OrdinalIgnoreCase)))
-                .OrderBy(n => n.StartsWith(words[0], StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(n => n.Length).Take(60).ToList());
-        });
-        if (_info != info) return;
-        _addable = (info, names);
-        if (ask == _addAsk) sender.ItemsSource = found;
-    }
-
-    private async void AddBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
-    {
-        var name = (args.ChosenSuggestion as string ?? args.QueryText).Trim();
-        if (_info?.Models.Contains(name) != true) return;
-        AddFlyout.Hide();
-        Say($"Adding {name}…");
-        await Try(AddAsync(name));
-    }
-
     private async Task AddAsync(string name)
     {
         if (_scene is not { } scene || _client is not { } client) return;
@@ -1169,7 +1128,7 @@ public sealed partial class MapPage : Page
     {
         if (_filling || !_editable || _selected is not { } s) return;
         var v = Fields.Select(f => (float)f.Value).ToArray();
-        if (v.Any(float.IsNaN) || v.Skip(6).Any(x => x is < 0.5f or > 100000)) { Fill(); return; }
+        if (v.Any(float.IsNaN) || v.Skip(6).Any(x => x is < 0.05f or > 100000)) { Fill(); return; }
         if (!s.IsInstance) v[7] = v[6];
         const float rad = MathF.PI / 180;
         var game = Matrix4x4.CreateScale(v[6] / 100, v[7] / 100, v[8] / 100) * Matrix4x4.CreateRotationX(v[3] * rad) * Matrix4x4.CreateRotationY(v[4] * rad) * Matrix4x4.CreateRotationZ(v[5] * rad)
@@ -1179,7 +1138,8 @@ public sealed partial class MapPage : Page
 
     private async Task SaveAsync()
     {
-        bool roads = _roads.Unsaved, edited = _edits.Unsaved || OwnModels.Stale(EditMod.Folder, _edits.All) || await OwnModels.OtherWayAsync(EditMod.Folder, _edits.All);
+        // with a list that can't be read only what is changed here is saved, and then it says so
+        bool roads = _roads.Unsaved, edited = _edits.Unsaved || _edits.Damaged == null && (OwnModels.Stale(EditMod.Folder, _edits.All) || await OwnModels.OtherWayAsync(EditMod.Folder, _edits.All));
         bool layers = _layers.Unsaved || _layers.Fit && edited, layersDone = false, roadsDone = false, editsDone = false;
         List<string>? notes = null;
         // all of it beside the project once, which then takes its place
@@ -1557,7 +1517,8 @@ public sealed partial class MapPage : Page
                 }
                 await Task.Delay(1500);
                 var focused = FocusManager.GetFocusedElement(XamlRoot);
-                var said = $"focus on click: button {button.AllowFocusOnInteraction}, box {box.AllowFocusOnInteraction}; on opening {first?.GetType().Name}; text '{box.Text}'; focus {focused?.GetType().Name} ({string.Join(" ", trail)}); {(box.ItemsSource as System.Collections.ICollection)?.Count} suggested, list open {box.IsSuggestionListOpen}";
+                var suggested = box == AddBox ? AddList.Items.Count : (box.ItemsSource as System.Collections.ICollection)?.Count;
+                var said = $"focus on click: button {button.AllowFocusOnInteraction}, box {box.AllowFocusOnInteraction}; on opening {first?.GetType().Name}; text '{box.Text}'; focus {focused?.GetType().Name} ({string.Join(" ", trail)}); {suggested} suggested, list open {box.IsSuggestionListOpen}";
                 if (a.Length < 5 || a[4] != "keep") flyout.Hide();
                 return said;
             }
@@ -1570,6 +1531,10 @@ public sealed partial class MapPage : Page
                 EditMod.Name = a.Length > 2 ? a[2] : EditMod.Name;
                 return $"{await Mod.SaveAsync()}: {string.Join(", ", EditMod.Files())}";
             }
+            case "find": return await TestFindAsync(a);
+            case "models": return await TestModelsAsync(a);
+            case "notes": await Task.Delay(1500); return $"loss [{(LossBar.IsOpen ? LossBar.Message : "")}] unit [{(UnitBar.IsOpen ? $"{UnitBar.Message} | {UnitButton.Content}" : "")}] damaged [{(DamagedBar.IsOpen ? DamagedBar.Message : "")}]";
+            case "unit": Unit_Click(this, null!); return string.Join(" ", Fields.Select(f => f.Value.ToString(CultureInfo.InvariantCulture)));
             case "add": await AddAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, like {_selected?.Like}";
             case "place": GoTo(F(a[2]), F(a[3]), a.Length > 4 ? F(a[4]) : null); return "ok";
             case "closer": Closer_Click(this, null!); return $"{FlyCamera.ToGame(_camera.Position)}";

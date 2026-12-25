@@ -710,7 +710,8 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                                 decorations = Some(Decorations::open(game, names.clone())?);
                             }
                             let (store, picture) = decor::own_texture(&bytes);
-                            decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture)?;
+                            let pixels = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?.into_dimensions()?.0;
+                            decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture, pixels)?;
                             pictures.push((format!("{store}/{picture:016x}.new.png"), sheet.picture.clone()));
                         }
                         decor.push(name);

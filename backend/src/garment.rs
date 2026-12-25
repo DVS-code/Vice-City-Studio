@@ -537,9 +537,9 @@ fn make(plan: &Plan, source: Source, skel: &PedSkeleton, old: (V3, V3)) -> Resul
             }
         }
     }
-    if plan.colours > 1 {
-        refine(&mut parts);
-    }
+    refine(&mut parts, plan.colours > 1);
+    // lace gets its holes and a logo its outline, as far as the triangles are small enough for them
+    parts.iter_mut().for_each(gs::leave_out_clear);
 
     // what each bone is, or the nearest one above it that is known
     let own: Vec<Option<(Joint, Side)>> = bones.iter().map(|b| joint(&b.name)).collect();
@@ -735,11 +735,13 @@ fn own_picture(m: &Made, parts: &[gs::Part], from: &[(usize, [u32; 3])], sign: f
                 if at.iter().any(|a| *a < -1e-4) || z <= depth[y * w + x] {
                     continue;
                 }
-                depth[y * w + x] = z;
                 let c = match &p.picture {
                     Some(i) if p.uv.len() == p.pos.len() => i.sharp(std::array::from_fn(|k| (0..3).map(|i| at[i] * p.uv[corners[i] as usize][k]).sum())),
-                    _ => [255.0; 3],
+                    _ => Some([255.0; 3]),
                 };
+                // through a hole one sees what is behind it
+                let Some(c) = c else { continue };
+                depth[y * w + x] = z;
                 let [r, g, b] = std::array::from_fn(|k| (c[k] * p.colour[k] as f32 / 255.0).round().clamp(0.0, 255.0) as u8);
                 px[y * w + x] = [r, g, b, 255];
             }
@@ -766,21 +768,25 @@ fn own_picture(m: &Made, parts: &[gs::Part], from: &[(usize, [u32; 3])], sign: f
 }
 
 /// Splits the triangles over which the picture changes, for a colour is a whole triangle's: else letters would have the
-/// outlines of the cloth's triangles. An edge is split for both its sides, so no gap opens.
-fn refine(parts: &mut [gs::Part]) {
+/// outlines of the cloth's triangles. Without `colours` only where it has holes. An edge is split for both its sides, so no gap opens.
+fn refine(parts: &mut [gs::Part], colours: bool) {
     const MOST: usize = 36_000;
     let b = boxed(parts.iter().flat_map(|p| &p.pos));
     let least = (0..3).map(|k| b.1[k] - b.0[k]).fold(0.0, f32::max) / 200.0;
     for _ in 0..3 {
         let all: usize = parts.iter().map(|p| p.idx.len() / 3).sum();
         let mut left = MOST.saturating_sub(all) / 3;
-        for p in parts.iter_mut().filter(|p| p.picture.is_some()) {
+        for p in parts.iter_mut().filter(|p| p.picture.as_ref().is_some_and(|i| colours || i.has_holes())) {
             let picture = p.picture.clone().unwrap();
             let key = |v: u32| p.pos[v as usize].map(|x| (x / least * 50.0).round() as i32);
             let edge = |a: u32, b: u32| { let (a, b) = (key(a), key(b)); (a.min(b), a.max(b)) };
             let mut split = HashSet::new();
             for t in p.idx.chunks_exact(3) {
-                let at = |a: [f32; 3]| seen(picture.at(std::array::from_fn(|k| (0..3).map(|i| p.uv[t[i] as usize][k] * a[i]).sum())));
+                let at = |a: [f32; 3]| {
+                    let uv = std::array::from_fn(|k| (0..3).map(|i| p.uv[t[i] as usize][k] * a[i]).sum());
+                    // the edge of a hole is one too
+                    if picture.is_clear(uv) { [9.0; 3] } else if colours { seen(picture.at(uv)) } else { [0.0; 3] }
+                };
                 let long = |a: usize, b: usize| length(minus(p.pos[t[a] as usize], p.pos[t[b] as usize])) > least;
                 if left == 0 || !(long(0, 1) || long(1, 2) || long(2, 0)) {
                     continue;
@@ -853,13 +859,20 @@ fn refine(parts: &mut [gs::Part]) {
 fn colour_of(p: &gs::Part, t: &[u32]) -> [u8; 3] {
     let Some(picture) = &p.picture else { return p.colour };
     let uv = |k: usize| p.uv[t[k] as usize];
-    let mut sum = [0u32; 3];
+    let (mut sum, mut n) = ([0u32; 3], 0);
     const AT: [[f32; 3]; 7] = [[0.34, 0.33, 0.33], [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6], [0.45, 0.45, 0.1], [0.1, 0.45, 0.45], [0.45, 0.1, 0.45]];
     for a in AT {
-        let c = picture.at(std::array::from_fn(|k| (0..3).map(|i| uv(i)[k] * a[i]).sum()));
-        (0..3).for_each(|k| sum[k] += c[k] as u32);
+        let at = std::array::from_fn(|k| (0..3).map(|i| uv(i)[k] * a[i]).sum());
+        if !picture.is_clear(at) {
+            let c = picture.at(at);
+            (0..3).for_each(|k| sum[k] += c[k] as u32);
+            n += 1;
+        }
     }
-    std::array::from_fn(|k| (sum[k] as f32 / AT.len() as f32 * p.colour[k] as f32 / 255.0).round() as u8)
+    if n == 0 && let Some(at) = picture.seen_on([0, 1, 2].map(uv)) {
+        (sum, n) = (picture.at(at).map(u32::from), 1);
+    }
+    std::array::from_fn(|k| (sum[k] as f32 / n.max(1) as f32 * p.colour[k] as f32 / 255.0).round() as u8)
 }
 
 /// As the eye tells colours apart (Oklab).
@@ -1094,8 +1107,8 @@ fn plain(bone: u32, skel: &PedSkeleton) -> u32 {
     bone
 }
 
-fn gather(o: &Open, limbs: &HashMap<u32, u8>, body: bool, out: &mut Vec<Near>) -> Result<()> {
-    for (_, m) in o.l.models.iter().filter(|m| m.0 == 0) {
+fn gather(o: &Open, lod: usize, limbs: &HashMap<u32, u8>, body: bool, out: &mut Vec<Near>) -> Result<()> {
+    for (_, m) in o.l.models.iter().filter(|m| m.0 == lod) {
         let Some(bones) = o.bones(m.at) else { continue };
         for &g in &m.geoms {
             let mesh = ms::read(&o.d, o.virt, o.l.buffers[g].g)?;
@@ -1333,6 +1346,16 @@ fn put_weights(mesh: &mut Mesh, v: usize, weights: &[(u16, u8)]) -> Result<()> {
 
 // ---- into the game's files ----
 
+/// The vertex slot of the UVs that lay the game's stitches on clothes.
+const STITCHES: usize = 30;
+
+/// Where cloth without stitches lies in [`STITCHES`]. A sheet of stitches has them in strips that run along v: on the game's seams u
+/// stays about 0.42 or 0.6 and v runs by 40 to 60 a metre. Its plain cloth lies between them, most of it at u 0.26 to 0.37, and moves
+/// slowly there, as here (test `stitches_of_the_games`).
+fn unstitched(p: V3) -> [f32; 2] {
+    [0.31 + (p[0] + p[1]) * 0.04, 0.5 + p[2] * 0.4]
+}
+
 /// How many UV units go to a metre, in the middle.
 fn density(pos: &[V3], uv: &[[f32; 2]], idx: &[u32]) -> f32 {
     let mut all: Vec<f32> = idx
@@ -1376,22 +1399,18 @@ fn sided(m: &Made, keep: &[usize], idx: &[u32]) -> (Vec<usize>, Vec<bool>, Vec<u
     (out, back, idx)
 }
 
-/// The garment at about `want` triangles in the form of `old`, a mesh of the game's.
-fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton, want: usize, most: usize) -> Result<Mesh> {
-    // room for the vertices on the line between front and back, which are there twice
-    let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, want, most.min(ms::MAX_VERTICES) * 9 / 10, ms::MAX_TRIANGLES);
-    ensure!(!idx.is_empty(), "nothing is left of the garment at {want} triangles");
-    let (keep, back, idx) = sided(m, &keep, &idx);
-    let n = keep.len();
-    let near: Vec<usize> = keep
+/// A piece of the garment (`spread`) in the form of `old`, a mesh of the game's.
+fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton) -> Result<Mesh> {
+    let near: Vec<usize> = m
+        .pos
         .par_iter()
-        .map(|&v| {
-            let far = |o: usize| { let d = minus(old.pos[o], m.pos[v]); dot(d, d) };
+        .map(|&p| {
+            let far = |o: usize| { let d = minus(old.pos[o], p); dot(d, d) };
             (0..old.pos.len()).min_by(|&a, &b| far(a).total_cmp(&far(b))).unwrap_or(0)
         })
         .collect();
     let streams = old.streams.iter().map(|s| Stream { data: near.iter().flat_map(|&o| s.data[s.size * o..s.size * (o + 1)].iter().copied()).collect(), ..s.clone() }).collect();
-    let mut new = Mesh { pos: keep.iter().map(|&v| m.pos[v]).collect(), streams, idx, follows: None };
+    let mut new = Mesh { pos: m.pos.clone(), streams, idx: m.idx.clone(), follows: None };
     // Bone numbers of 4 bytes carry more than the number in some of the game's vertices: its low 12 bits are the
     // bone, and the rest (marked by 0xB21 at the top of the fourth) ties the vertex to something of the old garment's.
     // Copied onto other vertices that pulls them far away (run g9), so every vertex here follows its bones only.
@@ -1402,14 +1421,14 @@ fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel:
         }
     }
 
-    let uv: Vec<[f32; 2]> = keep.iter().map(|&v| m.uv[v]).collect();
-    let own = density(&new.pos, &uv, &new.idx);
+    let uv = &m.uv;
+    let own = density(&new.pos, uv, &new.idx);
     let middle: [f32; 2] = std::array::from_fn(|k| {
         let (lo, hi) = uv.iter().fold((f32::MAX, f32::MIN), |(a, b), u| (a.min(u[k]), b.max(u[k])));
         (lo + hi) / 2.0
     });
     let reach = uv.iter().flat_map(|u| [(u[0] - middle[0]).abs(), (u[1] - middle[1]).abs()]).fold(1e-6, f32::max);
-    for slot in 28..=31 {
+    for slot in [28, 31] {
         let Some(theirs) = uv_set(old, slot) else { continue };
         let mut k = density(&old.pos, &theirs, &old.idx) / own;
         // the short form goes from -4 to 4
@@ -1420,22 +1439,27 @@ fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel:
             new.set_uv(v, [(u[0] - middle[0]) * k, (u[1] - middle[1]) * k], slot..=slot);
         }
     }
+    if uv_set(old, STITCHES).is_some() {
+        for (v, &p) in m.pos.iter().enumerate() {
+            new.set_uv(v, unstitched(p), STITCHES..=STITCHES);
+        }
+    }
     // where pictures printed on it lie
     if uv_set(old, decor::SLOT).is_some() {
-        for (i, &v) in keep.iter().enumerate() {
-            new.set_uv(i, laid_out(m.pos[v], back[i]), decor::SLOT..=decor::SLOT);
+        for (v, &p) in m.pos.iter().enumerate() {
+            new.set_uv(v, laid_out(p, m.back[v]), decor::SLOT..=decor::SLOT);
         }
     }
     let places = if old.stream(17).is_some() && old.stream(21).is_some() { 8 } else { 4 };
     let instead = instead(weights, list, skel);
-    for (i, &v) in keep.iter().enumerate() {
-        new.set_normal(i, m.nrm[v]);
+    for v in 0..m.pos.len() {
+        new.set_normal(v, m.nrm[v]);
         let w = numbered(&weights[v], list, &instead, places);
         if !w.is_empty() {
-            put_weights(&mut new, i, &w)?;
+            put_weights(&mut new, v, &w)?;
         }
         for s in new.streams.iter_mut() {
-            let at = s.size * i;
+            let at = s.size * v;
             match (s.slot, s.size) {
                 // the material, in the second colour: 4 times its number and 2
                 (24, 4) => s.data[at + 1] = 4 * m.material[v] + 2,
@@ -1446,7 +1470,7 @@ fn formed(m: &Made, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel:
             }
         }
     }
-    new.remake_tangents(0..n);
+    new.remake_tangents(0..m.pos.len());
     if let Some(t) = new.stream(9).filter(|s| s.size == 4).map(|s| s.data.clone())
         && let Some(s) = new.streams.iter_mut().find(|s| s.slot == 11 && s.size == 4)
     {
@@ -1476,7 +1500,7 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
     let skel = pedskel::get(game, fit.starts_with('f')).context("the game's skeleton wasn't found")?;
     let limbs = limbs(skel);
     let mut near = Vec::new();
-    gather(&Open::read(&reader, game, path)?, &limbs, false, &mut near)?;
+    gather(&Open::read(&reader, game, path)?, 0, &limbs, false, &mut near)?;
     ensure!(!near.is_empty(), "{model} isn't clothes that follow bones");
     let b = boxed(near.iter().map(|n| &n.pos));
     let (p, q) = (to_gltf(b.0), to_gltf(b.1));
@@ -1493,7 +1517,7 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
     for body in &body {
         if let Some(path) = places.0.get(body) {
             let first = near.len();
-            gather(&Open::read(&reader, game, path)?, &limbs, true, &mut near)?;
+            gather(&Open::read(&reader, game, path)?, 0, &limbs, true, &mut near)?;
             // another head has no use for this one's cheeks and lips
             if body.starts_with("head_") {
                 near[first..].iter_mut().for_each(|n| n.bones.iter_mut().for_each(|b| b.0 = plain(b.0, skel)));
@@ -1623,20 +1647,37 @@ fn write_preview(m: &Made, at: &Path) -> Result<()> {
     write_glb(at, &groups, "Vice City Studio (a garment)")
 }
 
-/// The garment cut in pieces, one for each geometry that takes a part of it, at no more than its (triangles,
-/// vertices): made lighter as a whole first, then cut from the bottom up so that a piece is a band of the garment.
+/// The garment cut in pieces, one for each geometry that takes a part of it, at no more than its (triangles, vertices):
+/// made lighter as a whole first, then cut. The pieces go into the game as they are: one that is made lighter by itself
+/// no longer meets the next, which left 6 to 34 m of open borders on five shirts and jackets (2026-12-25).
 fn spread(m: &Made, weights: &[Vec<(u32, f32)>], caps: &[(usize, usize)]) -> Vec<(Made, Vec<Vec<(u32, f32)>>)> {
-    // a vertex on the edge of two pieces is in both: room for that
-    let triangles: usize = caps.iter().map(|c| c.0).sum();
-    let vertices: usize = caps.iter().map(|c| c.1).sum::<usize>() * 9 / 10;
-    let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, triangles, vertices.min(ms::MAX_VERTICES * caps.len()), ms::MAX_TRIANGLES * caps.len());
-    let mut tris: Vec<[usize; 3]> = idx.chunks_exact(3).map(|t| [keep[t[0] as usize], keep[t[1] as usize], keep[t[2] as usize]]).collect();
-    let middle = |t: &[usize; 3]| t.iter().map(|&v| m.pos[v][2]).sum::<f32>();
-    tris.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    let room = caps.iter().fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1));
+    // a vertex on the edge of two pieces is in both, and one between front and back is there twice: how many are is seen by trying
+    let mut share = 1.0f32;
+    loop {
+        let of = |n: usize| (n as f32 * share) as usize;
+        let (keep, idx) = parts::lighten_mesh(&m.pos, &m.idx, of(room.0), of(room.1), room.0);
+        let (from, back, idx) = sided(m, &keep, &idx);
+        if let Some(pieces) = cut(m, weights, &from, &back, &idx, caps) {
+            return pieces;
+        }
+        share *= 0.96;
+    }
+}
+
+/// The triangles `idx` in patches of no more than `caps`; None when they don't all find room. Their corners are the vertices `from` of the
+/// garment, each of its `back` or not. Patches share fewer vertices than bands from the bottom up do, so a third more triangles can stay.
+fn cut(m: &Made, weights: &[Vec<(u32, f32)>], from: &[usize], back: &[bool], idx: &[u32], caps: &[(usize, usize)]) -> Option<Vec<(Made, Vec<Vec<(u32, f32)>>)>> {
+    let mut tris: Vec<[u32; 3]> = idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    // along a curve that stays in one place as long as it can (Morton's), in steps of 2 mm
+    tris.sort_by_key(|t| {
+        let middle: [u64; 3] = std::array::from_fn(|k| ((t.iter().map(|&v| m.pos[from[v as usize]][k]).sum::<f32>() / 3.0 + 2.0) * 512.0) as u64);
+        (0..33).map(|b| (middle[b % 3] >> (b / 3) & 1) << b).sum::<u64>()
+    });
     let mut out = Vec::new();
     let mut next = 0;
     for &(most_triangles, most_vertices) in caps {
-        let mut to: HashMap<usize, u32> = HashMap::new();
+        let mut to: HashMap<u32, u32> = HashMap::new();
         let mut piece = Made { pos: Vec::new(), nrm: Vec::new(), uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: Vec::new(), colours: m.colours.clone(), posed: m.posed, back: Vec::new(), own: Vec::new(), ends: Vec::new() };
         let mut piece_weights = Vec::new();
         while next < tris.len() && piece.idx.len() / 3 < most_triangles {
@@ -1645,24 +1686,39 @@ fn spread(m: &Made, weights: &[Vec<(u32, f32)>], caps: &[(usize, usize)]) -> Vec
             if to.len() + new > most_vertices {
                 break;
             }
-            for v in t {
-                let i = *to.entry(v).or_insert_with(|| {
+            for i in t {
+                let at = *to.entry(i).or_insert_with(|| {
+                    let v = from[i as usize];
                     piece.pos.push(m.pos[v]);
                     piece.nrm.push(m.nrm[v]);
                     piece.uv.push(m.uv[v]);
                     piece.material.push(m.material[v]);
                     piece.limb.push(m.limb[v]);
-                    piece.back.push(m.back[v]);
+                    piece.back.push(back[i as usize]);
                     piece_weights.push(weights[v].clone());
                     piece.pos.len() as u32 - 1
                 });
-                piece.idx.push(i);
+                piece.idx.push(at);
             }
             next += 1;
         }
         out.push((piece, piece_weights));
     }
-    out
+    (next == tris.len()).then_some(out)
+}
+
+/// The `weights` with bones that this level of a file has. Many garments have bones of their own at the nearest level only, which the
+/// skeleton doesn't know: a vertex on one follows what this level's own cloth follows there. Else it kept the bones of a vertex of the
+/// geometry it was written into, which may have been anywhere on the garment: a jacket's were 0.30 m off, the game's are 0.17 (2026-12-25).
+fn on_level(r: &Ready, o: &Open, lod: usize, weights: &[Vec<(u32, f32)>]) -> Result<Vec<Vec<(u32, f32)>>> {
+    let listed: HashSet<u32> = o.l.models.iter().filter(|m| m.0 == lod).filter_map(|m| o.bones(m.1.at)).flatten().collect();
+    let known = |w: &[(u32, f32)]| w.iter().all(|w| listed.contains(&w.0) || r.skel.by_hash.contains_key(&w.0));
+    if weights.iter().all(|w| known(w)) {
+        return Ok(weights.to_vec());
+    }
+    let mut near = Vec::new();
+    gather(o, lod, &limbs(r.skel), false, &mut near)?;
+    Ok(weigh(&r.made, &near).into_iter().zip(weights).map(|(own, w)| if known(w) { w.clone() } else { own }).collect())
 }
 
 fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Result<(Vec<u8>, Vec<usize>)> {
@@ -1691,7 +1747,8 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
         // No geometry gets more triangles and vertices than it had: the game makes room for the stock geometry's, and a
         // larger one was drawn as huge planes and spikes around the player (runs g5 to g10, 2026-12-17). So the
         // garment is spread over all of them, each up to its own counts.
-        let caps: Vec<(usize, usize)> = takers.iter().zip(&olds).map(|(&k, old)| (sizes[k], old.pos.len())).collect();
+        let caps: Vec<(usize, usize)> = takers.iter().zip(&olds).map(|(&k, old)| (sizes[k], old.pos.len().min(ms::MAX_VERTICES))).collect();
+        let weights = &on_level(r, &o, lod, weights)?;
         let pieces = spread(&r.made, weights, &caps);
         // Clothes know no bones of the head and few of the hands, so a whole person's would not turn or bend. The list of a
         // model stands by itself and each of its geometries is written anew here: it gets the bones this one needs, as many.
@@ -1716,7 +1773,7 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
                 continue;
             }
             let list = o.bones(all[k].2).unwrap();
-            let new = formed(piece, piece_weights, old, &list, r.skel, piece.idx.len() / 3, old.pos.len())?;
+            let new = formed(piece, piece_weights, old, &list, r.skel)?;
             ms::write(&mut o.d, o.virt, o.l.buffers[all[k].0].g, &new)?;
             done.insert(all[k].0);
             made += new.idx.len() / 3;
@@ -1903,6 +1960,54 @@ mod tests {
             assert!(piece.idx.iter().all(|&i| (i as usize) < piece.pos.len()));
         }
         assert!(pieces.iter().filter(|p| !p.0.idx.is_empty()).count() >= 2, "it uses more than one geometry");
+        // together they are the whole sheet, open around it and nowhere else
+        let (mut pos, mut idx) = (Vec::new(), Vec::new());
+        for (piece, _) in &pieces {
+            idx.extend(piece.idx.iter().map(|i| i + pos.len() as u32));
+            pos.extend(piece.pos.iter().copied());
+        }
+        let area: f32 = idx.chunks_exact(3).map(|t| length(cross(minus(pos[t[1] as usize], pos[t[0] as usize]), minus(pos[t[2] as usize], pos[t[0] as usize]))) / 2.0).sum();
+        assert!((area - 0.16).abs() < 1e-3, "{area} m2 of 0.16");
+        let outside = |p: V3| [p[0], p[2]].iter().any(|v| v.abs() < 1e-4 || (v - 0.4).abs() < 1e-4);
+        for [a, b] in borders(&pos, &idx) {
+            assert!(outside(a) && outside(b), "open from {a:?} to {b:?}");
+        }
+    }
+
+    /// A square of 20 cm with a red disc on it and nothing round that, on a shirt's length of cloth.
+    #[test]
+    fn a_logo_keeps_its_outline() {
+        let n = 256;
+        let rgba: Vec<u8> = (0..n * n).flat_map(|i| {
+            let (x, y) = ((i % n) as f32 / n as f32 - 0.5, (i / n) as f32 / n as f32 - 0.5);
+            if x.hypot(y) < 0.4 { [200, 40, 40, 255] } else { [0, 0, 0, 0] }
+        }).collect();
+        let square = |size: f32, picture| gs::Part {
+            pos: vec![[0.0; 3], [size, 0.0, 0.0], [size, size, 0.0], [0.0, size, 0.0]], nrm: vec![[0.0, 0.0, 1.0]; 4], uv: vec![[0.0, 0.0], [0.999, 0.0], [0.999, 0.999], [0.0, 0.999]],
+            idx: vec![0, 1, 2, 0, 2, 3], colour: [255; 3], picture, ..gs::Part::default()
+        };
+        let logo = std::rc::Rc::new(gs::Picture::cut(n, n, &rgba, 128));
+        for colours in [true, false] {
+            let mut parts = [square(0.7, None), square(0.2, Some(logo.clone()))];
+            refine(&mut parts, colours);
+            parts.iter_mut().for_each(gs::leave_out_clear);
+            let p = &parts[1];
+            let area: f32 = p.idx.chunks_exact(3).map(|t| length(cross(minus(p.pos[t[1] as usize], p.pos[t[0] as usize]), minus(p.pos[t[2] as usize], p.pos[t[0] as usize]))) / 2.0).sum();
+            // 201 cm2 of the square's 400
+            assert!((0.0201..0.031).contains(&area), "{area} m2");
+            assert!(p.idx.chunks_exact(3).all(|t| colour_of(p, t) == [200, 40, 40]));
+            assert_eq!(parts[0].idx.len(), 6);
+        }
+    }
+
+    #[test]
+    fn cloth_lies_beside_the_stitches() {
+        for x in [-0.9, 0.0, 0.9] {
+            for (y, z) in [(-0.3, -1.1), (0.0, 0.0), (0.3, 0.9)] {
+                let [u, v] = unstitched([x, y, z]);
+                assert!((0.26..0.37).contains(&u) && (0.0..1.0).contains(&v), "{u} {v}");
+            }
+        }
     }
 
     #[test]
@@ -2129,6 +2234,154 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The edges of a mesh that only one triangle has. Points within 0.05 mm are one: each geometry of the game's has steps of its own.
+    fn borders(pos: &[V3], idx: &[u32]) -> Vec<[V3; 2]> {
+        const NEAR: f32 = 5e-5;
+        let cell = |p: V3| p.map(|v| (v / NEAR).floor() as i32);
+        let mut spots: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+        let mut at: Vec<u32> = Vec::with_capacity(pos.len());
+        for (i, p) in pos.iter().enumerate() {
+            let c = cell(*p);
+            let near = (0..27).map(|k| [c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]).filter_map(|c| spots.get(&c)).flatten().find(|&&o| length(minus(pos[o as usize], *p)) < NEAR).copied();
+            at.push(near.unwrap_or(i as u32));
+            if near.is_none() {
+                spots.entry(c).or_default().push(i as u32);
+            }
+        }
+        let mut of: HashMap<(u32, u32), (usize, [V3; 2])> = HashMap::new();
+        for t in idx.chunks_exact(3) {
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                let (a, b) = (t[a] as usize, t[b] as usize);
+                if at[a] != at[b] {
+                    of.entry((at[a].min(at[b]), at[a].max(at[b]))).or_insert((0, [pos[a], pos[b]])).0 += 1;
+                }
+            }
+        }
+        of.into_values().filter(|e| e.0 == 1).map(|e| e.1).collect()
+    }
+
+    /// The open borders of what `fill` writes, all geometries of a level together, against those of the garment itself; how much of it lies on
+    /// the strips of stitches; and how far the bones of two geometries' points in one place differ (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_PLANS).
+    /// Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn borders_of_filled() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        for file in std::env::var("VCS_PLANS").unwrap().split(',') {
+            let plan: Plan = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let r = ready(&game, &work, std::env::var("VCS_NAMES").ok().map(PathBuf::from), &plan).unwrap();
+            let long = |b: &[[V3; 2]]| b.iter().map(|e| length(minus(e[0], e[1]))).sum::<f32>();
+            let own = borders(&r.made.pos, &r.made.idx);
+            println!("== {} on {}: {} triangles, {} open edges, {:.2} m", plan.source.display(), plan.replaces, r.made.idx.len() / 3, own.len(), long(&own));
+            let weights = weigh(&r.made, &r.near);
+            for end in FILES {
+                let Some(path) = r.places.0.get(&format!("{}{end}", plan.replaces.to_lowercase())) else { continue };
+                let old = Open::read(&r.reader, &game, path).unwrap();
+                let (d, _) = fill(&r, &game, path, &weights).unwrap();
+                let l = ge::layout(&d, old.virt).unwrap();
+                for lod in 0..4 {
+                    let (mut pos, mut idx, mut said, mut parts) = (Vec::new(), Vec::new(), String::new(), Vec::new());
+                    let (mut area, mut most, mut reach, mut bones_of) = ([0.0f32; 2], 0.0f32, [0.0f32; 2], HashMap::<[i32; 3], (usize, BTreeMap<u32, f32>)>::new());
+                    let now = Open { d: d.clone(), virt: old.virt, l: ge::layout(&d, old.virt).unwrap(), shaders: Vec::new() };
+                    for (&g, model) in l.models.iter().filter(|m| m.0 == lod).flat_map(|m| m.1.geoms.iter().map(|g| (g, m.1.at))) {
+                        let m = ms::read(&d, old.virt, l.buffers[g].g).unwrap();
+                        let was = ms::read(&old.d, old.virt, old.l.buffers[g].g).unwrap();
+                        if m.idx.len() < 6 {
+                            continue;
+                        }
+                        said += &format!(" {}/{}t {}/{}v", m.idx.len() / 3, was.idx.len() / 3, m.pos.len(), was.pos.len());
+                        let first = pos.len() as u32;
+                        idx.extend(m.idx.iter().map(|i| i + first));
+                        pos.extend(m.pos.iter().copied());
+                        parts.push(borders(&m.pos, &m.idx));
+                        if let Some(uv) = uv_set(&m, 30) {
+                            for t in m.idx.chunks_exact(3) {
+                                let [a, b, c] = [0, 1, 2].map(|k| m.pos[t[k] as usize]);
+                                let u = t.iter().map(|&v| uv[v as usize][0]).sum::<f32>() / 3.0;
+                                let on = [0.38..0.47, 0.56..0.64].iter().any(|s| s.contains(&(u - u.floor())));
+                                area[on as usize] += length(cross(minus(b, a), minus(c, a)));
+                            }
+                        }
+                        let list = now.bones(model).unwrap_or_default();
+                        // how far the vertices are from the bones they follow, in the game's and here
+                        let far = |m: &Mesh, list: &[u32]| {
+                            let all: Vec<(f32, f32)> = (0..m.pos.len()).flat_map(|v| m.bones(v).into_iter().map(move |b| (v, b))).filter_map(|(v, (b, w))| {
+                                let at = r.skel.bones[*r.skel.by_hash.get(list.get(b as usize)?)?].bind_matrix?;
+                                Some((length(minus(m.pos[v], [at[12], at[13], at[14]])), w as f32))
+                            }).collect();
+                            all.iter().map(|a| a.0 * a.1).sum::<f32>() / all.iter().map(|a| a.1).sum::<f32>()
+                        };
+                        reach[0] = reach[0].max(far(&was, &old.bones(model).unwrap_or_default()));
+                        reach[1] = reach[1].max(far(&m, &list));
+                        for (v, p) in m.pos.iter().enumerate() {
+                            let mine: BTreeMap<u32, f32> = m.bones(v).iter().map(|b| (list[b.0 as usize], b.1 as f32 / 255.0)).collect();
+                            let (other, theirs) = bones_of.entry(p.map(|v| (v * 10_000.0).round() as i32)).or_insert_with(|| (g, mine.clone()));
+                            if *other != g {
+                                let all: HashSet<u32> = mine.keys().chain(theirs.keys()).copied().collect();
+                                most = most.max(all.iter().map(|b| (mine.get(b).unwrap_or(&0.0) - theirs.get(b).unwrap_or(&0.0)).abs()).sum::<f32>() / 2.0);
+                            }
+                        }
+                    }
+                    if idx.is_empty() {
+                        continue;
+                    }
+                    let all = borders(&pos, &idx);
+                    // where the pieces were cut: an edge that is open in its piece; closed when the other piece has it too
+                    let cut: usize = parts.iter().map(Vec::len).sum::<usize>() - all.len();
+                    println!("  {end:3} lod {lod}: {} geometries,{said}; {} open edges, {:.2} m; {} edges of pieces close on each other; {:.1} % on strips of stitches; bones differ by {:.3} at most, and are {:.2} m away in the worst geometry ({:.2} in the game's)", parts.len(), all.len(), long(&all), cut, 100.0 * area[1] / (area[0] + area[1]), most, reach[1], reach[0]);
+                }
+            }
+        }
+    }
+
+    /// Where the game's clothes lie in the UVs of their stitches: for each u, how much of the plain cloth and how much of the seams, along
+    /// which v runs (VCS_GAME, VCS_WORK, VCS_NAMES, VCS_STEP). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn stitches_of_the_games() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let step = std::env::var("VCS_STEP").map_or(9, |v| v.parse().unwrap());
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = places(&reader, &game, &work).unwrap();
+        for end in FILES {
+            let some: Vec<&String> = all.0.keys().filter(|n| (n.contains("_mr1_") || n.contains("_fr1_")) && n.split_once('+').map_or("", |n| n.1) == end.trim_start_matches('+')).step_by(step).collect();
+            // for a hundredth of u: the area of plain cloth, and of seams
+            let sums: Vec<[[f64; 2]; 100]> = some.par_iter().filter_map(|n| {
+                let o = Open::read(&reader, &game, &all.0[*n]).ok()?;
+                let mut sum = [[0.0; 2]; 100];
+                for (&g, _) in o.l.models.iter().flat_map(|(_, m)| m.geoms.iter().zip(&m.shaders)).filter(|(g, s)| o.by_vertex(**s) && o.numbered(**g)) {
+                    let mesh = ms::read(&o.d, o.virt, o.l.buffers[g].g).ok()?;
+                    let Some(uv) = uv_set(&mesh, STITCHES) else { continue };
+                    for t in mesh.idx.chunks_exact(3) {
+                        let [a, b, c] = [0, 1, 2].map(|k| mesh.pos[t[k] as usize]);
+                        let (e, f) = (minus(b, a), minus(c, a));
+                        let (ee, ff, ef) = (dot(e, e), dot(f, f), dot(e, f));
+                        let det = ee * ff - ef * ef;
+                        if det < 1e-14 {
+                            continue;
+                        }
+                        // how fast a coordinate changes over the cloth, a metre
+                        let runs = |k: usize| {
+                            let (x, y) = (uv[t[1] as usize][k] - uv[t[0] as usize][k], uv[t[2] as usize][k] - uv[t[0] as usize][k]);
+                            let (p, q) = ((x * ff - y * ef) / det, (y * ee - x * ef) / det);
+                            (p * p * ee + 2.0 * p * q * ef + q * q * ff).max(0.0).sqrt()
+                        };
+                        let kind = if runs(1) > 12.0 { 1 } else if runs(1) <= 3.0 && runs(0) < 0.3 { 0 } else { continue };
+                        let u = (0..3).map(|k| uv[t[k] as usize][0]).sum::<f32>() / 3.0;
+                        sum[((u - u.floor()) * 100.0) as usize % 100][kind] += det.sqrt() as f64 / 2.0;
+                    }
+                }
+                Some(sum)
+            }).collect();
+            let total: [f64; 2] = [0, 1].map(|k| sums.iter().flatten().map(|s| s[k]).sum());
+            println!("== {} files{end}: plain {:.2} m2, seams {:.2} m2", sums.len(), total[0], total[1]);
+            let of = |u: usize, k: usize| 100.0 * sums.iter().map(|s| s[u][k]).sum::<f64>() / total[k];
+            (0..100).filter(|&u| of(u, 0) > 0.3 || of(u, 1) > 0.3).for_each(|u| println!("  u {:.2}: {:5.2} % of the plain cloth, {:5.2} % of the seams", u as f32 / 100.0, of(u, 0), of(u, 1)));
+            let near = |k: usize| (26..37).map(|u| of(u, k)).sum::<f64>();
+            println!("  0.26 to 0.37: {:.1} % of the plain cloth, {:.1} % of the seams", near(0), near(1));
         }
     }
 }

@@ -19,6 +19,8 @@
 //! - a meshlet's first u16: vertices - 1 in bits 0 to 6, triangles - 1 in bits 7 to 13; bits 14 and 15 are the 17th bits
 //!   of the offsets of its references and of its triangles, whose other 16 follow (blast_hi, mambagt_hi).
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail, ensure};
 
 const VIRT: u64 = 0x5000_0000;
@@ -178,6 +180,14 @@ pub(crate) fn read(d: &[u8], virt: usize, g: usize) -> Result<Mesh> {
     Ok(Mesh { pos, streams, idx, follows })
 }
 
+/// Writes one stream of the geometry at `g`, as long as it is, over the one it has.
+pub(crate) fn put_stream(d: &mut [u8], virt: usize, g: usize, s: &Stream) -> Result<()> {
+    let p = places(d, virt, g)?;
+    let &(o, ..) = declared(d, p.decl)?.iter().find(|x| (x.1, x.2) == (s.slot, s.size)).context("the geometry hasn't that stream")?;
+    put(d, p.vd + o, &s.data);
+    Ok(())
+}
+
 impl Mesh {
     pub(crate) fn stream(&self, slot: usize) -> Option<&Stream> {
         self.streams.iter().find(|s| s.slot == slot)
@@ -289,6 +299,53 @@ impl Mesh {
         let s = self.stream(33).filter(|s| s.size == 8)?;
         let w = u16::from_le_bytes([s.data[8 * v], s.data[8 * v + 1]]);
         (w & 0x8000 != 0).then_some(w & 0x7FFF)
+    }
+
+    /// The place stream 33 has vertex `v` at on its bone; None for one in a cell of the cage.
+    fn bound_at(&self, v: usize) -> Option<[f32; 3]> {
+        self.bound(v)?;
+        let s = self.stream(33)?;
+        Some(std::array::from_fn(|k| (u16::from_le_bytes([s.data[8 * v + 2 + 2 * k], s.data[8 * v + 3 + 2 * k]]) as f32 - 32768.0) / 8192.0))
+    }
+
+    /// Whether this is a vehicle's mesh with something on a bone (`bind`): in other models stream 33 is something else.
+    pub(crate) fn bends(&self) -> bool {
+        (0..self.pos.len()).any(|v| self.bound_at(v).is_some_and(|p| (0..3).all(|a| (p[a] - self.pos[v][a]).abs() < 5e-4)))
+    }
+
+    /// Ties what `was` had elsewhere to its bone (`bind`), with all that hangs together with it: a vertex keeps its place in the cage only
+    /// where a vertex of the mesh before lies in the same place with the same one. Returns how many vertices were tied.
+    pub(crate) fn rebind(&mut self, was: &Mesh) -> usize {
+        let (Some(new), Some(old)) = (self.stream(33).filter(|s| s.size == 8), was.stream(33).filter(|s| s.size == 8)) else { return 0 };
+        let mut at: HashMap<&[u8], Vec<usize>> = HashMap::new();
+        for (v, c) in old.data.chunks_exact(8).enumerate() {
+            at.entry(c).or_default().push(v);
+        }
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1.5e-3);
+        let off: Vec<bool> = (0..self.pos.len())
+            .map(|v| !self.bound_at(v).map_or_else(|| at.get(&new.data[8 * v..8 * v + 8]).is_some_and(|l| l.iter().any(|&o| near(was.pos[o], self.pos[v]))), |p| near(p, self.pos[v])))
+            .collect();
+        let mut up: Vec<u32> = (0..self.pos.len() as u32).collect();
+        fn top(up: &mut [u32], mut i: u32) -> u32 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
+        for t in self.idx.chunks_exact(3) {
+            let a = top(&mut up, t[0]);
+            for &v in &t[1..] {
+                let b = top(&mut up, v);
+                up[b as usize] = a;
+            }
+        }
+        let gone: std::collections::HashSet<u32> = (0..off.len()).filter(|&v| off[v]).map(|v| top(&mut up, v as u32)).collect();
+        let tied: Vec<(usize, u16)> = (0..off.len()).filter(|&v| gone.contains(&top(&mut up, v as u32))).filter_map(|v| Some((v, self.bone(v)?))).collect();
+        for &(v, b) in &tied {
+            self.bind(v, b);
+        }
+        tied.len()
     }
 
     pub(crate) fn uvs(&self) -> Option<Vec<[f32; 2]>> {
@@ -835,5 +892,27 @@ mod tests {
         m.bind(0, 0x5a);
         assert_eq!(m.streams[0].data, stock);
         assert_eq!(m.bound(0), Some(0x5a));
+    }
+
+    /// What is moved goes with its bone, with all that hangs together with it; what stays keeps its cell.
+    #[test]
+    fn a_moved_piece_leaves_the_cage() {
+        let cell = |n: u16, k: u16| [n.to_le_bytes(), (k * 1000).to_le_bytes(), [0, 0], [0, 0]].concat();
+        // two triangles apart, all in cells, and a point on bone 7 that says it is a vehicle's
+        let was = Mesh {
+            pos: (0..7).map(|v| [v as f32 * 0.1, 0.0, 0.0]).collect(),
+            streams: vec![Stream { slot: 20, size: 1, format: 62, data: vec![5, 5, 5, 6, 6, 6, 7] }, Stream { slot: 33, size: 8, format: 0x10, data: (0..7).flat_map(|v| cell(3, v)).collect() }],
+            idx: vec![0, 1, 2, 3, 4, 5],
+            follows: None,
+        };
+        let mut was = was;
+        was.bind(6, 7);
+        assert!(was.bends());
+        let mut now = was.clone();
+        now.pos[4][2] = 0.2;
+        assert_eq!(now.rebind(&was), 3);
+        assert_eq!((0..7).map(|v| now.bound(v)).collect::<Vec<_>>(), [None, None, None, Some(6), Some(6), Some(6), Some(7)]);
+        assert!((now.bound_at(4).unwrap()[2] - 0.2).abs() < 1e-3);
+        assert_eq!(now.clone().rebind(&now), 0);
     }
 }

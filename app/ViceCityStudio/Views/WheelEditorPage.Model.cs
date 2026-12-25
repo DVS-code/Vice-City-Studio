@@ -104,7 +104,7 @@ public sealed partial class WheelEditorPage
         {
             var vehicle = await Vehicles.SceneAsync(v.Info, look: new(null, await CarUpgrades.OfAsync(v.Info, null)));
             own = vehicle.Pieces.Where(p => p.Wheel).Select(p => p.Name).ToHashSet();
-            scene = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(vehicle.Glb)));
+            scene = await Task.Run(() => CarSurface.InColours(SceneBuilder.Build(GltfDocument.Load(vehicle.Glb))));
         }
         catch (Exception ex)
         {

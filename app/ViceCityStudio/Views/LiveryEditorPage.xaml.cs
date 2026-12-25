@@ -298,7 +298,7 @@ public sealed partial class LiveryEditorPage : Page
             var vehicle = _vehicle;
             var look = await CarLook.OfAsync(vehicle, _car);
             var (scene, guide) = (await Vehicles.SceneAsync(vehicle, null, _car, look), await Liveries.GuideAsync(vehicle, _car, _project?.Windows == true));
-            var (car, skin, glass) = await Task.Run(() => (SceneBuilder.Build(GltfDocument.Load(scene.Glb)), SceneBuilder.Build(GltfDocument.Load(guide.Skin)), File.Exists(guide.Glass) ? SceneBuilder.Build(GltfDocument.Load(guide.Glass)) : null));
+            var (car, skin, glass) = await Task.Run(() => (CarSurface.InColours(SceneBuilder.Build(GltfDocument.Load(scene.Glb))), SceneBuilder.Build(GltfDocument.Load(guide.Skin)), File.Exists(guide.Glass) ? SceneBuilder.Build(GltfDocument.Load(guide.Glass)) : null));
             if (vehicle != _vehicle) return;
             Render(car, skin, guide.Own);
             TakeGlass(glass);
@@ -584,6 +584,7 @@ public sealed partial class LiveryEditorPage : Page
             BuildCard.Visibility = Visibility.Visible;
             if (built.Added == 0) Mod.Show(InfoBarSeverity.Warning, "No livery was printed", "None of the pictures is on the car's paint.");
             else if (built.CloseOnly) Mod.Show(InfoBarSeverity.Warning, "Livery built, seen only up close", closeOnly);
+            else if (built.Missed > 0.03) Mod.Show(InfoBarSeverity.Warning, "Livery built, with gaps", $"{built.Missed:P0} of the paint is without it: the car has more triangles than a livery can cover.");
             else Mod.Show(InfoBarSeverity.Success, "Livery built", $"{_vehicle.Title}: {built.Files.Count - 1} models and the picture are in {EditMod.Name}.");
             EditMod.Raise();
             FillLayers(Selected);

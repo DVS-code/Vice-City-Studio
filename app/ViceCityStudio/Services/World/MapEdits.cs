@@ -29,12 +29,17 @@ public sealed record MapEdit
     /// <summary>The stand-in this is, and the one that stands for this alone, in the world's tree; -1 for none.</summary>
     public int Node { get; init; } = -1;
     public int StandIn { get; init; } = -1;
+    /// <summary>How often the game has the object at that place, the same way round: they look like one, and change together.</summary>
+    public int Times { get; init; } = 1;
     /// <summary>What is written: the object, and what stands in for it alone. Of a new one: the file it goes into.</summary>
     public List<MapTarget> Targets { get; init; } = new();
     /// <summary>Of a new one: a file that has the same model, which tells what the model needs.</summary>
     public string? Like { get; init; }
     /// <summary>Of a model of the user's own: its .glb in the mod's folder (the file's name there). See <see cref="OwnModels"/>.</summary>
     public string? Own { get; init; }
+
+    /// <summary>All of the model at the place are meant, however they are turned.</summary>
+    [JsonIgnore] public bool AnyTurn { get; init; }
 
     [JsonIgnore] public bool IsNew => Stock == null;
     [JsonIgnore] public bool IsInstance => Targets.Count > 0 && Targets[0].Kind == "instance";
@@ -142,21 +147,32 @@ public sealed class MapEdits
 
     // ---------- the mod's folder ----------
 
-    private static List<MapEdit> Read(string folder)
+    /// <summary>
+    /// A list the editor keeps in the mod; a new one when there is none. One that can't be read is an error, or it would
+    /// pass for a mod without changes and the next save would write over it.
+    /// </summary>
+    internal static T Kept<T>(string folder, string name, JsonSerializerOptions? options = null, string what = "map") where T : new()
     {
-        var file = Path.Combine(folder, FileName);
+        var file = Path.Combine(folder, name);
         if (!File.Exists(file)) return new();
-        try { return JsonSerializer.Deserialize<List<MapEdit>>(File.ReadAllText(file), Json) ?? new(); }
-        catch (JsonException ex)
+        try { return JsonSerializer.Deserialize<T>(File.ReadAllText(file), options) ?? throw new JsonException("it is empty"); }
+        catch (Exception ex) when (ex is JsonException or IOException)
         {
             App.Log($"{file}: {ex.Message}");
-            return new();
+            throw new ToolException($"This mod's {name} is damaged, so its {what} can't be saved until you repair or delete that file.");
         }
     }
 
+    private static List<MapEdit> Read(string folder) => Kept<List<MapEdit>>(folder, FileName, Json);
+
+    /// <summary>Why the mod's changes aren't shown: its list can't be read. No save writes over it.</summary>
+    public string? Damaged { get; private set; }
+
     public void Load(string folder)
     {
-        _all = Read(folder);
+        (_all, Damaged) = (new(), null);
+        try { _all = Read(folder); }
+        catch (ToolException ex) { Damaged = ex.Message; }
         _undo.Clear();
         _redo.Clear();
         Unsaved = false;
@@ -200,7 +216,8 @@ public sealed class MapEdits
                 foreach (var t in e.Targets.Where(t => t.File == path))
                 {
                     if (e.IsNew) map.Remove(e.Mark, stock);
-                    else if (stock.IndexOf(t) is { } at) map.Restore(t, at, stock);
+                    else
+                        foreach (int at in stock.IndicesOf(t, e.AnyTurn ? null : GameMatrix(e.Stock!.Value))) map.Restore(t, at, stock);
                 }
             foreach (var e in now)
                 foreach (var t in e.Targets.Where(t => t.File == path))
@@ -231,10 +248,14 @@ public sealed class MapEdits
                     }
                     else
                     {
-                        var at = stock.IndexOf(t) ?? throw new ToolException($"{e.Name} isn't in {file.Name} any more: the game was updated. Undo this change to go on.");
-                        var was = stock.Matrix(t, at);
-                        var to = e.Deleted ? was * Matrix4x4.CreateTranslation(0, 0, -Under) : Moved(was, GameMatrix(e.Stock!.Value), GameMatrix(e.Now));
-                        map.Place(t, at, to, !e.Deleted);
+                        var all = stock.IndicesOf(t, e.AnyTurn ? null : GameMatrix(e.Stock!.Value));
+                        if (all.Count == 0) throw new ToolException($"{e.Name} isn't in {file.Name} any more: the game was updated. Undo this change to go on.");
+                        foreach (int at in all)
+                        {
+                            var was = stock.Matrix(t, at);
+                            var to = e.Deleted ? was * Matrix4x4.CreateTranslation(0, 0, -Under) : Moved(was, GameMatrix(e.Stock!.Value), GameMatrix(e.Now));
+                            map.Place(t, at, to, !e.Deleted);
+                        }
                     }
             await Task.Run(() =>
             {
@@ -269,7 +290,8 @@ public sealed class MapEdits
         return Matrix4x4.Invert(from * at, out var inverse) ? what * at * inverse * (to * at) * back : what;
     }
 
-    private static bool Near(Matrix4x4 a, Matrix4x4 b) =>
+    /// <summary>The same place, turned and sized the same way.</summary>
+    public static bool Near(Matrix4x4 a, Matrix4x4 b) =>
         Vector3.Distance(a.Translation, b.Translation) < 0.01f && MathF.Abs(a.M11 - b.M11) + MathF.Abs(a.M12 - b.M12) + MathF.Abs(a.M22 - b.M22) + MathF.Abs(a.M33 - b.M33) + MathF.Abs(a.M31 - b.M31) < 0.01f;
 
     private static readonly Matrix4x4 YUp = new(1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1);   // (x, y, z) to (x, z, -y)
@@ -313,14 +335,21 @@ public sealed class MapFile
 
     private ILookup<(bool Entity, uint Archetype), (int I, Vector3 At)>? _places;
 
-    /// <summary>The number of an object in its list; null when it isn't there. Only for a file of the game, that nothing was changed in.</summary>
-    public int? IndexOf(MapTarget t)
+    /// <summary>
+    /// The numbers of an object in its list, none when it isn't there. The game has some objects several times at one place:
+    /// all that stand there as <paramref name="placed"/> are given, or all there are when none does (what stands in for an
+    /// object is placed its own way) or it is null. Only for a file of the game, that nothing was changed in.
+    /// </summary>
+    public List<int> IndicesOf(MapTarget t, Matrix4x4? placed)
     {
         _places ??= List.Elements("Item").Select((e, i) => (Key: (true, Hash(e)), One: (i, Numbers(e.Element("position")!) is var p ? new Vector3(p[0], p[1], p[2]) : default)))
             .Concat(AllInstances().Select((x, i) => (Key: (false, Hash(x.Batch)), One: (i, At(x.One))))).ToLookup(x => x.Key, x => x.One);
         var at = new Vector3(t.Position[0], t.Position[1], t.Position[2]);
-        var found = _places[(t.Kind == "entity", t.Archetype)].Select(x => (x.I, Away: Vector3.Distance(x.At, at))).OrderBy(x => x.Away).FirstOrDefault((I: -1, Away: float.MaxValue));
-        return found.Away < 0.05f ? found.I : null;
+        var found = _places[(t.Kind == "entity", t.Archetype)].Select(x => (x.I, x.At, Away: Vector3.Distance(x.At, at))).Where(x => x.Away < 0.05f).OrderBy(x => x.Away).ToList();
+        var there = found.Where(x => Vector3.Distance(x.At, found[0].At) < 0.01f).Select(x => x.I).ToList();
+        if (there.Count < 2 || placed is not { } p) return there;
+        var same = there.Where(i => MapEdits.Near(Matrix(t, i), p)).ToList();
+        return same.Count > 0 ? same : there;
     }
 
     private XElement Entity(int i) => List.Elements("Item").ElementAt(i);
