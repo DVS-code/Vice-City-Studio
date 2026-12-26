@@ -34,6 +34,7 @@ public sealed partial class SetupPage : Page
         OwnModelsTakeOverBox.IsChecked = s.OwnModelsTakeOverProps;
         FullCopiesBox.IsChecked = s.FullCopies;
         HostChoice.SelectedIndex = (int)s.Host;
+        (ReadPeople.IsChecked, ReadMap.IsChecked) = (!s.ReadLater.Contains(GameIndex.People), !s.ReadLater.Contains(GameIndex.Map));
         _loading = false;
         VersionText.Text = $"Version {Updates.Current}";
         ShowSwatches();
@@ -81,6 +82,14 @@ public sealed partial class SetupPage : Page
         ShowIndex();
     }
 
+    private void ReadAhead_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Settings.ReadLater = new[] { (ReadPeople, GameIndex.People), (ReadMap, GameIndex.Map) }.Where(p => p.Item1.IsChecked != true).Select(p => p.Item2).ToList();
+        App.Settings.Save();
+        ShowIndex();
+    }
+
     private void Index_Click(object sender, RoutedEventArgs e)
     {
         GameIndex.Start();
@@ -100,9 +109,9 @@ public sealed partial class SetupPage : Page
         List<string> need;
         try { need = GameIndex.Needed(App.Settings.GameFolder, App.Settings.WorkFolder); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { IndexText.Text = ex.Message; return; }
-        IndexText.Text = need.Count == 0 ? "Read ahead." :
+        IndexText.Text = need.Count == 0 ? App.Settings.ReadLater.Count == 2 ? "" : "Read ahead." :
             need.Count == 2 ? "Not read yet" :
-            $"Partly read ahead: not yet for the {(need[0] == GameIndex.Map ? "Map Editor" : "Character and Outfit editors")}.";
+            $"Not read yet for the {(need[0] == GameIndex.Map ? "Map Editor" : "Character and Outfit editors")}.";
         IndexButton.IsEnabled = need.Count > 0;
     }
 

@@ -388,7 +388,7 @@ public sealed partial class WheelEditorPage : Page
         WheelsBusy.IsActive = true;
         try
         {
-            var (now, _) = await _mod.ImportAsync(w.Source, slot, !w.Flip, text => Mod.Show(InfoBarSeverity.Informational, text, ""));
+            var (now, _, _) = await _mod.ImportAsync(w.Source, slot, !w.Flip, text => Mod.Show(InfoBarSeverity.Informational, text, ""));
             await PictureAsync(now);
             FillModels();
             MarkModel();
@@ -469,7 +469,7 @@ public sealed partial class WheelEditorPage : Page
         WheelsBusy.IsActive = true;
         try
         {
-            var (w, notes) = await _mod.ImportAsync(file, slot, flip, text => Mod.Show(InfoBarSeverity.Informational, text, ""));
+            var (w, notes, _) = await _mod.ImportAsync(file, slot, flip, text => Mod.Show(InfoBarSeverity.Informational, text, ""));
             await PictureAsync(w);
             // it goes on the vehicle it was picked for
             if (_at != at) await ShowAsync(at);

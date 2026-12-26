@@ -16,7 +16,8 @@ namespace GTA6TechStudio.Services;
 /// <param name="Picture">an own picture all over it; the text is as on the style</param>
 /// <param name="Bare">nothing of the game's is written on the own picture</param>
 /// <param name="NoFrame">without the game's frame round it</param>
-public sealed record PlateLook(string? Style = null, string? Text = null, bool? Front = null, PlatePicture? Picture = null, bool Bare = false, bool NoFrame = false)
+/// <param name="Long">52 by 11 cm, as in Europe</param>
+public sealed record PlateLook(string? Style = null, string? Text = null, bool? Front = null, PlatePicture? Picture = null, bool Bare = false, bool NoFrame = false, bool Long = false)
 {
     public static readonly PlateLook Stock = new();
     [JsonIgnore] public bool IsStock => this == Stock;
@@ -28,7 +29,8 @@ public sealed record PlateLook(string? Style = null, string? Text = null, bool? 
 /// <param name="Title">its name as the user picked it</param>
 /// <param name="Stretch">it fills the plate whatever its shape, else it is seen whole on white</param>
 /// <param name="Texture">the game's unused picture it goes into, and its store and size</param>
-public sealed record PlatePicture(string File, string Title, bool Stretch, string Texture, string Store, int Width, int Height)
+/// <param name="Long">it is for a long plate: seen whole, it is laid out for that shape</param>
+public sealed record PlatePicture(string File, string Title, bool Stretch, string Texture, string Store, int Width, int Height, bool Long = false)
 {
     /// <summary>Its name in a mod: after the texture, so that other mods see which is taken.</summary>
     [JsonIgnore] public string InMod => $"{Plates.Sources}{Texture}{Path.GetExtension(File)}";
@@ -50,6 +52,8 @@ public static class Plates
     public const int Length = 8;
     /// <summary>A plate's size in metres.</summary>
     public const float Width = 0.305f, Height = 0.152f;
+    /// <summary>A long one's: the game's own, with its bone made wider and lower.</summary>
+    public const float LongWidth = 0.52f, LongHeight = 0.11f;
 
     /// <summary>The style most vehicles have, and what holds it.</summary>
     private const uint Usual = 0xF6F10845, UsualMount = 0x00D34C67;
@@ -218,7 +222,7 @@ public static class Plates
 
     private static string Dir => Path.Combine(App.Settings.WorkFolder, "vehicles", "plates");
     private static string KeptIn => Path.Combine(Dir, "pictures");
-    private static string LaidOf(PlatePicture p) => Path.Combine(KeptIn, $"{Path.GetFileNameWithoutExtension(p.File)}-{(p.Stretch ? "full" : "whole")}.png");
+    private static string LaidOf(PlatePicture p) => Path.Combine(KeptIn, $"{Path.GetFileNameWithoutExtension(p.File)}-{(p.Stretch ? "full" : p.Long ? "long" : "whole")}.png");
 
     /// <summary>The game's unused pictures that the plates of the saved mods have.</summary>
     /// <param name="but">a mod whose own don't count</param>
@@ -270,7 +274,8 @@ public static class Plates
     /// <summary>A picture laid on a plate of so many pixels, white where it has nothing.</summary>
     private static async Task<byte[]> LaidAsync(string from, PlatePicture p, int width, int height)
     {
-        var px = await StickerPictures.LayAsync(from, width, height, 2, p.Stretch, false);
+        // the picture has one shape, and the bone of a long plate pulls it apart: laid out for how it looks there
+        var px = await StickerPictures.LayAsync(from, width, height, p.Long ? LongWidth / LongHeight : 2, p.Stretch, false);
         for (int i = 0; i < px.Length; i += 4)
         {
             int a = px[i + 3];

@@ -20,7 +20,7 @@ namespace GTA6TechStudio.Views;
 public sealed partial class MapPage : Page
 {
     /// <summary>One object of a map file, as the backend's `who` tells it.</summary>
-    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float[] Turn, float[] Size, float Away, string? Level)
+    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float[] Turn, float[] Size, float Away, string? Level, bool Switched = false)
     {
         public uint Hash => Convert.ToUInt32(Archetype, 16);
         public MapTarget Target => new(File, Kind, Hash, Position);
@@ -169,8 +169,19 @@ public sealed partial class MapPage : Page
         _roads.Clear();
         _roadTile = int.MinValue;
         ShowOwn();
-        Mod.Unsaved = false;
+        LookForStale();
     }
+
+    /// <summary>An own model of the mod has to be built again (exported again, solid as something else, of an older version): there is something to save.</summary>
+    private bool _stale;
+
+    private void LookForStale()
+    {
+        _stale = _edits.Damaged == null && OwnModels.Stale(EditMod.Folder, _edits.All);
+        Mod.Unsaved = IsUnsaved;
+    }
+
+    private bool IsUnsaved => _edits.Unsaved || _roads.Unsaved || _layers.Unsaved || _stale;
 
     /// <summary>Tells the view where the models of the user's own are.</summary>
     private void ShowOwn()
@@ -716,7 +727,7 @@ public sealed partial class MapPage : Page
         }
         // one target for those of one file: they are found there together
         targets = targets.DistinctBy(t => (t.File, t.Kind, t.Archetype)).ToList();
-        Select(draft with { Targets = targets, StandIn = standIn, Times = same.Count }, model);
+        Select(draft with { Targets = targets, StandIn = standIn, Times = same.Count, Switched = same.All(f => f.Switched) }, model);
     }
 
     private void Select(MapEdit? edit, WorldModel? model, int level = 0)
@@ -740,6 +751,7 @@ public sealed partial class MapPage : Page
             : edit.Targets.Count == 0 ? "Looking it up…"
             : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File)
                 + (edit.Times > 1 ? $"\nThe game has it {edit.Times} times at this spot: all change together." : "")
+                + (edit.Switched ? "\nThe game has it there only for a part of the story or an event." : "")
                 + (edit.Targets.Any(t => t.Archetype != edit.Archetype) ? "\nIts distant versions change with it." : "");
         ToolTipService.SetToolTip(ThingDetail, edit.Targets.Count > 0 ? string.Join("\n", edit.Targets.Select(t => t.File).Distinct()) : null);
         Fill();
@@ -897,7 +909,7 @@ public sealed partial class MapPage : Page
 
     private void ShowChanges()
     {
-        Mod.Unsaved = _edits.Unsaved || _roads.Unsaved || _layers.Unsaved;
+        Mod.Unsaved = IsUnsaved;
         UndoButton.IsEnabled = _edits.CanUndo || _roads.CanUndo || _layers.CanUndo;
         RedoButton.IsEnabled = _edits.CanRedo || _roads.CanRedo || _layers.CanRedo;
         var list = _edits.Changed.Select(e => new ChangeRow { Id = e.Id, Text = $"{(e.Deleted ? "Deleted" : e.IsNew ? "New" : "Changed")}: {e.Name}" })
@@ -994,7 +1006,7 @@ public sealed partial class MapPage : Page
         int tries = 0;
         foreach (var (_, where) in _scene!.Around(at).Where((_, i) => i % 4 == 0).Take(120).ToList())
         {
-            if ((await WhoAsync(where)).FirstOrDefault(f => f.Kind == "entity" && f.Level is "HD" or "ORPHAN_HD") is { } f) return f.File;
+            if ((await WhoAsync(where)).FirstOrDefault(f => f.Kind == "entity" && f.Level is "HD" or "ORPHAN_HD" && !f.Switched) is { } f) return f.File;
             if (++tries > 30) break;
         }
         throw new ToolException("There is no map file near enough. Go closer to something and try again.");
@@ -1056,29 +1068,103 @@ public sealed partial class MapPage : Page
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        picker.FileTypeFilter.Add(".glb");
-        picker.FileTypeFilter.Add(".obj");
+        foreach (var t in Blender.Files.Prepend(".obj").Prepend(".glb")) picker.FileTypeFilter.Add(t);
         if (await picker.PickSingleFileAsync() is not { } file) return;
         AddFlyout.Hide();
         Say($"Adding {file.Name}…");
         await Try(AddFileAsync(file.Path));
     }
 
-    /// <summary>Puts a model file of the user's own into the world: a .glb, or an OBJ made one first.</summary>
+    /// <summary>Puts a model file of the user's own into the world: a .glb, or an OBJ or a file Blender reads made one first.</summary>
     private async Task AddFileAsync(string path)
     {
-        if (!Path.GetExtension(path).Equals(".obj", StringComparison.OrdinalIgnoreCase))
-        {
-            await AddOwnAsync(path);
-            return;
-        }
-        // the map takes a .glb: the OBJ with its materials' pictures in it, made in the work folder
+        var kind = Path.GetExtension(path).ToLowerInvariant();
+        // the map takes a .glb: what isn't one is made one, with its materials' pictures in it, in the work folder
         var glb = Path.Combine(App.Settings.WorkFolder, "own-models", Path.GetFileNameWithoutExtension(path) + ".glb");
         Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
+        if (Blender.Files.Contains(kind)) await Blender.ToGlbAsync(path, glb);
+        if (kind != ".obj")
+        {
+            var file = Blender.Files.Contains(kind) ? glb : path;
+            if (!await AddSceneAsync(file)) await AddOwnAsync(file);
+            return;
+        }
         var unread = await Backend.ObjGlbAsync(path, glb);
         foreach (var why in unread) App.Log($"map: {Path.GetFileName(path)}: {why}");
         await AddOwnAsync(glb);
         if (unread.Count > 0) Say($"Added {Path.GetFileName(path)}, but {unread.Count} of its pictures couldn't be read: those parts show a plain colour.");
+    }
+
+    /// <summary>What to do with a file of several objects without asking (tests): apart or not.</summary>
+    private bool? _apart;
+
+    /// <summary>
+    /// Puts the objects of a .glb of several (a map made in Blender) in one by one, as they stand to each other, the middle of their foot where the
+    /// view points. False when it is one object, or the user wants it as one.
+    /// </summary>
+    private async Task<bool> AddSceneAsync(string glb)
+    {
+        if (_scene is not { } scene) return true;
+        var parts = await Backend.MapSceneAsync(glb, Path.Combine(App.Settings.WorkFolder, "own-models", "scene", Path.GetFileNameWithoutExtension(glb)));
+        if (_scene != scene) return true;
+        if (parts.Places.Count == 0) return false;
+        if (_apart is not { } apart)
+        {
+            var ask = new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = $"{Path.GetFileName(glb)} has {parts.Places.Count} objects", Content = "Separate objects can be moved one by one.",
+                PrimaryButtonText = "Separate objects", SecondaryButtonText = "One model", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary
+            };
+            var said = await ask.ShowAsync();
+            if (said == ContentDialogResult.None) { Say(""); return true; }
+            apart = said == ContentDialogResult.Primary;
+        }
+        if (!apart || _scene != scene) return _scene != scene;
+        var models = new List<(string Name, string Kept, WorldModel Model)>();
+        foreach (var (file, _) in parts.Models)
+        {
+            Say($"Adding model {models.Count + 1} of {parts.Models.Count}…");
+            // the names of those just added are taken too
+            var name = OwnModels.NameFor(file, _edits.Changed.Concat(models.Select(m => new MapEdit { Name = m.Name, Own = m.Kept })));
+            var kept = OwnModels.Keep(file, EditMod.Folder, name);
+            // solid in its own shape: a house of one block can't be walked into
+            OwnModels.SetSolid(Path.Combine(EditMod.Folder, kept), "boxes");
+            scene.Own(OwnModels.Key(name), name, Path.Combine(EditMod.Folder, kept));
+            var model = await scene.ModelAsync(OwnModels.Key(name));
+            if (_scene != scene) return true;
+            models.Add((name, kept, model));
+        }
+        var places = parts.Places.Where(p => !models[p.Model].Model.IsNothing).ToList();
+        if (places.Count == 0) throw new ToolException($"{Path.GetFileName(glb)} has nothing to draw: it needs a mesh, in a .glb with its textures in it.");
+        Vector3 low = new(float.MaxValue), high = new(float.MinValue);
+        foreach (var (m, to) in places)
+            for (int k = 0; k < 8; k++)
+            {
+                var box = models[m].Model.Box;
+                var c = Vector3.Transform(new Vector3((k & 1) == 0 ? box.Min.X : box.Max.X, (k & 2) == 0 ? box.Min.Y : box.Max.Y, (k & 4) == 0 ? box.Min.Z : box.Max.Z), to);
+                (low, high) = (Vector3.Min(low, c), Vector3.Max(high, c));
+            }
+        var ray = _camera.Ray(new Vector2((float)Panel.ActualWidth / 2, (float)Panel.ActualHeight / 2));
+        var at = ray.Origin + ray.Direction * (scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, (high - low).Length() * 1.2f));
+        var move = Matrix4x4.CreateTranslation(at - new Vector3((low.X + high.X) / 2, low.Y, (low.Z + high.Z) / 2));
+        var into = await FileNearAsync(at);
+        if (_scene != scene) return true;
+        var edits = places.Select(p =>
+        {
+            var (name, kept, _) = models[p.Model];
+            var now = p.At * move;
+            var g = FlyCamera.ToGame(now.Translation);
+            return new MapEdit
+            {
+                Name = name, Model = OwnModels.Key(name), Archetype = Vehicles.Joaat(name), Now = now, Far = OwnModels.Far, Own = kept,
+                Targets = new() { new MapTarget(into, "entity", Vehicles.Joaat(name), new[] { g.X, g.Y, g.Z }) }
+            };
+        }).ToList();
+        _edits.Add(edits);
+        Select(edits[0], models[places[0].Model].Model);
+        if (_gizmo.Mode == GizmoMode.None) SetMode(GizmoMode.Move);
+        Say($"Added {edits.Count} objects. Save puts them into the mod.");
+        return true;
     }
 
     /// <summary>Puts a .glb of the user's own where the middle of the view points (see <see cref="OwnModels"/>).</summary>
@@ -1165,7 +1251,7 @@ public sealed partial class MapPage : Page
                 throw;
             }
         if (notes != null) ShowNotes(notes);
-        Mod.Unsaved = _edits.Unsaved || _roads.Unsaved || _layers.Unsaved;
+        LookForStale();
     }
 
     // ---------- the Collision and Navigation layers ----------
@@ -1522,6 +1608,11 @@ public sealed partial class MapPage : Page
                 if (a.Length < 5 || a[4] != "keep") flyout.Hide();
                 return said;
             }
+            case "scene":
+                _apart = a.Length < 4 || a[3] != "one";
+                try { await AddFileAsync(a[2]); }
+                finally { _apart = null; }
+                return $"{ChangesTitle.Text}; {string.Join("; ", _edits.All.Where(e => e.Own != null).Select(e => $"{e.Name} {FlyCamera.ToGame(e.Now.Translation)}"))}";
             case "own": await AddFileAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, own {_selected?.Own}";
             case "resave-own":
             {
@@ -1534,6 +1625,10 @@ public sealed partial class MapPage : Page
             case "find": return await TestFindAsync(a);
             case "models": return await TestModelsAsync(a);
             case "notes": await Task.Delay(1500); return $"loss [{(LossBar.IsOpen ? LossBar.Message : "")}] unit [{(UnitBar.IsOpen ? $"{UnitBar.Message} | {UnitButton.Content}" : "")}] damaged [{(DamagedBar.IsOpen ? DamagedBar.Message : "")}]";
+            case "solid":   // map | solid | box, boxes or none
+                SolidPick.SelectedIndex = Array.FindIndex(OwnModels.Solids, s => s.Id == a[2]);
+                return $"shown {SolidPick.Visibility}, {OwnModels.SolidOf(Path.Combine(EditMod.Folder, _selected!.Own!))}, unsaved {Mod.Unsaved}";
+            case "unsaved": return $"{Mod.Unsaved}";
             case "unit": Unit_Click(this, null!); return string.Join(" ", Fields.Select(f => f.Value.ToString(CultureInfo.InvariantCulture)));
             case "add": await AddAsync(a[2]); return $"{_selected?.Name} in {_selected?.Targets[0].File}, like {_selected?.Like}";
             case "place": GoTo(F(a[2]), F(a[3]), a.Length > 4 ? F(a[4]) : null); return "ok";

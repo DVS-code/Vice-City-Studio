@@ -44,6 +44,10 @@
                         <Button x:Name="IndexButton" Content="Read the game ahead" Click="Index_Click"/>
                         <TextBlock x:Name="IndexText" FontSize="12" Opacity="0.7" VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="16" ToolTipService.ToolTip="What is left out is read when its editor first opens.">
+                        <CheckBox x:Name="ReadPeople" Content="People and clothes" Checked="ReadAhead_Changed" Unchecked="ReadAhead_Changed"/>
+                        <CheckBox x:Name="ReadMap" Content="Map" Checked="ReadAhead_Changed" Unchecked="ReadAhead_Changed"/>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

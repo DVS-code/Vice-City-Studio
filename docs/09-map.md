@@ -76,20 +76,25 @@ Keep a node on something a car can drive on. Cars follow a moved node even onto 
 
 Under **Add object**, **Your own model (.glb or .obj)…** puts in a model you made, for example in Blender. With enough of them, and the game's own objects around them, you can build a place of your own, such as a new island.
 
-1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on. An **.obj** works too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS) where the .mtl says they are: it is made into a .glb with the pictures in it.
-2. Press **Add object**, then **Your own model (.glb or .obj)…**, and pick the file. It is put where the middle of the view points. Move, turn, resize and duplicate it like any other object.
-3. **Save** builds it into the mod, then **Install in game**.
+1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on. An **.obj** works too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS) where the .mtl says they are: it is made into a .glb with the pictures in it. If Blender is on this PC, **.blend**, **.fbx**, **.dae**, **.stl** and **.ply** files are taken as well: Blender makes the .glb in the background. That hasn't been tried with a real Blender yet.
+2. Press **Add object**, then **Your own model (.glb or .obj)…**, and pick the file. It is put where the middle of the view points. Move, turn, resize and duplicate it like any other object. A file with several objects asks first: **Separate objects** puts in each one in its place, to move one by one; **One model** keeps them together.
+3. **Solid**, on the right, chooses what people and cars bump into. See below.
+4. **Save** builds it into the mod, then **Install in game**.
 
 The .glb is copied into the mod's folder (for an .obj, the .glb made of it). When you export it again to that copy, the next save builds it again.
 
 What to know:
 
-- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, 1024 by 1024 pixels, and is a new one of its own. A material with no picture or colour is drawn in the game's grey concrete. A model can have 64 pieces: one for each material, more for heavy ones.
+- **Each material wears its own picture** (base colour texture), or its plain colour, as in the Map Editor. Each picture is made square, 1024 by 1024 pixels, and is a new one of its own. A material with no picture or colour is drawn in the game's grey concrete. A model can have 64 pieces: one for each material, more for heavy ones. With more materials than that, similar ones are joined.
 - A picture may repeat as often as you like, until cutting the model for it would add more than 200,000 triangles.
 - **Cut-outs**: where a picture's alpha is see-through (leaves, fences, a truss drawn on a flat card), the game leaves that part out, when its material isn't set to Opaque (in Blender: Alpha Clip or Alpha Blend). Half see-through parts are drawn either solid or not at all, not as glass.
 - Each material is built as a model of its own, all placed together: the game draws one picture per model.
 - Export with the faces pointing out (Blender's default). A face turned inward is drawn dark.
-- It is solid as a box: one block around the whole model, at the size you place it. You can stand on its top, and you bump into its sides. A model with holes or overhangs (an arch, a roof on posts) is solid there too.
+- **Solid** is the same for all copies of a model:
+  - **A box around it**: one block around the whole model, at the size you place it. You can stand on its top, and you bump into its sides. An arch or a roof on posts is solid underneath too.
+  - **Its shape, in boxes**: up to 16 boxes that follow the model, for a house to walk into or a table to look under. Slopes become steps.
+  - **Nothing**: one walks and drives through it.
+- Models you added before version 0.7.1 weren't solid in the game. Open the mod here, save it and install it again.
 - The game draws it to 300 metres away.
 - Each model is new to the game: Vice City Studio's mod loader has the game load it when the game starts. That needs version 1.0.2.1 of the game.
 - With another version, each different model takes over a small prop of the game that is placed only a few times, and the mod takes that prop away from where it stood. The mod keeps which prop it took in `own-models.json`, and the prop comes back when you delete your model. This way hasn't been tested in the game yet.
@@ -104,5 +109,7 @@ Select an object and press **Export model**, then pick a folder. It works at eve
 
 ## What to know
 
+- Some objects are only there for a part of the story or during an event. The app says so when you select one.
+- If the list of your changes in a mod (`map.json` or `layers.json`) is damaged, a red bar says so and the app doesn't write over it. Put a copy of the file back, or start a new mod.
 - The collision of buildings and of the ground is in files of its own and stays where it was: a moved house leaves an invisible one behind, and you walk through the new one. You can take the old one out (see [Taking collision out](#taking-collision-out)). Trees, street furniture and other small objects bring theirs along.
 - The work folder grows as you look around, because the models are kept there. It can be deleted at any time; [Game Setup](02-setup.md) says where it is.

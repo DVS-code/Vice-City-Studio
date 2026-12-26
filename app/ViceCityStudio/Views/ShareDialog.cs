@@ -10,7 +10,7 @@ namespace GTA6TechStudio.Views;
 /// <summary>Shares a mod on vicecitymodz.com: logs in with Discord the first time, asks for a name and a category, packs and uploads.</summary>
 public sealed class ShareDialog : ContentDialog
 {
-    private enum Step { Wait, Login, Form, Done, Failed }
+    private enum Step { Wait, Login, Form, Private, Done, Failed }
 
     private readonly string _folder;
     private readonly CancellationTokenSource _stop = new();
@@ -53,7 +53,8 @@ public sealed class ShareDialog : ContentDialog
             if (_step == Step.Done) { Updates.Open(_page!); return; }
             e.Cancel = true;
             if (_step == Step.Login) await LoginAsync();
-            else if (_step == Step.Form) await ShareAsync();
+            else if (_step == Step.Form) await ShareAsync(false);
+            else if (_step == Step.Private) await ShareAsync(true);
             else if (_step == Step.Failed) await StartAsync();
         };
         SecondaryButtonClick += async (_, e) =>
@@ -88,10 +89,10 @@ public sealed class ShareDialog : ContentDialog
         _bar.Visibility = step == Step.Wait ? Visibility.Visible : Visibility.Collapsed;
         _bar.IsIndeterminate = true;
         _form.Visibility = step == Step.Form ? Visibility.Visible : Visibility.Collapsed;
-        PrimaryButtonText = step switch { Step.Login => "Log in with Discord", Step.Form => "Share", Step.Done => "Open its page", Step.Failed => "Try again", _ => "" };
+        PrimaryButtonText = step switch { Step.Login => "Log in with Discord", Step.Form => "Share", Step.Private => "Share anyway", Step.Done => "Open its page", Step.Failed => "Try again", _ => "" };
         SecondaryButtonText = step == Step.Form ? "Log out" : "";
         CloseButtonText = step is Step.Done or Step.Failed ? "Close" : "Cancel";
-        DefaultButton = step == Step.Wait ? ContentDialogButton.None : ContentDialogButton.Primary;
+        DefaultButton = step == Step.Wait ? ContentDialogButton.None : step == Step.Private ? ContentDialogButton.Close : ContentDialogButton.Primary;
         IsPrimaryButtonEnabled = true;
         if (step == Step.Form) Check();
     }
@@ -177,7 +178,8 @@ public sealed class ShareDialog : ContentDialog
         _pictureName.Text = file.Name;
     }
 
-    private async Task ShareAsync()
+    /// <param name="anyway">also with what tells of this PC in it</param>
+    private async Task ShareAsync(bool anyway)
     {
         string name = _name.Text.Trim(), category = (string)((ComboBoxItem)_category.SelectedItem).Tag, description = _description.Text.Trim();
         var same = Same;
@@ -186,6 +188,12 @@ public sealed class ShareDialog : ContentDialog
         try
         {
             if (await ModInstaller.ReadyAsync(_folder) is { } wrong) throw new InvalidDataException(wrong);
+            if (!anyway && await Task.Run(() => Community.Private(_folder, _stop.Token)) is { Count: > 0 } tells)
+            {
+                foreach (var t in tells) App.Log($"share: {t}");
+                Go(Step.Private, $"Others could read this about your PC:\n{string.Join("\n", tells.Take(8))}{(tells.Count > 8 ? $"\nand {tells.Count - 8} more" : "")}");
+                return;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(zip)!);
             _bar.IsIndeterminate = false;
             IProgress<double> Say(string what) => new Progress<double>(p => { if (_step == Step.Wait) { _bar.Value = p; _text.Text = $"{what} {p:P0}"; } });

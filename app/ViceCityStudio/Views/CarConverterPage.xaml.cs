@@ -208,6 +208,7 @@ public sealed partial class CarConverterPage : Page
             return $"{(_packDialog == null ? "" : $"asks: {_packDialog.Car?.Name}, {_packDialog.Car?.Liveries} liveries; ")}{(_nfsDialog == null ? "" : "asks for a Need for Speed car; ")}{ModelPath}; {StatsText.Text.Replace('\n', ' ')}; next {NextButton.IsEnabled}; "
                 + (ResultBar.IsOpen ? $"{ResultBar.Title}: {ResultBar.Message}" : "") + (ModelWarning.IsOpen ? ModelWarning.Message : "");
         }
+        if (a[1] == "tyres") { OwnTyresBox.IsChecked = a[2] == "on"; return $"tyres {OwnTyresBox.IsChecked}"; }
         if (a[1] == "donor") { Choose((await Vehicles.AllAsync()).First(v => v.Name == a[2])); _asksFor = true; return DonorText.Text; }
         if (a.Length > 1 && a[1] == "report" && a.Length > 2)
         {
@@ -363,7 +364,7 @@ public sealed partial class CarConverterPage : Page
         ["paint"] = "Paint", ["glass"] = "Glass", ["headlight"] = "Headlight", ["taillight"] = "Tail light", ["brakelight"] = "Brake light",
         ["indicator"] = "Indicator", ["marker"] = "Side marker", ["reverselight"] = "Reversing light", ["foglight"] = "Fog light", ["platelight"] = "Plate light", ["metal"] = "Metal",
         ["chrome"] = "Chrome", ["darkmetal"] = "Dark metal", ["enginemetal"] = "Engine metal", ["enginepaint"] = "Engine paint", ["softtrim"] = "Soft plastic",
-        ["leather"] = "Leather", ["fabric"] = "Fabric", ["carpet"] = "Carpet", ["rubber"] = "Rubber", ["plastic"] = "Black plastic", ["livery"] = "Livery", ["gauges"] = "Working gauges", ["none"] = "None (left out)"
+        ["leather"] = "Leather", ["fabric"] = "Fabric", ["carpet"] = "Carpet", ["cabin"] = "Leather in the car's own colour", ["rubber"] = "Rubber", ["plastic"] = "Black plastic", ["livery"] = "Livery", ["gauges"] = "Working gauges", ["none"] = "None (left out)"
     };
 
     private void FillMaterials()
@@ -427,6 +428,7 @@ public sealed partial class CarConverterPage : Page
         "leather" => new(0.55f, 0.32f, 0.18f, 1),
         "fabric" => new(0.35f, 0.4f, 0.6f, 1),
         "carpet" => new(0.35f, 0.25f, 0.4f, 1),
+        "cabin" => new(0.7f, 0.5f, 0.3f, 1),
         "softtrim" => new(0.22f, 0.24f, 0.3f, 1),
         _ => new(0.3f, 0.32f, 0.35f, 1),
     };
@@ -555,7 +557,7 @@ public sealed partial class CarConverterPage : Page
             DonorList.ItemsSource = near.Where(d => all.ContainsKey(d.Name)).Take(12).Select(d => new DonorRow
             {
                 Vehicle = all[d.Name], Match = $"{Math.Clamp(100 - d.Off * 50, 0, 100):0}% match",
-                Detail = $"{d.Length:0.0} m long, {d.Wheelbase:0.00} m between the axles"
+                Detail = $"{d.Length:0.0} m long, {d.Wheelbase:0.00} m between the axles{(d.OtherDoors ? d.Doors == 2 ? ", four doors" : ", two doors" : "")}"
             }).ToList();
             if (_donor == null) DonorList.SelectedIndex = 0;
             else Choose(_donor);
@@ -891,13 +893,13 @@ public sealed partial class CarConverterPage : Page
             var path = ModelPath;
             // as they are set now: another model may be picked while this one is converted
             var (addOn, sound, mods) = (AddOnName, ChosenEngine(), ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : (bool?)null);
-            bool rims = OwnRimsBox.IsChecked == true;
+            bool rims = OwnRimsBox.IsChecked == true, tyres = OwnTyresBox.IsChecked == true;
             var model = await Task.Run(() => ModelFile.Open(path));
             var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
             SetBusy($"Fitting it to the {donor.Title}…");
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 SelectedTurns(), name, _finishes);
-            if (!rims) car = car with { OwnWheel = null };
+            car = rims ? car with { OwnTyre = tyres } : car with { OwnWheel = null };
             _asksFor = false;
             PartsPage.Open(donor, car, addOn != null ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", addOn, sound, mods);
         }

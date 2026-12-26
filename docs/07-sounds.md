@@ -38,4 +38,5 @@ The [Car Tuning Shop](09-tuning.md#the-sound) plays a car on the rollers with th
 
 ## What to know
 
+- Saving compares each new sound with what went into the mod. If one came out as something else, it stops and names it, and the mod isn't changed.
 - Some vehicles share their recordings. A new file is then heard on all of them; the page says which. **Take from another…** only changes the vehicle you picked.

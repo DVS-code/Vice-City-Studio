@@ -258,43 +258,17 @@ fn rgb(number: u32) -> Option<[u8; 3]> {
     PAINTS.get(number as usize).map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8])
 }
 
-/// The first two colours a pack paints the car `name` in: `carvariations.meta`, somewhere near its model.
-pub(super) fn colours(folder: &Path, name: &str) -> Option<[[u8; 3]; 2]> {
-    let mut left = 400;
-    // the metas are often in a folder beside the models': up to the pack's own
-    for up in folder.ancestors().take(3) {
-        let mut folders = vec![(up.to_owned(), 0)];
-        while let Some((f, deep)) = folders.pop() {
-            for e in std::fs::read_dir(&f).into_iter().flatten().flatten() {
-                left -= 1;
-                if left < 0 {
-                    return None;
-                }
-                let (p, n) = (e.path(), e.file_name().to_string_lossy().to_lowercase());
-                if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    if deep < 2 {
-                        folders.push((p, deep + 1));
-                    }
-                } else if n.starts_with("carvariations") && n.ends_with(".meta") && e.metadata().is_ok_and(|m| m.len() < 8 << 20) {
-                    if let Some(c) = std::fs::read(&p).ok().and_then(|t| painted(&String::from_utf8_lossy(&t), name)) {
-                        return Some(c);
-                    }
-                }
-            }
-        }
-        // a pack has its manifest at the top: other cars' files are above it
-        if ["fxmanifest.lua", "__resource.lua"].iter().any(|m| up.join(m).is_file()) {
-            break;
-        }
-    }
-    None
+/// The colours a pack paints the car `name` in: `carvariations.meta`, somewhere near its model. Two at least: body, second,
+/// pearl, rims, trim, dashboard.
+pub(super) fn colours(folder: &Path, name: &str) -> Option<Vec<[u8; 3]>> {
+    super::kit::first_metas(folder, "carvariations", |of| of.iter().find_map(|t| painted(t, name)))
 }
 
-fn painted(meta: &str, name: &str) -> Option<[[u8; 3]; 2]> {
+fn painted(meta: &str, name: &str) -> Option<Vec<[u8; 3]>> {
     let car = meta.split("<modelName>").skip(1).find(|c| c.split('<').next().is_some_and(|n| n.trim().eq_ignore_ascii_case(name)))?;
     let list = car.split_once("<indices")?.1.split_once('>')?.1.split('<').next()?;
-    let mut n = list.split_whitespace().map_while(|v| v.parse().ok());
-    Some([rgb(n.next()?)?, rgb(n.next()?)?])
+    let own: Vec<[u8; 3]> = list.split_whitespace().map_while(|v| rgb(v.parse().ok()?)).take(6).collect();
+    (own.len() > 1).then_some(own)
 }
 
 /// The shaders whose pictures are read: writing, dials.
@@ -365,7 +339,7 @@ mod tests {
     fn a_pack_says_its_colours() {
         let m = "<Item><modelName>Other</modelName><colors><Item><indices content=\"char_array\"> 1 2 </indices></Item></colors></Item>\
                  <Item><modelName>car</modelName><colors><Item><indices content=\"char_array\">\n 112 \n 0\n 134</indices></Item></colors></Item>";
-        assert_eq!(painted(m, "CAR"), Some([[0xea; 3], [0x0d, 0x11, 0x16]]));
+        assert_eq!(painted(m, "CAR"), Some(vec![[0xea; 3], [0x0d, 0x11, 0x16], [0xff; 3]]));
         assert_eq!(painted(m, "ca"), None);
     }
 }

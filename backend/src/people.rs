@@ -2278,14 +2278,14 @@ impl Shell {
 
 /// Points all over some garments, 8 mm apart, by the cell of a grid they are in.
 #[derive(Default)]
-struct Cloth(HashMap<[i32; 3], Vec<V3>>);
+pub(crate) struct Cloth(HashMap<[i32; 3], Vec<V3>>);
 
 impl Cloth {
     fn cell(p: V3) -> [i32; 3] {
         p.map(|v| (v / 0.02).floor() as i32)
     }
 
-    fn add(&mut self, a: V3, b: V3, c: V3) {
+    pub(crate) fn add(&mut self, a: V3, b: V3, c: V3) {
         let (ab, ac) = (sub(b, a), sub(c, a));
         let longest = length(ab).max(length(ac)).max(length(sub(c, b)));
         let n = ((longest / 0.008).ceil() as usize).clamp(1, 40);
@@ -2298,7 +2298,7 @@ impl Cloth {
     }
 
     /// Whether there is cloth right over the skin at `p`, which faces `n`: up to 5 cm above it, or `out` below.
-    fn covers(&self, p: V3, n: V3, out: f32) -> bool {
+    pub(crate) fn covers(&self, p: V3, n: V3, out: f32) -> bool {
         let k = Self::cell(p);
         let near = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |y| (-3..=3).map(move |z| [k[0] + x, k[1] + y, k[2] + z])));
         near.filter_map(|k| self.0.get(&k)).flatten().any(|g| {

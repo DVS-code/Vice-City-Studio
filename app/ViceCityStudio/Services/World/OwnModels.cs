@@ -45,8 +45,8 @@ public static class OwnModels
     public static bool AddOns => !App.Settings.OwnModelsTakeOverProps && Vicerpf.GameBuild() is { } build && build.StartsWith("1.0.2.1", StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether an own model of the mod needs building again: its .glb exported again since (newer than its drawable),
-    /// or built before models had looks of their own. Then a save writes it even with nothing else changed.
+    /// Whether an own model of the mod needs building again: its .glb exported again or solid as something else since (newer than its drawable),
+    /// or built by an older version (<see cref="Maker"/>). Then a save writes it even with nothing else changed.
     /// </summary>
     public static bool Stale(string folder, IEnumerable<MapEdit> edits)
     {
@@ -58,12 +58,18 @@ public static class OwnModels
             var entry = donors.TryGetValue(e.Name, out var donor) ? $"{Carrier[..Carrier.LastIndexOf('/')]}/{donor}.zdr" : Entry(e.Name);
             var drawable = Path.Combine(folder, entry.Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(glb)) continue;
-            if (!File.Exists(drawable) || !File.Exists(box) || File.GetLastWriteTimeUtc(glb) > File.GetLastWriteTimeUtc(drawable)) return true;
-            try { if (JsonNode.Parse(File.ReadAllText(box))?["look"] == null) return true; }
+            if (!File.Exists(drawable) || !File.Exists(box) || Changed(glb) > File.GetLastWriteTimeUtc(drawable)) return true;
+            try { if (!OfThisMaker(JsonNode.Parse(File.ReadAllText(box)))) return true; }
             catch (JsonException) { return true; }
         }
         return false;
     }
+
+    /// <summary>Goes up when own models and what places them are written another way, so a save writes those of before again. Up to 0.7.0 (no number)
+    /// nothing stood on them in the game.</summary>
+    private const int Maker = 1;
+
+    private static bool OfThisMaker(JsonNode? built) => built?["pieces"] != null && built["maker"]?.GetValue<int>() >= Maker;
 
     /// <summary>
     /// Whether the mod's own models were saved the other way (with donors while they are add-ons now, or the other way
@@ -234,16 +240,33 @@ public static class OwnModels
     /// <summary>How many pieces a model is built in at most, as map.rs has it.</summary>
     private const int MostPieces = 64;
 
-    private static readonly Dictionary<string, (DateTime When, Backend.OwnPieces Built)> KnownPieces = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, (DateTime When, string Solid, Backend.OwnPieces Built)> KnownPieces = new(StringComparer.OrdinalIgnoreCase);
 
     private static async Task<Backend.OwnPieces> BuiltAsync(string glb)
     {
-        var when = File.GetLastWriteTimeUtc(glb);
-        if (KnownPieces.TryGetValue(glb, out var known) && known.When == when) return known.Built;
-        var built = await Backend.MapOwnPiecesAsync(glb);
-        KnownPieces[glb] = (when, built);
+        var (when, solid) = (File.GetLastWriteTimeUtc(glb), SolidOf(glb));
+        if (KnownPieces.TryGetValue(glb, out var known) && known.When == when && known.Solid == solid) return known.Built;
+        var built = await Backend.MapOwnPiecesAsync(glb, solid);
+        KnownPieces[glb] = (when, solid, built);
         return built;
     }
+
+    /// <summary>What an add-on can be solid as: the backend's name for it, and what it is called.</summary>
+    public static readonly (string Id, string Name)[] Solids = { ("box", "A box around it"), ("boxes", "Its shape, in boxes"), ("none", "Nothing") };
+
+    /// <summary>Where a mod keeps what its own model is solid as, beside the model; without the file it is a box.</summary>
+    private static string SolidFile(string glb) => Path.ChangeExtension(glb, ".solid");
+
+    /// <summary>When the model, or what it is solid as, was last changed.</summary>
+    private static DateTime Changed(string glb) => new[] { glb, SolidFile(glb) }.Where(File.Exists).Max(File.GetLastWriteTimeUtc);
+
+    public static string SolidOf(string glb)
+    {
+        try { return File.Exists(SolidFile(glb)) && File.ReadAllText(SolidFile(glb)).Trim() is var id && Solids.Any(s => s.Id == id) ? id : Solids[0].Id; }
+        catch (IOException) { return Solids[0].Id; }
+    }
+
+    public static void SetSolid(string glb, string id) => File.WriteAllText(SolidFile(glb), id);
 
     /// <summary>What of the model of <paramref name="file"/> (in the mod's folder) doesn't come into the game as it is; null when all does.</summary>
     public static async Task<string?> LossAsync(string folder, string file)
@@ -388,7 +411,8 @@ public static class OwnModels
             var known = File.Exists(box) ? JsonNode.Parse(await File.ReadAllTextAsync(box)) : null;
             var drawables = names.Select((n, k) => At(folder, k == 0 ? EntryOf(name) : Entry(n))).ToList();
             // built before models had looks, or pieces, of their own: built again
-            if (known?["pieces"] is JsonArray prior && prior.Count == names.Count && drawables.All(f => File.Exists(f) && File.GetLastWriteTimeUtc(f) >= File.GetLastWriteTimeUtc(glb)))
+            var changed = Changed(glb);
+            if (OfThisMaker(known) && known!["pieces"] is JsonArray prior && prior.Count == names.Count && drawables.All(f => File.Exists(f) && File.GetLastWriteTimeUtc(f) >= changed))
             {
                 for (int k = 0; k < names.Count; k++) built[names[k]] = prior[k]!;
                 continue;
@@ -411,7 +435,7 @@ public static class OwnModels
                 made.Add(entry);
                 built[names[k]] = entry.DeepClone();
             }
-            await File.WriteAllTextAsync(box, new JsonObject { ["pieces"] = made }.ToJsonString());
+            await File.WriteAllTextAsync(box, new JsonObject { ["maker"] = Maker, ["pieces"] = made }.ToJsonString());
         }
         // the pictures of pieces gone
         foreach (var gone in looks.Keys.Where(n => !wanted.Contains(n)).ToList())

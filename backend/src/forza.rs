@@ -293,6 +293,8 @@ struct Mesh {
     layout: i32,
     /// vertex buffer id, slot, stride, offset
     buffers: Vec<(i32, u32, usize, usize)>,
+    /// the list of weights its vertices have, -1: none
+    skin: i32,
     scale: [f32; 4],
     translate: [f32; 4],
     /// of each UV set: where u starts, how far it goes, and the same of v
@@ -345,7 +347,8 @@ impl Mesh {
             }
             buffers.push((id, slot, stride, offset));
         }
-        r.take(8)?;
+        r.i32()?;
+        let skin = r.i32()?;
         let n = r.count(4)?;
         r.take(n * 4 + 4)?;
         let mut uvs = [[0.0; 4]; 5];
@@ -353,7 +356,7 @@ impl Mesh {
             *uv = r.floats()?;
         }
         let (scale, translate) = (r.floats()?, r.floats()?);
-        Ok(Mesh { material, bone, detail, bucket, index_buffer, first_index: (a + c).max(0) as usize, base_vertex, indices, layout, buffers, scale, translate, uvs })
+        Ok(Mesh { material, bone, detail, bucket, index_buffer, first_index: (a + c).max(0) as usize, base_vertex, indices, layout, buffers, skin, scale, translate, uvs })
     }
 }
 
@@ -1524,6 +1527,8 @@ pub struct GarmentPart {
     pub skin: Vec<Vec<(u16, f32)>>,
     /// the file name of the picture of its colours
     pub diffuse: Option<String>,
+    /// and of its folds
+    pub bump: Option<String>,
 }
 
 pub struct Garment {
@@ -1589,6 +1594,14 @@ fn diffuse(b: &Blob) -> Option<String> {
     names.iter().find(|n| wanted(n) && plain(n)).or_else(|| names.iter().find(wanted)).cloned()
 }
 
+/// The bump map of a garment's folds, laid by the same UVs: not that of its weave, which has a scale of its own, nor the sheets of
+/// stitches and trimmings that many garments share, which are laid by other UVs (a jacket had ribs and bands all over [game]).
+fn folds(b: &Blob) -> Option<String> {
+    let file = |n: &str| n.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let bump = |n: &String| ["_nrm", "_norm", "_bump"].iter().any(|w| file(n).contains(w)) && !["detail", "logo", "mask", "pattern", "weave", "fabric", "tile", "stitch", "trim"].iter().any(|w| file(n).contains(w));
+    names_in(b).into_iter().find(bump)
+}
+
 /// A `.modelbin` of the characters' clothes, at its finest detail, with the bones its vertices follow.
 pub fn garment(bytes: &[u8]) -> Result<Garment> {
     let blobs = bundle(bytes)?;
@@ -1608,7 +1621,7 @@ pub fn garment(bytes: &[u8]) -> Result<Garment> {
 
         // weights: pairs of halves, the weight and the number of the bone
         let mut skin = Vec::new();
-        if let Some(b) = blobs.iter().find(|b| &b.tag == b"Skin") {
+        if let Some(b) = blobs.iter().find(|b| &b.tag == b"Skin" && b.id() == mesh.skin) {
             let (count, stride) = (R::new(b.data, 0).u32()? as usize, R::new(b.data, 8).u16()? as usize);
             if numbers.iter().all(|&v| v < count) && stride >= 4 && stride % 4 == 0 {
                 for &v in &numbers {
@@ -1628,6 +1641,7 @@ pub fn garment(bytes: &[u8]) -> Result<Garment> {
             idx: shape.idx,
             skin,
             diffuse: material.and_then(diffuse),
+            bump: material.and_then(folds),
         });
     }
     ensure!(!parts.is_empty(), "the garment has no mesh");

@@ -5,7 +5,7 @@ Puts a car model of your own, or one from the internet, onto a car of the game.
 It goes in four steps, shown at the top of the page. **Next** and **Back** move between them, or click a step.
 
 1. **Import**: choose the model (`.glb`, `.gltf`, `.obj`, a `.zip` with one, or a pack of FiveM or Need for Speed cars). A `.glb` with the car broken down into parts works best: see **Preparing the model** below.
-2. **Configure**: choose the game car it replaces, the donor. The best matches by wheels and body are listed first; **Other vehicle** takes any. Under **How it fits** choose how it is scaled, and tick **Swap ends** when its front comes out at the back.
+2. **Configure**: choose the game car it replaces, the donor. The best matches by wheels, body, number of doors and lamps on the trunk lid are listed first; **Other vehicle** takes any. Under **How it fits** choose how it is scaled, and tick **Swap ends** when its front comes out at the back.
 3. **Materials**: every material of the model is listed with its colour, how many triangles use it, and the finish of the game car it gets: paint, glass, headlight, tail light, lamp glass (clear, amber or red), metal, rubber, plastic or livery. The converter's own choice is already set; change it where it guessed wrong. **None (left out)** leaves those parts out of the car, an interior you don't want for example. **Part classes** in the preview shows the finishes in colour.
 4. **Build**: check the summary and press **Convert and open in the Part Editor**. In the [Part Editor](06-parts.md) you can still move or remove parts. Save and install it like any other mod.
 
@@ -70,16 +70,19 @@ With a Forza car, **Configure** has a card **Engine sound**. It picks the sound 
 Choose the pack as you downloaded it (`.zip`, `.rar` or `.7z`) in the Import step. If it is unpacked already, choose the car's `.yft` file and leave its `.ytd` beside it. A pack with several cars, or a car with liveries, asks you which to take. Then go on with **Configure**.
 
 - You get the body with its interior, glass and lights. Doors, hood and trunk open.
-- **Livery**: the car's own liveries can be printed on its paint. Like every livery it shows up close; far off the car is plain, in its paint colour.
+- **Livery**: the car's own liveries can be printed on its paint. A design drawn on the body itself comes along the same way.
 - **Badges and lettering** come along where they are small enough, in chrome or black. Number plates are the game's.
-- **Paint**: the pack's first colour is shown. What it paints in its second colour is a part of its own, **Paint second**, that you can give another finish.
+- **Paint**: the pack's first colour is shown. What it paints in its second colour is a part of its own, **Paint second**, that you can give another finish. The leather of the cabin and the rims have the pack's colours too.
+- **Extras**: roof racks, bars, spoilers and other parts the car can have in GTA V are kept beside it. Choose one on the Part Editor's [Upgrades](06-parts.md#upgrades) tab and press **Put into a tuning option**.
+- **Tuning kits**: the parts of the car's own kit become upgrades of the game car, as with [Forza's](#its-upgrades). Kits of other cars aren't read.
+- **Police lights**: of the game's road vehicles only the ambulances were found to have lamps that flash. A police car built on an ambulance takes them; on any other car its lights stay dark. The flashing hasn't been seen in the game yet.
 - **Rims**: the car's own, see [Its rims, seats and steering wheel](#its-rims-seats-and-steering-wheel). Brakes, handling and sound are those of the game car you choose, not the pack's.
 - **Steering wheel on the right**: the cabin is mirrored, as with a Forza car.
 - The pack's scripts are never run, and its files are only read.
 - **It can't be read?** Some makers lock their cars for FiveM (asset escrow), and those can't be converted. Packs for GTA V's story mode (a `dlc.rpf`) and for GTA V Enhanced aren't read either: look for the car's FiveM version for the older game.
 - **The engine's sound**: keep a sound pack's `.awc` beside the car, or give the card **Engine sound** a folder with them. This has only been tried with recordings made for the test.
 - The cars belong to their makers: ask before you share a converted one.
-- This converter has not been tested in the game yet.
+- Tested in the game with one car: its body, rims, tyres, cabin colours, an extra and a kit's bumper.
 
 ## Cars from Need for Speed Unbound
 
@@ -97,7 +100,8 @@ To change a car of the game instead, see [Cars in Blender](07-editing-cars.md).
 
 ## Its rims, seats and steering wheel
 
-- **Bring its own rims** (under **How it fits**) puts the model's own rims on the car. They take the place of a rim in the game that no car wears, and you can change them on the Part Editor's **Wheels** tab. The tyres stay the game's.
+- **Bring its own rims** (under **How it fits**) puts the model's own rims on the car. They take the place of a rim in the game that no car wears, and you can change them on the Part Editor's **Wheels** tab.
+- **Bring its own tyres**, below it, puts the model's own tyres on too. Every tyre of the game is on some vehicle, so the few cars with the one it replaces get yours as well.
 - The steering wheel is moved to the driver's hands and turns with them. The front seats slide forwards or back by up to 20 cm, to where the driver sits.
 - This works when the model says what these parts are, as Forza's and FiveM's cars do. In a model of your own, give them objects named `steeringwheel` and `seat`.
 
@@ -122,7 +126,9 @@ Collections in Blender make no difference, but names do:
 
 ## What it does
 
-The model is turned to face forward, scaled and set on the donor's wheels. Paint, glass and the rest go to the donor's matching materials. It is made lighter for each level of detail, for close up and far away.
+The model is turned to face forward, scaled and set on the donor's wheels. Paint, glass and the rest go to the donor's matching materials. It is made lighter for each level of detail, for close up and far away. From far off the car is one closed shell.
+
+When it is done, the report says where one can see through the car. Look there in the Part Editor: a part may be missing or left out.
 
 ## A new car instead of a replacement
 
@@ -130,7 +136,7 @@ The model is turned to face forward, scaled and set on the donor's wheels. Paint
 
 ## What stays the donor's
 
-- the tyres, and the rims when **Bring its own rims** is off
+- the rims and tyres, when **Bring its own rims** and **Bring its own tyres** are off
 - handling, sound (except an engine from Forza or GTA V) and the look of the gauges
 - the license plate, until you choose another on the Part Editor's [License plates](06-parts.md#license-plates) tab
 - what you bump into

@@ -100,6 +100,14 @@ public sealed class WheelCatalog
     /// <summary>The numbers an imported rim's materials have, for the first, second and third colour: each is in one slot of a recipe only.</summary>
     public static readonly int[] ColourPieces = { 240, 244, 246 };
 
+    /// <summary>The game's paint nearest to a colour (RRGGBB) for one of the rim's three; null when it has none.</summary>
+    public WheelPaint? Near(int layer, string colour)
+    {
+        int to = Convert.ToInt32(colour, 16);
+        double Far(int c) => Math.Pow((c >> 16) - (to >> 16), 2) + Math.Pow((c >> 8 & 255) - (to >> 8 & 255), 2) + Math.Pow((c & 255) - (to & 255), 2);
+        return Paints[layer].MinBy(p => Far(p.Color));
+    }
+
     /// <summary>The options that give <see cref="ColourPieces"/> their colours.</summary>
     public uint[] ColourPlaces { get; private set; } = Array.Empty<uint>();
 

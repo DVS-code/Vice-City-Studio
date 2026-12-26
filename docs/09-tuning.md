@@ -15,6 +15,9 @@ The box **Model** below the list puts the car you [converted](07-cars.md) onto i
 converted car drives with the numbers of the game car it is on, so they are tuned together, and so are two converted cars
 on the same game car. A car [added as a new car](18-add-on-vehicles.md) has numbers of its own: with its mod open, you tune that car only.
 
+The menu at the bottom left of the view shows the car **Up close**, from **A few metres off** or **Far off**: the game has a model of
+the car for each distance.
+
 **Stop** ends a run early. Drag in the view to look around the car, and double-click to go back.
 
 ## Comparing runs

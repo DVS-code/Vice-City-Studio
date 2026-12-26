@@ -220,6 +220,10 @@
                                                 <MenuFlyoutItem Text="A full outfit…" Tag="full" Click="File_Click"/>
                                                 <MenuFlyoutItem Text="A hat…" Tag="hat" Click="File_Click"/>
                                                 <MenuFlyoutItem Text="Gloves…" Tag="gloves" Click="File_Click"/>
+                                                <MenuFlyoutItem Text="Glasses…" Tag="shades" Click="File_Click"/>
+                                                <MenuFlyoutItem Text="A mask…" Tag="mask" Click="File_Click"/>
+                                                <MenuFlyoutItem Text="A necklace…" Tag="neck" Click="File_Click"/>
+                                                <MenuFlyoutItem Text="A bracelet or watch…" Tag="bracelet" Click="File_Click"/>
                                             </MenuFlyout>
                                         </DropDownButton.Flyout>
                                     </DropDownButton>

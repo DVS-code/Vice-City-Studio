@@ -1743,6 +1743,40 @@ mod tests {
         assert!(failed.is_empty());
     }
 
+    /// What the dictionaries with `VCS_WORD` in their name move: how many clips each track is in, and how far it goes at most. Only looks.
+    #[test]
+    #[ignore]
+    fn what_clips_move() {
+        let (Ok(game), Ok(work), Ok(word)) = (std::env::var("VCS_GAME"), std::env::var("VCS_WORK"), std::env::var("VCS_WORD")) else { return };
+        let (game, work) = (Path::new(&game), Path::new(&work));
+        let _people = crate::people::People::open(game, work).unwrap();
+        let skel = sixng_core::pedskel::get(game, false).unwrap();
+        let all = sa::dictionaries(game, work).unwrap();
+        let mut of: BTreeMap<(u32, u32), (usize, f32)> = BTreeMap::new();
+        let (mut n, mut clips) = (0, 0);
+        for de in all.iter().filter(|d| d.name.contains(&word)) {
+            let Ok(d) = Dict::load(game, work, &de.id) else { continue };
+            n += 1;
+            clips += d.parsed.clips.len();
+            for a in &d.parsed.animations {
+                for t in &a.tracks {
+                    let far = t.frames.iter().map(|f| {
+                        let g = t.frames[0];
+                        if t.kind == track::ROTATION { f.iter().zip(&g).map(|(a, b)| a * b).sum::<f32>().abs().min(1.0).acos().to_degrees() * 2.0 } else { f.iter().zip(&g).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) }
+                    }).fold(0.0, f32::max);
+                    let e = of.entry((t.bone, t.kind)).or_default();
+                    *e = (e.0 + 1, e.1.max(far));
+                }
+            }
+        }
+        println!("{n} dictionaries, {clips} clips");
+        let mut of: Vec<_> = of.into_iter().collect();
+        of.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+        for ((b, k), (c, far)) in of {
+            println!("{c:6} {b:08x} {} kind {k} up to {far:.3}", skel.by_hash.get(&b).map_or("?", |&i| skel.bones[i].name.as_str()));
+        }
+    }
+
     /// `VCS_DICT=<name> VCS_CLIP=<clip>`: one clip's windows and its values before and after a rewrite.
     #[test]
     #[ignore]

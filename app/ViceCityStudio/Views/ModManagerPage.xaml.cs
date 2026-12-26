@@ -157,7 +157,7 @@ public sealed partial class ModManagerPage : Page
         catch (Exception ex) { App.Log($"install {folder}: {ex}"); error = ex.Message; }
         if (error != null) Log(error);
         await RefreshAsync();
-        StatusText.Text = error == null ? "Installed." : "Not installed: see the output.";
+        StatusText.Text = error == null ? "Installed." : $"{ModInstaller.Failed(error)}: see the output.";
     }
 
     private async void ShareFolder_Click(object sender, RoutedEventArgs e)
@@ -219,6 +219,9 @@ public sealed partial class ModManagerPage : Page
             await RefreshAsync();
             return $"{wrong ?? "installed"}; older notice {OlderBar.IsOpen}";
         }
+        // private|<mod folder>|<user>|<home>: what sharing it would tell
+        if (a[1] == "private") return string.Join("; ", Community.Private(a[2], a[3], a[4])) is { Length: > 0 } tells ? tells : "nothing private";
+        if (a[1] == "clothes") return string.Join("; ", (await GtaVClothes.ReadAsync(a[2], s => s, "?")).Take(5).Select(g => g.Title));
         if (a[1] == "rows") await RefreshAsync();
         return $"{(OlderBar.IsOpen ? "(older) " : "")}[{string.Join(", ", (ModList.ItemsSource as List<ModRow> ?? new()).Select(r => $"{r.Name} {(r.Folder == null ? "no folder" : "in " + Path.GetFileName(r.Folder))}"))}] {StatusText.Text}";
     }

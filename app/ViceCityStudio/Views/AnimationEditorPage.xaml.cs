@@ -46,7 +46,7 @@ public sealed partial class AnimationEditorPage : Page
         _orbit.FrameRequested += () => { if (_player != null) { _orbit.Frame(_bounds, true); _followed = null; } };
         foreach (var box in new[] { StartBox, EndBox, SpeedBox, LoopBox })
             box.NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter { FractionDigits = 0, NumberRounder = new Windows.Globalization.NumberFormatting.IncrementNumberRounder { Increment = 0.001 } };
-        CharacterBox.ItemsSource = new[] { new CharacterInfo { Name = Jason, Display = "Jason" }, new CharacterInfo { Name = Lucia, Display = "Lucia" } };
+        CharacterBox.ItemsSource = _people;
         _filling = true;
         CharacterBox.SelectedIndex = 0;
         _filling = false;
@@ -213,7 +213,7 @@ public sealed partial class AnimationEditorPage : Page
         if (_filling || Now is not { } now || _clip!.CannotChange != null) return;
         var next = how(now);
         if (next == now) return;
-        _edits.Set(next with { Female = CharacterName == Lucia });
+        _edits.Set(next with { Female = IsWoman(CharacterName) });
         Refresh();
         _ = ShowAsync();
     }
@@ -322,7 +322,7 @@ public sealed partial class AnimationEditorPage : Page
     private void AddClip(string name)
     {
         if (Now is not { } now || _clip!.CannotChange != null) return;
-        var made = now with { Clip = name.ToLowerInvariant(), From = now.From ?? now.Clip, Female = CharacterName == Lucia };
+        var made = now with { Clip = name.ToLowerInvariant(), From = now.From ?? now.Clip, Female = IsWoman(CharacterName) };
         _edits.Set(now.From == null ? new[] { made, new ClipChange(now.Dictionary, now.Clip) } : new[] { made });
         ShowClips();
         ClipList.SelectedItem = Clips.Find(c => c.Name == made.Clip);
@@ -378,7 +378,7 @@ public sealed partial class AnimationEditorPage : Page
     }
 
     private void Use((string Name, double Seconds) animation) =>
-        Change(c => c with { Start = null, End = null, Import = new(_file!.File, animation.Name, animation.Seconds, _file.Bones, (CharacterBox.SelectedItem as CharacterInfo)?.Name == Lucia) });
+        Change(c => c with { Start = null, End = null, Import = new(_file!.File, animation.Name, animation.Seconds, _file.Bones, IsWoman(CharacterName)) });
 
     private void ImportBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -422,7 +422,59 @@ public sealed partial class AnimationEditorPage : Page
 
     private string CharacterName => (CharacterBox.SelectedItem as CharacterInfo)?.Name ?? Jason;
 
-    private void CharacterBox_SelectionChanged(object sender, SelectionChangedEventArgs e) { if (!_filling) _ = ShowAsync(); }
+    /// <summary>Who a clip can be seen on: the two, those chosen before, and the way to choose another.</summary>
+    private readonly System.Collections.ObjectModel.ObservableCollection<CharacterInfo> _people = new()
+    {
+        new() { Name = Jason, Display = "Jason" }, new() { Name = Lucia, Display = "Lucia" }, new() { Display = "Someone else…" },
+    };
+    private static List<CharacterInfo>? _everyone;
+    private CharacterInfo? _shownOn;
+
+    /// <summary>The names of the game's people say it, but for the story's own.</summary>
+    private static bool IsWoman(string name) => name == Lucia || name.Contains("_f_", StringComparison.Ordinal);
+
+    private async void CharacterBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CharacterBox.SelectedItem is not CharacterInfo now) return;
+        if (now.Name.Length > 0)
+        {
+            _shownOn = now;
+            if (!_filling) _ = ShowAsync();
+            return;
+        }
+        var before = _filling;
+        _filling = true;
+        CharacterBox.SelectedItem = _shownOn ?? _people[0];
+        _filling = before;
+        try { if (await SomeoneAsync() is { } chosen) Someone(chosen); }
+        catch (Exception ex) { Mod.Show(InfoBarSeverity.Error, "The characters can't be listed", ex.Message); }
+    }
+
+    private void Someone(CharacterInfo chosen)
+    {
+        var known = _people.FirstOrDefault(p => p.Name == chosen.Name);
+        if (known == null) _people.Insert(_people.Count - 1, known = new CharacterInfo { Name = chosen.Name, Display = chosen.Display is { Length: > 0 } d ? d : chosen.Name });
+        CharacterBox.SelectedItem = known;
+    }
+
+    /// <summary>Asks for one of the game's people or animals.</summary>
+    private async Task<CharacterInfo?> SomeoneAsync()
+    {
+        _everyone ??= await Backend.CharactersAsync();
+        var search = new TextBox { PlaceholderText = "Name" };
+        var list = new ListView { Height = 380, DisplayMemberPath = nameof(CharacterInfo.Title), SelectionMode = ListViewSelectionMode.Single };
+        void Filter() => list.ItemsSource = _everyone.Where(c => search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => c.Title.Contains(w, StringComparison.OrdinalIgnoreCase))).Take(500).ToList();
+        search.TextChanged += (_, _) => Filter();
+        Filter();
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot, Title = "Show the clip on", PrimaryButtonText = "Show", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = false, Content = new StackPanel { Spacing = 8, Width = 420, Children = { search, list } }, RequestedTheme = ActualTheme,
+        };
+        list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItem != null;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? list.SelectedItem as CharacterInfo : null;
+    }
+
     private void Ground_Click(object sender, RoutedEventArgs e) => _ = ShowAsync();
 
     private async Task ShowAsync()
@@ -640,6 +692,7 @@ public sealed partial class AnimationEditorPage : Page
             case "undo": Undo_Click(this, null!); break;
             case "redo": Redo_Click(this, null!); break;
             case "who": CharacterBox.SelectedIndex = (int)D(a[1]); break;
+            case "someone": _everyone ??= await Backend.CharactersAsync(); Someone(_everyone.First(c => c.Name == a[1])); break;
             case "mirror": MirrorButton.IsChecked = a[1] == "on"; Mirror_Click(this, null!); break;
             case "reverse": ReverseButton.IsChecked = a[1] == "on"; Reverse_Click(this, null!); break;
             case "often": await OftenAsync(KnownClip.All.First(k => k.Title == a[1])); break;

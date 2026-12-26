@@ -16,6 +16,8 @@ The first time Vice City Studio starts with a game folder, and again after an up
 
 If you open one of those editors before it is done, the editor waits and shows how far the reading is, and what it needs is read first. On our test PC this took about 4 minutes for the characters and outfits, and about 10 more for the map. After that, those editors open in seconds.
 
+**People and clothes** and **Map** in Game Setup choose what is read ahead. What you leave out is read when its editor first opens.
+
 **Stop** ends it. The editors then read what they need when they open, as before. **Read the game ahead** in Game Setup starts it again. It keeps what it read in the work folder. If you delete that folder, it reads the game again the next time the app starts.
 
 ## Compatibility layer and mods folder

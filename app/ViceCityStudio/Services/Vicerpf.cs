@@ -279,6 +279,8 @@ public static class Vicerpf
     public static async Task<ToolResult> ModInstallAsync(string modFolder, Action<string>? log = null)
     {
         if (S.ModsFolderError is { } error) return new ToolResult(1, "", error);
+        // before anything is built: the scripts would be refused at the end
+        if (ModActions.Refused(modFolder) is { } refused) return new ToolResult(1, "", refused);
         RefreshLoader();
         // a mod can be scripts alone
         if (ModActions.HasGameFiles(modFolder) || !ModActions.Any(modFolder))
@@ -293,7 +295,8 @@ public static class Vicerpf
             if (!result.Ok) return result;
             if (ModActions.HasGameFiles(modFolder) && !DeployedFilesPresent())
                 return new ToolResult(1, result.StdOut, $"vicerpf reported success, but no deployed archive is present in {Path.Combine(S.ModsFolder, "rpf")}. The selected host is {S.Host} and its mods folder is {S.ModsFolder}.");
-            return Own(() => ModActions.Install(modFolder)) ?? result;
+            // the archives are in the game by now, whatever becomes of the scripts
+            return Own(() => ModActions.Install(modFolder)) is { } scripts ? scripts with { StdErr = ModInstaller.WithoutScripts + scripts.StdErr } : result;
         }
         // it may have had files for the game before
         if (await UninstallFilesAsync(ModActions.NameOf(modFolder), log) is { Ok: false } left) return left;
@@ -309,8 +312,8 @@ public static class Vicerpf
     }
 
     /// <summary>What vicerpf writes from the same mods, as it says in mods.json (<c>WRITER</c> in third_party/vicerpf/src/mods.rs; the two go up
-    /// together). Archives of a lower one are built again: up to 1, the game crashed on records added to its data files.</summary>
-    private const int Writer = 5;
+    /// together). Archives of a lower one are built again: up to 1, the game crashed on records added to its data files; up to 5, cars turned the shade around them black.</summary>
+    private const int Writer = 6;
 
     private static bool OfThisWriter(JsonObject state) => state["writer"]?.GetValue<int>() >= Writer;
 

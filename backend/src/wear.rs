@@ -453,6 +453,9 @@ pub struct Piece {
     pub kit: String,
     pub item: String,
     pub state: String,
+    /// the name of its model
+    #[serde(default)]
+    pub model: String,
     #[serde(default)]
     pub tint: Option<TintOf>,
     /// `#rrggbb`
@@ -655,6 +658,15 @@ pub struct Plans {
     pub people: Vec<Plan>,
     #[serde(default)]
     pub prints: Prints,
+    /// the regions of the bodies' layers that the user's garments hide whole, by their ids (`garment::hidden`); an item has a bit for
+    /// each, the first for region 1
+    #[serde(default)]
+    pub hides: BTreeMap<String, Vec<(u32, Vec<u8>)>>,
+}
+
+/// Whether a model is worn on the face: one that isn't a hat, hair or a hood.
+fn of_the_face(model: &str) -> bool {
+    ["masks", "shades", "specs", "goggles", "wrap"].iter().any(|w| pedlook::item_word(model).starts_with(w))
 }
 
 /// Writes the outfit files of `plans` with their changes, and the presets when there are new colours in them, to their
@@ -663,7 +675,8 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
     let wear = Wear::open(game, work, names.clone())?;
     let mut shades: Option<Presets> = None;
     let mut decorations: Option<Decorations> = None;
-    let mut pictures: Vec<(String, PathBuf)> = Vec::new();
+    let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut prints = 0;
     let mut made = HashSet::new();
     let mut files = Vec::new();
     let mut write = |path: &str, raw: &[u8]| -> Result<()> {
@@ -704,15 +717,29 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                     for (garment, sheet) in piece.garment.iter().filter_map(|g| Some((g, plans.prints.get(g)?))).flat_map(|(g, s)| s.iter().map(move |s| (g, s))) {
                         let zone = zone_of(&of)?;
                         let bytes = std::fs::read(&sheet.picture).with_context(|| format!("reading {}", sheet.picture.display()))?;
-                        let name = joaat(&format!("vcs print {garment} {} {zone:08x} {:?} {}", sheet.side, sheet.matrix, decor::mark(&bytes)));
+                        let folds = sheet.relief.as_ref().map(std::fs::read).transpose().with_context(|| format!("reading the folds of {garment}"))?;
+                        let more = folds.as_ref().map_or(String::new(), |f| format!(" {}", decor::mark(f)));
+                        let name = joaat(&format!("vcs print {garment} {} {zone:08x} {:?} {}{more}", sheet.side, sheet.matrix, decor::mark(&bytes)));
                         if made.insert(name) {
                             if decorations.is_none() {
                                 decorations = Some(Decorations::open(game, names.clone())?);
                             }
                             let (store, picture) = decor::own_texture(&bytes);
                             let pixels = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?.into_dimensions()?.0;
-                            decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture, pixels)?;
-                            pictures.push((format!("{store}/{picture:016x}.new.png"), sheet.picture.clone()));
+                            let mut keys = [0; 2];
+                            if let Some(folds) = &folds {
+                                for (key, made) in keys.iter_mut().zip(decor::relief_textures(folds)?) {
+                                    let Some((store, texture, dds)) = made else { continue };
+                                    *key = texture;
+                                    let path = format!("{store}/{texture:016x}.new.dds");
+                                    if !pictures.iter().any(|p| p.0 == path) {
+                                        pictures.push((path, dds));
+                                    }
+                                }
+                            }
+                            decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture, keys, pixels)?;
+                            pictures.push((format!("{store}/{picture:016x}.new.png"), bytes));
+                            prints += 1;
                         }
                         decor.push(name);
                     }
@@ -738,11 +765,22 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                         }
                         None => None,
                     };
+                    // the game cuts away what its own mask covers of the face, and another shape doesn't cover that
+                    let bare = piece.own && of_the_face(&piece.model);
+                    // and of the body, of which another shape covers other parts
+                    let regions = piece.garment.as_ref().filter(|_| piece.own && !bare).and_then(|g| plans.hides.get(g));
+                    let hides: Vec<(u32, [u8; 32])> = regions.into_iter().flatten().map(|(layer, regions)| (*layer, regions.iter().filter(|r| **r > 0).fold([0; 32], |mut b, r| { b[(r - 1) as usize / 8] |= 1 << ((r - 1) % 8); b }))).collect();
                     let argb = piece.argb()?;
                     let dress = |k: &mut Kit| -> Result<u32> {
                         let new = k.take(src, item, new_id)?;
                         if let Some((model, shown)) = &plain {
                             k.set_plain(new, *model, shown)?;
+                        }
+                        if bare {
+                            k.hide(new, &[(kit::HEAD_LAYER, [0; 32])])?;
+                        }
+                        if !hides.is_empty() {
+                            k.hide(new, &hides)?;
                         }
                         if let Some(shade) = shade {
                             k.set_colour(new, 0)?;
@@ -805,9 +843,9 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
         write(&format!("{}/{}", presets::ARCHIVE, decor::FILE), &all.finish())?;
     }
     for (path, picture) in &pictures {
-        write(path, &std::fs::read(picture)?)?;
+        write(path, picture)?;
     }
-    Ok(json!({ "files": files, "people": people, "colours": made.len() - pictures.len(), "prints": pictures.len(), "indexItems": index_items }))
+    Ok(json!({ "files": files, "people": people, "colours": made.len() - prints, "prints": prints, "indexItems": index_items }))
 }
 
 /// Every file changed, written and read again: the rest has to be what it was.
@@ -879,4 +917,60 @@ pub fn check(game: &Path, work: &Path, names: Option<PathBuf>) -> Result<Value> 
     let sum = |k: usize| compared.iter().map(|c| [c.0, c.1, c.2][k]).sum::<usize>();
     let index = json!({ "items": items.len(), "outfits": outfits.len(), "kitOutfits": sum(0), "notInIndex": sum(1), "otherInIndex": sum(2) });
     Ok(json!({ "files": wear.files.len(), "bad": bad, "index": index, "presets": presets::check(game, names)? }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mask of one's own shows the face, in who wears it alone: the game's stays as it is (VCS_GAME, VCS_WORK, VCS_NAMES).
+    #[test]
+    #[ignore = "needs the game"]
+    fn a_copy_of_a_mask_shows_the_face() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let wear = Wear::open(&game, &work, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let (from, theirs) = (wear.kit(wear.file("ie_armcr_m_00").unwrap()).unwrap(), 0xb16c_4586);
+        for psin in [false, true] {
+            let mut kit = if psin { wear.index().unwrap() } else { wear.kit(wear.file("player_story000_01").unwrap()).unwrap() };
+            let before = kit.items().unwrap().len();
+            let started = std::time::Instant::now();
+            kit.take(&from, theirs, Some(0x1234_5678)).unwrap();
+            kit.hide(0x1234_5678, &[(kit::HEAD_LAYER, [0; 32])]).unwrap();
+            let kit = if psin { Kit::read_psin(kit.finish_psin().unwrap()).unwrap() } else { let (d, v) = kit.finish().unwrap(); Kit::read(d, v).unwrap() };
+            let items: HashMap<u32, _> = kit.items().unwrap().into_iter().map(|i| (i.id, i)).collect();
+            let head = |id: u32| chain(&items, id).iter().flat_map(|i| &i.states).flat_map(|s| s.hides.clone()).filter(|h| h.0 == kit::HEAD_LAYER).map(|h| h.1.iter().map(|b| b.count_ones()).sum::<u32>()).collect::<Vec<_>>();
+            let rest = |id: u32| chain(&items, id).iter().flat_map(|i| &i.states).flat_map(|s| s.hides.clone()).filter(|h| h.0 != kit::HEAD_LAYER).collect::<Vec<_>>();
+            println!("index {psin}: {before} items, now {}; ours hides {:?}; {:.1} s", items.len(), head(0x1234_5678), started.elapsed().as_secs_f32());
+            assert!(!head(0x1234_5678).is_empty() && head(0x1234_5678).iter().all(|n| *n == 0));
+            assert_eq!(look(&chain(&items, 0x1234_5678), 0x44e2_1c90).model, look(&chain(&from.items().unwrap().into_iter().map(|i| (i.id, i)).collect(), theirs), 0x44e2_1c90).model);
+            assert!(!rest(0x1234_5678).is_empty());
+            // the one it is copied from: here only where someone wears it
+            if items.contains_key(&0x6e69_ebeb) { assert!(head(0x6e69_ebeb).iter().all(|n| *n == 38)); }
+        }
+    }
+
+    /// Which regions the game's garments hide of who wears them (item field `35ff19d7`), as lines of JSON. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn what_garments_hide() {
+        let (game, work) = (PathBuf::from(std::env::var("VCS_GAME").unwrap()), PathBuf::from(std::env::var("VCS_WORK").unwrap()));
+        let wear = Wear::open(&game, &work, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let people = People::open(&game, &work).unwrap();
+        let models = people.models();
+        for file in wear.files.iter() {
+            let Some(entry) = people.index.entries.iter().find(|e| e.off == file.at) else { continue };
+            let Ok(resource) = Resource::load_meta(&people.archive.path, entry) else { continue };
+            let Some(meta) = Meta::parse(&resource) else { continue };
+            let f = sixng_core::meta7a::field_name;
+            let items: HashMap<u64, Value> = meta.objects(0xf795_e8ba).into_iter().filter_map(|o| meta.object(0xf795_e8ba, o, 0)).filter_map(|v| Some((v[f(0x6512_1749)].as_u64()?, v))).collect();
+            for it in items.values() {
+                let id = |h: u32| it[f(h)].as_u64().unwrap_or(0);
+                let states: Vec<Value> = it[f(0xebac_f18c)].as_array().into_iter().flatten().map(|s| {
+                    let model = s[f(0xe7cb_9e1b)][f(0x41ac_f8eb)].as_str().and_then(|g| u64::from_str_radix(g, 16).ok()).and_then(|g| models.get(&g)).map(|m| m.0.clone());
+                    json!([s["StateName"], model, s["KitLayer"], s[f(0x35ff_19d7)], s[f(0x3b76_01de)], s[f(0x7e43_b9a9)]])
+                }).collect();
+                println!("{}", json!({ "kit": file.name, "id": id(0x6512_1749), "parent": id(0x080e_ec39), "rest": it[f(0x9a28_9423)], "states": states }));
+            }
+        }
+    }
 }

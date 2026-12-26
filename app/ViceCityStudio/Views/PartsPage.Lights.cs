@@ -338,7 +338,7 @@ public sealed partial class PartsPage
             .Select(k => VehicleLamps.NameOf(k).ToLowerInvariant()).ToList();
         var said = new List<string> { from > 0 ? $"{from} lamps shine from the model's own lights." : "The model has no lights of its own: the lamps shine from its lamp glass." };
         if (off > 0) said.Add($"{off} of {_vehicle!.Title}'s lamps that the model hasn't got are off.");
-        if (none.Count > 0) said.Add($"{_vehicle!.Title} has no lamps for the model's {PartNames.List(none)}.");
+        if (none.Count > 0) said.Add($"{_vehicle!.Title} has no lamps for the model's {PartNames.List(none)}{(none.Contains(VehicleLamps.NameOf("extra").ToLowerInvariant()) ? ": an ambulance has ones that flash" : "")}.");
         if (_placeNote != null) said.Add(_placeNote);
         _lampNote = string.Join(" ", said);
         App.Log($"parts: lights: {_lampNote}");

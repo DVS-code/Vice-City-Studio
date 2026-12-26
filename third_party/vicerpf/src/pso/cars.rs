@@ -25,11 +25,16 @@ const SET: u32 = 0x6336_8D27;
 /// the text on it and what makes one up.
 const PLATE: [(&str, u32); 5] = [("styles", 0xA239_AC32), ("mounts", 0xE619_0438), ("fronts", 0x18AC_F659), ("texts", 0xA622_A940), ("controls", 0x5F2A_C772)];
 /// The slots of a body's paint, layer by layer: its colour, and the tint of its shine.
-const PAINT: [[u32; 2]; 3] = [[0xFDB5_08CB, 0xACE6_8306], [0x9685_3611, 0x7F52_0968], [0x5A3D_8325, 0x0527_1C29]];
+/// The last is no layer of the body's but the first of a cabin's four colours.
+const PAINT: [[u32; 2]; 4] = [[0xFDB5_08CB, 0xACE6_8306], [0x9685_3611, 0x7F52_0968], [0x5A3D_8325, 0x0527_1C29], [0xA00E_9BB6, 0xCEC3_14C1]];
+/// The slot of what says which of the cabin's colours its leather (piece 47) takes.
+const CABIN: u32 = 0x5968_2587;
 /// The slots of what that paint is like (satin, metallic, chrome), layer by layer.
 const FINISH: [u32; 3] = [0xC22B_0BD3, 0x1FD5_96CB, 0xDD9E_4400];
 /// What such a part puts on (a colour, a tint), each with the member that names its palette; a palette's colour; and a set of parts.
 const COLOUR_ON: (u32, u32) = (0xC328_E66E, 0xC8D2_7281);
+/// The member it is in where that one is empty: a cabin's colours, with others for some materials.
+const COLOUR_ELSE: u32 = 0x2C89_A8D2;
 const TINT_ON: (u32, u32) = (0x84F5_099B, 0xB2E1_5619);
 const PALETTE: u32 = 0xF137_9639;
 /// A shine's palette, and its colour.
@@ -205,7 +210,8 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
                     packs.entry(n).or_insert_with(|| f.hashes_of(s, 0xBF34_0AAB));
                 }
                 t if t == COLOUR_ON.0 || t == TINT_ON.0 => {
-                    puts.entry(n).or_insert(f.hash(s, if t == COLOUR_ON.0 { COLOUR_ON.1 } else { TINT_ON.1 }).unwrap_or(0));
+                    let palette = f.hash(s, if t == COLOUR_ON.0 { COLOUR_ON.1 } else { TINT_ON.1 }).filter(|p| *p != 0);
+                    puts.entry(n).or_insert(palette.or_else(|| f.hash(s, COLOUR_ELSE).filter(|_| t == COLOUR_ON.0)).unwrap_or(0));
                 }
                 PLATE_TEXT => {
                     texts.entry(n).or_insert_with(|| plate_text(&f.text(s, 0x3ACB_CE85)));
@@ -352,14 +358,19 @@ pub fn dump(lights: (&[u8], u64), common: (&[u8], u64), models: (&[u8], u64), wh
         })
         .collect();
     // the parts that say what a paint is like, by their slots
-    let finishes: Vec<Value> = FINISH.iter()
+    let finishes: Vec<Value> = FINISH.iter().chain([&CABIN])
         .map(|f| {
             let mut its: Vec<u32> = slots.iter().filter(|s| s.1 == f).map(|s| *s.0).collect();
             its.sort_unstable();
             json!([hex(*f), its.into_iter().map(hex).collect::<Vec<_>>()])
         })
         .collect();
+    // those of the recipes' parts that are a livery, or none: the first in a recipe is the one a car wears
+    let mut liveries: Vec<u32> = recipes.iter().flat_map(|r| &r.2).copied().filter(|p| slots.get(p).is_some_and(|s| super::liveries::SLOTS.iter().any(|l| l.0 == *s))).collect();
+    liveries.sort_unstable();
+    liveries.dedup();
+    // the last of them is the cabin's
     let paints = json!({ "parts": colours, "sets": sets, "finishes": finishes });
     let recipes: Vec<Value> = recipes.into_iter().map(|(n, v, p, c)| json!([hex(n), hex(v), p.into_iter().map(hex).collect::<Vec<_>>(), c])).collect();
-    Ok(json!({ "recipes": recipes, "rims": own[0], "tyres": own[1], "cars": cars, "groups": groups, "models": lamps, "options": options, "heights": heights, "lifted": lifted, "plates": plates, "paints": paints }))
+    Ok(json!({ "recipes": recipes, "rims": own[0], "tyres": own[1], "cars": cars, "groups": groups, "models": lamps, "options": options, "heights": heights, "lifted": lifted, "plates": plates, "paints": paints, "liveries": liveries.into_iter().map(hex).collect::<Vec<_>>() }))
 }

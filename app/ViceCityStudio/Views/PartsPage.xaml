@@ -256,7 +256,7 @@
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="PlateTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                         <StackPanel Spacing="4">
-                            <Border CornerRadius="6" Height="142">
+                            <Border x:Name="PlateBorder" CornerRadius="6" Height="142">
                                 <Image x:Name="PlateImage" Stretch="Fill" AutomationProperties.Name="The plate as it is now"/>
                             </Border>
                             <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Text="A likeness: the game draws its own pictures and letters on it."/>
@@ -285,6 +285,7 @@
                             <x:String>No</x:String>
                         </ComboBox>
                         <CheckBox x:Name="PlateNoFrame" Content="No frame around it" Click="PlateNoFrame_Click"/>
+                        <CheckBox x:Name="PlateLong" Content="Long, as in Europe (52 × 11 cm)" Click="PlateLong_Click"/>
                         <TextBlock x:Name="PlateNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>

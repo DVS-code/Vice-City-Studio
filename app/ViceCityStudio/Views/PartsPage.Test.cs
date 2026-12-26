@@ -339,6 +339,7 @@ public sealed partial class PartsPage
                 {
                     case "start": GameIndex.Start(); await Task.Delay(500); break;
                     case "stop": GameIndex.Stop(); break;
+                    case "later": App.Settings.ReadLater = a.Skip(2).Where(p => p.Length > 0).ToList(); break;   // index|later|people|map
                     case "done":
                         for (var begun = DateTime.UtcNow; GameIndex.Running && (DateTime.UtcNow - begun).TotalSeconds < int.Parse(a[2]);) await Task.Delay(500);
                         break;

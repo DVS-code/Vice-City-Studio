@@ -19,6 +19,7 @@ const TAG: u32 = 0xD418_625E;
 const RECORD: usize = 48;
 /// No cell, and no part.
 const NONE: u16 = 0xFFFF;
+#[cfg(test)]
 const CELL: u16 = 1;
 const OPENS: u16 = 2;
 const RIDES: u16 = 0x200;
@@ -297,7 +298,7 @@ mod tests {
             assert!(x.bones[rig].name.starts_with("seat_base_lf"), "{}", x.bones[rig].name);
             let by = |z: f32, turn: f32| Some(vec![turn.cos(), 0.0, turn.sin(), 0.0, 0.0, 1.0, 0.0, 0.0, -turn.sin(), 0.0, turn.cos(), 0.0, 0.0, z, 0.0, 1.0]);
             let rig = x.bones[rig].name.clone();
-            let moves = [("plate_r", by(0.2, 0.1)), (rig.as_str(), by(-0.08, 0.0)), ("taillight_l", by(3.0, 0.0))].map(|(b, m)| LightMove { bone: b.into(), matrix: m, off: false });
+            let moves = [("plate_r", by(0.2, 0.1)), (rig.as_str(), by(-0.08, 0.0)), ("taillight_l", by(3.0, 0.0))].map(|(b, m)| LightMove { bone: b.into(), matrix: m, off: false, size: None });
             let moved = x.moved(&moves).unwrap();
             assert!(moved[x.bones.iter().position(|b| b.name == "seat_dside_f").unwrap()].is_some());
             let n = follow(&mut x, &moved).unwrap();
@@ -348,6 +349,53 @@ mod tests {
         }
         for (k, (n, names)) in kinds {
             println!("kind {:x} part {} cell {} parent rides {}: {n} {}", k.0, k.1, k.2, k.3, names.join(" "));
+        }
+    }
+
+    /// Research: which vertices of stock vehicles are in cells of the damage cage, by level and bone, and whether the cell gives their place.
+    #[test]
+    #[ignore = "needs the game"]
+    fn what_is_in_the_cage() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let want = std::env::var("VCS_CARS").unwrap_or("dominator9,elegy".into());
+        for v in vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| want.split(',').any(|w| w == v.name)) {
+            let low = Model::open(&reader, &game, v.low.as_ref().unwrap()).unwrap();
+            let cage = Cage::find(&low.d, low.virt).unwrap();
+            let pieces: std::collections::BTreeSet<usize> = cage.piece.iter().copied().collect();
+            println!("{}: {} corners, {} cells, {} pieces", v.name, cage.corners.len(), cage.cells.len(), pieces.len());
+            for (file, x) in [("hi", v.high.as_ref()), ("mid", v.medium.as_ref())].into_iter().filter_map(|(n, e)| Some((n, Model::open(&reader, &game, e?).unwrap()))).chain([("low", low)]) {
+                for level in 0..4 {
+                    // bone, shader kind: vertices in cells, on bones, worst distance, pieces
+                    let mut on: std::collections::BTreeMap<String, (usize, usize, f32, f32, std::collections::BTreeSet<usize>)> = Default::default();
+                    for (g, _) in x.level(level) {
+                        let Ok(m) = x.mesh(g) else { continue };
+                        let Some(s) = m.stream(33).filter(|s| s.size == 8) else { continue };
+                        for v in 0..m.pos.len() {
+                            let w: [u16; 4] = std::array::from_fn(|k| u16::from_le_bytes([s.data[8 * v + 2 * k], s.data[8 * v + 2 * k + 1]]));
+                            let e = on.entry(x.bone_name(m.bone(v))).or_default();
+                            if w[0] & 0x8000 != 0 {
+                                e.1 += 1;
+                                continue;
+                            }
+                            e.0 += 1;
+                            let c = w[0] as usize;
+                            if c < cage.cells.len() {
+                                let p = cage.place(c, [w[1], w[2], w[3]].map(|t| t as f32 / 65535.0));
+                                let d = (0..3).map(|k| (p[k] - m.pos[v][k]).powi(2)).sum::<f32>().sqrt();
+                                e.2 = e.2.max(d);
+                                e.3 += d;
+                                e.4.insert(cage.piece[c]);
+                            } else {
+                                e.2 = f32::INFINITY;
+                            }
+                        }
+                    }
+                    for (b, (cell, bone, worst, sum, p)) in on {
+                        println!("{} {file} L{level} {b}: {cell} in cells, {bone} on bones; off at most {worst:.4} m, mean {:.4}; pieces {p:?}", v.name, sum / cell.max(1) as f32);
+                    }
+                }
+            }
         }
     }
 }

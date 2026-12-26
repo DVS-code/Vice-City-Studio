@@ -28,6 +28,12 @@
                         <ProgressRing x:Name="Busy" IsActive="False" Width="36" Height="36"/>
                         <TextBlock x:Name="HintText" Text="Pick a car" Foreground="White" Opacity="0.75" HorizontalAlignment="Center"/>
                     </StackPanel>
+                    <ComboBox x:Name="SeenBox" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="12" SelectedIndex="0" Visibility="Collapsed" RequestedTheme="Dark"
+                              AutomationProperties.Name="How far off the car is seen" ToolTipService.ToolTip="The game has a model of the car for each distance" SelectionChanged="Seen_SelectionChanged">
+                        <x:String>Up close</x:String>
+                        <x:String>A few metres off</x:String>
+                        <x:String>Far off</x:String>
+                    </ComboBox>
                     <Viewbox x:Name="GaugeBox" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,12,0" Width="160" Height="160" IsHitTestVisible="False" Visibility="Collapsed">
                         <local:DynoGauge x:Name="Gauge"/>
                     </Viewbox>

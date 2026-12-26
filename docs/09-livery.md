@@ -101,6 +101,14 @@ Good to know:
 ## Cars you converted
 
 The box **Model** below the list shows the car you [converted](07-cars.md) onto the one you picked, or **The game's own**.
-With a converted car, the livery is printed on its models and goes into its own mod. Saving the car again in the Part Editor
+With a converted car, the livery goes into the paint itself, in its own mod: on all the car's models, for every distance, and every
+version of the car wears it, those in traffic too. Saving the car again in the Part Editor
 prints it again. Its badges are printed the same way, so a livery of yours takes their place. A car that came from Forza with a livery of its own gets yours in its place, so the old one is gone from the preview as soon
-as you add a picture. **Remove from mod** brings it back. Not tested in the game yet.
+as you add a picture. **Remove from mod** brings it back.
+
+That needs a game car the tuning shops have liveries for (147 cars). The shops' own liveries then lie on your car as well when one is put on it there.
+On any other car, on a car [added as a new one](18-add-on-vehicles.md) and with **On the windows too**, the livery is printed over the paint as
+on the game's own cars, and shows up close.
+
+Seen in the game on one car, up close, on versions of it that spawn by themselves. How it looks from far off hasn't been checked there yet.
+A livery you built with an earlier version gets all this when you build it again.

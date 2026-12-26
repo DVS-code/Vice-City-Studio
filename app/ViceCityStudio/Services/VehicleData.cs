@@ -63,8 +63,9 @@ public static class VehiclePaint
     /// the body's three layers of paint, which names a palette: the mod gets a palette of its own with three such parts, made after the
     /// game's paint that is nearest, and the tint of that paint's shine, or the game's nearest to <paramref name="shine"/>.
     /// <paramref name="finish"/>: what every version's paint is like (<see cref="PaintCoat"/>), or null for its own.
+    /// <paramref name="cabin"/>: the colour (RRGGBB) of what is in the cabin's own, by the game's nearest.
     /// </summary>
-    public static async Task WriteAsync(string folder, VehicleChanges changes, string vehicle, string? colour, string? shine = null, string? finish = null)
+    public static async Task WriteAsync(string folder, VehicleChanges changes, string vehicle, string? colour, string? shine = null, string? finish = null, string? cabin = null)
     {
         uint of = Vehicles.Joaat(vehicle);
         var to = changes.Of(of);
@@ -76,7 +77,11 @@ public static class VehiclePaint
         // a mod saved with a finish before has it in its recipes still
         bool finished = like3 != null || data.Recipes.Any(r => r.Vehicle == of && to.Lists.TryGetValue($"{Items}[{r.Name:X8}]/{Kit}", out var l)
             && !Finishes(data, l.Now.Select(h => Convert.ToUInt32(h[2..], 16))).SetEquals(Finishes(data, r.Parts)));
-        if (colour == null && !had && !finished && !to.Values.Keys.Any(k => k.EndsWith("/" + Colour))) return;
+        bool Cabined(uint[] stock, IEnumerable<uint> now) => now.Any(p => data.PaintSlots.TryGetValue(p, out var s) && data.CabinSlots.Contains(s) && !stock.Contains(p));
+        uint[] Now(VehicleRecipe r) => to.Lists.TryGetValue($"{Items}[{r.Name:X8}]/{Kit}", out var l) ? l.Now.Select(h => Convert.ToUInt32(h[2..], 16)).ToArray() : r.Parts;
+        if (data.CabinPiece == null || data.CabinPaints.All(p => p.Tint || p.Colour == null)) cabin = null;
+        bool cabined = cabin != null || data.Recipes.Any(r => r.Vehicle == of && Cabined(r.Parts, Now(r)));
+        if (colour == null && !had && !finished && !cabined && !to.Values.Keys.Any(k => k.EndsWith("/" + Colour))) return;
         var mine = before.Select(c => Convert.ToUInt32(c.As, 16)).ToHashSet();
         var put = new Dictionary<uint, uint>();
         uint seen = 0;
@@ -109,14 +114,23 @@ public static class VehiclePaint
             if (data.Finishes.Count != 3 || like3.Parts.Where((p, i) => !data.Finishes[i].Parts.Contains(p)).Any()) throw new ToolException($"The game has no {like3.Name.ToLowerInvariant()} paint any more. A game update may have changed it.");
             for (int i = 0; i < 3; i++) put[data.Finishes[i].Slot] = like3.Parts[i];
         }
+        if (cabin != null)
+        {
+            var near = data.CabinPaints.Where(p => !p.Tint && p.Colour != null).MinBy(p => Apart(p.Colour!.Value, cabin))!;
+            put[near.Slot] = near.Part;
+            if (data.CabinPaints.Where(p => p.Tint).OrderBy(p => p.Palette == near.Palette ? 0 : 1).ThenBy(p => p.Shine is { } s ? Apart(s, cabin) : double.MaxValue).FirstOrDefault() is { } tint) put[tint.Slot] = tint.Part;
+            put[data.CabinPiece!.Value.Slot] = data.CabinPiece.Value.Part;
+        }
         foreach (var r in data.Recipes.Where(r => r.Vehicle == of))
         {
             var (at, value) = ($"{Items}[{r.Name:X8}]/{Kit}", $"{Items}[{r.Name:X8}]/{Colour}");
             to.Values.Remove(value);
             if (colour != null && seen != r.Colour) to.Values[value] = ($"{r.Colour}", $"{seen}");
             var now = to.Lists.TryGetValue(at, out var list) ? list.Now.Select(h => Convert.ToUInt32(h[2..], 16)).ToArray() : r.Parts;
-            if (colour == null && !finished && !now.Any(mine.Contains)) continue;
+            bool was = Cabined(r.Parts, now);
+            if (colour == null && !finished && cabin == null && !was && !now.Any(mine.Contains)) continue;
             now = now.Where(p => !mine.Contains(p)).ToArray();
+            if (was) now = Apply(data, r.Parts, now, new()).ToArray();
             // the finish the mod had before, unless there is another
             if (like3 == null && !Finishes(data, now).SetEquals(Finishes(data, r.Parts))) now = Apply(data, r.Parts, now, new()).ToArray();
             var parts = Apply(data, r.Parts, now, put);
@@ -247,10 +261,21 @@ public sealed class VehicleData
     /// <summary>The parts that are sets with paint in them: the parts of each, with their slots.</summary>
     public IReadOnlyDictionary<uint, (uint Part, uint Slot)[]> PaintSets { get; private init; } = new Dictionary<uint, (uint, uint)[]>();
 
+    /// <summary>The colours a cabin can have, and the tints of their shine.</summary>
+    public IReadOnlyList<BodyPaint> CabinPaints { get; private init; } = Array.Empty<BodyPaint>();
+    /// <summary>The slots of a cabin's first colour and of what takes it.</summary>
+    public IReadOnlySet<uint> CabinSlots { get; private init; } = new HashSet<uint>();
+    /// <summary>The part that gives the cabin's leather that colour, and its slot; null: the game has none.</summary>
+    public (uint Slot, uint Part)? CabinPiece { get; private init; }
+    private const uint CabinLeather = 0xF95B2EB3;
+
     /// <summary>The steps of ride height: what a part lifts the front (axle 0) or the rear (1) by, in metres.</summary>
     public IReadOnlyDictionary<uint, (int Axle, double Metres)> Heights { get; private init; } = new Dictionary<uint, (int, double)>();
     /// <summary>The vehicles whose kits have them.</summary>
     public IReadOnlySet<uint> Lifted { get; private init; } = new HashSet<uint>();
+
+    /// <summary>The recipes' parts that are a livery or stand for none.</summary>
+    public IReadOnlySet<uint> Liveries { get; private init; } = new HashSet<uint>();
 
     private static Task<VehicleData>? _one;
     private static string _of = "";
@@ -285,10 +310,15 @@ public sealed class VehicleData
         float[] Floats(JsonNode? n) => n?.AsArray().Select(v => (float)v!.GetValue<double>()).ToArray() ?? Array.Empty<float>();
         var paints = d["paints"]!["parts"]!.AsArray().Select(p => new BodyPaint(Hex(p![0]), Hex(p[1]), p[2]!.GetValue<int>(), p[3]!.GetValue<bool>(), Hex(p[4]), Hex(p[5]), p[6]?.GetValue<uint>(), p.AsArray().Count > 7 ? p[7]?.GetValue<uint>() : null)).ToList();
         var finishes = d["paints"]!["finishes"]!.AsArray().Select(f => (Slot: Hex(f![0]), Parts: (IReadOnlySet<uint>)Hashes(f[1]).ToHashSet())).ToList();
+        // the cabin's colour is listed as a fourth layer, and what gives it to the leather as a fourth finish
+        var cabin = finishes.Count > 3 ? finishes[3].Slot : 0;
         var data = new VehicleData
         {
-            Paints = paints,
-            Finishes = finishes,
+            Paints = paints.Where(p => p.Layer < 3).ToList(),
+            CabinPaints = paints.Where(p => p.Layer == 3).ToList(),
+            CabinSlots = paints.Where(p => p.Layer == 3).Select(p => p.Slot).Append(cabin).Where(s => s != 0).ToHashSet(),
+            CabinPiece = finishes.Count > 3 && finishes[3].Parts.Contains(CabinLeather) ? (cabin, CabinLeather) : null,
+            Finishes = finishes.Take(3).ToList(),
             PaintSlots = paints.Select(p => (p.Part, p.Slot)).Concat(finishes.SelectMany(f => f.Parts.Select(p => (Part: p, f.Slot)))).DistinctBy(p => p.Part).ToDictionary(p => p.Part, p => p.Slot),
             PaintSets = d["paints"]!["sets"]!.AsObject().ToDictionary(s => Hex(JsonValue.Create(s.Key)), s => s.Value!.AsArray().Select(p => (Hex(p![0]), Hex(p[1]))).ToArray()),
             Recipes = d["recipes"]!.AsArray().Select(r => new VehicleRecipe(Hex(r![0]), Hex(r[1]), Hashes(r[2]), r[3]!.GetValue<uint>())).ToList(),
@@ -296,6 +326,7 @@ public sealed class VehicleData
             Tyres = Hashes(d["tyres"]).ToHashSet(),
             Heights = d["heights"]!.AsArray().ToDictionary(h => Hex(h![0]), h => (h![1]!.GetValue<int>(), h[2]!.GetValue<double>())),
             Lifted = Hashes(d["lifted"]).ToHashSet(),
+            Liveries = Hashes(d["liveries"]).ToHashSet(),
             Plates = new(d["plates"]!["styles"]!.AsArray().Select(s => new PlateStyle(Hex(s![0]), Hashes(s[1]), s[2] is { } a ? Hex(a) : null, s[3] is { } p ? Hex(p) : null)).ToDictionary(s => s.Part),
                 Hashes(d["plates"]!["mounts"]).ToHashSet(), Hashes(d["plates"]!["fronts"]).ToHashSet(),
                 d["plates"]!["texts"]!.AsObject().ToDictionary(t => Hex(JsonValue.Create(t.Key)), t => t.Value?.GetValue<string>() ?? ""), Hashes(d["plates"]!["controls"]).ToHashSet()),

@@ -384,20 +384,7 @@ public sealed partial class PartsPage
             item.Click += (_, _) => PutInto(s, option!);
             ReplaceUpgrade.Items.Add(item);
         }
-        PutIntoButton.Visibility = option == null && _options.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        PutIntoMenu.Items.Clear();
-        if (option == null)
-            foreach (var slot in _options.GroupBy(o => o.Slot))
-            {
-                var sub = new MenuFlyoutSubItem { Text = CarOptions.SlotOf(slot.Key).Name };
-                foreach (var o in slot)
-                {
-                    var item = new MenuFlyoutItem { Text = Holds(o.Key) is { Length: > 0 } has ? $"{o.Label}: {has}" : o.Label };
-                    item.Click += (_, _) => PutInto(key, o);
-                    sub.Items.Add(item);
-                }
-                PutIntoMenu.Items.Add(sub);
-            }
+        ShowPutInto(option == null ? o => PutInto(key, o) : null);
 
         SwapButton.Visibility = all.Count > 0 && _project!.TakesOf(key) != null ? Visibility.Visible : Visibility.Collapsed;
         RemoveButton.Content = "Remove";
@@ -471,6 +458,37 @@ public sealed partial class PartsPage
 
     /// <summary>What the picker of vehicles' parts looks for first.</summary>
     private string? SlotWord() => OptionOf(_upgrade) is not { } option ? null : CarOptions.SlotOf(option.Slot) is var slot && slot == CarOptions.Other ? option.Key : slot.Name.ToLowerInvariant();
+
+    /// <summary>The menu of the vehicle's options that what is picked can go into; none without <paramref name="into"/>.</summary>
+    private void ShowPutInto(Action<CarOption>? into)
+    {
+        PutIntoButton.Visibility = into != null && _options.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PutIntoMenu.Items.Clear();
+        if (into == null) return;
+        foreach (var slot in _options.GroupBy(o => o.Slot))
+        {
+            var sub = new MenuFlyoutSubItem { Text = CarOptions.SlotOf(slot.Key).Name };
+            foreach (var o in slot)
+            {
+                var item = new MenuFlyoutItem { Text = Holds(o.Key) is { Length: > 0 } has ? $"{o.Label}: {has}" : o.Label };
+                item.Click += (_, _) => into(o);
+                sub.Items.Add(item);
+            }
+            PutIntoMenu.Items.Add(sub);
+        }
+    }
+
+    /// <summary>One of a GTA V car's extras goes off the car and into an option.</summary>
+    private void PutExtraInto(string unit, CarOption option)
+    {
+        if (_project == null || Held) return;
+        _project.FitExtra(unit, option);
+        FillBones();
+        _selection.Clear();
+        ViewBar.SelectedItem = UpgradesItem;
+        Edited();
+        Picked(option.Slot, option.Key);
+    }
 
     private void PutInto(string spare, CarOption option)
     {
@@ -610,6 +628,7 @@ public sealed partial class PartsPage
             case "bare": Wear(Option(a[2]).Slot, null); break;
             case "put": PutInto(_upgrade!, Option(a[2])); break;
             case "swap": Swap_Click(this, null!); break;
+            case "extra": PutExtraInto(a[2], Option(a[3])); break;   // upgrades | extra | extra_1 | <option>
             case "reset": ResetUpgrade(); break;
             case "remove": RemoveSelected(); break;
             case "hides": SetHides(a[2] == "auto" ? null : a[2].Split(',', StringSplitOptions.RemoveEmptyEntries)); break;

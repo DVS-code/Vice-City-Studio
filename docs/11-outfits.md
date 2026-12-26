@@ -6,6 +6,8 @@ Changes what characters wear, with clothes of the game or your own.
 2. Under **Wearing**, pick a piece and **Change** it, **Take off** or give it other colours. **Add** puts on another piece. Shoes, trousers, hats and gloves take the place of what is worn; a top goes over it.
 3. **Save**, then **Install in game**.
 
+The lists show a picture of each garment, and of each colour it comes in.
+
 **Worn in the game as** has the colours and patterns the game itself uses for the piece. **Colours** sets your own.
 
 **Wear in every outfit** puts a piece into all outfits of the character.
@@ -15,8 +17,8 @@ A piece you **Take off** leaves its place empty: when the character puts on that
 ## Your own clothes
 
 - **Forza Horizon 6…** lists the clothes of your own copy of the game.
-- **GTA V or FiveM clothes…** lists the clothes of a folder or a `.zip` (`.ydd` with its `.ytd` beside it), with their colours. Locked ones (asset escrow) can't be read. This has only been tried with clothes made for the test.
-- **Model file** takes a `.glb`, `.gltf` or `.obj`, or a `.zip` with one, from Blender or the web. Pick what it is: a top, trousers, shoes and so on.
+- **GTA V or FiveM clothes…** lists the clothes of a folder, or with **File…** those of a pack as you downloaded it: `.zip`, `.rar`, `.7z` or `.oiv` (`.ydd` with its `.ytd` beside it). They come with their colours. Packs for GTA V's story mode, with the clothes inside an `.rpf`, can't be read: look for the FiveM version. Locked ones (asset escrow) can't be read. This has only been tried with clothes made for the test.
+- **Model file** takes a `.glb`, `.gltf` or `.obj`, or a `.zip` with one, from Blender or the web. Pick what it is: a top, trousers, shoes, a hat, glasses, a mask, a necklace, a bracelet or watch and so on.
 
 A **Full outfit** can be a whole character, such as one from the [Character Converter](12-character-converter.md). If it has a head, hands or feet of its own, the character's own and what is worn there come off. They stay in the list under **Wearing**: **Reset** brings one back.
 
@@ -52,6 +54,9 @@ The pictures are saved in the mod, with it, as new pictures of their own: no pic
 
 - Your own clothes replace a model of the game. Everyone who wears that model gets the new one, not only your character. Pick a piece that few people wear.
 - A model made for a body in a similar pose, arms down or a little out, fits best.
+- Folds and shine come along when the model has pictures for them (normal and roughness maps).
+- While someone wears a mask, the game takes their hat and glasses off.
+- Under a wide top, such as a hoodie, a bit of the shorts can show at the lower back.
 - The clothes move with the body but don't flutter like the game's loose ones.
 - The game colours clothes by up to eight materials, with no picture of their colours. Your own clothes get the colours of their textures that way, triangle by triangle. To keep the texture itself, tick **Keep its own picture**. For a logo or a photo, use **Picture layers**.
 - An outfit you changed is seen when the character wears it. To put it on from a [script](09-scripts.md), right-click it in the list and copy its id: `player.outfit("3ba7edf3")`.

@@ -44,6 +44,7 @@ const STATE_COLOUR: usize = 4;
 const STATE_MODEL: usize = 8;
 const STATE_PICTURE: usize = 16;
 const STATE_MORE: usize = 40;
+const STATE_HIDES: usize = 88;
 const OUTFIT_LINKS: usize = 56;
 const LAYOUT: [(u32, u32, usize); 4] = [(ITEM, 0x17d8_961c, 88), (STATE, 0xb57e_21fe, 184), (OUTFIT, 0xc82a_0f7c, 80), (LINK, 0xbd6f_225b, 8)];
 
@@ -113,7 +114,16 @@ pub struct State {
     pub colour: u32,
     pub model: u64,
     pub picture: u64,
+    /// what it hides of others who wear it over them: (layer, a bit for each region of that layer's meshes)
+    pub hides: Vec<(u32, [u8; 32])>,
 }
+
+/// The layer of heads, teeth and the caps of eyes.
+pub const HEAD_LAYER: u32 = 0xC318_70ED;
+/// The layers of the bodies: trunk, arms and hands; the hair on them; hips, legs and feet.
+pub const UPPER_LAYER: u32 = 0xB4D9_D470;
+pub const BODY_HAIR_LAYER: u32 = 0xD23C_8F39;
+pub const LOWER_LAYER: u32 = 0xE062_2B84;
 
 #[derive(Debug, Clone)]
 pub struct Item {
@@ -401,7 +411,13 @@ impl Kit {
                 if let Some((s, n)) = self.array((at.0, at.1 + ITEM_STATES))? {
                     for k in 0..n {
                         let b = self.bytes((s.0, s.1 + 184 * k), 184)?;
-                        states.push(State { name: u32_at(b, 0)?, colour: u32_at(b, STATE_COLOUR)?, model: u64_at(b, STATE_MODEL)?, picture: u64_at(b, STATE_PICTURE)? });
+                        let mut hides = Vec::new();
+                        if let Some((h, n)) = self.map((s.0, s.1 + 184 * k + STATE_HIDES))? {
+                            for c in self.bytes(h, 36 * n)?.chunks_exact(36) {
+                                hides.push((u32_at(c, 0)?, le(c, 4)?));
+                            }
+                        }
+                        states.push(State { hides, name: u32_at(b, 0)?, colour: u32_at(b, STATE_COLOUR)?, model: u64_at(b, STATE_MODEL)?, picture: u64_at(b, STATE_PICTURE)? });
                     }
                 }
                 let mut tags = BTreeMap::new();
@@ -685,6 +701,50 @@ impl Kit {
                 kit.write((at.0, at.1 + STATE_MORE), &[0; 24]);
             }
         })
+    }
+
+    /// Item `id` hides these regions of the layers named, and no others of them. What says so is mostly an item it is a variant of, which
+    /// others are too: it gets copies of those of its own. A list of regions with none in it is what some of the game's hats have. A layer
+    /// of which it says nothing stays so.
+    pub fn hide(&mut self, id: u32, regions: &[(u32, [u8; 32])]) -> Result<()> {
+        let hides = |i: &Item| i.states.iter().flat_map(|s| &s.hides).any(|h| regions.iter().any(|r| h.0 == r.0 && h.1 != r.1));
+        let items: HashMap<u32, Item> = self.items()?.into_iter().map(|i| (i.id, i)).collect();
+        let mut line = vec![items.get(&id).with_context(|| format!("no item {id:08x}"))?.clone()];
+        while let Some(up) = items.get(&line[line.len() - 1].parent).filter(|i| line.iter().all(|l| l.id != i.id)) {
+            line.push(up.clone());
+        }
+        let Some(last) = line.iter().rposition(hides) else { return Ok(()) };
+        let stock = self.clone();
+        let name = |i: &Item| sixng_core::meta7a::joaat(&format!("vcs hides {:08x} {regions:x?}", i.id));
+        for up in line[1..=last].iter().filter(|i| !items.contains_key(&name(i))) {
+            let mut bytes = self.bring(&stock, ITEM, up.at, 1, 0)?;
+            put(&mut bytes, 0, &name(up).to_le_bytes());
+            self.grow(self.used(0), ITEM, 88, &bytes)?;
+        }
+        for (k, was) in line[..=last].iter().enumerate() {
+            let own = if k == 0 { id } else { name(was) };
+            if k < last {
+                let at = self.item(own)?.at;
+                self.write((at.0, at.1 + ITEM_PARENT), &name(&line[k + 1]).to_le_bytes());
+            }
+            let mut lists = Vec::new();
+            let at = self.item(own)?.at;
+            if let Some((from, n)) = self.array((at.0, at.1 + ITEM_STATES))? {
+                for i in 0..n {
+                    lists.extend(self.map((from.0, from.1 + 184 * i + STATE_HIDES))?);
+                }
+            }
+            for (from, n) in lists {
+                for i in 0..n {
+                    let at = (from.0, from.1 + 36 * i);
+                    let layer = u32_at(self.bytes(at, 4)?, 0)?;
+                    if let Some(r) = regions.iter().find(|r| r.0 == layer) {
+                        self.write((at.0, at.1 + 4), &r.1);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn each_state(&mut self, id: u32, set: impl Fn(&mut Kit, At)) -> Result<()> {

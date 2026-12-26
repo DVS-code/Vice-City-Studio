@@ -26,6 +26,7 @@ use crate::shine::Shine;
 
 mod cut;
 mod driver;
+mod holes;
 mod plate;
 mod room;
 pub(crate) mod wheels;
@@ -794,9 +795,9 @@ pub struct Options {
 /// "livery": printed with the material's own picture (it needs UVs and a base colour texture, or it goes as paint).
 /// The lamps become glass on the lamps of the game car, which light up (`lamp_of`). "gauges": where the game draws the car's
 /// dials (its UVs say which each is: parts/dials.rs).
-pub const FINISHES: [&str; 24] = [
+pub const FINISHES: [&str; 25] = [
     "paint", "glass", "headlight", "taillight", "brakelight", "indicator", "marker", "reverselight", "foglight", "platelight", "metal", "chrome", "darkmetal", "enginemetal",
-    "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "livery", "gauges", "none",
+    "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "cabin", "livery", "gauges", "none",
 ];
 
 /// The finishes that are lamps.
@@ -975,6 +976,9 @@ fn finish(p: &Part) -> &'static str {
     if p.material == "Gauges" && p.uv.is_some() {
         return "gauges";
     }
+    if p.material == crate::fivem::CABIN {
+        return "cabin";
+    }
     let ws: Vec<String> = words(&p.material).into_iter().chain(words(&p.name)).collect();
     let has = |list: &[&str]| ws.iter().any(|w| list.iter().any(|s| w.contains(s)));
     match p.kind {
@@ -1105,6 +1109,14 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         l.at = std::array::from_fn(|a| l.at[a] + l.to[a] * d);
     }
     let fitted: Vec<Part> = std::mem::take(&mut f.parts).into_iter().chain(more).collect();
+    // under a hand's breadth is a seam or the edge of a trim
+    let holes: Vec<holes::Hole> = holes::find(&fitted, opt).into_iter().filter(|h| h.size >= 60.0).take(12).collect();
+    if let Some(h) = holes.first() {
+        let more = if holes.len() == 1 { "in one place".to_owned() } else { format!("in {} places, the largest", holes.len()) };
+        f.fit.warnings.push(format!("One can see through the car {more} at the {}.", holes::place(h.at, own)));
+    }
+    // the colour of most of what is in the cabin's own
+    let cabin = fitted.iter().filter(|p| opt.finish_of(p) == "cabin").filter_map(|p| Some((p.idx.len(), p.colour?.0))).max_by_key(|c| c.0).map(|c| screen_hex(c.1));
     for p in fitted.iter().filter(|p| p.kind != Kind::Wheel && opt.finish_of(p) != "none") {
         let mut look = opt.finish_of(p);
         if look == "livery" {
@@ -1224,7 +1236,17 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         list.push(json!({ "name": name.strip_prefix(&of).unwrap_or(&name), "file": file, "finish": look, "on": on, "triangles": triangles, "unit": unit, "upgrade": upgrade, "loose": loose }));
     }
     let lights: Vec<Value> = f.lights.iter().map(|l| json!({ "kind": l.kind, "at": to_gltf(l.at), "to": to_gltf(l.to), "colour": l.colour, "count": l.count })).collect();
-    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit, "cuts": cuts, "seats": seats, "driver": driver::told(&driver, own_wheel.as_deref()), "behind": behind, "glassTurned": turned }))
+    Ok(json!({ "parts": list, "lights": lights, "forza": told, "model": f.model, "orientation": f.orientation, "modelWheels": f.wheels, "donorWheels": donor.wheels, "fit": f.fit, "cuts": cuts, "seats": seats, "holes": holes, "driver": driver::told(&driver, own_wheel.as_deref()), "behind": behind, "glassTurned": turned, "cabin": cabin }))
+}
+
+/// A linear colour as RRGGBB on the screen.
+pub(crate) fn screen_hex(c: [f32; 4]) -> String {
+    format!("{:02X}{:02X}{:02X}", screen_byte(c[0]), screen_byte(c[1]), screen_byte(c[2]))
+}
+
+/// A linear colour's part as a picture has it.
+pub(crate) fn screen_byte(v: f32) -> u8 {
+    ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// How near the model is to a donor (`wheels`: the centres of its wheel bones, `body`: its box): 0 is the same.
@@ -1234,19 +1256,50 @@ pub struct Measures {
     pub track: f32,
     pub length: f32,
     pub roof: f32,
+    /// doors on each side, 1 or 2, where that is known
+    pub doors: Option<usize>,
+    /// whether tail or brake lamps open with the boot, where that is known
+    pub lid_lamps: Option<bool>,
+}
+
+/// What a donor with another number of doors, or without lamps on its lid, counts as in [`Measures::off`]: rear doors that
+/// stay shut are worse than a tenth of the wheelbase, lamps can be put on a lid.
+const OTHER_DOORS: f32 = 0.12;
+const OTHER_LID: f32 = 0.04;
+
+/// The doors on a side of a model, by the names and places of its parts: none named, none known.
+fn doors_of(parts: &[Part], wheelbase: f32) -> Option<usize> {
+    let mut mids: Vec<f32> = Vec::new();
+    for p in parts.iter().filter(|p| words(&p.name).iter().any(|w| w.starts_with("door"))) {
+        let Some(b) = bbox(p.pos.iter()) else { continue };
+        // a panel on one side: no handle, and no pair of doors in one part
+        if b.0[0] * b.1[0] > 0.0 && b.0[0] < 0.0 && b.1[1] - b.0[1] > 0.2 * wheelbase {
+            mids.push((b.0[1] + b.1[1]) / 2.0);
+        }
+    }
+    let (lo, hi) = mids.iter().fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+    (!mids.is_empty()).then_some(if hi - lo > 0.2 * wheelbase { 2 } else { 1 })
+}
+
+/// Whether lamps of a model open with its boot, by the names of its parts: no boot of its own, not known.
+fn lamps_on_lid(parts: &[Part]) -> Option<bool> {
+    let has = |p: &Part, list: &[&str]| words(&p.name).iter().chain(&words(&p.material)).any(|w| list.iter().any(|s| w.starts_with(s)));
+    let lid: Vec<&Part> = parts.iter().filter(|p| words(&p.name).iter().any(|w| ["trunk", "tailgate", "hatch", "bootlid", "boot"].iter().any(|s| w.starts_with(s)))).collect();
+    (!lid.is_empty()).then(|| lid.iter().any(|p| has(p, &["taillight", "taillamp", "brakelight", "tail", "brake", "light", "lamp"])))
 }
 
 impl Measures {
     pub fn of(wheels: [[f32; 3]; 4], body: ([f32; 3], [f32; 3])) -> Self {
         let w = wheels.map(|centre| Wheel { centre, radius: 0.0 });
-        Measures { wheelbase: wheelbase(&w), track: track(&w), length: body.1[1] - body.0[1], roof: body.1[2] - centre(&w)[2] }
+        Measures { wheelbase: wheelbase(&w), track: track(&w), length: body.1[1] - body.0[1], roof: body.1[2] - centre(&w)[2], doors: None, lid_lamps: None }
     }
     /// The model's own, in its file's units.
     pub fn of_model(model: &Path) -> Result<Self> {
         let f = load_and_fit(model, None, &Options { fit: None, yaw: None, finishes: HashMap::new() })?;
         let w = f.wheels.context("its wheels were not found: no part is named wheel, tyre or rim")?;
         let body = bbox(f.parts.iter().filter(|p| p.kind != Kind::Wheel).flat_map(|p| p.pos.iter())).context("the model is only wheels")?;
-        Ok(Self::of(w.map(|w| w.centre), body))
+        let x = Self::of(w.map(|w| w.centre), body);
+        Ok(Measures { doors: doors_of(&f.parts, x.wheelbase), lid_lamps: lamps_on_lid(&f.parts), ..x })
     }
     /// The model may be in any unit, so shapes are compared: everything by the wheelbase, which then counts by itself
     /// when the unit is metres.
@@ -1255,6 +1308,8 @@ impl Measures {
         let k = if (1.5..6.5).contains(&k) { 1.0 } else { self.wheelbase / k };
         let off = |a: f32, b: f32| (a / (b * k).max(1e-6) - 1.0).abs();
         off(self.wheelbase, model.wheelbase) + off(self.track, model.track) + 0.5 * off(self.length, model.length) + off(self.roof, model.roof)
+            + if self.doors.zip(model.doors).is_some_and(|(a, b)| a != b) { OTHER_DOORS } else { 0.0 }
+            + if self.lid_lamps == Some(false) && model.lid_lamps == Some(true) { OTHER_LID } else { 0.0 }
     }
 }
 
@@ -1409,7 +1464,7 @@ mod tests {
         assert_eq!(opt.finish_of(&part("Chrome")), "paint");
         assert_eq!(opt.finish_of(&part("Floor")), "none");
         assert_eq!(opt.finish_of(&part("Rubber_seal")), "rubber");
-        assert!(FINISHES.contains(&"none") && FINISHES.iter().all(|f| *f == "none" || ["paint", "glass", "metal", "chrome", "darkmetal", "enginemetal", "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "livery", "gauges"].contains(f) || is_lamp(f)));
+        assert!(FINISHES.contains(&"none") && FINISHES.iter().all(|f| *f == "none" || ["paint", "glass", "metal", "chrome", "darkmetal", "enginemetal", "enginepaint", "rubber", "plastic", "softtrim", "leather", "fabric", "carpet", "cabin", "livery", "gauges"].contains(f) || is_lamp(f)));
     }
 
     /// What of a Forza car belongs to an upgrade comes back from the .glb as it was told, and isn't on the car.

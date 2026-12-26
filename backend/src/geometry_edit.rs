@@ -537,6 +537,8 @@ pub(crate) struct Prim {
     pub(crate) material: Option<String>,
     /// its material's number in the file
     pub(crate) material_index: Option<usize>,
+    /// its material's colour, linear, where that is one colour or the file says what it is on the whole
+    pub(crate) colour: Option<[f32; 4]>,
     pub(crate) mesh: Option<String>,
     pub(crate) positions: Vec<[f32; 3]>,
     pub(crate) normals: Option<Vec<[f32; 3]>>,
@@ -582,7 +584,7 @@ fn node_matrix(n: &serde_json::Value) -> M4 {
 
 /// The meshes a glTF shows, each with the matrix of its node. A mesh on a skeleton is already in its place: the
 /// format says its node's own matrix doesn't count.
-fn placed_meshes(json: &serde_json::Value) -> Result<Vec<(usize, Option<M4>)>> {
+pub(crate) fn placed_meshes(json: &serde_json::Value) -> Result<Vec<(usize, Option<M4>)>> {
     let empty = Vec::new();
     let nodes = json["nodes"].as_array().unwrap_or(&empty);
     let mut child = vec![false; nodes.len()];
@@ -614,7 +616,7 @@ fn placed_meshes(json: &serde_json::Value) -> Result<Vec<(usize, Option<M4>)>> {
 impl Prim {
     /// A primitive of these places and triangles, without names, normals or UVs.
     pub(crate) fn plain(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Self {
-        Self { from: (0, 0), piece: None, material: None, mesh: None, positions, normals: None, uvs: None, indices, uvs_at: None, material_index: None }
+        Self { from: (0, 0), piece: None, material: None, mesh: None, positions, normals: None, uvs: None, indices, uvs_at: None, material_index: None, colour: None }
     }
 
     /// Moves it as its node says (a matrix in the glTF's axes).
@@ -767,6 +769,11 @@ pub(crate) fn read_glb(bytes: &[u8]) -> Result<Vec<Prim>> {
                 piece: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).and_then(piece_named),
                 material: p["material"].as_u64().and_then(|m| json["materials"][m as usize]["name"].as_str()).map(String::from),
                 material_index: p["material"].as_u64().map(|m| m as usize),
+                colour: p["material"].as_u64().and_then(|m| {
+                    let m = &json["materials"][m as usize];
+                    let of = |c: &serde_json::Value| serde_json::from_value::<[f32; 4]>(c.clone()).ok();
+                    of(&m["extras"]["colour"]).or_else(|| picture.is_null().then(|| of(&m["pbrMetallicRoughness"]["baseColorFactor"]))?)
+                }),
                 mesh: json["meshes"][mesh]["name"].as_str().map(String::from),
                 positions,
                 indices,
@@ -1263,6 +1270,8 @@ pub(crate) struct GeomMesh {
     /// a vertex's number for the vehicle's paints (the last byte of its first colour), where it is not the nearest
     /// old vertex's; may be shorter than `pos`
     pub(crate) paint: Vec<Option<u8>>,
+    /// its place on UV set 29, the grain of a vehicle's materials, where it is not the nearest old vertex's; none, or one for each of `pos`
+    pub(crate) grain: Vec<[f32; 2]>,
 }
 
 impl Layout {
@@ -1344,9 +1353,18 @@ pub(crate) fn write_mesh(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize
         if let Some(Some(p)) = m.paint.get(i) {
             new.set_paint(v, *p);
         }
+        if let Some(t) = m.grain.get(i) {
+            new.set_uv(v, *t, 29..=29);
+        }
     }
     new.idx = m.idx.iter().map(|i| i + old as u32).collect();
-    if !fresh.is_empty() && m.uv.iter().any(Option::is_some) {
+    if !m.grain.is_empty() {
+        // the thinnest triangles can still be less than a step wide there
+        new.open_flat(29, 2.0 / 8192.0);
+        new.remake_tangents(old..new.pos.len());
+    } else if !fresh.is_empty() {
+        // also where the file has no UVs: with a normal of its own, the tangent of the point it was copied from can lie along it, and the
+        // game's light goes black all around where that is drawn (0.7.0: the pitch-black shade of cars with rims of their own)
         let mut made = new.clone();
         made.remake_tangents(old..new.pos.len());
         for v in fresh {
@@ -1434,6 +1452,7 @@ fn lighter(m: &GeomMesh, triangles: usize, vertices: usize) -> GeomMesh {
         nrm: keep.iter().map(|&v| m.nrm.get(v).copied().flatten()).collect(),
         uv: keep.iter().map(|&v| m.uv.get(v).copied().flatten()).collect(),
         idx,
+        grain: Vec::new(),
         paint: Vec::new(),
     }
 }
@@ -1502,13 +1521,11 @@ fn write_worn(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize, m: &GeomM
     Ok(w.meshlets)
 }
 
-/// Leaves geometry `bi` drawing nothing: one meshlet holding one degenerate triangle on its first vertex (which
-/// keeps its place and streams).
+/// Leaves geometry `bi` drawing nothing to see: one meshlet with one tiny triangle at its first vertex.
 pub(crate) fn clear_geometry(d: &mut Vec<u8>, virt: usize, l: &mut Layout, bi: usize) -> std::result::Result<(), String> {
     let g = l.buffers[bi].g;
     let mut m = mesh_store::read(d, virt, g).map_err(|e| format!("{e:#}"))?;
-    m.idx = vec![0, 0, 0];
-    m.compact();
+    m.empty();
     mesh_store::write(d, virt, g, &m).map_err(|e| format!("{e:#}"))?;
     l.refresh(d, virt, bi);
     Ok(())
@@ -2064,7 +2081,7 @@ mod tests {
             { "children": [0], "translation": [1.0, 0.0, 0.0] } ] });
         let placed = placed_meshes(&json).unwrap();
         assert_eq!(placed.len(), 1);
-        let mut p = Prim { from: (0, 0), piece: None, material: None, material_index: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![] };
+        let mut p = Prim { from: (0, 0), piece: None, material: None, material_index: None, colour: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![] };
         p.place(&placed[0].1.unwrap());
         // the glTF's (1, 0, 0) turns to (0, 0, -1), in the game's axes (0, 1, 0)
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
@@ -2075,7 +2092,7 @@ mod tests {
     #[test]
     fn mirrored_meshes_keep_their_outside() {
         let json = serde_json::json!({ "nodes": [{ "mesh": 0, "scale": [-1.0, 1.0, 1.0] }] });
-        let mut p = Prim { from: (0, 0), piece: None, material: None, material_index: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![0, 1, 2] };
+        let mut p = Prim { from: (0, 0), piece: None, material: None, material_index: None, colour: None, mesh: None, positions: vec![[1.0, 0.0, 0.0]], normals: Some(vec![[1.0, 0.0, 0.0]]), uvs: None, uvs_at: None, indices: vec![0, 1, 2] };
         p.place(&placed_meshes(&json).unwrap()[0].1.unwrap());
         assert_eq!((p.positions[0], p.normals.unwrap()[0], p.indices), ([-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], vec![0, 2, 1]));
     }
@@ -2083,7 +2100,7 @@ mod tests {
     #[test]
     fn islands_weld_seams() {
         let p = |x: f32| [x, 0.0, 0.0];
-        let p = Prim { from: (0, 0), piece: None, material: None, material_index: None, mesh: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, uvs_at: None, indices: (0..9).collect() };
+        let p = Prim { from: (0, 0), piece: None, material: None, material_index: None, colour: None, mesh: None, positions: vec![p(0.0), p(1.0), p(2.0), p(2.0), p(3.0), p(4.0), p(7.0), p(8.0), p(9.0)], normals: None, uvs: None, uvs_at: None, indices: (0..9).collect() };
         assert_eq!(p.islands(), vec![vec![0, 1], vec![2]]);
     }
 

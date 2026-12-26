@@ -60,4 +60,6 @@ An archive that is a file of its own is rebuilt with 1 MiB of room after its TOC
 
 An install, uninstall or redeploy stops before it builds anything when a running game has one of the archives open. See `in_the_way` in `src/mods.rs`.
 
+An install puts the true count of vertices into a mod's models (`recount` in `src/model.rs`): files Vice City Studio wrote up to 0.7.0 have the old mesh's, and the game's light went black around them.
+
 Its `.github` folder is left out.

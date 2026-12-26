@@ -397,8 +397,22 @@ public sealed partial class OutfitsPage : Page
         LookGrid.ItemsSource = looks.Count < 2 ? null : looks.Select(l =>
         {
             bool worn = Worn(l) && row.Now!.Colour == null && row.Now.Colours == null;
-            return Swatch(Paint(l.Colour, l.Colours), 28, worn, l.Colour ?? "As it is", b => Put(row, AsWorn(garment!, l)));
+            var button = Swatch(Paint(l.Colour, l.Colours), 44, worn, l.Colour ?? "As it is", b => Put(row, AsWorn(garment!, l)));
+            button.Loaded += async (_, _) => { if (await GarmentPictures.GetAsync(garment!.Model, l) is { } file) button.Content = Picture(file); };
+            return button;
         }).ToList();
+    }
+
+    private static Image Picture(string file) => new() { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(file)) { DecodePixelWidth = 96 }, Stretch = Stretch.Uniform };
+
+    /// <summary>The picture of the garment in a row of the list, once the row is in view.</summary>
+    private static async void Garment_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if ((args.ItemContainer.ContentTemplateRoot as Grid)?.Children[0] is not Image image) return;
+        image.Source = null;
+        if (args.InRecycleQueue || args.Item is not Garment { Looks.Count: > 0 } g) return;
+        image.Tag = g;
+        if (await GarmentPictures.GetAsync(g.Model, g.Looks[0]) is { } file && image.Tag == g) image.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(file)) { DecodePixelWidth = 96 };
     }
 
     private static double Hue(string? colour)
@@ -604,6 +618,7 @@ public sealed partial class OutfitsPage : Page
         var search = new AutoSuggestBox { PlaceholderText = "Search", QueryIcon = new SymbolIcon(Symbol.Find) };
         var list = new ListView { Height = 440, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = OutfitTemplate };
         var none = new TextBlock { Text = "Nothing is called that", Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        list.ContainerContentChanging += Garment_ContainerContentChanging;
         bool filling = false;
         var slot = row;
         // each one clicked is put on what was worn when this was opened, not on what the one before took off
@@ -645,23 +660,27 @@ public sealed partial class OutfitsPage : Page
     }
 
     private static readonly DataTemplate OutfitTemplate = (DataTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
-        "<DataTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><StackPanel Padding=\"0,5\">" +
-        "<TextBlock Text=\"{Binding Label}\" TextTrimming=\"CharacterEllipsis\"/><TextBlock Text=\"{Binding Detail}\" FontSize=\"12\" Opacity=\"0.6\" TextTrimming=\"CharacterEllipsis\"/></StackPanel></DataTemplate>");
+        "<DataTemplate xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"><Grid ColumnSpacing=\"10\" Padding=\"0,3\">" +
+        "<Grid.ColumnDefinitions><ColumnDefinition Width=\"48\"/><ColumnDefinition/></Grid.ColumnDefinitions><Image Width=\"48\" Height=\"48\"/>" +
+        "<StackPanel Grid.Column=\"1\" VerticalAlignment=\"Center\"><TextBlock Text=\"{Binding Label}\" TextTrimming=\"CharacterEllipsis\"/><TextBlock Text=\"{Binding Detail}\" FontSize=\"12\" Opacity=\"0.6\" TextTrimming=\"CharacterEllipsis\"/></StackPanel></Grid></DataTemplate>");
 
     // ---------- clothes from outside the game ----------
 
-    private static readonly string[] OwnSlots = { "top", "outer", "bottom", "feet", "full", "hat", "gloves" };
+    private static readonly string[] OwnSlots = { "top", "outer", "bottom", "feet", "full", "hat", "gloves", "shades", "mask", "neck", "bracelet" };
+
+    /// <summary>Whether a piece of the game's is of a kind own ones are of: glasses and masks have several names there.</summary>
+    private static bool Is(string slot, string own) => slot == own || own switch { "shades" => slot.StartsWith("shades") || slot.StartsWith("specs") || slot.StartsWith("goggles"), "mask" or "neck" or "bracelet" => slot.StartsWith(own) && !slot.StartsWith("neckwear"), _ => false };
 
     private async void Forza_Click(object sender, RoutedEventArgs e)
     {
-        var slot = Selected?.Slot is { } s && OwnSlots.Contains(s) ? s : "top";
+        var slot = OwnSlots.FirstOrDefault(s => Selected is { } p && Is(p.Slot, s)) ?? "top";
         if (await new ForzaGarmentDialog(Category(slot), _wardrobe?.Fit?.StartsWith('f') == true).PickAsync() is { } g)
             await AddOwnAsync(g.Path, g.Title, OwnSlots.First(x => Category(x) == g.Category));
     }
 
     private async void GtaV_Click(object sender, RoutedEventArgs e)
     {
-        var slot = Selected?.Slot is { } s && OwnSlots.Contains(s) ? s : "top";
+        var slot = OwnSlots.FirstOrDefault(s => Selected is { } p && Is(p.Slot, s)) ?? "top";
         if (await new ForzaGarmentDialog(Category(slot), _wardrobe?.Fit?.StartsWith('f') == true, Category).PickAsync() is { } g)
             await AddOwnAsync(g.Path, g.Title, OwnSlots.First(x => Category(x) == g.Category));
     }
@@ -684,11 +703,11 @@ public sealed partial class OutfitsPage : Page
         Busy($"Reading {title}…");
         try
         {
-            var places = (await Outfits.PlacesAsync(fit, Busy)).Where(g => g.Slot == slot && _edits.Replacing(g.Model) == null && _edits.Printed(g.Model) == null).ToList();
+            var places = (await Outfits.PlacesAsync(fit, Busy)).Where(g => Is(g.Slot, slot) && _edits.Replacing(g.Model) == null && _edits.Printed(g.Model) == null).ToList();
             if (places.Count == 0) throw new ToolException($"{person.Title} has no {Title(slot).ToLowerInvariant()} in the game that this could take the place of.");
-            var row = Worn(outfit).FirstOrDefault(r => r.Slot == slot);
+            var row = Worn(outfit).FirstOrDefault(r => Is(r.Slot, slot));
             var target = Best(places, row?.Now?.Model ?? row?.Stock?.Model, fit);
-            var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = slot, Replaces = target.Model, KeepPicture = true };
+            var own = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = title, Slot = target.Slot, Replaces = target.Model, KeepPicture = true };
             Outfits.SetSource(own.Id, file);
             Busy($"Converting {title}…");
             var made = await Outfits.MakeAsync(own, false, Busy);
@@ -722,7 +741,9 @@ public sealed partial class OutfitsPage : Page
         static string Cut(string model) => model.Split('_').SkipWhile(w => !(w.Length == 3 && w.All(char.IsAsciiDigit))).Skip(1).FirstOrDefault() ?? "";
         var want = like == null ? Array.Empty<string>() : Lengths(like);
         var most = places.Max(g => Outfits.Room(fit, g.Model));
-        return places.OrderBy(g => g.Model.StartsWith("cs_") || g.Model.StartsWith("player_") ? 1 : 0)
+        return places.OrderBy(g => g.Model.StartsWith("goggles") && like?.StartsWith("goggles") != true ? 1 : 0)
+            .ThenBy(g => g.Model.StartsWith("cs_") || g.Model.StartsWith("player_") ? 1 : 0)
+            .ThenBy(g => most > 400 && Outfits.Room(fit, g.Model) < 400 ? 1 : 0)   // some glasses are a hundred triangles
             .ThenBy(g => new[] { "short", "mid", "long", "roll" }.Any(w => want.Contains(w) != Lengths(g.Model).Contains(w)) ? 1 : 0)
             .ThenBy(g => g.Model.Contains("_hu_") ? 1 : 0)   // a hood over the head
             .ThenBy(g => like == null || Word(g.Model) == Word(like) ? 0 : 1)
@@ -767,7 +788,7 @@ public sealed partial class OutfitsPage : Page
         }
         try
         {
-            var places = (await Outfits.PlacesAsync(fit, null)).Where(g => g.Slot == own.Slot).OrderBy(g => g.Label).ToList();
+            var places = (await Outfits.PlacesAsync(fit, null)).Where(g => g.Slot == own.Slot || OwnSlots.Any(s => Is(g.Slot, s) && Is(own.Slot, s))).OrderBy(g => g.Label).ToList();
             if (_edits.Garment(Selected?.Now?.Garment)?.Id != own.Id) return;
             _filling = true;
             if (!_ownPlaces.SequenceEqual(places))

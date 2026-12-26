@@ -87,13 +87,17 @@ public static class ModActions
         return new DirectoryInfo(modFolder).Name;
     }
 
+    /// <summary>Why a mod's scripts can't be installed whatever happens, or null.</summary>
+    public static string? Refused(string modFolder) =>
+        Any(modFolder) && NameOf(modFolder) is var name && !ModInstaller.IsValidName(name) ? $"\"{name}\" has scripts, and a mod with scripts needs a name of letters, numbers, - or _." : null;
+
     /// <summary>Brings the mod's actions and scripts to the mod loader, in place of those it had; what its scripts saved stays.</summary>
     public static void Install(string modFolder)
     {
         var name = NameOf(modFolder);
         if (!ModInstaller.IsValidName(name))
         {
-            if (Any(modFolder)) throw new IOException($"The scripts of \"{name}\" were not installed: a mod with scripts needs a name of letters, numbers, - or _.");
+            if (Refused(modFolder) is { } refused) throw new IOException(refused);
             return;
         }
         var to = Installed(name);

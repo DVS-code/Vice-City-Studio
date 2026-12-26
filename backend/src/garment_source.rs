@@ -116,6 +116,49 @@ impl Picture {
     }
 }
 
+/// What a surface has besides its colours: its folds and seams (a bump map) and where it shines.
+#[derive(Clone, Default)]
+pub struct Relief {
+    pub bump: Option<Rc<Picture>>,
+    /// the bump map's green points down its picture, as the game's does; glTF's points up
+    pub down: bool,
+    pub depth: f32,
+    /// a picture with the roughness in its green and the metal in its blue
+    pub shine: Option<Rc<Picture>>,
+    pub rough: f32,
+    pub metal: f32,
+}
+
+impl Relief {
+    /// How far a place leans to the right and down its picture.
+    pub fn lean(&self, uv: [f32; 2]) -> [f32; 2] {
+        let Some(c) = self.bump.as_ref().and_then(|b| b.sharp(uv)) else { return [0.0; 2] };
+        let of = |v: f32| if (v - 127.5).abs() < 1.0 { 0.0 } else { (v / 127.5 - 1.0) * self.depth };
+        [of(c[0]), if self.down { of(c[1]) } else { -of(c[1]) }]
+    }
+
+    /// Its metal and its roughness at a place, 0 to 1.
+    pub fn shine(&self, uv: [f32; 2]) -> [f32; 2] {
+        let c = self.shine.as_ref().and_then(|p| p.sharp(uv)).unwrap_or([255.0; 3]);
+        [c[2] / 255.0 * self.metal, c[1] / 255.0 * self.rough]
+    }
+}
+
+/// A picture taken as a bump map, unless it is none: most of one is flat. Which way its green points is told by the picture itself where
+/// that is clear, for a surface has no curl; else it is as its kind of file has it (`down`).
+pub fn bump(p: Rc<Picture>, down: bool, depth: f32) -> Option<Relief> {
+    let of = |x: usize, y: usize| { let c = p.rgb[y * p.w + x]; [c[0] as f32 / 127.5 - 1.0, c[1] as f32 / 127.5 - 1.0] };
+    let n = (p.w * p.h) as f32;
+    let mean = (0..p.w * p.h).map(|i| of(i % p.w, i / p.w)).fold([0.0; 2], |a, c| [a[0] + c[0] / n, a[1] + c[1] / n]);
+    if p.w < 4 || p.h < 4 || mean.iter().any(|m| m.abs() > 0.2) {
+        return None;
+    }
+    let curl = |s: f32| (0..(p.w - 1) * (p.h - 1)).map(|i| { let (x, y) = (i % (p.w - 1), i / (p.w - 1)); let (a, r, d) = (of(x, y), of(x + 1, y), of(x, y + 1)); (d[0] - a[0] - s * (r[1] - a[1])).abs() }).sum::<f32>();
+    let (as_down, as_up) = (curl(1.0), curl(-1.0));
+    let down = if as_down < 0.8 * as_up { true } else if as_up < 0.8 * as_down { false } else { down };
+    Some(Relief { bump: Some(p), down, depth, shine: None, rough: 0.84, metal: 0.0 })
+}
+
 #[derive(Default)]
 pub struct Part {
     pub name: String,
@@ -130,6 +173,10 @@ pub struct Part {
     /// sRGB; with a picture, what it is seen through
     pub colour: [u8; 3],
     pub picture: Option<Rc<Picture>>,
+    /// laid by the same UVs
+    pub relief: Option<Rc<Relief>>,
+    /// the floor or wall it was pictured before: no part of the garment, but it keeps its number, which projects have
+    pub behind: bool,
 }
 
 pub struct Bone {
@@ -173,8 +220,43 @@ pub fn read(path: &Path) -> Result<Source> {
             p.nrm = smooth_normals(&p.pos, &p.idx);
         }
         face_out(p);
+        dark_glass(p);
     }
+    find_backdrop(&mut s);
     Ok(s)
+}
+
+/// Lenses are clear in their file and cloth in the game's garments: they are shown as dark ones, not as white.
+fn dark_glass(p: &mut Part) {
+    let name = p.material.to_lowercase();
+    let is = |word: &str| name.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w == word);
+    if ["lens", "lenses", "glass"].into_iter().any(is) && p.picture.as_ref().is_none_or(|_| p.idx.len() < 6000) {
+        (p.colour, p.picture) = ([22, 24, 27], None);
+    }
+}
+
+/// Finds the floor or wall a picture of the garment was made before: more than three times as large as all else, of fewer triangles, and
+/// flat or of very few. It would tell the garment's size.
+fn find_backdrop(s: &mut Source) {
+    let size = |ps: &mut dyn Iterator<Item = &[f32; 3]>| {
+        let (lo, hi) = ps.fold(([f32::MAX; 3], [f32::MIN; 3]), |(a, b), p| (std::array::from_fn(|k| a[k].min(p[k])), std::array::from_fn(|k| b[k].max(p[k]))));
+        let d: [f32; 3] = std::array::from_fn(|k| hi[k] - lo[k]);
+        (d.into_iter().fold(0.0, f32::max), d.into_iter().fold(f32::MAX, f32::min))
+    };
+    let mut left: Vec<usize> = (0..s.parts.len()).collect();
+    while left.len() > 1 && s.arms.is_empty() {
+        let own: Vec<(f32, f32)> = left.iter().map(|&i| size(&mut s.parts[i].pos.iter())).collect();
+        let k = (0..own.len()).max_by(|&a, &b| own[a].0.total_cmp(&own[b].0)).unwrap_or(0);
+        let most = left.remove(k);
+        let rest = size(&mut left.iter().flat_map(|&i| &s.parts[i].pos)).0;
+        let others: usize = left.iter().map(|&i| s.parts[i].idx.len()).sum();
+        let p = &mut s.parts[most];
+        let plain = p.idx.len() < 3 * 200 || own[k].1 < own[k].0 * 0.05;
+        if own[k].0 <= 3.0 * rest || !plain || !p.skin.is_empty() || p.idx.len() >= others.min(3 * 5000) {
+            break;
+        }
+        p.behind = true;
+    }
 }
 
 /// Below this alpha (of 255) nothing is seen of what is drawn see-through.
@@ -394,6 +476,18 @@ fn read_gltf(path: &Path) -> Result<Source> {
                 gltf::material::AlphaMode::Blend => FAINT,
             };
             part.picture = texture.and_then(|t| picture(t.texture().source().index(), least)).filter(|_| !part.uv.is_empty());
+            if !part.uv.is_empty() {
+                let folds = p.material().normal_texture().filter(|t| t.tex_coord() == set);
+                let mut relief = folds.and_then(|t| Some((picture(t.texture().source().index(), 0)?, t.scale()))).and_then(|(b, k)| bump(b, false, k));
+                // one that says nothing has 1 for both, which no cloth is
+                let (rough, metal) = (pbr.roughness_factor(), pbr.metallic_factor());
+                let shine = pbr.metallic_roughness_texture().filter(|t| t.tex_coord() == set).and_then(|t| picture(t.texture().source().index(), 0));
+                if shine.is_some() || (rough, metal) != (1.0, 1.0) && (rough < 0.6 || metal > 0.3) {
+                    let r = relief.get_or_insert_with(Relief::default);
+                    (r.shine, r.rough, r.metal) = (shine, rough, metal);
+                }
+                part.relief = relief.map(Rc::new);
+            }
             leave_out_clear(&mut part);
 
             let weights: Option<Vec<Vec<(u16, f32)>>> = skin.as_ref().and_then(|joints| {
@@ -507,8 +601,12 @@ fn read_forza(path: &Path, bytes: &[u8]) -> Result<Source> {
     let parts = g
         .parts
         .into_iter()
-        .map(|p| (p.diffuse.as_deref().and_then(&mut picture).filter(|_| !p.uv.is_empty()), p))
-        .map(|(picture, p)| Part {
+        .map(|p| {
+            let mut of = |n: &Option<String>| n.as_deref().and_then(&mut picture).filter(|_| !p.uv.is_empty());
+            (of(&p.diffuse), of(&p.bump).and_then(|b| bump(b, true, 1.0)).map(Rc::new), p)
+        })
+        .map(|(picture, relief, p)| Part {
+            relief,
             colour: if picture.is_some() { [255; 3] } else { grey(&p.material) },
             picture,
             name: p.name,
@@ -518,6 +616,7 @@ fn read_forza(path: &Path, bytes: &[u8]) -> Result<Source> {
             uv: p.uv,
             idx: p.idx,
             skin: p.skin,
+            behind: false,
         })
         .collect();
     let bones = g.bones.into_iter().map(|(name, parent, at)| Bone { name, parent: usize::try_from(parent).ok(), at: turn(at) }).collect();
@@ -540,6 +639,55 @@ mod tests {
         }
         p.idx = (0..4u32).flat_map(|i| (0..2u32).flat_map(move |j| { let v = i * 3 + j; [v, v + 3, v + 1, v + 1, v + 3, v + 4] })).collect();
         p
+    }
+
+    fn square(size: f32) -> Part {
+        Part { pos: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, size, 0.0], [size, size, 0.0]], idx: vec![0, 1, 2, 1, 3, 2], ..Part::default() }
+    }
+
+    #[test]
+    fn a_backdrop_is_no_part_of_the_garment() {
+        let s = Source { parts: vec![square(0.6), square(4.0), square(0.7)], ..Source::default() };
+        let behind = |mut s: Source| { find_backdrop(&mut s); s.parts.iter().map(|p| p.behind).collect::<Vec<_>>() };
+        assert_eq!(behind(s), [false, true, false], "the parts keep their numbers");
+        assert_eq!(behind(Source { parts: vec![square(0.3), square(0.7)], ..Source::default() }), [false; 2], "a shirt and its pocket");
+        assert_eq!(behind(Source { parts: vec![square(0.1), square(0.7)], ..Source::default() }), [false; 2], "a shirt and a small patch");
+        // a chain of 300 triangles with a finer pendant
+        let many = |size: f32, n: usize, deep: f32| {
+            let mut p = square(size);
+            p.pos.push([0.0, 0.0, deep]);
+            p.idx = [0, 1, 4].repeat(n);
+            p
+        };
+        assert_eq!(behind(Source { parts: vec![many(0.5, 300, 0.4), many(0.05, 900, 0.01)], ..Source::default() }), [false; 2], "a chain and its pendant");
+        assert_eq!(behind(Source { parts: vec![many(5.0, 300, 0.0), many(0.7, 900, 0.2)], ..Source::default() }), [true, false], "a fine floor");
+    }
+
+    #[test]
+    fn a_bump_map_says_which_way_its_green_points() {
+        // a bowl: its height falls to the middle, so it leans away from there
+        let of = |down: bool| {
+            let px: Vec<u8> = (0..32 * 32).flat_map(|i| {
+                let (x, y) = ((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5);
+                let c = |v: f32| (127.5 + v * 6.0) as u8;
+                [c(x), c(if down { y } else { -y }), 255, 255]
+            }).collect();
+            // a wave rather than a bowl has more than one sum that fits; both must be told apart
+            Rc::new(Picture::new(32, 32, &px))
+        };
+        // a bowl's cross terms are 0 either way, so what the kind of file has is kept
+        assert!(bump(of(true), true, 1.0).unwrap().down);
+        let waves = |down: bool| {
+            let px: Vec<u8> = (0..64 * 64).flat_map(|i| {
+                let s = ((i % 64 + i / 64) as f32 * 0.4).cos();
+                let c = |v: f32| (127.5 + v * 80.0) as u8;
+                [c(s), c(if down { s } else { -s }), 255, 255]
+            }).collect();
+            Rc::new(Picture::new(64, 64, &px))
+        };
+        assert!(bump(waves(true), false, 1.0).unwrap().down);
+        assert!(!bump(waves(false), true, 1.0).unwrap().down);
+        assert!(bump(Rc::new(Picture::new(8, 8, &[40; 256])), true, 1.0).is_none(), "a dark picture is no bump map");
     }
 
     #[test]

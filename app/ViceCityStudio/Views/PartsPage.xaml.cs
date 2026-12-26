@@ -239,6 +239,7 @@ public sealed partial class PartsPage : Page
         _pendingEngine = null;
         var wheels = await FitWheelsAsync(vehicle, car.Value.Car.Stance);
         var rims = await PutRimsAsync(vehicle, car.Value.Car.OwnWheel);
+        if (rims && car.Value.Car.OwnTyre) await PutTyreAsync(vehicle, car.Value.Car.OwnWheel!);
         if (OnWheels) await ShowViewAsync(); else await ShowWheelsAsync();
         // the tabs say it in full
         var tabs = new[] { _upgradeNote == null ? null : "Upgrades", _lampNote == null ? null : "Lights and places" }.OfType<string>().ToList();
@@ -288,8 +289,12 @@ public sealed partial class PartsPage : Page
                 App.Log("parts: the converted car's own rims: no rim of the game is free");
                 return false;
             }
-            await wheels.ImportAsync(wheel, slot, false, t => BusyText.Text = t, Path.Combine(App.Settings.WorkFolder, "parts", "rims", vehicle.Name));
-            wheels.Set(vehicle.Name, wheels.LookOf(vehicle.Name) with { Rim = slot.Part });
+            var (_, _, colours) = await wheels.ImportAsync(wheel, slot, false, t => BusyText.Text = t, Path.Combine(App.Settings.WorkFolder, "parts", "rims", vehicle.Name));
+            var look = wheels.LookOf(vehicle.Name) with { Rim = slot.Part };
+            for (int l = 0; l < colours.Length; l++)
+                if (colours[l] is { } colour && catalog.Near(l, colour) is { } near)
+                    look = look.WithPaint(l, near.Part, (wheels.FinishOf(vehicle.Name, l) ?? catalog.Finishes[0]).Parts[l]);
+            wheels.Set(vehicle.Name, look);
             return true;
         }
         catch (Exception ex)
@@ -297,6 +302,39 @@ public sealed partial class PartsPage : Page
             // the car is right without
             App.Log($"parts: the rims of the converted car: {ex.Message}");
             return false;
+        }
+        finally
+        {
+            SetBusy(null);
+        }
+    }
+
+    /// <summary>Puts a converted car's own tyre on, in the place of the one the fewest vehicles of the game have: there is none that no
+    /// vehicle has, so those get it too.</summary>
+    private async Task PutTyreAsync(VehicleInfo vehicle, string wheel)
+    {
+        SetBusy("Putting its own tyres on…");
+        try
+        {
+            var wheels = await CarWheels.LiveAsync();
+            var catalog = wheels.Catalog;
+            var like = catalog.ModelParts.GetValueOrDefault(wheels.TyreOf(vehicle.Name) ?? 0) ?? catalog.Models.First(m => m.Tyre && m.Family == "car");
+            // the same car converted again: its tyre goes into its own place
+            var before = wheels.Imported.FirstOrDefault(i => i.Tyre && i.From == Path.GetFileName(wheel))?.Model;
+            var slot = catalog.Fitting(like).FirstOrDefault(m => m.Model == before) ?? wheels.FreeSlot(like);
+            if (slot == null)
+            {
+                App.Log("parts: the converted car's own tyre: no tyre of the game can be replaced");
+                return;
+            }
+            await wheels.ImportAsync(wheel, slot, false, t => BusyText.Text = t, Path.Combine(App.Settings.WorkFolder, "parts", "tyres", vehicle.Name));
+            wheels.Set(vehicle.Name, wheels.LookOf(vehicle.Name) with { Tyre = slot.Part });
+            App.Log($"parts: the converted car's own tyre is {slot.Model}, which {wheels.VehiclesWith(slot.Model).Count(v => v != Vehicles.Joaat(vehicle.Name))} other vehicles have");
+        }
+        catch (Exception ex)
+        {
+            // the car is right without
+            App.Log($"parts: the tyre of the converted car: {ex.Message}");
         }
         finally
         {
@@ -343,6 +381,7 @@ public sealed partial class PartsPage : Page
             // what isn't on the car is read when it is fitted
             if ((await ShapesAsync(assigned.Select(a => a.Part).Where(p => p.OnCar))).FirstOrDefault().Wrong is { } bad) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(bad);
             project.Forza = converted.Told?.DeepClone();
+            project.Cabin = converted.Cabin;
             var added = assigned.Select(a => a.Part).ToList();
             // the suspension stays; the gas struts that hold the game car's hood and trunk up go with them
             project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner") && !IsLidStrut(p.Bone),
@@ -1201,7 +1240,8 @@ public sealed partial class PartsPage : Page
         PosePanel.Visibility = p != null ? Visibility.Visible : Visibility.Collapsed;
         if (upgrade == null)
         {
-            PutIntoButton.Visibility = ReplaceUpgrade.Visibility = Visibility.Collapsed;
+            ShowPutInto(p != null && !OnLights && PartProject.IsExtra(p) ? o => PutExtraInto(p.Unit!, o) : null);
+            ReplaceUpgrade.Visibility = Visibility.Collapsed;
             RemoveButton.IsEnabled = ResetButton.IsEnabled = true;
             ResetButton.Content = "Reset";
         }
@@ -1231,7 +1271,8 @@ public sealed partial class PartsPage : Page
         }
         bool light = Selected.Any(x => x.Light);
         foreach (var b in new UIElement[] { DuplicateButton, FlipButton, KeepShape, SX, SY, SZ, SizeText }) b.Visibility = light ? Visibility.Collapsed : Visibility.Visible;
-        if (upgrade == null) ReplaceButton.Visibility = DuplicateButton.Visibility;
+        // the two are in one place
+        if (upgrade == null) ReplaceButton.Visibility = PutIntoButton.Visibility == Visibility.Visible ? Visibility.Collapsed : DuplicateButton.Visibility;
         Grid.SetColumn(OtherSideButton, light ? 0 : 1);
         Grid.SetColumnSpan(OtherSideButton, light ? 2 : 1);
         OtherSideButton.Content = light ? "Mirror to other side" : "Copy to other side";
@@ -1783,7 +1824,7 @@ public sealed partial class PartsPage : Page
                 Progress(line);
             }
 
-            if (await ModInstaller.InstallAsync(folder, InstallProgress) is { } wrong) Result(InfoBarSeverity.Error, "Not installed", wrong);
+            if (await ModInstaller.InstallAsync(folder, InstallProgress) is { } wrong) Result(InfoBarSeverity.Error, ModInstaller.Failed(wrong), wrong);
             else await CheckedAsync(InfoBarSeverity.Success, "Installed", addOn != null ? $"Start the game and spawn {addOn}." : "Start the game and find the vehicle.");
         }
         catch (Exception ex)
@@ -1867,7 +1908,17 @@ public sealed partial class PartsPage : Page
             var said = EditMod.Said;
             EditMod.Said = line => Progress($"Building… {line}");
             Vehicles.PartsBuilt built;
-            try { built = await Vehicles.BuildPartsAsync(plan, build); }
+            try
+            {
+                try { built = await Vehicles.BuildPartsAsync(plan, build); }
+                catch (Exception ex) when (Vehicles.FailedPart(ex) != null)
+                {
+                    App.Log($"parts: save: {ex}");
+                    if (!await App.ConfirmAsync("Save without this part?", Vehicles.FailedPart(ex)!, "Save without it")) throw;
+                    plan["leaveOut"] = true;
+                    built = await Vehicles.BuildPartsAsync(plan, build);
+                }
+            }
             finally { EditMod.Said = said; }
             var notes = built.Notes;
             if (addOn != null)
@@ -1890,7 +1941,7 @@ public sealed partial class PartsPage : Page
                 project.Parts.Where(p => project.IsConverted && !p.IsStock && p.OnCar && !p.Hidden).Select(p => p.Bone).ToHashSet());
             await CarOptions.WriteFittedAsync(changes, project.Vehicle, project.AlwaysOn());
             await Plates.WriteAsync(build, changes, project.Vehicle, project.Plate, PlatePlaces().Any(p => p.Bone == "plate_r"), PlatePlaces().Any(p => p.Bone == "plate_f"));
-            await VehiclePaint.WriteAsync(build, changes, project.Vehicle, project.Colour, project.Shine, project.Coat);
+            await VehiclePaint.WriteAsync(build, changes, project.Vehicle, project.Colour, project.Shine, project.Coat, project.Cabin);
             await changes.SaveAsync();
             _engineSaid = null;
             if (_engine != null || again)
@@ -2025,6 +2076,7 @@ public sealed partial class PartsPage : Page
             SetAddOn(PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), PartProject.TitleOf(Path.Combine(folder, PartProject.FileName)));
             CleanCheck.IsChecked = PartProject.CleanOf(Path.Combine(folder, PartProject.FileName));
             (_project!.Colour, _project.Shine, _project.Coat) = PartProject.ColourOf(Path.Combine(folder, PartProject.FileName));
+            _project.Cabin = PartProject.CabinOf(Path.Combine(folder, PartProject.FileName));
             ShowPaint();
             if (_project != null) _project.SeatsDown = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);

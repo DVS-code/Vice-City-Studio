@@ -950,6 +950,25 @@ impl Cover {
     }
 }
 
+/// Writes a changed model (`before`: how long it was) to `at` with the names of the pictures it uses: those it had before (`uses`) that it
+/// still names, and `picture`. Returns its size.
+fn save(x: Model, uses: Vec<u64>, before: usize, picture: Option<u64>, at: &Path) -> Result<usize> {
+    let old = x.virt;
+    let (mut d, grown) = ms::open(ms::finish(x.d, old, before));
+    // what the model used before and still does (a converted car's own livery is on the shader this one took)
+    let virt = grown.unwrap_or(old);
+    let still: Vec<u64> = uses.into_iter().filter(|u| Some(*u) != picture && d[..virt].chunks_exact(8).any(|c| c == u.to_le_bytes())).collect();
+    for u in still.into_iter().chain(picture) {
+        d.extend_from_slice(b"VCSDEP\0\0");
+        d.extend_from_slice(&u.to_le_bytes());
+    }
+    d.extend_from_slice(b"VCSVIRT\0");
+    d.extend_from_slice(&(virt as u64).to_le_bytes());
+    std::fs::create_dir_all(at.parent().context("no folder to write to")?)?;
+    std::fs::write(at, &d).with_context(|| format!("writing {}", at.display()))?;
+    Ok(d.len())
+}
+
 /// Prints the plan's picture on the car: writes its models, with the livery in them, under `out` at their entry
 /// paths, and the picture (at the texture's size, with the patch) to `texture_out`.
 pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Value> {
@@ -1116,24 +1135,12 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
         }
         let l = crate::geometry_edit::layout(&x.d, x.virt)?;
         crate::geometry_edit::grow_bounds(&mut x.d, &l);
-        let d = ms::finish(x.d, x.virt, before);
-        let (mut d, grown) = ms::open(d);
-        // what the model used before and still does (a converted car's own livery is on the shader this one took)
-        let virt = grown.unwrap_or(x.virt);
-        let still: Vec<u64> = uses.into_iter().filter(|u| *u != hash && d[..virt].chunks_exact(8).any(|c| c == u.to_le_bytes())).collect();
-        for u in still.into_iter().chain([hash]) {
-            d.extend_from_slice(b"VCSDEP\0\0");
-            d.extend_from_slice(&u.to_le_bytes());
-        }
-        d.extend_from_slice(b"VCSVIRT\0");
-        d.extend_from_slice(&(grown.unwrap_or(x.virt) as u64).to_le_bytes());
         let at = match plan.own.get(entry) {
             Some(o) => o.out.clone(),
             None => entry.split(['/', '\\']).fold(out.to_path_buf(), |p, s| p.join(s)),
         };
-        std::fs::create_dir_all(at.parent().unwrap())?;
-        std::fs::write(&at, &d).with_context(|| format!("writing {}", at.display()))?;
-        done.push(json!({ "entry": entry, "out": at, "levels": levels, "pictureSlots": pointed, "bytes": d.len() }));
+        let bytes = save(x, uses, before, Some(hash), &at)?;
+        done.push(json!({ "entry": entry, "out": at, "levels": levels, "pictureSlots": pointed, "bytes": bytes }));
     }
     // the models that carry it: the game draws the most detailed one only right under the camera (lv10), the middle
     // one even 4 m away (lv9), so a livery on the first alone is hardly seen
@@ -1167,6 +1174,9 @@ fn mask_of(cover: f32) -> image::Rgba<u8> {
 pub fn wrap(reader: &Reader, game: &Path, plan: &Plan, picture: &Path, mask: &Path) -> Result<Value> {
     ensure!(plan.layers.iter().any(|l| l.enabled), "the livery has no pictures");
     let entry = plan.entries.first().context("no models")?;
+    if !plan.own.is_empty() {
+        return wrap_own(reader, game, plan, picture, mask);
+    }
     let (x, _) = Model::open_from(reader, game, entry, None)?;
     let (f, meshes) = (frame(&x)?, meshes_of(&x, 0)?);
     // twice as fine as the texture, as a view's place in it is about as large as the panel's in the layout
@@ -1183,6 +1193,136 @@ pub fn wrap(reader: &Reader, game: &Path, plan: &Plan, picture: &Path, mask: &Pa
         i.save(p).with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(json!({ "picture": picture, "mask": mask, "panels": w.panels, "shown": shown, "shared": w.shared }))
+}
+
+/// The same for a converted car, whose paint is in no layout: its models get one, the livery's own five views (`in_paint`), so the
+/// picture is the views' as it is.
+fn wrap_own(reader: &Reader, game: &Path, plan: &Plan, picture: &Path, mask: &Path) -> Result<Value> {
+    let from = |entry: &str| plan.own.get(entry).map(|o| o.from.as_path());
+    let f = frame(&Model::open_from(reader, game, &plan.entries[0], from(&plan.entries[0]))?.0)?;
+    let views = compose(&f, &plan.layers, plan.size)?;
+    let shown = views.pixels().filter(|p| p[3] > 127).count();
+    ensure!(shown > 0, "none of the pictures is on the car's paint");
+    let texels = views.pixels().map(|p| Some(p.0.map(|c| c as f32))).collect();
+    let (img, on) = print(texels, plan.size as usize);
+    let (mut ready, mut on_paint) = (Vec::new(), 0);
+    let entries = || plan.entries.iter().filter_map(|e| Some((e, plan.own.get(e)?)));
+    for (entry, own) in entries() {
+        let (mut x, uses) = Model::open_from(reader, game, entry, Some(&own.from))?;
+        let before = x.d.len();
+        let levels = in_paint(&mut x, &f).with_context(|| entry.clone())?;
+        on_paint += levels.iter().map(|l| l["added"].as_u64().unwrap_or(0)).sum::<u64>();
+        ready.push((x, uses, before, levels));
+    }
+    // nothing of the mod changes until it is sure to work
+    ensure!(on_paint > 0, "the car's paint has no place for a livery");
+    for (p, i) in [(picture, &img), (mask, &on)] {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        i.save(p).with_context(|| format!("writing {}", p.display()))?;
+    }
+    let mut done = Vec::new();
+    for ((entry, own), (x, uses, before, levels)) in entries().zip(ready) {
+        let bytes = save(x, uses, before, None, &own.out)?;
+        done.push(json!({ "entry": entry, "out": own.out, "levels": levels, "bytes": bytes }));
+    }
+    Ok(json!({ "picture": picture, "mask": mask, "panels": (plan.size as usize).pow(2), "shown": shown, "shared": 0.0, "entries": done, "added": on_paint }))
+}
+
+/// The number of a point of paint whose livery a shop's look prints (the last byte of stream 25), and of one that takes none.
+const ON_ZONE: u8 = 0;
+const NO_ZONE: u8 = 63;
+
+/// Lays a converted car's paint out for a shop's livery at every distance: each painted triangle that one of the five views sees gets that
+/// view's place on UV set 30, and the number that takes a livery; the rest of the paint takes none. Where two views meet the corners are doubled.
+fn in_paint(x: &mut Model, f: &Frame) -> Result<Vec<Value>> {
+    let mut levels = Vec::new();
+    for level in 0..4 {
+        let meshes = meshes_of(x, level)?;
+        let tris = painted(x, level, &meshes, false);
+        if tris.is_empty() {
+            continue;
+        }
+        let depth = Depth::of(f, &in_views(f, &tris, &meshes));
+        let mut views: HashMap<usize, HashMap<[u32; 3], Option<usize>>> = HashMap::new();
+        let mut hidden = 0;
+        for (g, t) in &tris {
+            let m = &meshes[g];
+            let on = views.entry(*g).or_default();
+            let k = f.view_of(faces(m, *t));
+            let seen = k.filter(|&k| depth.sees(f, k, &t.map(|v| m.pos[v as usize])));
+            hidden += (k.is_some() && seen.is_none()) as usize;
+            on.insert(*t, seen);
+        }
+        let (mut added, mut skipped) = (0, 0);
+        for (g, on) in views {
+            let mut m = meshes[&g].clone();
+            if m.uv_at(0, WRAP_UV).is_none() || !m.streams.iter().any(|s| s.slot == 25 && s.size == 4) {
+                skipped += on.len();
+                continue;
+            }
+            let print = lay_views(&mut m, &on);
+            for (v, k) in print.at.iter().enumerate() {
+                let Some(k) = k else { continue };
+                if let Some(k) = k {
+                    let uv = f.uv(*k, m.pos[v]);
+                    m.set_uv(v, uv, WRAP_UV..=WRAP_UV);
+                }
+                if let Some(s) = m.streams.iter_mut().find(|s| s.slot == 25 && s.size == 4) {
+                    s.data[4 * v + 3] = if k.is_some() { ON_ZONE } else { NO_ZONE };
+                }
+            }
+            (added, skipped) = (added + print.added, skipped + print.skipped);
+            ms::write(&mut x.d, x.virt, x.l.buffers[g].g, &m).with_context(|| format!("geometry {g}"))?;
+        }
+        levels.push(json!({ "level": level, "added": added, "skipped": skipped, "hidden": hidden }));
+    }
+    Ok(levels)
+}
+
+/// What a point of a mesh is for: no paint, paint that no view sees, or a view's paint.
+type On = Option<Option<usize>>;
+
+struct Laid {
+    at: Vec<On>,
+    added: usize,
+    skipped: usize,
+}
+
+/// Gives the paint of each view (`on`: the painted triangles) corners of its own in `m`: a point that two of them share is doubled.
+fn lay_views(m: &mut Mesh, on: &HashMap<[u32; 3], Option<usize>>) -> Laid {
+    let mut at: Vec<Option<On>> = vec![None; m.pos.len()];
+    let mut more: HashMap<(u32, On), u32> = HashMap::new();
+    let (mut added, mut skipped) = (0, 0);
+    let mut idx = std::mem::take(&mut m.idx);
+    for t in idx.chunks_exact_mut(3) {
+        let way: On = on.get(&[t[0], t[1], t[2]]).copied();
+        let new = t.iter().filter(|&&v| at[v as usize].is_some_and(|a| a != way) && !more.contains_key(&(v, way))).count();
+        if m.pos.len() + new > ms::MAX_VERTICES {
+            // no room: it goes as its corners do
+            skipped += way.flatten().is_some() as usize;
+            for v in t {
+                at[*v as usize].get_or_insert(way);
+            }
+            continue;
+        }
+        added += way.flatten().is_some() as usize;
+        for v in t {
+            match at[*v as usize] {
+                None => at[*v as usize] = Some(way),
+                Some(a) if a == way => {}
+                _ => {
+                    *v = *more.entry((*v, way)).or_insert_with(|| {
+                        at.push(Some(way));
+                        m.push_copy(*v as usize, m.pos[*v as usize])
+                    })
+                }
+            }
+        }
+    }
+    m.idx = idx;
+    Laid { at: at.into_iter().map(Option::flatten).collect(), added, skipped }
 }
 
 /// Where on the car each texel of its livery layout is.
@@ -1241,16 +1381,22 @@ impl Wrap {
         let shown = texels.iter().flatten().filter(|c| c[3] > 127.0).count();
         // past the edges of the panels: what is next to them
         spread(&mut texels, n, (BLEED * n / 2048).max(2));
-        let mask = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| mask_of(texels[y as usize * n + x as usize].map_or(0.0, |c| c[3] / 255.0)));
-        // the colour where nothing shows: that of the picture beside it, or its edge would be dark
-        let mut colours: Vec<Option<[f32; 4]>> = texels.into_iter().map(|c| c.filter(|c| c[3] > 0.5)).collect();
-        spread(&mut colours, n, (BLEED * n / 2048).max(2));
-        let img = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| {
-            let c = colours[y as usize * n + x as usize].unwrap_or([0.0; 4]);
-            image::Rgba([c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, 255])
-        });
+        let (img, mask) = print(texels, n);
         (img, mask, shown)
     }
+}
+
+/// The picture and the mask of a shop's livery whose layout (`n` square) has `texels` on it.
+fn print(texels: Vec<Option<[f32; 4]>>, n: usize) -> (image::RgbaImage, image::RgbaImage) {
+    let mask = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| mask_of(texels[y as usize * n + x as usize].map_or(0.0, |c| c[3] / 255.0)));
+    // the colour where nothing shows: that of the picture beside it, or its edge would be dark
+    let mut colours: Vec<Option<[f32; 4]>> = texels.into_iter().map(|c| c.filter(|c| c[3] > 0.5)).collect();
+    spread(&mut colours, n, (BLEED * n / 2048).max(2));
+    let img = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| {
+        let c = colours[y as usize * n + x as usize].unwrap_or([0.0; 4]);
+        image::Rgba([c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, 255])
+    });
+    (img, mask)
 }
 
 /// Gives the empty cells beside full ones the mean of those, `by` times.
@@ -1451,6 +1597,20 @@ mod tests {
         assert_eq!([19, 20].map(|x| mask.get_pixel(x, 13)[0]), [255, 188]);
         assert_eq!(img.get_pixel(21, 13).0, [200, 10, 20, 255], "the colour goes on where the picture ends, so its edge isn't dark");
         assert_eq!(mask.get_pixel(60, 60)[0], 188);
+    }
+
+    /// Where two views' paint meets each has its own corner, and what isn't paint keeps the ones it had.
+    #[test]
+    fn two_views_of_the_paint_share_no_corner() {
+        let stream = crate::mesh_store::Stream { slot: 25, size: 4, format: 0, data: (0..5).flat_map(|v| [v, 0, 0, 155]).collect() };
+        let mut m = Mesh { pos: (0..5).map(|v| [v as f32, 0.0, 0.0]).collect(), idx: vec![0, 1, 2, 1, 2, 3, 2, 3, 4], streams: vec![stream], follows: None };
+        let laid = lay_views(&mut m, &HashMap::from([([0, 1, 2], Some(0)), ([1, 2, 3], Some(2))]));
+        assert_eq!((laid.added, laid.skipped, m.pos.len()), (2, 0, 9));
+        for (t, want) in m.idx.chunks_exact(3).zip([Some(Some(0)), Some(Some(2)), None]) {
+            assert!(t.iter().all(|&v| laid.at[v as usize] == want), "{t:?}");
+        }
+        // the copies are where their first ones are
+        assert_eq!(m.idx.iter().map(|&v| m.pos[v as usize][0] as u32).collect::<Vec<_>>(), [0, 1, 2, 1, 2, 3, 2, 3, 4]);
     }
 
     #[test]

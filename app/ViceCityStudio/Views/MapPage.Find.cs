@@ -249,8 +249,10 @@ public sealed partial class MapPage
         if (edit is not { Own: { } file, Deleted: false } || model is not { IsNothing: false })
         {
             LossBar.IsOpen = UnitBar.IsOpen = false;
+            SolidPick.Visibility = Visibility.Collapsed;
             return;
         }
+        ShowSolid(file);
         var (lo, hi) = model.Box;
         var size = (hi - lo) * new Vector3(new Vector3(edit.Now.M11, edit.Now.M12, edit.Now.M13).Length(), new Vector3(edit.Now.M21, edit.Now.M22, edit.Now.M23).Length(), new Vector3(edit.Now.M31, edit.Now.M32, edit.Now.M33).Length());
         var unit = OwnModels.Unit(size);
@@ -269,6 +271,30 @@ public sealed partial class MapPage
             LossBar.IsOpen = loss != null;
         }
         catch (Exception ex) when (ex is ToolException or IOException) { App.Log($"map: own model {file}: {ex.Message}"); }
+    }
+
+    /// <summary>What the own model is solid as; one in a prop's place is always a box.</summary>
+    private void ShowSolid(string file)
+    {
+        SolidPick.Visibility = OwnModels.AddOns ? Visibility.Visible : Visibility.Collapsed;
+        if (SolidPick.Items.Count == 0)
+            foreach (var s in OwnModels.Solids) SolidPick.Items.Add(s.Name);
+        var glb = Path.Combine(EditMod.Folder, file);
+        SolidPick.Tag = null;
+        SolidPick.SelectedIndex = Array.FindIndex(OwnModels.Solids, s => s.Id == OwnModels.SolidOf(glb));
+        SolidPick.Tag = glb;
+    }
+
+    private void SolidPick_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (SolidPick.Tag is not string glb || SolidPick.SelectedIndex < 0) return;
+        try
+        {
+            OwnModels.SetSolid(glb, OwnModels.Solids[SolidPick.SelectedIndex].Id);
+            LookForStale();
+            Say("Save puts it into the mod.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say(ex.Message); }
     }
 
     private void Unit_Click(object sender, RoutedEventArgs e)

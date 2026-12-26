@@ -65,6 +65,8 @@ public sealed class LiveryProject
     /// <summary>The same of a shop livery's mask, which says where the picture shows.</summary>
     public string? Mask { get; set; }
     public string? MaskStore { get; set; }
+    /// <summary>The look of the car's that shows it in the paint of a converted car's models, once built that way.</summary>
+    public string? InPaint { get; set; }
     /// <summary>The files the last build wrote, relative to the mod's folder.</summary>
     public List<string> Built { get; set; } = new();
 

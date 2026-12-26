@@ -285,7 +285,7 @@ public sealed partial class LibraryPage : Page
                 wrong = await ModInstaller.InstallAsync(folder, line => DispatcherQueue.TryEnqueue(() => { if (_work != null) Work(line.Split('\n')[0]); }));
             }
             if (wrong == null) Show(InfoBarSeverity.Success, $"{title} is installed", "It is in the Mod Manager.");
-            else { App.Log($"library: install: {wrong}"); Show(InfoBarSeverity.Error, $"{title} was not installed", wrong); }
+            else { App.Log($"library: install: {wrong}"); Show(InfoBarSeverity.Error, ModInstaller.Failed(wrong, $"{title} was not installed"), wrong); }
         }
         catch (Exception ex) { App.Log($"library: install: {ex}"); Show(InfoBarSeverity.Error, $"{title} was not installed", ex.Message); }
         finally

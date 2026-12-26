@@ -26,6 +26,9 @@ use anyhow::{Context, Result, bail, ensure};
 const VIRT: u64 = 0x5000_0000;
 const PHYS: u64 = 0x6000_0000;
 const HEADER: usize = 128;
+/// Where a declaration has its count of vertices, in bits 10 and up: the same as the streams have in all 2,944 geometries of the
+/// game's wheels and of eleven cars' models.
+const COUNT: usize = 0x138;
 /// A meshlet's number has 11 bits in its triangles' words.
 pub(crate) const MAX_MESHLETS: usize = 2048;
 pub(crate) const MAX_VERTICES: usize = 65_535;
@@ -186,6 +189,14 @@ pub(crate) fn put_stream(d: &mut [u8], virt: usize, g: usize, s: &Stream) -> Res
     let &(o, ..) = declared(d, p.decl)?.iter().find(|x| (x.1, x.2) == (s.slot, s.size)).context("the geometry hasn't that stream")?;
     put(d, p.vd + o, &s.data);
     Ok(())
+}
+
+/// Two ways across `n` that the game's shaders make of it alone (Duff and others, 2017): what a packed tangent's angle is told from.
+fn basis(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let s = 1f32.copysign(n[2]);
+    let a = -1.0 / (s + n[2]);
+    let b = n[0] * n[1] * a;
+    ([1.0 + s * n[0] * n[0] * a, s * b, -s * n[0]], [b, s + n[1] * n[1] * a, -n[1]])
 }
 
 impl Mesh {
@@ -376,6 +387,57 @@ impl Mesh {
         }
     }
 
+    /// Gives the triangles that have no size in UV set `slot` one, and says how many. Their corners move onto a ring `reach` around where
+    /// they are, no two of a triangle's to the same place of it, so a part that keeps to one spot of a sheet still does. For UV set 29,
+    /// where all of the game's own triangles have a size. (Not the cause of the dark patches on converted cars: tried on 28 and 29.)
+    pub(crate) fn open_flat(&mut self, slot: usize, reach: f32) -> usize {
+        const RING: usize = 16;
+        let Some(uv) = self.uv_set(slot) else { return 0 };
+        let step = |uv: &[f32; 2]| uv.map(|c| (c * 8192.0).round() as i64);
+        let sized = |a: [i64; 2], b: [i64; 2], c: [i64; 2]| (b[0] - a[0]) * (c[1] - a[1]) != (c[0] - a[0]) * (b[1] - a[1]);
+        let flat: Vec<[u32; 3]> = self.idx.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).filter(|t| {
+            let [a, b, c] = t.map(|v| step(&uv[v as usize]));
+            !sized(a, b, c) && t[0] != t[1] && t[1] != t[2] && t[0] != t[2]
+        }).collect();
+        let place = |v: u32, k: usize| {
+            let (s, c) = (k as f32 / RING as f32 * std::f32::consts::TAU).sin_cos();
+            [uv[v as usize][0] + reach * c, uv[v as usize][1] + reach * s]
+        };
+        let mut beside: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+        for (i, t) in flat.iter().enumerate() {
+            t.iter().for_each(|&v| beside.entry(v).or_default().push(i));
+        }
+        let mut order: Vec<u32> = beside.keys().copied().collect();
+        // those with the most neighbours first: they have the least choice
+        order.sort_by_key(|v| (std::cmp::Reverse(beside[v].len()), *v));
+        let mut at: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for v in order {
+            // how many triangles would stay flat with it there; where two are as good, the one farthest round from what is placed
+            let cost = |k: usize| {
+                let (mut lost, mut near) = (0, 0);
+                for &i in &beside[&v] {
+                    let others: Vec<(u32, usize)> = flat[i].iter().filter(|&&o| o != v).filter_map(|o| Some((*o, *at.get(o)?))).collect();
+                    let here = place(v, k);
+                    for &(o, n) in &others {
+                        lost += (step(&place(o, n)) == step(&here)) as usize;
+                        let away = k.abs_diff(n);
+                        near += RING / 2 - away.min(RING - away);
+                    }
+                    if let [(a, i), (b, j)] = others[..] {
+                        lost += !sized(step(&here), step(&place(a, i)), step(&place(b, j))) as usize;
+                    }
+                }
+                (lost, near)
+            };
+            let best = (0..RING).min_by_key(|&k| (cost(k), k)).unwrap();
+            at.insert(v, best);
+        }
+        for (&v, &k) in &at {
+            self.set_uv(v as usize, place(v, k), slot..=slot);
+        }
+        flat.len()
+    }
+
     /// The UV of vertex `v` in sets `from` to 31 (the sets that repeat it).
     pub(crate) fn set_uv(&mut self, v: usize, uv: [f32; 2], sets: std::ops::RangeInclusive<usize>) {
         for s in self.streams.iter_mut().filter(|s| sets.contains(&s.slot)) {
@@ -420,6 +482,35 @@ impl Mesh {
         put(&mut s.data, 4 * v, &w.to_le_bytes());
     }
 
+    /// The second tangent a vehicle's vertex has, along UV set 28, and whether the bitangent is on its left. It is packed beside a normal of
+    /// ten bits: bits 20 to 29 are its angle from [`basis`], the other way round, bit 30 is the side.
+    pub(crate) fn spin(&self, v: usize) -> Option<([f32; 3], bool)> {
+        let s = self.stream(4).filter(|s| (s.size, s.format) == (4, 0x29))?;
+        let w = u32::from_le_bytes(s.data[4 * v..4 * v + 4].try_into().ok()?);
+        if w >> 31 != 1 {
+            return None;
+        }
+        let (x, y) = basis(self.normal(v)?);
+        let (sin, cos) = (-((w >> 20 & 0x3FF) as f32 / 1023.0) * std::f32::consts::TAU).sin_cos();
+        Some((std::array::from_fn(|k| x[k] * cos + y[k] * sin), w >> 30 & 1 == 1))
+    }
+
+    /// Sets it, for the normal the vertex has now.
+    pub(crate) fn set_spin(&mut self, v: usize, t: [f32; 3], left: bool) {
+        let Some(n) = self.normal(v) else { return };
+        let (x, y) = basis(n);
+        let (a, b) = (dot(t, x), dot(t, y));
+        if !(a * a + b * b > 1e-12) {
+            return;
+        }
+        let Some(s) = self.streams.iter_mut().find(|s| s.slot == 4 && (s.size, s.format) == (4, 0x29)) else { return };
+        let w = u32::from_le_bytes(s.data[4 * v..4 * v + 4].try_into().unwrap());
+        if w >> 31 == 1 {
+            let turn = ((-b.atan2(a)).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 1023.0).round() as u32 & 0x3FF;
+            put(&mut s.data, 4 * v, &(w & !0x7FF0_0000 | turn << 20 | (left as u32) << 30).to_le_bytes());
+        }
+    }
+
     fn tangent_slot(&mut self) -> Option<&mut Stream> {
         self.streams.iter_mut().find(|s| matches!(s.slot, 9 | 11) && (s.size, s.format) == (4, 0x18))
     }
@@ -435,15 +526,32 @@ impl Mesh {
         put(&mut s.data, 4 * v, &w.to_le_bytes());
     }
 
-    /// Tangents (three 10-bit fields, `v / 1023 * 2 - 1`) and the bitangent's side (3 or 0 in the top two bits) of
-    /// `vertices`, from the triangles' UVs.
+    /// Makes the two tangents of `vertices` anew from the triangles' UVs, as all of the game's models have them (cars, rims, clothes and
+    /// props: `the_sides_of_stock_tangents`). The plain one (three 10-bit fields, `v / 1023 * 2 - 1`) runs along UV set 29, and its top two
+    /// bits are 3 where the bitangent is on its *right*. The one packed beside the normal ([`Mesh::spin`]) runs along UV set 28.
     pub(crate) fn remake_tangents(&mut self, vertices: std::ops::Range<usize>) {
-        self.remake_tangents_along(28, vertices);
+        let of = |slot| Some(self.tangents(&self.uv_set(slot)?, vertices.clone()));
+        let (first, second) = (of(28).or_else(|| Some(self.tangents(&self.uvs()?, vertices.clone()))), of(29));
+        // without any UVs still square to the normals
+        let none = if first.is_none() && second.is_none() { self.tangents(&vec![[0.0; 2]; self.pos.len()], vertices.clone()) } else { Vec::new() };
+        for (i, v) in vertices.enumerate() {
+            let (a, b) = (first.as_ref().and_then(|l| l.get(i)), second.as_ref().and_then(|l| l.get(i)));
+            // what has one place on 29 takes 28's way
+            if let Some(&(t, _, left)) = b.filter(|x| x.1).or(a.filter(|x| x.1)).or(b).or(a).or(none.get(i))
+                && let Some(s) = self.tangent_slot()
+            {
+                let w = (0..3).fold(if left { 0u32 } else { 3 << 30 }, |w, k| w | (((t[k] + 1.0) / 2.0 * 1023.0).round() as u32).min(1023) << (10 * k));
+                put(&mut s.data, 4 * v, &w.to_le_bytes());
+            }
+            // and what has one place on 28 needs no packed one
+            if let Some(&(t, _, left)) = a.filter(|x| x.1) {
+                self.set_spin(v, t, left);
+            }
+        }
     }
 
-    /// The same along another UV set: a vehicle's follow 29 on every stock model.
-    pub(crate) fn remake_tangents_along(&mut self, slot: usize, vertices: std::ops::Range<usize>) {
-        let Some(uv) = self.uv_set(slot).or_else(|| self.uvs()) else { return };
+    /// The tangent of each of `vertices` along `uv`, whether the UVs say one, and whether the bitangent is on its left.
+    fn tangents(&self, uv: &[[f32; 2]], vertices: std::ops::Range<usize>) -> Vec<([f32; 3], bool, bool)> {
         let n = self.pos.len();
         let (mut tan, mut bit) = (vec![[0f32; 3]; n], vec![[0f32; 3]; n]);
         for t in self.idx.chunks_exact(3) {
@@ -466,23 +574,25 @@ impl Mesh {
                 }
             }
         }
-        for v in vertices {
-            let Some(nr) = self.normal(v) else { return };
+        let of = |v: usize| {
+            let nr = self.normal(v)?;
             let along = dot(nr, tan[v]);
             let mut t: [f32; 3] = std::array::from_fn(|k| tan[v][k] - nr[k] * along);
-            if dot(t, t) < 1e-12 {
+            let known = dot(t, t) >= 1e-12;
+            if !known {
                 t = cross(nr, if nr[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] });
             }
             let t = unit(t);
-            let side = if dot(cross(nr, t), bit[v]) < 0.0 { 0u32 } else { 3 };
-            let Some(s) = self.tangent_slot() else { return };
-            let w = (0..3).fold(side << 30, |w, k| w | (((t[k] + 1.0) / 2.0 * 1023.0).round() as u32).min(1023) << (10 * k));
-            put(&mut s.data, 4 * v, &w.to_le_bytes());
-        }
+            Some((t, known, dot(cross(nr, t), bit[v]) >= 0.0))
+        };
+        vertices.map_while(of).collect()
     }
 
-    /// Takes the tangent of vertex `v` from `other`, a mesh with the same vertices.
+    /// Takes the tangents of vertex `v` from `other`, a mesh with the same vertices.
     pub(crate) fn copy_tangent(&mut self, v: usize, other: &Mesh) {
+        if let Some((t, left)) = other.spin(v) {
+            self.set_spin(v, t, left);
+        }
         let Some(from) = other.streams.iter().find(|s| matches!(s.slot, 9 | 11) && (s.size, s.format) == (4, 0x18)) else { return };
         if let Some(s) = self.tangent_slot() {
             put(&mut s.data, 4 * v, &from.data[4 * v..4 * v + 4]);
@@ -514,6 +624,23 @@ impl Mesh {
             s.data.extend_from_slice(&o.data[o.size * v..o.size * (v + 1)]);
         }
         (self.pos.len() - 1) as u32
+    }
+
+    /// Leaves nothing to see: one triangle a millimetre across where the first vertex is, all of it like that one. It has a size, as
+    /// all of the game's own have: the light round a model is worked out from its triangles.
+    pub(crate) fn empty(&mut self) {
+        self.idx = vec![0];
+        self.compact();
+        for k in 0..2 {
+            let mut p = self.pos[0];
+            p[k] += 0.001;
+            self.pos.push(p);
+        }
+        for s in &mut self.streams {
+            let one = s.data[..s.size].to_vec();
+            s.data.extend(one.repeat(2));
+        }
+        self.idx = vec![0, 1, 2];
     }
 
     /// Leaves out the vertices no triangle uses. At least one vertex stays.
@@ -759,6 +886,10 @@ pub(crate) fn write(d: &mut Vec<u8>, virt: usize, g: usize, m: &Mesh) -> Result<
     for (s, &o) in decl.iter().zip(&offsets) {
         put(d, p.decl + 4 * s.1, &(o as u32).to_le_bytes());
     }
+    // the declaration has the count of vertices too. The game's light goes by it: with the old mesh's there, a finer one turned all
+    // that is in the shade around it black or yellow (0.7.0's cars with rims of their own)
+    let w = u32_at(d, p.decl + COUNT)?;
+    put(d, p.decl + COUNT, &(w & 0x3FF | (n as u32) << 10).to_le_bytes());
     put(d, p.object + 8, &(lets.len() as u16).to_le_bytes());
     put(d, p.object + 10, &(triangles as u16).to_le_bytes());
     let w = u32_at(d, p.object + 12)?;
@@ -832,6 +963,8 @@ pub(crate) fn check(d: &[u8], virt: usize) -> Result<serde_json::Value> {
     for (i, b) in l.buffers.iter().enumerate() {
         let r = (|| -> Result<()> {
             let m = read(d, virt, b.g)?;
+            let counted = |d: &[u8]| -> Result<usize> { Ok((u32_at(d, places(d, virt, b.g)?.decl + COUNT)? >> 10) as usize) };
+            ensure!(counted(d)? == m.pos.len(), "its declaration counts {} vertices of {}", counted(d)?, m.pos.len());
             stock_meshlets += u16_at(d, places(d, virt, b.g)?.object + 8)? as usize;
             let mut one = d.to_vec();
             let w = write(&mut one, virt, b.g, &m)?;
@@ -854,7 +987,7 @@ pub(crate) fn check(d: &[u8], virt: usize) -> Result<serde_json::Value> {
                 let w = write(&mut grown, virt, b.g, &two)?;
                 ensure!(w.moved, "twice the mesh fitted the old buffers");
                 let back = read(&grown, virt, b.g)?;
-                ensure!(back.pos.len() == 2 * n && back.idx.len() == two.idx.len(), "the grown mesh reads back otherwise");
+                ensure!(back.pos.len() == 2 * n && back.idx.len() == two.idx.len() && counted(&grown)? == 2 * n, "the grown mesh reads back otherwise");
             }
             Ok(())
         })();
@@ -869,6 +1002,20 @@ pub(crate) fn check(d: &[u8], virt: usize) -> Result<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_tangent_survives_its_normal_turning() {
+        let mut m = Mesh { pos: vec![[0.0; 3]], streams: vec![Stream { slot: 4, size: 4, format: 0x29, data: (1u32 << 31).to_le_bytes().to_vec() }], idx: vec![0, 0, 0], follows: None };
+        for (n, t) in [([0.0, 0.6, 0.8], [1.0, 0.0, 0.0]), ([0.6, 0.0, -0.8], [0.8, 0.0, 0.6]), ([-1.0, 0.0, 0.0], [0.0, 0.6, 0.8])] {
+            for left in [true, false] {
+                m.set_normal(0, n);
+                m.set_spin(0, t, left);
+                let (is, side) = m.spin(0).unwrap();
+                assert!(dot(is, t) > 0.9999 && side == left, "{n:?} {t:?}: {is:?}");
+                assert!(dot(m.normal(0).unwrap(), n) > 0.9999);
+            }
+        }
+    }
 
     #[test]
     fn a_file_says_where_its_virtual_block_ends() {
@@ -892,6 +1039,99 @@ mod tests {
         m.bind(0, 0x5a);
         assert_eq!(m.streams[0].data, stock);
         assert_eq!(m.bound(0), Some(0x5a));
+    }
+
+    #[test]
+    fn an_empty_mesh_has_a_triangle_with_a_size() {
+        let mut m = Mesh { pos: vec![[5.0; 3], [1.0, 2.0, 3.0]], streams: vec![Stream { slot: 20, size: 1, format: 62, data: vec![4, 9] }], idx: vec![1, 1, 0], follows: None };
+        m.empty();
+        assert_eq!((m.pos.len(), m.idx.len(), &m.streams[0].data), (3, 3, &vec![4; 3]));
+        let [a, b, c] = [0, 1, 2].map(|k| m.pos[k]);
+        let n = cross(std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+        assert!(dot(n, n).sqrt() > 5e-7);
+    }
+
+    /// How often the tangents and their sides that we would write are the game's own, over the entries in the file VCS_LIST (one a line;
+    /// VCS_GAME, VCS_NAMES). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn the_sides_of_stock_tangents() {
+        let game = std::path::PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = crate::toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(std::path::PathBuf::from)).unwrap();
+        for e in std::fs::read_to_string(std::env::var("VCS_LIST").unwrap()).unwrap().lines().filter(|l| !l.trim().is_empty()) {
+            let Ok((d, virt, _)) = crate::parts::resource(&reader, &game, e.trim(), None) else { println!("{e}: not read"); continue };
+            let l = crate::geometry_edit::layout(&d, virt).unwrap();
+            let mut told = std::collections::BTreeMap::<(&str, usize), [usize; 4]>::new();
+            for b in &l.buffers {
+                let Ok(m) = read(&d, virt, b.g) else { continue };
+                let own: Option<Vec<u32>> = m.streams.iter().find(|s| matches!(s.slot, 9 | 11) && (s.size, s.format) == (4, 0x18)).map(|s| s.data.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect());
+                for slot in [28, 29] {
+                    let Some(uv) = m.uv_set(slot) else { continue };
+                    for (v, (t, known, left)) in m.tangents(&uv, 0..m.pos.len()).into_iter().enumerate().filter(|x| x.1.1) {
+                        let mut count = |what, is: [f32; 3], side: bool| {
+                            let c = told.entry((what, slot)).or_default();
+                            c[0] += 1;
+                            c[1] += (dot(is, t) > 0.9 && known) as usize;
+                            if dot(is, t) > 0.9 {
+                                c[2 + (side == left) as usize] += 1;
+                            }
+                        };
+                        if let Some(w) = own.as_ref().map(|o| o[v]) {
+                            count("tangent", std::array::from_fn(|k| ((w >> (10 * k)) & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0), w >> 30 == 3);
+                        }
+                        if let Some((s, side)) = m.spin(v) {
+                            count("spin", s, side);
+                        }
+                    }
+                }
+            }
+            println!("{e}");
+            for ((what, slot), c) in told {
+                println!("    {what:8} along UV set {slot}: {:.2} of {}; side as ours {} other {}", c[1] as f32 / c[0].max(1) as f32, c[0], c[3], c[2]);
+            }
+        }
+    }
+
+    /// A point copied from the stock mesh and turned another way: its tangent is square to its new normal, whatever UVs there are.
+    #[test]
+    fn a_remade_tangent_is_square_to_its_normal() {
+        for uvs in [None, Some(vec![0u8; 12])] {
+            let mut m = Mesh {
+                pos: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                // the tangent lies along z, and so does the normal from now on
+                streams: vec![Stream { slot: 4, size: 4, format: 0x29, data: vec![0; 12] }, Stream { slot: 9, size: 4, format: 0x18, data: (0..3).flat_map(|_| (512u32 | 512 << 10 | 1023 << 20).to_le_bytes()).collect() }],
+                idx: vec![0, 1, 2],
+                follows: None,
+            };
+            m.streams.extend(uvs.map(|data| Stream { slot: 28, size: 4, format: 0x26, data }));
+            (0..3).for_each(|v| m.set_normal(v, [0.0, 0.0, 1.0]));
+            m.remake_tangents(0..3);
+            for w in m.stream(9).unwrap().data.chunks_exact(4) {
+                let w = u32::from_le_bytes(w.try_into().unwrap());
+                let t: [f32; 3] = std::array::from_fn(|k| ((w >> (10 * k)) & 1023) as f32 / 1023.0 * 2.0 - 1.0);
+                assert!(t[2].abs() < 0.01 && (dot(t, t) - 1.0).abs() < 0.01, "{t:?}");
+            }
+        }
+    }
+
+    /// A sheet of 8 x 8 squares that keeps to one place of a UV set, and one more triangle that has its size already.
+    #[test]
+    fn what_is_flat_in_a_uv_set_gets_a_size() {
+        let uv = |u: i16, v: i16| [u.to_le_bytes(), v.to_le_bytes()].concat();
+        let pos: Vec<[f32; 3]> = (0..81).map(|i| [(i % 9) as f32, (i / 9) as f32, 0.0]).chain([[20.0, 0.0, 0.0], [21.0, 0.0, 0.0], [20.0, 1.0, 0.0]]).collect();
+        let quads = (0..64u32).flat_map(|q| { let a = q / 8 * 9 + q % 8; [a, a + 1, a + 9, a + 1, a + 10, a + 9] });
+        let data = (0..81).flat_map(|_| uv(4000, 5000)).chain(uv(0, 0)).chain(uv(100, 0)).chain(uv(0, 100)).collect();
+        let mut m = Mesh { idx: quads.chain([81, 82, 83]).collect(), pos, streams: vec![Stream { slot: 28, size: 4, format: 0x26, data }], follows: None };
+        let was = m.uv_set(28).unwrap();
+        assert_eq!(m.open_flat(28, 32.0 / 8192.0), 128);
+        let now = m.uv_set(28).unwrap();
+        assert!(was.iter().zip(&now).all(|(a, b)| (0..2).all(|k| (a[k] - b[k]).abs() < 33.0 / 8192.0)));
+        assert_eq!(was[81..], now[81..]);
+        for t in m.idx.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| now[v as usize].map(|x| x * 8192.0));
+            assert!(((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() > 50.0);
+        }
+        assert_eq!(m.open_flat(28, 32.0 / 8192.0), 0);
     }
 
     /// What is moved goes with its bone, with all that hangs together with it; what stays keeps its cell.

@@ -50,8 +50,12 @@ public static class ShopLiveries
 
     private sealed record Listed(List<ShopLivery> Liveries);
 
-    /// <summary>Those of one car, read again when the game or vicerpf is newer.</summary>
-    public static async Task<List<ShopLivery>> OfAsync(string vehicle)
+    /// <summary>Those of one car that the shops sell and that take a picture.</summary>
+    public static async Task<List<ShopLivery>> OfAsync(string vehicle) =>
+        (await AllAsync(vehicle)).Where(l => l.Sold && l.Name != null && l.TakesPicture).DistinctBy(l => l.Look).OrderBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+
+    /// <summary>All of one car, read again when the game or vicerpf is newer.</summary>
+    public static async Task<List<ShopLivery>> AllAsync(string vehicle)
     {
         var game = App.Settings.GameFolder;
         var file = Path.Combine(App.Settings.WorkFolder, "liveries", "shop", $"{vehicle}.json");
@@ -64,7 +68,6 @@ public static class ShopLiveries
             if (!result.Ok || !File.Exists(part)) throw new ToolException($"The shops' liveries could not be read.\n{result.Combined}");
             File.Move(part, file, true);
         }
-        var all = JsonSerializer.Deserialize<Listed>(await File.ReadAllBytesAsync(file), new JsonSerializerOptions(JsonSerializerDefaults.Web))?.Liveries ?? new();
-        return all.Where(l => l.Sold && l.Name != null && l.TakesPicture).DistinctBy(l => l.Look).OrderBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        return JsonSerializer.Deserialize<Listed>(await File.ReadAllBytesAsync(file), new JsonSerializerOptions(JsonSerializerDefaults.Web))?.Liveries ?? new();
     }
 }

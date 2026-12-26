@@ -15,12 +15,13 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{BASE, Res, geometry, is_a, picture, shaders, stem, textures};
-use crate::garment_source::{Arm, FAINT, Part, Picture, Source, leave_out_clear};
+use crate::garment_source::{Arm, FAINT, Part, Picture, Relief, Source, bump, leave_out_clear};
 
 /// What the kinds are and where the Outfit Editor puts them; the rest of a character's isn't clothes.
-const KINDS: [(&str, &str, &str); 11] = [
+const KINDS: [(&str, &str, &str); 13] = [
     ("jbib", "Top", "top"), ("accs", "Undershirt", "top"), ("task", "Vest", "outer"), ("lowr", "Legs", "bottom"), ("feet", "Shoes", "feet"),
-    ("p_head", "Hat", "hat"), ("berd", "Mask", ""), ("teef", "Accessory", ""), ("hand", "Bag", ""), ("p_eyes", "Glasses", ""), ("uppr", "Arms and gloves", ""),
+    ("p_head", "Hat", "hat"), ("berd", "Mask", "mask"), ("teef", "Accessory", "neck"), ("hand", "Bag", ""), ("p_eyes", "Glasses", "shades"), ("uppr", "Arms and gloves", ""),
+    ("p_lwrist", "Watch", "bracelet"), ("p_rwrist", "Bracelet", "bracelet"),
 ];
 
 /// A file's name taken apart: what comes before, the kind, a texture's or a model's, the number, a colour's letter.
@@ -166,6 +167,17 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
             })
             .clone()
     };
+    let mut known: BTreeMap<String, Option<Rc<Relief>>> = BTreeMap::new();
+    let mut folds = |name: &str| -> Option<Rc<Relief>> {
+        known
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let from = |list: &[(String, u64)], r: &Res| list.iter().find(|t| t.0 == name).and_then(|t| picture(r, t.1).ok());
+                let p = from(&own, r).or_else(|| dress.and_then(|t| from(&theirs, t)))?;
+                bump(small(p, false), true, 1.0).map(Rc::new)
+            })
+            .clone()
+    };
     let turn = |v: [f32; 3]| if head { [v[2], v[0], v[1]] } else { [v[0], v[2], -v[1]] };
     let mut parts = Vec::new();
     let mut skins = Vec::new();
@@ -182,7 +194,9 @@ fn source(r: &Res, dress: Option<&Res>, head: bool, name: &str) -> Result<Source
             idx: g.idx,
             skin: Vec::new(),
             colour: if picture.is_some() { [255; 3] } else { [160; 3] },
+            relief: folds(&shader.bump).filter(|_| picture.is_some()),
             picture,
+            behind: false,
         };
         leave_out_clear(&mut part);
         if !part.idx.is_empty() {

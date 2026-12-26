@@ -93,11 +93,11 @@ public static class GameIndex
         File.WriteAllText(ReadyFile(work), JsonSerializer.Serialize(ready, new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    /// <summary>The parts whose files are missing or older than the game's archives.</summary>
+    /// <summary>The parts to read ahead whose files are missing or older than the game's archives.</summary>
     public static List<string> Needed(string game, string work)
     {
         var ready = Ready(work);
-        return Parts.Select(p => p.Part).Where(p => !ready.TryGetValue(p, out var s) || s != Stamp(game, p)).ToList();
+        return Parts.Select(p => p.Part).Where(p => !App.Settings.ReadLater.Contains(p) && (!ready.TryGetValue(p, out var s) || s != Stamp(game, p))).ToList();
     }
 
     /// <summary>Starts reading what is needed, unless it runs already or nothing is.</summary>

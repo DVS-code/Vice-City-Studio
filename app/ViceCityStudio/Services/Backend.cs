@@ -127,10 +127,15 @@ public static class Backend
     {
         var args = new List<string> { "map-own", "--game", S.GameFolder, "--gltf", glb, "--name", name, "--carrier", carrier, "--out", folder };
         if (instead != null) args.AddRange(new[] { "--as", instead });
-        if (piece is { Collision: true }) args.Add("--collision");
+        if (piece is { Collision: true })
+        {
+            args.Add("--collision");
+            if (piece.Box is { } b) args.AddRange(new[] { "--box", string.Join(",", b.Select(v => v.ToString("R", CultureInfo.InvariantCulture))) });
+        }
         else if (piece != null)
         {
             args.AddRange(new[] { "--material", piece.Material?.ToString(CultureInfo.InvariantCulture) ?? "none", "--part", piece.Part.ToString(CultureInfo.InvariantCulture) });
+            if (piece.Joined) args.Add("--joined");
             if (piece.Cutout) args.Add("--cutout");
         }
         if (look is { } l) args.AddRange(new[] { "--texture", l.Texture, "--size", $"{l.Width}x{l.Height}", "--picture", l.Picture });
@@ -152,17 +157,33 @@ public static class Backend
     }
 
     /// <summary>One material of an own model (or a part of it, when one drawable can't hold it), built as a drawable of its own (see <c>map-own-pieces</c>).</summary>
-    public sealed record OwnPiece(int? Material, int Part, bool Cutout, bool Collision);
+    /// <param name="Box">what of the model the piece that carries its collision makes solid, its low corner and its high one; null: all of its box</param>
+    public sealed record OwnPiece(int? Material, int Part, bool Cutout, bool Collision, float[]? Box = null, bool Joined = false);
 
     /// <summary>What an own model is built in, how many of its materials there is no room for, and those whose picture is stretched.</summary>
     public sealed record OwnPieces(List<OwnPiece> Pieces, int Materials, int Left, List<string> Stretched);
 
-    /// <summary>The pieces an own model is built in: first the one that carries its collision and draws nothing, then those of its materials.</summary>
-    public static async Task<OwnPieces> MapOwnPiecesAsync(string glb)
+    /// <summary>The pieces an own model is built in: first those that carry its collision and draw nothing, then those of its materials.</summary>
+    /// <param name="solid">none, box or boxes</param>
+    public static async Task<OwnPieces> MapOwnPiecesAsync(string glb, string solid)
     {
-        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-own-pieces", "--gltf", glb }), "Reading the model's materials");
-        return new(node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["part"]!.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true)).ToList(),
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-own-pieces", "--gltf", glb, "--solid", solid }), "Reading the model's materials");
+        return new(node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["part"]!.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true, p["box"].Deserialize<float[]>(), p["joined"]?.GetValue<bool>() == true)).ToList(),
             node["materials"]!.GetValue<int>(), node["left"]!.GetValue<int>(), node["stretched"]!.AsArray().Select(n => n!.GetValue<string>()).ToList());
+    }
+
+    /// <summary>What a .glb of several objects is made of: a .glb for each different mesh, written to <paramref name="folder"/>, and which of them stands where (Y up).</summary>
+    public sealed record SceneParts(List<(string File, string Name)> Models, List<(int Model, System.Numerics.Matrix4x4 At)> Places, int Different);
+
+    /// <summary>Takes a .glb apart (see <c>map-scene</c>); without places it is one object, or too many different ones.</summary>
+    public static async Task<SceneParts> MapSceneAsync(string glb, string folder)
+    {
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-scene", "--gltf", glb, "--out", folder }), "Reading the model's objects");
+        return new(node["models"]!.AsArray().Select(m => (m!["file"]!.GetValue<string>(), m["name"]!.GetValue<string>())).ToList(), node["places"]!.AsArray().Select(p =>
+        {
+            var v = p!["at"]!.AsArray().Select(x => (float)x!.GetValue<double>()).ToArray();
+            return (p["model"]!.GetValue<int>(), new System.Numerics.Matrix4x4(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]));
+        }).ToList(), node["different"]!.GetValue<int>());
     }
 
     /// <summary>The props of an archive in levels.rpf placed a few times, with their placements (see <c>map-donors</c>).</summary>

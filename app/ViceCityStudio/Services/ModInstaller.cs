@@ -92,6 +92,12 @@ public static class ModInstaller
         return check.Ok ? null : check.Combined;
     }
 
+    /// <summary>How the message begins when a mod's files are in the game and its scripts are not.</summary>
+    public const string WithoutScripts = "The mod is in the game, but its scripts could not be copied: ";
+
+    /// <summary>The title for what <see cref="InstallAsync"/> says went wrong.</summary>
+    public static string Failed(string wrong, string title = "Not installed") => wrong.StartsWith(WithoutScripts, StringComparison.Ordinal) ? "Installed without its scripts" : title;
+
     /// <summary>Installs a mod folder, and the mod loader with it when it is not there yet. Null when done, else what went wrong.</summary>
     public static async Task<string?> InstallAsync(string folder, Action<string>? log = null)
     {

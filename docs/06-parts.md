@@ -53,7 +53,7 @@ A car [converted from Forza](07-cars.md#its-upgrades) brings its own upgrades. T
 
 - **Make it the car's own** puts an upgrade on the car for good. The part it replaces becomes the upgrade. Every one of this car in
   the game then has it: the game's own versions no longer come with a shop part in its place.
-- **More of this car's upgrades**, at the end of the list, has those that found no free place. **Put into a tuning option** gives one a place. Body kits are here too: an upgrade of the game is one part, so put a kit on the car itself with **Make it the car's own**.
+- **More of this car's upgrades**, at the end of the list, has those that found no free place. **Put into a tuning option** gives one a place. The extras of a car from GTA V are here as well. Body kits are here too: an upgrade of the game is one part, so put a kit on the car itself with **Make it the car's own**.
 
 If a converted car has no hood or bumper of its own because a mod turned it into an upgrade, the app says so when you convert, open or save it, and one click puts that upgrade on the car. It tells you in the same way when tail lights, brake lights or indicators are switched off.
 
@@ -94,8 +94,9 @@ The **License plates** tab chooses what is on the car's plates.
 1. Pick one of the game's plates on the left. The first row keeps what the game gives the car.
 2. **Text** takes up to 8 letters, numbers and spaces. Leave it empty for a text of the game's.
 3. **Own picture…** puts a picture of yours on the plate. One twice as wide as it is high fits best. **Stretch it over the whole plate** is for pictures of another shape.
-4. **Plate at the front** adds or leaves out the one at the front.
-5. **No letters on it**, with a picture of your own, leaves out the game's text. **No frame around it** takes the holder off.
+4. **Long, as in Europe (52 × 11 cm)** makes the plate long and flat. The game's frame goes, and a picture of your own fits best at 52 to 11. This hasn't been tested in the game yet.
+5. **Plate at the front** adds or leaves out the one at the front.
+6. **No letters on it**, with a picture of your own, leaves out the game's text. **No frame around it** takes the holder off.
 
 - **Move it…** opens the Lights and places tab, where you move the plates.
 - The plate shows on the car in the other vehicle tools too.
@@ -114,6 +115,8 @@ The **Animations** tab opens the car's doors, hood and trunk in the view, to see
 ## Saving
 
 Give the mod a name, press **Save mod**, then **Install in game**. **Open saved** at the top brings a saved mod or a converted car back later, the newest first. All levels of detail are changed, so the part is also there from far away.
+
+When one part can't be built, the app says which and asks whether to **Save without it**. The rest of the car is saved, and the part stays in the project.
 
 **Paint colour** paints every one of this car in the game in the colour you choose, in place of the game's own mix of colours. The colour
 is seen from any distance, so it is a good base under a [livery](09-livery.md).

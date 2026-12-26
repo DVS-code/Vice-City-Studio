@@ -69,7 +69,7 @@ public sealed partial class ForzaGarmentDialog : ContentDialog
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        picker.FileTypeFilter.Add(".zip");
+        foreach (var t in GtaVClothes.Packs) picker.FileTypeFilter.Add(t);
         if (await picker.PickSingleFileAsync() is { } file) await ReadPackAsync(file.Path);
     }
 
@@ -91,7 +91,7 @@ public sealed partial class ForzaGarmentDialog : ContentDialog
             .Where(g => words.All(w => g.Title.Contains(w, StringComparison.CurrentCultureIgnoreCase) || g.Detail.Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
         List.ItemsSource = found;
         List.SelectedItem = chosen;
-        Hint.Text = _all.Count == 0 ? _gtaV != null ? "Pick the folder or .zip of a clothes pack below." : "Forza Horizon 6 wasn't found. Pick its folder below." : found.Count == 0 ? "Nothing is called that" : "";
+        Hint.Text = _all.Count == 0 ? _gtaV != null ? "Pick the folder or file of a clothes pack below." : "Forza Horizon 6 wasn't found. Pick its folder below." : found.Count == 0 ? "Nothing is called that" : "";
     }
 
     private void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => Filter();

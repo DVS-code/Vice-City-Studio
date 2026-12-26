@@ -322,6 +322,10 @@ pub fn plate(pos: &[[f32; 3]], idx: &[u32]) -> Option<Shine> {
 /// The lamp a GTA V car's bone is, which the game hangs its light on.
 pub fn gta_lamp(bone: &str) -> Option<&'static str> {
     let b = bone.to_ascii_lowercase();
+    // the lamps of a light bar: a police car of this game flashes its own there
+    if b.strip_prefix("siren").is_some_and(|n| n.parse::<u8>().is_ok()) {
+        return Some("extra");
+    }
     Some(match b.trim_end_matches(|c: char| c.is_ascii_digit()).split('_').next()? {
         "headlight" => "headlight",
         "taillight" => "taillight",
@@ -415,6 +419,7 @@ mod tests {
         assert!(["Key light", "Sun", "Area", "Light", "Light.001", "interior light"].iter().all(|n| named(n).is_none()));
         assert_eq!(gta_lamp("indicator_lf"), Some("indicator"));
         assert_eq!(gta_lamp("door_dside_f"), None);
+        assert_eq!((gta_lamp("siren3"), gta_lamp("siren_glass3"), gta_lamp("sirens")), (Some("extra"), None, None));
         assert_eq!((gta_lamp("exhaust"), gta_lamp("exhaust_2"), gta_lamp("exhaust_16"), gta_lamp("exhaust_pipe")), (Some("exhaust"), Some("exhaust"), Some("exhaust"), None));
     }
 

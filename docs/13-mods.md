@@ -6,11 +6,11 @@ Two mods can change the same file, for example each a car's handling, or each a 
 
 - **Install mod folder** adds a mod; **Uninstall** takes one out and keeps its folder, so you can install it again.
 - **Delete…** uninstalls a mod and deletes its folder from your **Mod projects folder**. This is permanent: the folder does not go to the Recycle Bin. The button only shows for mods whose folder is there. A mod you installed from somewhere else keeps its files.
-- **Share…** uploads a mod to [vicecitymodz.com](https://vicecitymodz.com), where everyone can download and rate it. The first time, your browser opens and you log in with Discord. Only what gets installed is uploaded, not the pictures and models you made the mod from. Share it again under the same name to update it: its downloads and ratings stay. **Share mod folder…** does the same for a mod that isn't installed. To get mods of others, see [Asset Library](13-library.md).
+- **Share…** uploads a mod to [vicecitymodz.com](https://vicecitymodz.com), where everyone can download and rate it. The first time, your browser opens and you log in with Discord. Only what gets installed is uploaded, not the pictures and models you made the mod from. Before it goes online, the app looks for your Windows user name and your folders in its files and tells you if others could read them there. Share it again under the same name to update it: its downloads and ratings stay. **Share mod folder…** does the same for a mod that isn't installed. To get mods of others, see [Asset Library](13-library.md).
 - **Redeploy** builds all mods again. Do this after a game update, or when the page says that mods were installed with an older version.
 - **Last run** shows which changes the game took in its last run.
 
-A mod can also bring [scripts](09-scripts.md) and buttons that open a website or start a program. The app says so before it installs one from a folder. Only install what you trust.
+A mod can also bring [scripts](09-scripts.md) and buttons that open a website or start a program. The app says so before it installs one from a folder. Only install what you trust. A mod with scripts can't have a space in its name; the app says so before it builds anything.
 
 ## Room on the drive
 

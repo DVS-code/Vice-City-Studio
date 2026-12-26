@@ -22,10 +22,12 @@ use serde_json::{Value, json};
 use sixng_core::meta7a::joaat;
 use sixng_core::texture::{Fmt, to_rgba};
 
-use crate::car_convert::{Group, IDENTITY, Mat4, Picture, apply, bbox, mul, names_place, names_say, normal_matrix, normalize, smooth_normals, write_glb_lit};
+use crate::car_convert::{Group, IDENTITY, Mat4, Picture, Tag, apply, bbox, mul, names_place, names_say, screen_byte, normal_matrix, normalize, smooth_normals, write_glb_lit};
 use crate::shine::{self, Shine};
 
 pub mod clothes;
+mod design;
+mod kit;
 mod tidy;
 
 /// No car comes near these; a broken file would ask for more.
@@ -229,6 +231,7 @@ struct Shader {
     /// drawn with the see-through things
     blended: bool,
     diffuse: String,
+    bump: String,
     /// what a livery is printed with
     second: String,
     specular: String,
@@ -264,6 +267,7 @@ fn shaders(r: &Res, group: u64) -> Result<Vec<Shader>> {
             file: r.u32(s + 0x18)?,
             blended: bucket == 1,
             diffuse: texture("diffusesampler")?,
+            bump: texture("bumpsampler")?,
             second: texture("diffusesampler2")?,
             specular: texture("specsampler")?,
         });
@@ -284,6 +288,8 @@ struct Chunk {
     stray: bool,
     /// of the front seats
     front_seat: bool,
+    /// of this part of the car's tuning kit
+    kit: Option<usize>,
 }
 
 impl Chunk {
@@ -459,6 +465,15 @@ fn moves_with(bones: &[Bone], bone: usize) -> Option<String> {
     Some("Body".into())
 }
 
+/// The extra a bone is of, `extra_3`: what GTA V puts on some of a car and leaves off others (roof racks, bars, spoilers).
+fn extra_of(bones: &[Bone], bone: usize) -> Option<String> {
+    std::iter::successors(Some(bone), |&b| bones.get(b)?.parent)
+        .take(bones.len())
+        .filter_map(|b| bones.get(b))
+        .find(|b| b.name.strip_prefix("extra_").is_some_and(|n| n.parse::<u8>().is_ok()))
+        .map(|b| b.name.clone())
+}
+
 fn on_lamp(bone: &str) -> bool {
     ["light", "indicator"].iter().any(|s| bone.contains(s)) && !["interior", "doorlight", "dashlight"].iter().any(|s| bone.starts_with(s))
 }
@@ -515,9 +530,13 @@ fn look(s: &Shader, bone: &str, along: f32) -> Option<&'static str> {
     })
 }
 
+/// Rims in the colour the pack paints them, and what is in the cabin's own colour (car_convert.rs knows it by this name).
+const RIM_COAT: &str = "Rim coat";
+pub(crate) const CABIN: &str = "Cabin own trim";
+
 fn colour(look: &str, paint: [f32; 3]) -> [f32; 4] {
     match look {
-        "Paint" | "Paint second" => [paint[0], paint[1], paint[2], 1.0],
+        "Paint" | "Paint second" | RIM_COAT | CABIN => [paint[0], paint[1], paint[2], 1.0],
         "Glass" | "Siren glass" => [0.1, 0.12, 0.14, 0.45],
         "Headlight" => [0.85, 0.87, 0.9, 1.0],
         "Taillight" => [0.55, 0.02, 0.02, 1.0],
@@ -539,14 +558,15 @@ fn finish(look: &str) -> &'static str {
         "Carpet" => "carpet",
         "Interior" => "softtrim",
         "Rubber" => "rubber",
-        "Tyre" | "Rim" => "wheel",
+        "Tyre" | "Rim" | RIM_COAT => "wheel",
+        CABIN => "cabin",
         _ => "plastic",
     }
 }
 
 /// A material's name: its look, and its texture where that doesn't make the converter think of something else.
 pub(crate) fn material(part: &str, look: &str, texture: &str, number: usize) -> String {
-    if texture.is_empty() || matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass" | "Tyre") {
+    if texture.is_empty() || matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass" | "Tyre" | RIM_COAT | CABIN) {
         return look.to_owned();
     }
     let clean: String = texture.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect();
@@ -625,7 +645,7 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
     ensure!(drawable != 0, "there is no model in it");
     let bones = skeleton(&r, r.ptr(drawable + 0x18)?).context("its skeleton")?;
     let group = r.ptr(drawable + 0x10)?;
-    let shaders = shaders(&r, group).context("its materials")?;
+    let mut shaders = shaders(&r, group).context("its materials")?;
     let mut skipped: Vec<String> = Vec::new();
     let mut all = chunks(&r, drawable, &bones).context("its meshes")?;
     all.extend(wheels(&r, &bones, &mut skipped)?);
@@ -665,33 +685,95 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         }
     };
     let maker = tidy::colours(folder, &name);
-    let [paint, second] = maker.unwrap_or([PAINT; 2]).map(|c| c.map(|v| linear(v as f32 / 255.0)));
+    let own = |n: usize| maker.as_ref().and_then(|c| c.get(n)).copied();
+    let screen = |c: [u8; 3]| c.map(|v| linear(v as f32 / 255.0));
+    let [paint, second] = [0, 1].map(|n| screen(own(n).unwrap_or(PAINT)));
+    let rims = own(3).map(screen);
+    // the game's cabins are black: one of the car's own colour is where the pack has one that isn't
+    let cabin = own(4).filter(|c| c.iter().any(|v| *v >= 0x40)).map(screen);
     // a car of this game has one colour of paint: a second one that is all but black goes as black trim
-    let dark = maker.is_some_and(|c| c[0] != c[1] && c[1].iter().all(|v| *v < 0x40));
+    let dark = maker.as_ref().is_some_and(|c| c[0] != c[1] && c[1].iter().all(|v| *v < 0x40));
 
     let body = bbox(all.iter().flat_map(|c| c.pos.iter())).context("there is nothing to see in it")?;
     let (middle, reach) = ((body.0[1] + body.1[1]) / 2.0, ((body.1[1] - body.0[1]) / 2.0).max(1e-3));
     let tidied = tidy(&mut all, &shaders, &bones, print.is_some());
+    // the parts of its tuning kit; one of them is on the car where that has no bonnet without
+    let beside = |m: &str| m != name && folder.join(format!("{m}.yft")).is_file();
+    let mut kit = Vec::new();
+    for p in kit::parts(&kit::metas(folder, "carvariations"), &kit::metas(folder, "carcols"), &name, beside) {
+        match kit::chunks_of(folder, &p, &bones, &mut shaders) {
+            Ok(of) if of.is_empty() => {}
+            Ok(of) => kit.push((p, of)),
+            Err(e) => skipped.push(format!("{}: {e:#}", p.label)),
+        }
+    }
+    let bonnet = bones.iter().position(|b| b.name == "bonnet");
+    if bonnet.is_some_and(|b| all.iter().all(|c| c.bone != b)) {
+        if let Some(i) = kit.iter().position(|(p, _)| p.kind == "bonnet") {
+            let mut on = kit.remove(i).1;
+            on.iter_mut().for_each(|c| c.bone = bonnet.unwrap());
+            all.extend(on);
+        }
+    }
+    // what goes for a part of the kit is a piece of its own
+    let hides: Vec<String> = kit.iter().flat_map(|k| k.0.hides.iter().cloned()).collect();
+    let unit = |bone: usize| extra_of(&bones, bone).or_else(|| kit::hidden_with(&bones, bone, &hides));
+    let upgrades: Vec<Value> = kit.iter().enumerate().map(|(n, (p, _))| {
+        let takes: std::collections::BTreeSet<String> = all.iter().filter(|c| kit::hidden_with(&bones, c.bone, &p.hides).is_some()).filter_map(|c| unit(c.bone)).collect();
+        json!({ "n": n, "kind": p.kind, "slot": p.slot, "id": n, "label": p.label, "takes": takes, "original": false, "modified": false })
+    }).collect();
+    let kinds: Vec<&'static str> = kit.iter().map(|k| k.0.kind).collect();
+    all.extend(kit.into_iter().enumerate().flat_map(|(n, (_, of))| of.into_iter().map(move |c| Chunk { kit: Some(n), ..c })));
+    // with no livery asked for, the picture its paint is drawn with is one where it is a design
+    let own_print = if print.is_some() {
+        None
+    } else {
+        let mut drawn: BTreeMap<&str, Vec<&Chunk>> = BTreeMap::new();
+        for c in all.iter().filter(|c| c.kit.is_none()) {
+            let on = shaders.get(c.shader).filter(|s| !s.diffuse.is_empty() && look(s, "", 0.0) == Some("Paint"));
+            if let Some(s) = on.filter(|_| moves_with(&bones, c.bone).is_some_and(|p| !p.starts_with("Wheel"))) {
+                drawn.entry(&s.diffuse).or_default().push(c);
+            }
+        }
+        let designs = drawn.iter().filter_map(|(n, chunks)| {
+            let p = open(n)?.ok()?;
+            let (area, is) = design::is_one(chunks.iter().copied(), &p);
+            is.then_some((area, *n, p))
+        });
+        designs.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, n, (w, h, mut rgba))| {
+            // the paint's colour is under it, and what else the picture says beside its colours isn't how solid it is
+            for p in rgba.chunks_exact_mut(4) {
+                for k in 0..3 {
+                    p[k] = screen_byte(linear(p[k] as f32 / 255.0) * paint[k]);
+                }
+                p[3] = 255;
+            }
+            look_of((w, h, rgba), 2048, true).map(|l| (n.to_owned(), l))
+        }).transpose()?
+    };
     let mut seen: HashMap<String, Option<Look>> = HashMap::new();
     // by part, material and texture: some materials of one name have several
     let mut groups: BTreeMap<(String, String, &str), Group> = BTreeMap::new();
     let (mut left_out, mut missing) = (0usize, Vec::new());
     let mut plates: Vec<Shine> = Vec::new();
     let mut raw: HashMap<&str, Option<Pixels>> = HashMap::new();
-    let mut badges: Vec<(String, [Chunk; 2])> = Vec::new();
+    let mut badges: Vec<(String, Option<String>, [Chunk; 2])> = Vec::new();
     for c in &all {
         let Some(b) = bbox(c.pos.iter()) else { continue };
         let along = ((b.0[1] + b.1[1]) / 2.0 - middle) / reach;
         let bone = bones.get(c.bone).map_or("", |b| b.name.as_str());
-        if shaders.get(c.shader).is_some_and(|s| s.file == joaat("vehicle_licenseplate.sps")) {
+        if c.kit.is_none() && shaders.get(c.shader).is_some_and(|s| s.file == joaat("vehicle_licenseplate.sps")) {
             let pos: Vec<[f32; 3]> = c.pos.iter().map(|v| [-v[0], -v[1], v[2]]).collect();
             plates.extend(shine::plate(&pos, &c.idx).filter(|p| plates.iter().all(|o| o.at[1] * p.at[1] < 0.0)));
         }
         if let Some(s) = shaders.get(c.shader).filter(|s| ["badges", "decal", "decal2"].iter().any(|n| s.file == joaat(&format!("vehicle_{n}.sps")))) {
+            if c.kit.is_some() {
+                continue;
+            }
             if let (Some(part), Some(picture)) = (moves_with(&bones, c.bone).filter(|p| !p.starts_with("Wheel")), raw.entry(&s.diffuse).or_insert_with(|| open(&s.diffuse).and_then(Result::ok)).as_ref()) {
-if !bone.starts_with("wind") {
+                if !bone.starts_with("wind") {
                     for p in c.pieces().iter().filter(|p| tidy::worth_it(p)) {
-                        badges.push((part.clone(), tidy::badge(p, picture)));
+                        badges.push((part.clone(), unit(c.bone), tidy::badge(p, picture)));
                     }
                 }
                 continue;
@@ -706,10 +788,16 @@ if !bone.starts_with("wind") {
             let shiny = ["chrome", "alu", "metal"].iter().any(|w| s.diffuse.contains(w) || s.specular.contains(w));
             look = if shiny { "Chrome" } else { "Plastic" };
         } else if part.starts_with("Wheel") && look != "Tyre" {
-            look = "Rim";
+            look = if s.slot == Some(4) && rims.is_some() { RIM_COAT } else { "Rim" };
         } else if look == "Paint" && s.slot == Some(2) {
             look = if dark { "Plastic" } else { "Paint second" };
+        } else if cabin.is_some() && matches!(look, "Interior" | "Leather" | "Fabric" | "Carpet" | "Plastic") && (s.slot == Some(6) || s.slot == Some(7) && own(5) == own(4)) {
+            look = CABIN;
         }
+        // an extra is a part of its own, to take off or to put into a shop's slot; so is what goes for a part of the tuning kit
+        let own_piece = unit(c.bone).filter(|_| c.kit.is_none() && !part.starts_with("Wheel"));
+        let home = c.kit.map(|n| format!("{part} kit {n}")).or_else(|| own_piece.as_ref().map(|e| format!("{part} {e}"))).unwrap_or_else(|| part.clone());
+        let tag = c.kit.map(|n| Tag::Upgrade(n, kinds[n].into())).or_else(|| own_piece.map(|e| Tag::Unit(e, false)));
         // a glTF's front faces +z, which is -y here
         let turn = |v: &[f32; 3]| [-v[0], -v[1], v[2]];
         // `out`: how far above the surface, in metres
@@ -722,16 +810,18 @@ if !bone.starts_with("wind") {
                 to.extend((0..c.pos.len()).map(|i| uv.get(i).copied().unwrap_or_default()));
             }
         };
-        if let Some(p) = print.as_ref().filter(|_| look == "Paint" && s.second.contains("_sign_") && c.uv[1].len() == c.pos.len()) {
-            let g = groups.entry((part.clone(), "Livery".into(), "")).or_insert_with(|| {
+        let signed = print.as_ref().filter(|_| look == "Paint" && s.second.contains("_sign_")).map(|p| (p, &c.uv[1]));
+        let own = own_print.as_ref().filter(|(n, _)| look.starts_with("Paint") && *n == s.diffuse).map(|(_, p)| (p, &c.uv[0]));
+        if let Some((p, uv)) = signed.or(own).filter(|(_, uv)| uv.len() == c.pos.len()) {
+            let g = groups.entry((home.clone(), "Livery".into(), "")).or_insert_with(|| {
                 let mut g = Group::new(part.clone(), Some("Livery".into()), [p.colour[0], p.colour[1], p.colour[2], 1.0]);
-                (g.uv, g.picture) = (Some(Vec::new()), p.picture.clone());
+                (g.uv, g.picture, g.tag) = (Some(Vec::new()), p.picture.clone(), tag.clone());
                 g
             });
             // over the paint, which shows where the livery is see-through and on the models for far away
-            add(g, &c.uv[1], 0.001);
+            add(g, uv, 0.001);
         }
-        let drawn = if matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass") || s.diffuse.is_empty() {
+        let drawn = if matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass" | RIM_COAT | CABIN) || s.diffuse.is_empty() {
             &None
         } else {
             seen.entry(s.diffuse.clone()).or_insert_with(|| match open(&s.diffuse) {
@@ -743,20 +833,29 @@ if !bone.starts_with("wind") {
             })
         };
         let name = material(&part, look, &s.diffuse, c.shader);
-        let g = groups.entry((part.clone(), name.clone(), if drawn.is_some() { &s.diffuse } else { "" })).or_insert_with(|| {
-            let mut g = Group::new(part.clone(), Some(name.clone()), colour(look, if look == "Paint second" { second } else { paint }));
+        let g = groups.entry((home, name.clone(), if drawn.is_some() { &s.diffuse } else { "" })).or_insert_with(|| {
+            let mut g = Group::new(part.clone(), Some(name.clone()), colour(
+                look,
+                match look {
+                    "Paint second" => second,
+                    RIM_COAT => rims.unwrap_or(paint),
+                    CABIN => cabin.unwrap_or(paint),
+                    _ => paint,
+                },
+            ));
             if let Some(l) = drawn {
                 g.rgba = [l.colour[0], l.colour[1], l.colour[2], 1.0];
                 (g.uv, g.picture) = (l.picture.as_ref().map(|_| Vec::new()), l.picture.clone());
             }
+            g.tag = tag;
             g
         });
         add(g, &c.uv[0], 0.0);
     }
     // the biggest badges first
-    badges.sort_by_key(|(_, b)| std::cmp::Reverse(bbox(b.iter().flat_map(|c| &c.pos)).map_or(0, |b| (0..3).map(|k| ((b.1[k] - b.0[k]) * 1e4) as i64).max().unwrap_or(0))));
+    badges.sort_by_key(|(_, _, b)| std::cmp::Reverse(bbox(b.iter().flat_map(|c| &c.pos)).map_or(0, |b| (0..3).map(|k| ((b.1[k] - b.0[k]) * 1e4) as i64).max().unwrap_or(0))));
     let mut lettering = 0;
-    for (part, both) in badges {
+    for (part, own_piece, both) in badges {
         let more = both.iter().map(|c| c.idx.len() / 3).sum::<usize>();
         if lettering + more > MOST_LETTERING {
             left_out += more;
@@ -765,7 +864,13 @@ if !bone.starts_with("wind") {
         lettering += more;
         for (c, look) in both.iter().zip(["Chrome", "Plastic"]).filter(|(c, _)| !c.idx.is_empty()) {
             let name = format!("{look} lettering");
-            let g = groups.entry((part.clone(), name.clone(), "")).or_insert_with(|| Group::new(part.clone(), Some(name), colour(look, paint)));
+            // what is stuck on an extra comes off with it
+            let home = own_piece.as_ref().map_or_else(|| part.clone(), |e| format!("{part} {e}"));
+            let g = groups.entry((home, name.clone(), "")).or_insert_with(|| {
+                let mut g = Group::new(part.clone(), Some(name), colour(look, paint));
+                g.tag = own_piece.clone().map(|e| Tag::Unit(e, false));
+                g
+            });
             let base = g.pos.len() as u32;
             // a hair above what it is stuck on
             g.pos.extend(c.pos.iter().zip(&c.nrm).map(|(p, n)| { let p: [f32; 3] = std::array::from_fn(|k| p[k] + n[k] * 0.0006); [-p[0], -p[1], p[2]] }));
@@ -773,8 +878,20 @@ if !bone.starts_with("wind") {
             g.idx.extend(c.idx.iter().map(|i| i + base));
         }
     }
-    let groups: Vec<Group> = groups.into_values().collect();
+    let mut groups: Vec<Group> = groups.into_values().collect();
+    off_the_ground(&mut groups);
+    groups.retain(|g| !g.idx.is_empty());
     ensure!(!groups.is_empty(), "nothing of the car could be read");
+    // a part of the kit has the detail of one part
+    let mut totals: HashMap<usize, usize> = HashMap::new();
+    let of_kit = |g: &Group| if let Some(Tag::Upgrade(n, _)) = &g.tag { Some(*n) } else { None };
+    groups.iter().for_each(|g| if let Some(n) = of_kit(g) { *totals.entry(n).or_default() += g.idx.len() / 3 });
+    for g in groups.iter_mut().filter(|g| g.uv.is_none()) {
+        let Some(total) = of_kit(g).map(|n| totals[&n]).filter(|t| *t > kit::MOST_TRIANGLES) else { continue };
+        let (keep, idx) = crate::parts::lighten_shaded(&g.pos, &g.nrm, &g.idx, (g.idx.len() / 3 * kit::MOST_TRIANGLES / total).max(60), usize::MAX, usize::MAX);
+        (g.pos, g.nrm) = (keep.iter().map(|&v| g.pos[v]).collect(), crate::parts::thinned_normals(&g.pos, &g.nrm, &keep, &idx));
+        g.idx = idx;
+    }
     // where its lamps shine from: the game hangs its lights on bones, as this one does
     let lights: Vec<Shine> = bones
         .iter()
@@ -787,7 +904,8 @@ if !bone.starts_with("wind") {
         })
         .chain(plates)
         .collect();
-    write_glb_lit(out, &groups, &lights, Value::Null, "Vice City Studio (a GTA V car)")?;
+    let told = if upgrades.is_empty() { Value::Null } else { json!({ "upgrades": upgrades }) };
+    write_glb_lit(out, &groups, &lights, told, "Vice City Studio (a GTA V car)")?;
     missing.sort();
     Ok(json!({
         "file": out,
@@ -796,8 +914,10 @@ if !bone.starts_with("wind") {
         "leftOut": left_out,
         "lettering": lettering,
         "tidied": tidied,
-        "colours": maker.map(|c| c.map(|c| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]))),
+        "colours": maker.map(|c| c.iter().map(|c| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])).collect::<Vec<_>>()),
         "liveries": liveries,
+        "kit": upgrades,
+        "design": own_print.as_ref().map(|p| &p.0),
         "lights": lights,
         "wheels": CORNERS.iter().filter(|c| groups.iter().any(|g| g.name == format!("Wheel{c}"))).count(),
         // textures of the base game, which a pack leaves to it
@@ -927,12 +1047,38 @@ fn wheels(r: &Res, bones: &[Bone], skipped: &mut Vec<String>) -> Result<Vec<Chun
     Ok(out)
 }
 
+/// Takes out what lies flat on the ground the tyres stand on: the light some cars throw there with a door open, a picture that game shows
+/// by itself then.
+fn off_the_ground(groups: &mut [Group]) {
+    let low = |g: &Group| g.pos.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+    let ground = groups.iter().filter(|g| g.name.starts_with("Wheel")).map(low).fold(f32::MAX, f32::min);
+    if ground == f32::MAX {
+        return;
+    }
+    for g in groups.iter_mut().filter(|g| !g.name.starts_with("Wheel")) {
+        g.idx = g.idx.chunks_exact(3).filter(|t| t.iter().any(|&i| g.pos[i as usize][2] > ground + 0.03)).flatten().copied().collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn shader(file: &str, diffuse: &str, specular: &str, blended: bool) -> Shader {
-        Shader { file: joaat(&format!("{file}.sps")), blended, diffuse: diffuse.into(), specular: specular.into(), second: String::new(), slot: None }
+        Shader { file: joaat(&format!("{file}.sps")), blended, diffuse: diffuse.into(), bump: String::new(), specular: specular.into(), second: String::new(), slot: None }
+    }
+
+    #[test]
+    fn light_on_the_ground_is_no_part() {
+        let of = |part: &str, z: [f32; 3]| {
+            let mut g = Group::new(part.into(), None, [1.0; 4]);
+            (g.pos, g.nrm, g.idx) = (vec![[0.0, 0.0, z[0]], [1.0, 0.0, z[1]], [0.0, 1.0, z[2]]], vec![[0.0, 0.0, 1.0]; 3], vec![0, 1, 2]);
+            g
+        };
+        // a wheel, light on the ground, a sill, a skirt that comes down to it
+        let mut all = [of("WheelLF", [-0.3, 0.3, 0.3]), of("DoorLF", [-0.29; 3]), of("Body", [-0.1; 3]), of("Body", [-0.29, -0.1, -0.1])];
+        off_the_ground(&mut all);
+        assert_eq!(all.map(|g| g.idx.len()), [3, 0, 3, 3]);
     }
 
     #[test]

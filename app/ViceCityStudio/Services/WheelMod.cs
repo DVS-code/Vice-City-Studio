@@ -124,7 +124,8 @@ public sealed class WheelMod
     /// </summary>
     /// <param name="wait">a folder the model stays in until a vehicle with it is saved, instead of going into the mod at once: a converted car's own
     /// rims, that nobody asked to have in the mod that happens to be open</param>
-    public async Task<(ImportedWheel Wheel, List<string> Notes)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say, string? wait = null)
+    /// <returns>the rim, what was said of it, and the colour (RRGGBB) the model has where each of the three is, or null</returns>
+    public async Task<(ImportedWheel Wheel, List<string> Notes, string?[] Colours)> ImportAsync(string file, WheelModel slot, bool flip, Action<string> say, string? wait = null)
     {
         string glb = file;
         string? face = null;
@@ -152,7 +153,7 @@ public sealed class WheelMod
             _waiting.Remove(slot.Model);
             WriteImports(mod, Mine);
         }
-        return (w, notes);
+        return (w, notes, WheelCatalog.ColourPieces.Select(n => r["colours"]?[$"{n}"]?.GetValue<string>()).ToArray());
     }
 
     /// <summary>Imports that aren't in the mod yet, by the game's model, and the folder each is in until then.</summary>

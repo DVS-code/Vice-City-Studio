@@ -338,6 +338,13 @@ public sealed class PartProject
     public void Fit(string spare, CarOption option) =>
         Set(Without(option, Emptied).Select(p => p.Option == spare ? p with { Option = option.Key, Bone = option.Key } : p).ToArray(), "");
 
+    /// <summary>Whether a part is one of a GTA V car's extras (roof racks, bars, spoilers), which that game puts on some of the cars only.</summary>
+    public static bool IsExtra(PartState p) => p.OnCar && p.Unit?.StartsWith("extra_", StringComparison.Ordinal) == true;
+
+    /// <summary>Takes an extra off the car and puts it into an option, where it adds to the car and takes nothing off; what was in there comes out.</summary>
+    public void FitExtra(string unit, CarOption option) =>
+        Set(Without(option, Emptied).Select(p => IsExtra(p) && p.Unit == unit ? p with { Option = option.Key, Seat = p.Bone, Bone = option.Key, Takes = Array.Empty<string>(), Always = false } : p).ToArray(), "");
+
     /// <summary>The bones that have nothing on them but the converted car's parts of these kinds: hidden, those parts are gone.</summary>
     public IReadOnlyList<string> BonesOf(IReadOnlyCollection<string> kinds) => Parts.Where(p => p.OnCar && !p.Hidden).GroupBy(p => p.Bone)
         .Where(b => b.All(p => p.Unit != null && kinds.Contains(p.Unit))).Select(b => b.Key).ToList();
@@ -361,6 +368,9 @@ public sealed class PartProject
 
     /// <summary>Every lamp as the game, or the converted car, has it.</summary>
     public void ResetLights() => Change(Parts.Where(p => p.Light && p.IsEdited).Select(p => p.Id).ToList(), p => p.AsItWas());
+
+    /// <summary>Whether this is the place of a plate that is made a long one.</summary>
+    private bool IsLong(PartState p) => Plate?.Long == true && p.Option == null && p.Bone.StartsWith("plate_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>What is changed of the vehicle's license plates, or null.</summary>
     [JsonIgnore] public PlateLook? Plate => Parts.Select(p => p.Plate).FirstOrDefault(p => p != null);
@@ -443,10 +453,13 @@ public sealed class PartProject
             {
                 ["entries"] = new JsonArray(Entries.Select(x => (JsonNode)x).ToArray()),
                 ["edits"] = new JsonArray(edits.Values.ToArray<JsonNode?>()),
-                ["lights"] = new JsonArray(Parts.Where(p => p.Light && (p.Hidden || !p.Pose.IsNone)).Select(p =>
+                ["lights"] = new JsonArray(Parts.Where(p => p.Light && (p.Hidden || !p.Pose.IsNone || IsLong(p))).Select(p =>
                 {
                     var l = new JsonObject { ["bone"] = p.Bone };
-                    if (p.Hidden) l["off"] = true; else l["matrix"] = Flat(p.Pose.Matrix(pivot(p)));
+                    if (p.Hidden) l["off"] = true;
+                    else if (!p.Pose.IsNone) l["matrix"] = Flat(p.Pose.Matrix(pivot(p)));
+                    // a plate lies in x and z of its bone
+                    if (!p.Hidden && IsLong(p)) l["size"] = new JsonArray(Plates.LongWidth / Plates.Width, 1f, Plates.LongHeight / Plates.Height);
                     return (JsonNode)l;
                 }).ToArray())
             }).ToArray()),
@@ -514,7 +527,7 @@ public sealed class PartProject
     /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
     /// <param name="Forza">what the Forza car it was converted from had changed, and the upgrades it came with (backend/src/forza_parts.rs)</param>
     /// <param name="Clean">the new parts' paint takes no wear and is of one colour (<see cref="Clean"/>)</param>
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null, string? Shine = null, string? Coat = null);
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null, string? Shine = null, string? Coat = null, string? Cabin = null);
 
     /// <summary>The new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car has them, and no
     /// panel (bonnet, door, bumper) that the game paints another colour. Mods saved before it was there have it off.</summary>
@@ -535,6 +548,13 @@ public sealed class PartProject
 
     /// <summary>What the paint is like (<see cref="PaintCoat"/>), or null for what each of the vehicle's versions has.</summary>
     public string? Coat { get; set; }
+
+    /// <summary>The colour of what is made of the "cabin" finish (RRGGBB), as a converted FiveM car has it; null: the vehicle's own trim.</summary>
+    public string? Cabin { get; set; }
+
+    /// <summary>A saved mod's <see cref="Cabin"/>.</summary>
+    public static string? CabinOf(string path) =>
+        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).Cabin is { Length: 6 } c && c.All(char.IsAsciiHexDigit) ? c : null;
 
     /// <summary>A saved mod's <see cref="Colour"/>, <see cref="Shine"/> and <see cref="Coat"/>.</summary>
     public static (string? Colour, string? Shine, string? Coat) ColourOf(string path)
@@ -595,7 +615,7 @@ public sealed class PartProject
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;
-        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour, Colour == null ? null : Shine, Coat);
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour, Colour == null ? null : Shine, Coat, Cabin);
         File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
     }
 

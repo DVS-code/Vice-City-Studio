@@ -28,6 +28,8 @@ use crate::geometry_edit::Prim;
 use crate::layers::{Edits, Layers};
 use crate::toc;
 
+mod solid;
+pub mod scene;
 mod tile;
 
 const LEVELS: &str = "levels.rpf";
@@ -134,6 +136,9 @@ struct Found {
     /// Of an entity: its level (0 with stand-in, 1 to 4 and 6 stand-ins, 5 alone).
     #[serde(skip_serializing_if = "Option::is_none")]
     level: Option<String>,
+    /// Its file isn't always loaded: the game's scripts put it in and take it out (a part of the story, an event).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    switched: bool,
 }
 
 impl World {
@@ -542,6 +547,9 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
     let resource = if batched { Resource::load_meta(archive, entry) } else { Resource::load_sys(archive, entry) }.ok()?;
     let called = |hash: u32| names.get(&hash).map_or_else(|| format!("{hash:08x}"), |(name, _)| name.clone());
     let mut found = Vec::new();
+    // the file's own flags, 0x80 into its root: the first is on in all 422 files of two areas whose names tell of an event (a heist's
+    // states, before and after a raid), and in none of the 5,512 others looked at
+    let switched = meta7a::Meta::parse(&resource).and_then(|m| m.objects(meta7a::MAPDATA).first().map(|&o| resource.u32(o + 0x80) & 1 == 1)).unwrap_or(false);
     if let Some(map) = meta7a::map_file(&resource, names) {
         found.extend(map.entities.into_iter().map(|e| Found {
             file: file.clone(),
@@ -553,6 +561,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
             size: [e.scale_xy, e.scale_xy, e.scale_z],
             away: 0.0,
             level: e.lod["level"].as_str().map(str::to_string),
+            switched,
         }));
     }
     if batched {
@@ -568,6 +577,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
                 size: one.s,
                 away: 0.0,
                 level: None,
+                switched,
             }));
         }
     }
@@ -591,8 +601,11 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     anyhow::ensure!(inner.ends_with(".zdr"), "the carrier is a drawable (.zdr)");
     let glb = std::fs::read(glb_path).with_context(|| format!("reading {}", glb_path.display()))?;
     let reader = toc::Reader::new(game, names)?;
-    // the whole model's box: its collision, whichever piece carries it
-    let (min, max) = crate::geometry_edit::glb_box(&glb)?;
+    // the whole model's box: its collision, unless the piece that carries it says what of it is
+    let (min, max) = match piece.and_then(|p| p.solid) {
+        Some(b) => b,
+        None => crate::geometry_edit::glb_box(&glb)?,
+    };
     let mut prims = crate::geometry_edit::read_glb(&glb)?;
     let solid = piece.is_none_or(|p| p.collision);
     match piece {
@@ -604,7 +617,13 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
             prims = vec![Prim::plain(vec![min, c, max], vec![0, 1, 2])];
         }
         Some(p) => {
-            prims.retain(|q| q.material_index == p.material);
+            let of = if p.joined { alike(&gltf::Gltf::from_slice(&glb)?.document, p.material) } else { vec![p.material] };
+            prims.retain(|q| of.contains(&q.material_index) && !q.indices.is_empty());
+            // in the order `built` has them: where a mesh is cut goes by it
+            prims.sort_by_key(|q| of.iter().position(|m| *m == q.material_index));
+            if p.joined {
+                on_palette(&mut prims, &of, &gltf::Gltf::from_slice(&glb)?.document);
+            }
             prims = tile::ready(prims).parts.into_iter().nth(p.part).with_context(|| format!("the model has no part {} of material {:?}", p.part, p.material))?;
         }
         None => {
@@ -640,7 +659,7 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     }
     // its own look: the glb's picture (or colour) in the place of a texture no one sees, which the model then shows
     let textured = match texture.filter(|_| !piece.is_some_and(|p| p.collision)) {
-        Some(t) if write_picture(glb_path, t, piece.map(|p| p.material), cutout)? => {
+        Some(t) if write_picture(glb_path, t, piece.map(|p| (p.material, p.joined)), cutout)? => {
             set_texture(&mut d, virt, DIFFUSE, t.hash)?;
             Some(format!("{:016x}", t.hash))
         }
@@ -707,12 +726,38 @@ pub struct Piece {
     pub material: Option<usize>,
     /// which of the meshes that material's are split into, when one can't hold them (see [`tile`])
     pub part: usize,
+    /// with the meshes of every material [`alike`]
+    pub joined: bool,
     /// its picture's alpha is kept: what it leaves out is not drawn
     pub cutout: bool,
     /// the piece that only carries the whole model's collision, a box about it, from the carrier, and draws nothing; the
     /// pieces that show have none
     pub collision: bool,
+    /// what of the model that piece makes solid, in the game's axes; None: all of its box
+    pub solid: Option<solid::Box3>,
 }
+
+/// What of an own model is solid: nothing, the box about it, or as many boxes as its shape takes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Solid {
+    None,
+    Box,
+    Boxes,
+}
+
+impl Solid {
+    pub fn named(name: Option<&str>) -> Result<Solid> {
+        Ok(match name {
+            None | Some("box") => Solid::Box,
+            Some("none") => Solid::None,
+            Some("boxes") => Solid::Boxes,
+            Some(other) => anyhow::bail!("a model's collision is none, box or boxes, not {other}"),
+        })
+    }
+}
+
+/// The most boxes an own model is solid in.
+const MOST_BOXES: usize = 16;
 
 /// A glTF picture as 8-bit RGBA, its alpha kept (255 where it has none).
 fn rgba(i: &gltf::image::Data) -> Option<Vec<u8>> {
@@ -735,6 +780,7 @@ const MOST_PIECES: usize = 64;
 struct Shown {
     material: Option<usize>,
     part: usize,
+    joined: bool,
     name: Option<String>,
     picture: bool,
     cutout: bool,
@@ -751,9 +797,60 @@ struct Built {
     stretched: Vec<String>,
 }
 
+/// The materials that can be drawn as one with `material`: those with the same picture in the same colour, or, when it has none, all
+/// without one.
+fn alike(doc: &gltf::Document, material: Option<usize>) -> Vec<Option<usize>> {
+    let look = |m: &gltf::Material| {
+        let p = m.pbr_metallic_roughness();
+        p.base_color_texture().map(|t| (t.texture().source().index(), p.base_color_factor().map(f32::to_bits), m.alpha_mode()))
+    };
+    let own = material.and_then(|i| doc.materials().nth(i)).and_then(|m| look(&m));
+    let all = doc.materials().enumerate().filter(|(_, m)| look(m) == own).map(|(i, _)| Some(i));
+    if own.is_none() { std::iter::once(None).chain(all).collect() } else { all.collect() }
+}
+
+/// How many colours a palette has across and down.
+const PALETTE: usize = 32;
+
+/// Which colour of the palette each of `of` (materials without a picture) is, and the colours: the same one once, and past the last the
+/// nearest there is.
+fn palette(of: &[Option<usize>], doc: &gltf::Document) -> (Vec<usize>, Vec<[u8; 3]>) {
+    let mut colours: Vec<[u8; 3]> = Vec::new();
+    let at = of
+        .iter()
+        .map(|m| {
+            let c = m.and_then(|i| doc.materials().nth(i)).map_or([1.0; 4], |m| m.pbr_metallic_roughness().base_color_factor());
+            let c = [srgb(c[0]), srgb(c[1]), srgb(c[2])];
+            colours.iter().position(|x| *x == c).unwrap_or_else(|| {
+                if colours.len() < PALETTE * PALETTE {
+                    colours.push(c);
+                    return colours.len() - 1;
+                }
+                let off = |x: &[u8; 3]| (0..3).map(|k| (x[k] as i32 - c[k] as i32).pow(2)).sum::<i32>();
+                (0..colours.len()).min_by_key(|&i| off(&colours[i])).unwrap()
+            })
+        })
+        .collect();
+    (at, colours)
+}
+
+/// Points the meshes of materials without a picture at their colours on the palette; those of the same picture stay as they are.
+fn on_palette(prims: &mut [Prim], of: &[Option<usize>], doc: &gltf::Document) {
+    if of.first().is_none_or(|m| m.is_some()) {
+        return;
+    }
+    let (at, _) = palette(of, doc);
+    for p in prims {
+        let Some(c) = of.iter().position(|m| *m == p.material_index).map(|i| at[i]) else { continue };
+        let uv = [c % PALETTE, c / PALETTE].map(|v| (v as f32 + 0.5) / PALETTE as f32);
+        p.uvs = Some(vec![uv; p.positions.len()]);
+    }
+}
+
 /// The pieces that show of the model in `glb_path`: each material its meshes use, whether it keeps its picture's alpha
-/// as a cut-out (that cuts away at least 0.5% of it, and the material isn't opaque), and its meshes.
-fn built(glb_path: &Path) -> Result<Built> {
+/// as a cut-out (that cuts away at least 0.5% of it, and the material isn't opaque), and its meshes. `solid`: how many pieces
+/// its collision takes.
+fn built(glb_path: &Path, solid: usize) -> Result<Built> {
     let (doc, _, images) = gltf::import(glb_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb_path.display()))?;
     let mut by: BTreeMap<Option<usize>, Vec<Prim>> = BTreeMap::new();
     for p in crate::geometry_edit::read_glb(&std::fs::read(glb_path)?)? {
@@ -762,6 +859,18 @@ fn built(glb_path: &Path) -> Result<Built> {
         }
     }
     let mut out = Built { shown: Vec::new(), materials: by.len(), left: 0, stretched: Vec::new() };
+    // more materials than there is room for: those that look the same way go in together, the plain colours on one picture of them all
+    let joined = by.len() + solid > MOST_PIECES;
+    if joined {
+        let mut together: BTreeMap<Option<usize>, Vec<Prim>> = BTreeMap::new();
+        while let Some(&first) = by.keys().next() {
+            let of = alike(&doc, first);
+            let mut prims: Vec<Prim> = of.iter().filter_map(|m| by.remove(m)).flatten().collect();
+            on_palette(&mut prims, &of, &doc);
+            together.insert(first, prims);
+        }
+        by = together;
+    }
     let ready: Vec<(Option<usize>, tile::Ready)> = by.into_par_iter().map(|(material, prims)| (material, tile::ready(prims))).collect();
     for (material, ready) in ready {
         let m = material.and_then(|i| doc.materials().nth(i));
@@ -772,9 +881,9 @@ fn built(glb_path: &Path) -> Result<Built> {
         if ready.stretched {
             out.stretched.push(name.clone().unwrap_or_else(|| "the model".into()));
         }
-        let room = MOST_PIECES - 1 - out.shown.len();
+        let room = MOST_PIECES - solid - out.shown.len();
         out.left += usize::from(ready.parts.len() > room);
-        out.shown.extend(ready.parts.into_iter().take(room).enumerate().map(|(part, meshes)| Shown { material, part, name: name.clone(), picture: picture.is_some(), cutout: !opaque && open >= 0.005, meshes }));
+        out.shown.extend(ready.parts.into_iter().take(room).enumerate().map(|(part, meshes)| Shown { material, part, joined, name: name.clone(), picture: picture.is_some(), cutout: !opaque && open >= 0.005, meshes }));
     }
     Ok(out)
 }
@@ -782,19 +891,25 @@ fn built(glb_path: &Path) -> Result<Built> {
 /// The pieces of an own model: first the one that carries its collision and draws nothing, then those that show (see
 /// [`built`]), each with how many triangles it has. Also what doesn't come along: `left` of its `materials`, for want of
 /// room, and the names of those whose picture is `stretched`.
-pub fn own_pieces(glb_path: &Path) -> Result<Value> {
-    let built = built(glb_path)?;
+pub fn own_pieces(glb_path: &Path, solid: Solid) -> Result<Value> {
+    let boxes = match solid {
+        Solid::Boxes => solid::boxes(&crate::geometry_edit::read_glb(&std::fs::read(glb_path)?)?, MOST_BOXES),
+        _ => Vec::new(),
+    };
+    let built = built(glb_path, boxes.len().max(1))?;
     let mut pieces: Vec<Value> = built
         .shown
         .iter()
         .map(|s| {
             let triangles = s.meshes.iter().map(|p| p.indices.len() / 3).sum::<usize>();
-            json!({ "material": s.material, "part": s.part, "name": s.name, "triangles": triangles, "picture": s.picture, "cutout": s.cutout })
+            json!({ "material": s.material, "part": s.part, "joined": s.joined, "name": s.name, "triangles": triangles, "picture": s.picture, "cutout": s.cutout })
         })
         .collect();
-    // first the piece that carries the collision and draws nothing (`own_model`)
-    if !pieces.is_empty() {
-        pieces.insert(0, json!({ "material": null, "part": 0, "collision": true, "triangles": 0, "picture": false, "cutout": false }));
+    // first the pieces that carry the collision and draw nothing (`own_model`)
+    if !pieces.is_empty() && solid != Solid::None {
+        let one = |b: Option<&solid::Box3>| json!({ "material": null, "part": 0, "collision": true, "box": b.map(|(lo, hi)| [*lo, *hi].concat()), "triangles": 0, "picture": false, "cutout": false });
+        let all: Vec<Value> = if boxes.is_empty() { vec![one(None)] } else { boxes.iter().map(|b| one(Some(b))).collect() };
+        pieces.splice(0..0, all);
     }
     Ok(json!({ "pieces": pieces, "materials": built.materials, "left": built.left, "stretched": built.stretched }))
 }
@@ -811,11 +926,11 @@ fn own_view(work: &Path, glb_path: &Path) -> Result<Option<PathBuf>> {
     let dir = work.join("own-models").join("view");
     // the number at the end goes up when the view is made another way
     let of = format!("{:08x}-", meta7a::joaat(&glb_path.to_string_lossy()));
-    let out = dir.join(format!("{of}{when}-1.glb"));
+    let out = dir.join(format!("{of}{when}-2.glb"));
     if out.is_file() {
         return Ok(Some(out));
     }
-    let built = built(glb_path)?;
+    let built = built(glb_path, 1)?;
     if built.shown.is_empty() {
         return Ok(None);
     }
@@ -861,7 +976,8 @@ fn view_glb(glb: &[u8], beside: &Path, shown: &[Shown]) -> Result<Vec<u8>> {
             }
             let indices = list(p.indices.iter().flat_map(|i| i.to_le_bytes()).collect(), p.indices.len(), "SCALAR", 5125);
             let mut one = json!({ "attributes": attributes, "indices": indices });
-            if let Some(m) = s.material {
+            // one of several keeps its own colour here
+            if let Some(m) = if s.joined { p.material_index } else { s.material } {
                 one["material"] = json!(m);
             }
             primitives.push(one);
@@ -872,7 +988,7 @@ fn view_glb(glb: &[u8], beside: &Path, shown: &[Shown]) -> Result<Vec<u8>> {
         .enumerate()
         .map(|(i, m)| {
             // the game draws no glass here: it leaves out what the picture does, or nothing
-            let cutout = shown.iter().any(|s| s.material == Some(i) && s.cutout);
+            let cutout = shown.iter().any(|s| s.cutout && if s.joined { s.meshes.iter().any(|p| p.material_index == Some(i)) } else { s.material == Some(i) });
             let look = &m["pbrMetallicRoughness"];
             let colour: [f64; 4] = std::array::from_fn(|k| if k == 3 { 1.0 } else { look["baseColorFactor"][k].as_f64().unwrap_or(1.0) });
             let mut pbr = json!({ "baseColorFactor": colour });
@@ -950,8 +1066,24 @@ fn srgb(v: f32) -> u8 {
 /// Writes the glb's look as a picture of `t`'s size: the base colour map of its first material that has one, else
 /// that material's base colour, plain; of a piece, its own material's. False when it has neither (no material, or
 /// plain white): the model then keeps the carrier's look. Its alpha is kept for a cut-out, else made solid.
-fn write_picture(glb: &Path, t: &Picture, material: Option<Option<usize>>, alpha: bool) -> Result<bool> {
+/// With `joined` (see [`alike`]) of a material without a picture: the palette of all those.
+fn write_picture(glb: &Path, t: &Picture, piece: Option<(Option<usize>, bool)>, alpha: bool) -> Result<bool> {
     let (doc, _, images) = gltf::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
+    let material = piece.map(|p| p.0);
+    if let Some((m, true)) = piece {
+        let of = alike(&doc, m);
+        if of[0].is_none() {
+            let (_, colours) = palette(&of, &doc);
+            let img = image::RgbaImage::from_fn(t.width, t.height, |x, y| {
+                let c = (y as usize * PALETTE / t.height as usize) * PALETTE + x as usize * PALETTE / t.width as usize;
+                let c = colours.get(c).copied().unwrap_or([0; 3]);
+                image::Rgba([c[0], c[1], c[2], 255])
+            });
+            std::fs::create_dir_all(t.out.parent().context("no folder for the picture")?)?;
+            img.save(&t.out).with_context(|| format!("writing {}", t.out.display()))?;
+            return Ok(true);
+        }
+    }
     let pbr = doc.materials().enumerate().filter(|(i, _)| material.is_none_or(|m| m == Some(*i))).map(|(_, m)| m.pbr_metallic_roughness()).collect::<Vec<_>>();
     let mapped = pbr.iter().find_map(|p| {
         let i = images.get(p.base_color_texture()?.texture().source().index())?;
@@ -1194,6 +1326,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plain_colours_go_in_together() {
+        let json = br#"{"asset":{"version":"2.0"},"images":[{"uri":"a.png"}],"textures":[{"source":0}],"materials":[
+            {"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}},{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+            {"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1]}},{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+            {"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}},{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"baseColorFactor":[0,0,1,1]}}]}"#;
+        let doc = gltf::Gltf::from_slice_without_validation(json).unwrap().document;
+        let plain = alike(&doc, Some(2));
+        assert_eq!(plain, [None, Some(0), Some(2), Some(4)]);
+        assert_eq!(alike(&doc, Some(3)), [Some(1), Some(3)]);
+        assert_eq!(alike(&doc, Some(5)), [Some(5)]);
+        let (at, colours) = palette(&plain, &doc);
+        assert_eq!((at, colours), (vec![0, 1, 2, 1], vec![[255; 3], [255, 0, 0], [0, 255, 0]]));
+        let mut prims = vec![Prim::plain(vec![[0.0; 3]; 3], vec![0, 1, 2])];
+        prims[0].material_index = Some(2);
+        on_palette(&mut prims, &plain, &doc);
+        assert_eq!(prims[0].uvs, Some(vec![[2.5 / 32.0, 0.5 / 32.0]; 3]));
+    }
+
+    #[test]
     fn places_are_found_by_the_words_in_a_name() {
         let models: Vec<String> = ["prop_bin_05a", "sm_prop_bin_05a", "prop_bin_05a_lod", "prop_bench"].map(String::from).to_vec();
         let at = |x: f32| [x, 100.0, 0.0];
@@ -1214,7 +1365,7 @@ mod tests {
         let var = |name: &str| PathBuf::from(std::env::var(name).unwrap());
         let out = std::env::temp_dir().join(format!("vcs-plane-{}", std::process::id()));
         let carrier = "levels.rpf/levels/americas/props/roadside/am_utilities.rpf/prefab_am_concrete_base_01.zdr";
-        let piece = Piece { material: Some(0), part: 0, cutout: false, collision: false };
+        let piece = Piece { material: Some(0), part: 0, joined: false, cutout: false, collision: false, solid: None };
         let built = own_model(&var("VCS_GAME"), None, &var("VCS_GLB"), "vcs_plane", carrier, &out, None, None, Some(&piece)).unwrap();
         let (d, virt) = crate::mesh_store::open(std::fs::read(built["file"].as_str().unwrap()).unwrap());
         std::fs::remove_dir_all(&out).unwrap();
@@ -1249,7 +1400,7 @@ mod tests {
         let mut mesh = Prim::plain(vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]], vec![0, 1, 2]);
         mesh.uvs = Some(vec![[-9.0, 0.5], [9.0, 1.0 / 3.0], [0.0, 0.0]]);
         let theirs = pack_glb(&json!({ "materials": [{ "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.5, 0.5, 0.5] } }] }), &[]).unwrap();
-        let shown = Shown { material: Some(0), part: 0, name: None, picture: false, cutout: true, meshes: vec![mesh] };
+        let shown = Shown { material: Some(0), part: 0, joined: false, name: None, picture: false, cutout: true, meshes: vec![mesh] };
         let glb = view_glb(&theirs, Path::new(""), &[shown]).unwrap();
         let back = &crate::geometry_edit::read_glb(&glb).unwrap()[0];
         assert_eq!(back.positions, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]]);

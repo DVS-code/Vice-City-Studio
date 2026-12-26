@@ -1,9 +1,10 @@
 # Animation Editor
 
-Plays the game's animations on Jason or Lucia, changes them, poses them by hand, or puts your own in their place.
+Plays the game's animations on Jason, Lucia or anyone else, changes them, poses them by hand, or puts your own in their place.
 
 1. Pick an animation under **Often used**, or search on the left and pick a clip below.
 2. Change it on the right.
+   **Someone else…**, in the list of who is shown, plays it on any other character.
 3. **Save**, then **Install in game**.
 
 ## Changing a clip

@@ -166,7 +166,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "collision", "new-car", "original", "windows"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "joined", "collision", "new-car", "original", "windows"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -664,20 +664,33 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             // --material <n|none>: only that material's meshes (a piece of the model; --part <n>: which, when they are
             // split into several), --cutout keeping its picture's alpha; --collision: the piece that only carries the model's collision
             let piece = match args.opts.get("material") {
-                _ if args.flag("collision") => Some(map::Piece { material: None, part: 0, cutout: false, collision: true }),
+                _ if args.flag("collision") => {
+                    // --box <six numbers>: what of the model it makes solid, its low corner and its high one
+                    let solid = args.opts.get("box").map(|b| -> Result<_> {
+                        let v: Vec<f32> = b.split(',').map(str::parse).collect::<std::result::Result<_, _>>().context("--box takes six numbers")?;
+                        let v: [f32; 6] = v.try_into().map_err(|_| anyhow::anyhow!("--box takes six numbers"))?;
+                        Ok(([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+                    });
+                    Some(map::Piece { material: None, part: 0, joined: false, cutout: false, collision: true, solid: solid.transpose()? })
+                }
                 Some(m) => Some(map::Piece {
                     material: if m == "none" { None } else { Some(m.parse().context("--material is a number or none")?) },
                     part: args.opts.get("part").map_or(Ok(0), |v| v.parse()).context("--part")?,
+                    joined: args.flag("joined"),
                     cutout: args.flag("cutout"),
                     collision: false,
+                    solid: None,
                 }),
                 None => None,
             };
             map::own_model(&args.path("game")?, names, &args.path("gltf")?, args.opt("name")?, args.opt("carrier")?, &args.path("out")?, instead, picture.as_ref(), piece.as_ref())?
         }
 
-        // The pieces an own model is built in: the collision, then one a material.
-        "map-own-pieces" => map::own_pieces(&args.path("gltf")?)?,
+        // A .glb of several objects taken apart: each different mesh a .glb in --out, and where each object stands.
+        "map-scene" => map::scene::apart(&args.path("gltf")?, &args.path("out")?)?,
+
+        // The pieces an own model is built in: the collision (--solid none|box|boxes), then one a material.
+        "map-own-pieces" => map::own_pieces(&args.path("gltf")?, map::Solid::named(args.opts.get("solid").map(String::as_str))?)?,
 
         // A rim or tyre of a glTF in the place of one of the game's wheel models (wheel.rs).
         "wheel-build" => {
@@ -1076,12 +1089,14 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         // Clothes from outside the game (garment.rs): what is in a file, which of the game's can be replaced, and the
         // new one, as a picture and as files for a mod.
         "garment-parts" => garment::parts_of(Path::new(args.word(0, "file")?))?,
-        "garment-places" | "garment-build" => {
+        "garment-places" | "garment-build" | "garment-pictures" => {
             let ctx = Ctx::from(&args)?;
             let names = args.opts.get("names").map(PathBuf::from);
             ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
             if command == "garment-places" {
                 garment::places_for(&ctx.game, &ctx.work, names, args.opt("fit")?)?
+            } else if command == "garment-pictures" {
+                garment::small_pictures(&ctx.game, &ctx.work, names, &args.path("plan")?)?
             } else {
                 let at = args.path("plan")?;
                 let plan = serde_json::from_slice(&std::fs::read(&at).with_context(|| format!("reading {}", at.display()))?).context("--plan")?;

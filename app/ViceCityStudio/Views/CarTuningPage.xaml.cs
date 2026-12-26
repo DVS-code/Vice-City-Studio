@@ -711,6 +711,11 @@ public sealed partial class CarTuningPage : Page
 
     private int _shows;
 
+    private async void Seen_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (IsLoaded && _vehicle is { } vehicle) await ShowVehicleAsync(vehicle);
+    }
+
     private async Task ShowVehicleAsync(VehicleInfo vehicle)
     {
         int show = ++_shows;
@@ -724,7 +729,8 @@ public sealed partial class CarTuningPage : Page
             (_car, _carFolder, _carPops) = (car, car?.Folder, null);
             _ = LoadPopsAsync();
             _ = LoadTuneAsync(vehicle);
-            var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car));
+            var seen = SeenBox.SelectedIndex switch { 1 => vehicle.Medium, 2 => vehicle.Low, _ => null };
+            var scene = await Vehicles.SceneAsync(vehicle, null, car, await CarLook.OfAsync(vehicle, car), seen);
             if (show != _shows || _vehicle?.Name != vehicle.Name) return;
             var view = await Task.Run(() => SceneBuilder.Build(GltfDocument.Load(scene.Glb)));
             await Studio.PrepareAsync();
@@ -732,6 +738,7 @@ public sealed partial class CarTuningPage : Page
             EnsureDyno();
             Quiet();
             _room!.Show(view, car != null, scene.Lights);
+            SeenBox.Visibility = vehicle.High != null && vehicle.Medium != null && vehicle.Low != null ? Visibility.Visible : Visibility.Collapsed;
             ShowBackfire(false);
             Gauge.Show(0, 0, 0);
             _tyre = _room.Tyre;
@@ -772,6 +779,7 @@ public sealed partial class CarTuningPage : Page
                 await OpenVehicleAsync(vehicle);
                 return $"{vehicle.Name}: torque {(TorqueSlider.IsEnabled ? "on" : "locked")}, gearing {(FinalDriveSlider.IsEnabled ? "on" : "locked")}; {SharedNote.Text}; {_problem}";
             }
+            case "seen": SeenBox.SelectedIndex = int.Parse(a[2]); break;   // seen | 0, 1 or 2: then loaded
             case "model": return a.Length > 2 ? ModelBox.TestPick(a[2]) : $"{_vehicle?.Name}: {ModelBox.TestState()}";
             case "loaded": for (int i = 0; i < 600 && (Busy.IsActive || i < 5); i++) await Task.Delay(100); return HintText.Text;
             case "torque": TorqueSlider.Value = double.Parse(a[2], CultureInfo.InvariantCulture); break;

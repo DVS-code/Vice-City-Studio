@@ -31,6 +31,8 @@ pub const ARCHIVE: &str = "levels/americas/vehicles/vehicles_wheels.rpf";
 const DETAILS: [&str; 3] = ["_hi", "_mid", ""];
 /// The most triangles the most detailed model takes; more is made lighter.
 const MOST: usize = 60_000;
+/// How much of UV set 29 a wheel's width takes, on every wheel of the game measured.
+const GRAIN: f32 = 0.36;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -232,6 +234,33 @@ fn by_area(m: &GeomMesh, of: &[usize], colours: [u8; 3]) -> HashMap<usize, u8> {
     order.into_iter().enumerate().map(|(i, (mat, _))| (mat, colours[i.min(2)])).collect()
 }
 
+/// What the model's own materials look like, by the paint number each took: the colour of the largest, as on the screen. A colour that
+/// stands for no colour known (car_convert's and forza's grey) is none.
+fn worn(prims: &[Prim], turned: &Turned, paints: &HashMap<usize, u8>, m: &GeomMesh, of: &[usize]) -> HashMap<u8, String> {
+    // numbered as `fitted` does
+    let kept = prims.iter().filter(|p| named(p) != Some(Kind::Other) && !p.indices.is_empty()).enumerate().filter(|(i, _)| turned.prims[*i].0 == Kind::Rim);
+    let mut colours: HashMap<usize, Option<[f32; 4]>> = HashMap::new();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for (i, p) in kept {
+        let n = names.len();
+        let n = *names.entry(p.material.clone().unwrap_or_else(|| format!("#{i}"))).or_insert(n);
+        colours.entry(n).or_insert(p.colour);
+    }
+    let mut area: HashMap<usize, usize> = HashMap::new();
+    for t in m.idx.chunks_exact(3) {
+        *area.entry(of[t[0] as usize]).or_default() += 1;
+    }
+    let grey = |c: &[f32; 4]| [[0.6; 3], crate::forza::colour("Rim")[..3].try_into().unwrap()].iter().any(|g: &[f32; 3]| (0..3).all(|k| (g[k] - c[k]).abs() < 1e-4));
+    let mut out: HashMap<u8, (usize, String)> = HashMap::new();
+    for (mat, paint) in paints {
+        let (Some(Some(c)), Some(&n)) = (colours.get(mat), area.get(mat)) else { continue };
+        if !grey(c) && out.get(paint).is_none_or(|o| o.0 < n) {
+            out.insert(*paint, (n, crate::car_convert::screen_hex(*c)));
+        }
+    }
+    out.into_iter().map(|(p, c)| (p, c.1)).collect()
+}
+
 /// `m` with at most `want` triangles (and what fits in a geometry).
 fn lighter(m: &GeomMesh, want: usize) -> GeomMesh {
     let used = m.pos.len();
@@ -248,7 +277,33 @@ fn lighter(m: &GeomMesh, want: usize) -> GeomMesh {
         uv: keep.iter().map(|&v| m.uv[v]).collect(),
         paint: keep.iter().map(|&v| m.paint.get(v).copied().flatten()).collect(),
         idx,
+        grain: Vec::new(),
     }
+}
+
+/// `m` with its place on UV set 29 laid out as the game's wheels have it: flat from each side, at one scale. A corner between two sides
+/// is there once for each. Taken from the nearest old vertex instead, nine in ten triangles of a finer rim had no size there, which
+/// none of the game's have.
+fn grained(m: &GeomMesh) -> GeomMesh {
+    let mut out = GeomMesh::default();
+    let mut at: HashMap<(u32, (usize, bool)), u32> = HashMap::new();
+    for t in m.idx.chunks_exact(3) {
+        let p = [t[0], t[1], t[2]].map(|v| m.pos[v as usize]);
+        let way = crate::parts::facing(ms::cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        for &v in t {
+            let i = *at.entry((v, way)).or_insert_with(|| {
+                let v = v as usize;
+                out.pos.push(m.pos[v]);
+                out.nrm.push(m.nrm.get(v).copied().flatten());
+                out.uv.push(m.uv.get(v).copied().flatten());
+                out.paint.push(m.paint.get(v).copied().flatten());
+                out.grain.push(crate::parts::grain(m.pos[v], way, false, GRAIN));
+                out.pos.len() as u32 - 1
+            });
+            out.idx.push(i);
+        }
+    }
+    out
 }
 
 /// Puts the rim (or with `tyre` the tyre) of `glb_path` in the place of the wheel model `slot` (as `rim_street_035`,
@@ -301,7 +356,14 @@ pub fn build(game: &Path, names: Option<PathBuf>, glb_path: &Path, slot: &str, t
                 paints = Some(p);
             }
             let want = if detail == "_hi" && lod == 0 { MOST } else { (2 * stock).max(300) };
-            let m = lighter(full, want);
+            let mut m = grained(&lighter(full, want));
+            // the corners there are twice can be more than a geometry holds
+            for part in [0.8, 0.6, 0.4, 0.2] {
+                if m.pos.len() <= ms::MAX_VERTICES {
+                    break;
+                }
+                m = grained(&lighter(full, (want as f64 * part) as usize));
+            }
             let meshlets = ge::write_mesh(&mut d, virt, &mut l, main, &m).map_err(|e| anyhow::anyhow!("{slot}{detail}, detail level {lod}: {e}"))?;
             let mut cleared = 0;
             for &g in geoms.iter().filter(|&&g| g != main) {
@@ -322,13 +384,47 @@ pub fn build(game: &Path, names: Option<PathBuf>, glb_path: &Path, slot: &str, t
     if entries.is_empty() {
         bail!("no model of {slot} was written");
     }
-    let paints: Vec<Value> = paints.unwrap_or_default().into_iter().map(|(m, p)| json!({ "material": m, "paint": p })).collect();
-    Ok(json!({ "entries": entries, "levels": levels, "paints": paints, "notes": notes }))
+    let paints = paints.unwrap_or_default();
+    let worn = mesh.as_ref().filter(|_| !tyre).map(|(m, of)| worn(&prims, &turned, &paints, m, of)).unwrap_or_default();
+    let paints: Vec<Value> = paints.into_iter().map(|(m, p)| json!({ "material": m, "paint": p })).collect();
+    Ok(json!({ "entries": entries, "levels": levels, "paints": paints, "colours": worn, "notes": notes }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How heavy the game's own wheel models get up close (VCS_GAME, VCS_NAMES, VCS_LIST: a file with their entries).
+    #[test]
+    #[ignore = "reads the game: VCS_GAME, VCS_NAMES, VCS_LIST"]
+    fn the_heaviest_stock_wheels() {
+        use rayon::prelude::*;
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = toc::Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let list = std::fs::read_to_string(std::env::var("VCS_LIST").unwrap()).unwrap();
+        let mut all: Vec<(usize, usize, usize, String)> = list
+            .lines()
+            .collect::<Vec<_>>()
+            .par_iter()
+            .filter_map(|e| {
+                let inner = e.trim().strip_prefix(LEVELS)?.strip_prefix('/')?;
+                let (d, virt) = toc::read_resource(&reader, &game.join(LEVELS), inner).ok()?;
+                let l = ge::layout(&d, virt).ok()?;
+                let of: Vec<(usize, usize)> = l.models.iter().filter(|m| m.0 == 0).flat_map(|m| m.1.geoms.clone()).map(|g| (ms::triangles(&d, virt, l.buffers[g].g).unwrap_or(0), l.buffers[g].n)).collect();
+                Some((of.iter().map(|g| g.0).sum(), of.iter().map(|g| g.1).sum(), d.len(), inner.rsplit('/').next()?.to_owned()))
+            })
+            .collect();
+        all.sort();
+        assert!(!all.is_empty());
+        for kind in ["rim_", "tyre_"] {
+            for end in ["_hi.zdr", "_mid.zdr"] {
+                let of: Vec<_> = all.iter().filter(|a| a.3.starts_with(kind) && a.3.ends_with(end)).collect();
+                if let Some(m) = of.get(of.len() / 2) {
+                    println!("{kind}*{end}: {} models, middle one {} triangles, heaviest {:?}", of.len(), m.0, of.iter().rev().take(3).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
 
     fn prim(material: &str, positions: Vec<[f32; 3]>) -> Prim {
         let n = positions.len() as u32;
@@ -428,6 +524,21 @@ mod tests {
             of.extend([i as usize; 3]);
         }
         assert_eq!(by_area(&m, &of, [246, 244, 237]), HashMap::from([(3, 246), (2, 244), (1, 237), (0, 237)]));
+    }
+
+    #[test]
+    fn every_triangle_has_a_size_in_the_grain() {
+        // a cube: its corners are there once for each side
+        let c = |i: u32| std::array::from_fn(|k| if i >> k & 1 == 1 { 0.5 } else { -0.5 });
+        let quads = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+        let idx = quads.iter().flat_map(|q: &[u32; 4]| [q[0], q[1], q[2], q[0], q[2], q[3]]).collect();
+        let m = grained(&GeomMesh { pos: (0..8).map(c).collect(), idx, ..Default::default() });
+        assert_eq!((m.pos.len(), m.grain.len(), m.idx.len()), (24, 24, 36));
+        for t in m.idx.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| m.grain[v as usize]);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            assert!((area.abs() - GRAIN * GRAIN).abs() < 1e-5 && area < 0.0, "u x v looks into the wheel on every side: {area}");
+        }
     }
 
     /// UNVERIFIED in the game here: the game's own rim_street_035 put in its own place (VCS_WHEEL_TEST = the game folder;

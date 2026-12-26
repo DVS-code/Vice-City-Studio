@@ -31,6 +31,8 @@ public sealed record MapEdit
     public int StandIn { get; init; } = -1;
     /// <summary>How often the game has the object at that place, the same way round: they look like one, and change together.</summary>
     public int Times { get; init; } = 1;
+    /// <summary>The game has it there only for a part of the story or an event: its file is switched by the game's scripts.</summary>
+    public bool Switched { get; init; }
     /// <summary>What is written: the object, and what stands in for it alone. Of a new one: the file it goes into.</summary>
     public List<MapTarget> Targets { get; init; } = new();
     /// <summary>Of a new one: a file that has the same model, which tells what the model needs.</summary>
@@ -104,6 +106,14 @@ public sealed class MapEdits
         int at = _all.FindIndex(e => e.Id == edit.Id);
         if (at >= 0) _all[at] = edit;
         else _all.Add(edit);
+        Touched();
+    }
+
+    /// <summary>Adds several new objects as one step.</summary>
+    public void Add(IReadOnlyCollection<MapEdit> edits)
+    {
+        Step();
+        _all.AddRange(edits);
         Touched();
     }
 
@@ -310,6 +320,9 @@ public sealed class MapFile
         ArchetypeHash = "_0xA023A02C", ModelId = "_0xC8A7B90A", ScaleXY = "_0x9CA32637", ScaleZ = "_0x10FB7C42", Parent = "_0xD89231BD", ParentObject = "_0xE74C3C23", DrawDistance = "_0xBF74DFA7",
         ChildDistance = "_0xCA974BCD", Children = "_0xA687AC89", Level = "_0x6C8F1715", Needs = "_0x75D16ADF", NeedIds = "_0x86AAB4BF", OneOverScale = "_0x95D3A60C",
         StreamMin = "_0xDD22821F", StreamMax = "_0xA22EA335", BoxMin = "_0x1C75BCF1", BoxMax = "_0x6D074437";
+
+    /// <summary>The flags most of the game's objects have.</summary>
+    private const string PlainFlags = "1573008";
 
     private readonly XDocument _xml;
 
@@ -524,6 +537,8 @@ public sealed class MapFile
         item.Element(ArchetypeHash)!.Value = archetype;
         foreach (var (name, value) in new[] { (Parent, "-1"), (ParentObject, "-1"), (DrawDistance, far > 0 ? T(far) : "-1"), (ChildDistance, "0"), (Children, "0"), (Level, "5") })
             if (item.Element(name) is { } e) e.Value = value;
+        // not those of the object it goes by: with bit 4 on the game leaves out the collision in the model, and nothing stands on it
+        item.Element("flags")!.Value = PlainFlags;
         SetEntity(item, m);
         all[^1].AddAfterSelf(new XText("\n    "), item);
         Count(List);

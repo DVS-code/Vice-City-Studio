@@ -14,7 +14,7 @@ const PART: u32 = 0x0CAE_F606;
 const ON: u32 = 0x44CC_9D8C;
 const ON_LOOK: u32 = 0x5EB5_E655;
 /// The slots of liveries: pictures over the whole car, and designs in colours of the buyer's choice.
-const SLOTS: [(u32, &str); 2] = [(0x805D_8F10, "picture"), (0x4626_8FEE, "design")];
+pub const SLOTS: [(u32, &str); 2] = [(0x805D_8F10, "picture"), (0x4626_8FEE, "design")];
 pub const LOOK: u32 = 0xB071_76AB;
 /// A look's textures: two kinds of mask (which design is where, and with red at 1 the picture) and the picture in full colour.
 const MASKS: [u32; 2] = [0x4363_C5D0, 0x8AA8_268C];

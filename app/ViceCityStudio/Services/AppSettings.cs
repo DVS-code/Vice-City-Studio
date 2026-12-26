@@ -57,6 +57,9 @@ public sealed class AppSettings
     /// <summary>The ids of the plugins that are turned on.</summary>
     public List<string> Plugins { get; set; } = new();
 
+    /// <summary>The parts of the game (<see cref="GameIndex"/>) that are read when an editor first needs them, not when the app starts.</summary>
+    public List<string> ReadLater { get; set; } = new();
+
     /// <summary>Where the plugins are, a folder each.</summary>
     public static string PluginsFolder { get; } = Environment.GetEnvironmentVariable("VCS_DATA") is { Length: > 0 }
         ? Path.Combine(DataFolder, "Plugins") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Vice City Studio", "Plugins");

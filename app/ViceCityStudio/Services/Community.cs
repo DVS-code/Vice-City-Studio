@@ -159,6 +159,32 @@ public static class Community
         return files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary>What a mod would tell others about this PC: its files that name the Windows user or a folder of theirs, each with what it says.</summary>
+    public static List<string> Private(string folder, CancellationToken stop = default) => Private(folder, Environment.UserName, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), stop);
+
+    public static List<string> Private(string folder, string user, string home, CancellationToken stop = default)
+    {
+        var found = new List<string>();
+        // a path as it is, with / for \\, and as JSON and Lua write it; any user's folder counts, not only this one's
+        string[] looks = { home, home.Replace('\\', '/'), home.Replace("\\", "\\\\"), ":\\Users\\", ":/Users/", ":\\\\Users\\\\" };
+        var bytes = looks.Where(l => l.Length > 3).SelectMany(l => new[] { Encoding.UTF8.GetBytes(l.ToLowerInvariant()), Encoding.Unicode.GetBytes(l.ToLowerInvariant()) }).ToArray();
+        foreach (var f in FilesOf(folder))
+        {
+            stop.ThrowIfCancellationRequested();
+            var data = File.ReadAllBytes(Path.Combine(folder, f));
+            bool text = data.Length < 4 << 20 && Array.IndexOf(data, (byte)0) < 0;
+            // the name by itself only in texts: in a model it would be chance
+            if (text && user.Length > 2 && System.Text.RegularExpressions.Regex.IsMatch(Encoding.UTF8.GetString(data), $@"(?<!\w){System.Text.RegularExpressions.Regex.Escape(user)}(?!\w)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                found.Add($"{f}: your Windows user name");
+                continue;
+            }
+            for (int i = 0; i < data.Length; i++) if (data[i] is >= (byte)'A' and <= (byte)'Z') data[i] += 32;
+            if (bytes.Any(b => data.AsSpan().IndexOf(b) >= 0)) found.Add($"{f}: a folder of a Windows user");
+        }
+        return found;
+    }
+
     /// <summary>Packs the mod into a .zip that has one folder, named as the mod, for Install mod folder.</summary>
     public static void Pack(string folder, string to, IProgress<double> part, CancellationToken stop)
     {

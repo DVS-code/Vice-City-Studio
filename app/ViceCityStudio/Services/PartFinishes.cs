@@ -37,7 +37,8 @@ public static class PartFinishes
         new("carpet", "Carpet", 0x161617, "25", "50"),
         new("trimleather", "Leather in the vehicle's trim colour", 0x8C7558, "2e", "2f", "30", "37", "2d"),
         new("trimcarpet", "Carpet in the vehicle's trim colour", 0x6E5C46, "31", "32", "33", "34", "2d"),
-        new("copper", "Copper", 0x8A5638, "1d")
+        new("copper", "Copper", 0x8A5638, "1d"),
+        new("cabin", "Leather in the car's own colour", 0x8C7558, "2f")
     };
 
     /// <summary>What finishes were when a mod was saved by an earlier version: the same parts get today's.</summary>

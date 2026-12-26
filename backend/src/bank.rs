@@ -85,10 +85,38 @@ pub struct Bank {
     tags: Vec<(u32, Vec<Tag>)>,
     /// New bytes for a tag, by the place of the tag.
     new: BTreeMap<usize, Vec<u8>>,
+    /// How loud each changed recording is over time, before it was coded (`course`).
+    courses: BTreeMap<u32, Vec<f32>>,
 }
 
-/// A recording in the game's form: new bytes, by the places of the tags they are for.
-pub struct Encoded(Vec<(usize, Vec<u8>)>);
+/// A recording in the game's form: new bytes, by the places of the tags they are for, and its name with its course.
+pub struct Encoded(Vec<(usize, Vec<u8>)>, u32, Vec<f32>);
+
+/// How loud a sound is over time: the level of each 2,048 samples about their own middle, for some forms take an offset away.
+fn course(samples: &[f32]) -> Vec<f32> {
+    let level = |c: &[f32]| {
+        let middle = c.iter().sum::<f32>() / c.len() as f32;
+        (c.iter().map(|v| (v - middle) * (v - middle)).sum::<f32>() / c.len() as f32).sqrt()
+    };
+    samples.chunks(2048).map(level).collect()
+}
+
+/// Whether a sound that was coded and read again is still the one that went in: as long, and as loud all along. The samples themselves
+/// can't be compared, for noise comes back as other noise.
+fn same_course(before: &[f32], after: &[f32]) -> bool {
+    let top = before.iter().fold(0f32, |a, b| a.max(*b));
+    // the last piece is cut where the form allows
+    let n = before.len().saturating_sub(1).max(1);
+    if after.len() < n {
+        return false;
+    }
+    let of = |a: f32| before[..n].iter().zip(after).filter(move |(b, _)| **b > top * a);
+    let loud = of(0.1).count();
+    let near = of(0.1).filter(|(b, a)| **a > **b * 0.5 && **a < **b * 2.0).count();
+    // and nothing loud where it was quiet
+    let bursts = before[..n].iter().zip(after).filter(|(b, a)| **b <= top * 0.1 && **a > top * 0.3).count();
+    near * 10 >= loud * 9 && bursts == 0
+}
 
 impl Bank {
     pub fn new(data: Vec<u8>) -> Result<Self> {
@@ -116,7 +144,7 @@ impl Bank {
             tags.push((v & 0x1FFF_FFFF, list));
         }
         ensure!(t <= end, "the bank's header is broken");
-        Ok(Self { data, tags, new: BTreeMap::new() })
+        Ok(Self { data, tags, new: BTreeMap::new(), courses: BTreeMap::new() })
     }
 
     pub fn names(&self) -> impl Iterator<Item = u32> + '_ {
@@ -249,6 +277,14 @@ impl Bank {
     /// Puts in what `encoded` made.
     pub fn take(&mut self, new: Encoded) {
         self.new.extend(new.0);
+        self.courses.insert(new.1, new.2);
+    }
+
+    /// Whether `written`, this bank as it was written, plays a changed recording as it was before it was coded.
+    pub fn check(&self, written: &Bank, name: u32) -> Result<()> {
+        let (_, back) = written.decode(name)?;
+        ensure!(self.courses.get(&name).is_none_or(|was| same_course(was, &course(&back))), "it came out of the game's form as another sound, so it was not saved");
+        Ok(())
     }
 
     /// What `replace_sized` puts in, made apart from it: the slow part, which can be done for several recordings at once.
@@ -324,7 +360,7 @@ impl Bank {
                 })
                 .collect(),
         );
-        Ok(Encoded(put.into_iter().filter_map(|(ty, bytes)| Some((self.tag(name, ty)?.3, bytes))).collect()))
+        Ok(Encoded(put.into_iter().filter_map(|(ty, bytes)| Some((self.tag(name, ty)?.3, bytes))).collect(), name, course(&samples[..(heard * channels).min(samples.len())])))
     }
 
     /// The file as it was, each changed part written where it was (it may not be larger), so that the file keeps its size
@@ -449,6 +485,38 @@ fn grain_tables(g: &Grains, starts: &[u32]) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_coded_sound_is_known_again_and_another_is_not() {
+        // an engine's beats and then noise, that dies away
+        let mut seed = 7u32;
+        let x: Vec<f32> = (0..96_000)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let noise = (seed >> 16 & 0x7FFF) as f32 / 16384.0 - 1.0;
+                if i < 48_000 { (i as f32 * 0.03).sin() * (i as f32 * 0.002).cos() * 0.6 } else { noise * 0.5 * (1.0 - (i - 48_000) as f32 / 48_000.0) }
+            })
+            .collect();
+        for size in [80, 160] {
+            let back = opus::decode(&opus::encode(&x, 1, size).unwrap(), 1).unwrap();
+            assert!(same_course(&course(&x), &course(&back)), "{size}");
+        }
+        for bits in [1000, XMA_BITS] {
+            let e = xma::encode(&x, bits).unwrap();
+            let (mut back, packets) = xma::decode(&e.data, xma::RATE).unwrap();
+            back.drain(..(packets[0][0].trim_start as usize).min(back.len()));
+            assert!(same_course(&course(&x), &course(&back)), "{bits}");
+        }
+        // an offset is no part of how loud it is
+        assert!(same_course(&course(&x.iter().map(|v| v * 0.3 + 0.4).collect::<Vec<_>>()), &course(&x.iter().map(|v| v * 0.3).collect::<Vec<_>>())));
+        let was = course(&x);
+        let bad = |y: Vec<f32>| assert!(!same_course(&was, &course(&y)));
+        bad(vec![0.0; x.len()]);
+        bad(x[..60_000].to_vec());
+        bad(x.iter().rev().copied().collect());
+        bad(x.iter().map(|v| v * 0.3).collect());
+        assert!(same_course(&course(&vec![0.0; 9000]), &course(&vec![0.0; 9000])));
+    }
 
     /// With GTA6_BANKS (files, separated by ;): written again unchanged they are the same bytes, and so are the tables of
     /// the engine's turns made again from what was read of them.

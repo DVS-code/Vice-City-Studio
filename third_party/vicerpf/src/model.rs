@@ -198,6 +198,46 @@ pub fn own_skeletons(d: &mut [u8], virt: usize, name: &str) -> Result<usize> {
     Ok(at.len())
 }
 
+/// Puts the true count of vertices in the vertex declarations of a model that say another (+0x138, bits 10 and up; the game's own all
+/// say what their streams have). Vice City Studio left the old mesh's there up to 0.7.0, and the game's light goes by it: a finer mesh
+/// turned all that is in the shade around it black or yellow. Returns how many were wrong.
+pub fn recount(d: &mut [u8], virt: usize) -> usize {
+    if virt > d.len() {
+        return 0;
+    }
+    let r = R { d, virt };
+    let mut fixes: Vec<(usize, u32)> = Vec::new();
+    for vb in (0..virt.saturating_sub(0x48)).step_by(8) {
+        let (Some(vd), Some(decl)) = (r.p(vb + 0x18), r.v(vb + 0x40)) else { continue };
+        if decl + 0x13C > virt {
+            continue;
+        }
+        // where each stream starts, and that the data's header says the same
+        let streams: Vec<usize> = (0..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).collect();
+        let said: Vec<usize> = (0..23).filter_map(|i| r.u32(vd + 4 * i).ok()).filter(|&w| w != 0).map(|w| (w >> 8) as usize * 2).collect();
+        let size = match (r.d[decl + 0xD0], r.d[decl + 0x104]) {
+            (8, 0x10) => 8,
+            (12, 6) => 12,
+            _ => continue,
+        };
+        let (Some(&start), Ok(word)) = (streams.first(), r.u32(decl + 0x138)) else { continue };
+        let Some(&next) = streams.iter().filter(|&&o| o > start).min() else { continue };
+        if start < 0x80 || said.is_empty() || !said.iter().all(|o| streams.contains(o)) {
+            continue;
+        }
+        let n = ((next - start) / size) as u32;
+        if word >> 10 != n && n < 1 << 22 {
+            fixes.push((decl + 0x138, word & 0x3FF | n << 10));
+        }
+    }
+    fixes.sort_unstable();
+    fixes.dedup();
+    for &(at, w) in &fixes {
+        d[at..at + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    fixes.len()
+}
+
 /// The bones of the skeleton at `s`: 0x50 bytes each at +0x28, their count at +0x6C, and at +0x30 a
 /// 4x4 inverse bind matrix for each.
 fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
@@ -955,6 +995,39 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A vertex buffer of seven points and one other stream, whose declaration counts five.
+    #[test]
+    fn a_wrong_count_of_vertices_is_put_right() {
+        let (virt, decl) = (0x200usize, 0x80usize);
+        let mut d = vec![0u8; virt + 0x200];
+        d[0x18..0x20].copy_from_slice(&0x6000_0000u64.to_le_bytes());
+        d[0x40..0x48].copy_from_slice(&(0x5000_0000u64 + decl as u64).to_le_bytes());
+        for (slot, at, size, format) in [(0usize, 0x80u32, 8u8, 0x10u8), (4, 0x80 + 8 * 7, 4, 0x29)] {
+            d[decl + 4 * slot..decl + 4 * slot + 4].copy_from_slice(&at.to_le_bytes());
+            (d[decl + 0xD0 + slot], d[decl + 0x104 + slot]) = (size, format);
+            d[virt + 4 * slot..virt + 4 * slot + 4].copy_from_slice(&(format as u32 | (at / 2) << 8).to_le_bytes());
+        }
+        d[decl + 0x138..decl + 0x13C].copy_from_slice(&(5u32 << 10 | 0xD1).to_le_bytes());
+        assert_eq!(recount(&mut d, virt), 1);
+        assert_eq!(u32::from_le_bytes(d[decl + 0x138..decl + 0x13C].try_into().unwrap()), 7 << 10 | 0xD1);
+        assert_eq!(recount(&mut d, virt), 0);
+    }
+
+    /// VICERPF_MODELS: a folder of models that end with a VCSVIRT tag. Says how many have a wrong count; with VICERPF_STOCK set none may.
+    #[test]
+    #[ignore = "reads models: VICERPF_MODELS=... cargo test --release counts_of_a_folder -- --ignored --nocapture"]
+    fn counts_of_a_folder() {
+        let (mut files, mut wrong) = (0, 0);
+        for f in std::fs::read_dir(std::env::var("VICERPF_MODELS").unwrap()).unwrap() {
+            let (mut d, virt) = vicerpf_core::write::virtual_tag(std::fs::read(f.unwrap().path()).unwrap());
+            let Some(virt) = virt else { continue };
+            files += 1;
+            wrong += recount(&mut d, virt as usize);
+        }
+        println!("{files} models, {wrong} wrong counts");
+        assert!(files > 0 && (wrong == 0 || std::env::var("VICERPF_STOCK").is_err()));
+    }
 
     /// Every map of every shader is read, not the diffuse one alone; "no texture" is left out.
     #[test]

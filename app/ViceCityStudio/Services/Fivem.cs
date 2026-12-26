@@ -24,7 +24,7 @@ public sealed record FivemPack(string Path, string Folder, bool Unpacked, List<F
 public static class Fivem
 {
     /// <summary>Raised whenever the converter changes, so cars it made before are made again.</summary>
-    private const int Version = 5;
+    private const int Version = 6;
 
     private static string Root => Path.Combine(App.Settings.WorkFolder, "parts", "files", "fivem");
 
@@ -61,7 +61,7 @@ public static class Fivem
         {
             // Windows' own tar reads .zip, .7z and .rar; it doesn't write outside the folder
             var tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
-            var found = await ToolRunner.RunAsync(tar, new[] { "-xf", path, "-C", folder, "--include", "*.[yY][fF][tT]", "--include", "*.[yY][tT][dD]", "--include", "*.[aA][wW][cC]", "--include", "*[cC]ar[vV]ariations*.[mM][eE][tT][aA]" });
+            var found = await ToolRunner.RunAsync(tar, new[] { "-xf", path, "-C", folder, "--include", "*.[yY][fF][tT]", "--include", "*.[yY][tT][dD]", "--include", "*.[aA][wW][cC]", "--include", "*[cC]ar[vV]ariations*.[mM][eE][tT][aA]", "--include", "*[cC]ar[cC]ols*.[mM][eE][tT][aA]" });
             if (!Directory.EnumerateFiles(folder, "*.yft", SearchOption.AllDirectories).Any())
             {
                 App.Log($"fivem: {path}: {found.Combined}");

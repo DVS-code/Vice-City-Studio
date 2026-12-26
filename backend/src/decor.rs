@@ -88,6 +88,10 @@ pub struct Sheet {
     /// `x = a u + c v + e`, `y = b u + d v + f`: from the garment's UVs to the picture, (0, 0) its top left corner
     pub matrix: [f32; 6],
     pub picture: PathBuf,
+    /// Its folds and where it shines, laid as the picture is: red and green how far it leans right and down (128: not at all), blue its metal,
+    /// alpha its roughness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relief: Option<PathBuf>,
     /// The set of UVs it is laid by: clothes have the second for it.
     #[serde(default = "second")]
     pub set: usize,
@@ -123,12 +127,44 @@ pub struct Layer {
     cos: f32,
     mirror: bool,
     strength: f32,
+    /// as `Sheet::relief`, of the picture's size
+    relief: Option<image::RgbaImage>,
 }
+
+/// What `Sheet::relief` has where there is nothing.
+pub const LEVEL: [u8; 4] = [128, 128, 0, 214];
 
 impl Layer {
     /// All of a picture, straight, about `centre`.
     pub fn flat(picture: image::RgbaImage, centre: V2, size: V2) -> Self {
-        Layer { picture, centre, size, sin: 0.0, cos: 1.0, mirror: false, strength: 1.0 }
+        Layer { picture, centre, size, sin: 0.0, cos: 1.0, mirror: false, strength: 1.0, relief: None }
+    }
+
+    /// With its folds and shine.
+    pub fn with(self, relief: Option<image::RgbaImage>) -> Self {
+        Layer { relief, ..self }
+    }
+
+    /// Its folds and shine on a sheet at `corner` of `size`, `n` pixels a side.
+    fn folds(&self, corner: V2, size: V2, n: u32) -> Option<image::RgbaImage> {
+        let from = self.relief.as_ref()?;
+        let (w, h) = (from.width() as f32, from.height() as f32);
+        // the box of the source's pixels that lie on one of the sheet
+        let span = |i: u32, k: usize| {
+            let at = |i: f32| if k == 0 { ((corner[0] + i / n as f32 * size[0] - self.centre[0]) / self.size[0] + 0.5) * w } else { (0.5 - (corner[1] - i / n as f32 * size[1] - self.centre[1]) / self.size[1]) * h };
+            let (a, b) = (at(i as f32), at(i as f32 + 1.0));
+            (a.floor() as i64, (b.ceil() as i64).max(a.floor() as i64 + 1))
+        };
+        Some(image::RgbaImage::from_fn(n, n, |x, y| {
+            let ((x0, x1), (y0, y1)) = (span(x, 0), span(y, 1));
+            let (mut sum, mut all) = ([0u32; 4], 0);
+            for (y, x) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))) {
+                let c = if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 { LEVEL } else { from.get_pixel(x as u32, y as u32).0 };
+                (0..4).for_each(|k| sum[k] += c[k] as u32);
+                all += 1;
+            }
+            image::Rgba(sum.map(|s| ((s + all / 2) / all) as u8))
+        }))
     }
 
     /// The picture's colour at a place, its alpha multiplied in.
@@ -305,7 +341,15 @@ pub fn sheets(cloth: &Cloth, own: &[(&str, Layer)], prints: &[Print], folder: &P
         std::fs::create_dir_all(folder)?;
         let at = folder.join(format!("{}.png", side.to_lowercase()));
         picture.save(&at).with_context(|| format!("writing {}", at.display()))?;
-        out.push(Sheet { side: side.to_owned(), matrix, picture: at, set: second() });
+        let relief = match under.and_then(|u| u.folds(corner, size, SHEET)) {
+            Some(folds) => {
+                let at = folder.join(format!("{}-relief.png", side.to_lowercase()));
+                folds.save(&at).with_context(|| format!("writing {}", at.display()))?;
+                Some(at)
+            }
+            None => None,
+        };
+        out.push(Sheet { side: side.to_owned(), matrix, picture: at, relief, set: second() });
     }
     Ok(out)
 }
@@ -322,7 +366,7 @@ fn layer(p: &Print, lo: V2, hi: V2) -> Result<Layer> {
     };
     let (sin, cos) = p.turn.to_radians().sin_cos();
     let centre = [(lo[0] + hi[0]) / 2.0 + p.left_cm / 100.0, (lo[1] + hi[1]) / 2.0 + p.up_cm / 100.0];
-    Ok(Layer { picture, centre, size, sin, cos, mirror: p.mirror, strength: p.strength.clamp(0.0, 1.0) })
+    Ok(Layer { picture, centre, size, sin, cos, mirror: p.mirror, strength: p.strength.clamp(0.0, 1.0), relief: None })
 }
 
 /// The layers over each other, the first underneath.
@@ -450,8 +494,9 @@ impl Decorations {
         Ok(None)
     }
 
-    /// Adds preset `new`: `picture`, of `pixels` a side, on clothes of `zone`, laid by `matrix`.
-    pub fn add(&mut self, new: u32, zone: u32, matrix: &[f32; 6], picture: u64, pixels: u32) -> Result<()> {
+    /// Adds preset `new`: `picture`, of `pixels` a side, on clothes of `zone`, laid by `matrix`; `more`: the pictures of its folds and its
+    /// shine, 0 for none.
+    pub fn add(&mut self, new: u32, zone: u32, matrix: &[f32; 6], picture: u64, more: [u64; 2], pixels: u32) -> Result<()> {
         ensure!(self.find(new)?.is_none(), "there is a decoration {new:08x} already");
         let like = self.find(LIKE)?.context("the decoration to copy is gone")?;
         let mut preset = self.b.d[like..like + PRESET].to_vec();
@@ -466,7 +511,10 @@ impl Decorations {
         let layers = self.b.kinds.iter().rposition(|k| *k == kind).unwrap_or(layers);
 
         let three = |m: [f32; 6]| [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, m[4], m[5], 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
-        layer[PICTURES..PICTURES + 8].copy_from_slice(&picture.to_le_bytes());
+        // the second is a bump map with green pointing down, the third has metal in its red and roughness in its green [offline, 2026-12-26]
+        for (k, p) in [picture, more[0], more[1]].into_iter().enumerate() {
+            layer[PICTURES + 8 * k..PICTURES + 8 * k + 8].copy_from_slice(&p.to_le_bytes());
+        }
         // both how much it covers
         for k in 0..2 {
             layer[OPACITY + 4 * k..OPACITY + 4 * k + 4].copy_from_slice(&1f32.to_le_bytes());
@@ -647,7 +695,7 @@ impl Shown {
             }
             Some(at)
         };
-        self.layers.iter().filter_map(|l| Some(Sheet { side: String::new(), matrix: l.matrix, picture: file(l)?, set: self.set })).collect()
+        self.layers.iter().filter_map(|l| Some(Sheet { side: String::new(), matrix: l.matrix, picture: file(l)?, relief: None, set: self.set })).collect()
     }
 }
 
@@ -659,6 +707,68 @@ impl Shown {
 pub fn own_texture(bytes: &[u8]) -> (String, u64) {
     let key = 0x56_4353 << 40 | mark(bytes) & 0xFF_FFFF_FFFF;
     (format!("data/ttdb/peds/decorations_{}_3.ttpf", key & 3), key)
+}
+
+/// The two textures of a sheet's `relief` as the game has them, its folds and its shine: each with its bytes as a `.dds` of two channels.
+/// None for one that says nothing.
+pub fn relief_textures(png: &[u8]) -> Result<[Option<(String, u64, Vec<u8>)>; 2]> {
+    let all = image::load_from_memory(png).context("reading the folds of a garment")?.to_rgba8();
+    let made = |a: usize, b: usize, least: u8| {
+        let says = all.pixels().any(|p| p.0[a].abs_diff(LEVEL[a]) > least || p.0[b].abs_diff(LEVEL[b]) > least);
+        says.then(|| {
+            let dds = two_channels(&all, a, b);
+            let (store, key) = own_texture(&dds);
+            (store, key, dds)
+        })
+    };
+    Ok([made(0, 1, 2), made(2, 3, 2)])
+}
+
+/// Two channels of a picture as a DDS in BC5, with its smaller levels.
+fn two_channels(px: &image::RgbaImage, a: usize, b: usize) -> Vec<u8> {
+    let (w, h) = px.dimensions();
+    let levels = 32 - w.max(h).leading_zeros();
+    let mut head = vec![0u8; 148];
+    let mut put = |at: usize, v: u32| head[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    for (at, v) in [(4, 124), (8, 0xA1007), (12, h), (16, w), (20, w.div_ceil(4) * h.div_ceil(4) * 16), (28, levels), (76, 32), (80, 4), (84, u32::from_le_bytes(*b"DX10")), (108, 0x40_1008), (128, 83), (132, 3), (140, 1)] {
+        put(at, v);
+    }
+    head[..4].copy_from_slice(b"DDS ");
+    let mut level: Vec<[f32; 2]> = px.pixels().map(|p| [p.0[a] as f32, p.0[b] as f32]).collect();
+    let (mut w, mut h) = (w as usize, h as usize);
+    let mut out = head;
+    for _ in 0..levels {
+        for (y, x) in (0..h.div_ceil(4)).flat_map(|y| (0..w.div_ceil(4)).map(move |x| (y, x))) {
+            for k in 0..2 {
+                let v: [f32; 16] = std::array::from_fn(|i| level[(y * 4 + i / 4).min(h - 1) * w + (x * 4 + i % 4).min(w - 1)][k]);
+                out.extend(one_block(&v));
+            }
+        }
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        level = (0..nw * nh)
+            .map(|i| {
+                let at = |dx: usize, dy: usize| level[(i / nw * 2 + dy).min(h - 1) * w + (i % nw * 2 + dx).min(w - 1)];
+                std::array::from_fn(|k| (at(0, 0)[k] + at(1, 0)[k] + at(0, 1)[k] + at(1, 1)[k]) / 4.0)
+            })
+            .collect();
+        (w, h) = (nw, nh);
+    }
+    out
+}
+
+/// A channel of 4 x 4 pixels: its largest and smallest value and each pixel's place among eight between them.
+fn one_block(v: &[f32; 16]) -> [u8; 8] {
+    let hi = v.iter().fold(0.0f32, |a, b| a.max(*b)).round() as u8;
+    let lo = v.iter().fold(255.0f32, |a, b| a.min(*b)).round() as u8;
+    let mut bits = 0u64;
+    if hi > lo {
+        for (i, v) in v.iter().enumerate() {
+            let step = ((hi as f32 - v) / (hi - lo) as f32 * 7.0).round().clamp(0.0, 7.0) as u64;
+            bits |= (match step { 0 => 0, 7 => 1, s => s + 1 }) << (3 * i);
+        }
+    }
+    let b = bits.to_le_bytes();
+    [hi, lo, b[0], b[1], b[2], b[3], b[4], b[5]]
 }
 
 /// Tells one picture from another.
@@ -750,6 +860,23 @@ mod tests {
     }
 
     #[test]
+    fn folds_and_shine_become_textures_of_two_channels() {
+        let px = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([(x * 4) as u8, (y * 4) as u8, 0, 214]));
+        let mut png = Vec::new();
+        px.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let [folds, shine] = relief_textures(&png).unwrap();
+        assert!(shine.is_none(), "all alike, as cloth is");
+        let (store, key, dds) = folds.unwrap();
+        assert!(store.ends_with(&format!("decorations_{}_3.ttpf", key & 3)));
+        assert_eq!(dds.len(), 148 + 16 * (256 + 64 + 16 + 4 + 1 + 1 + 1), "all its levels");
+        let back = sixng_core::texture::to_rgba(sixng_core::texture::Fmt::Bc5, &dds[148..148 + 4096], 64, 64).unwrap();
+        for (i, p) in back.chunks_exact(4).enumerate() {
+            let (x, y) = (i % 64 * 4, i / 64 * 4);
+            assert!(p[0].abs_diff(x as u8) <= 2 && p[1].abs_diff(y as u8) <= 2, "{x} {y} {p:?}");
+        }
+    }
+
+    #[test]
     fn another_piece_of_the_cloth_does_not_bend_the_fit() {
         let mut pairs: Vec<(V2, V2)> = (0..100).map(|i| ([(i % 10) as f32 / 50.0, (i / 10) as f32 / 50.0], [0.4 + (i % 10) as f32 / 300.0, 0.6 - (i / 10) as f32 / 300.0])).collect();
         pairs.extend((0..12).map(|i| ([i as f32 / 100.0, 0.1], [0.9, 0.1 + i as f32 / 100.0])));
@@ -770,9 +897,9 @@ mod tests {
         let mut d = Decorations::read(old.clone()).unwrap();
         let m = [17.0, 0.5, -0.5, 18.0, -7.0, -9.0];
         for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
-            d.add(0x1234_0000 + k as u32, 0x3f50_f104, &m, picture, SHEET << k).unwrap();
+            d.add(0x1234_0000 + k as u32, 0x3f50_f104, &m, picture, [0; 2], SHEET << k).unwrap();
         }
-        assert!(d.add(0x1234_0000, 1, &m, 1, SHEET).is_err(), "not twice");
+        assert!(d.add(0x1234_0000, 1, &m, 1, [0; 2], SHEET).is_err(), "not twice");
         let d = Decorations::read(d.finish()).unwrap();
         assert_eq!(d.count().unwrap(), n + 2);
         for (k, picture) in [0x1111_2222_3333_4444u64, 0x5555_6666_7777_8888].into_iter().enumerate() {
@@ -820,5 +947,60 @@ mod tests {
         let mut list: Vec<_> = count.into_iter().collect();
         list.sort_by_key(|c| std::cmp::Reverse(c.1));
         list.iter().for_each(|(k, n)| println!("{n:5} {k}"));
+    }
+
+    /// Which of the five pictures the game's layers use, of what format and size, with an example of each (VCS_GAME). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn pictures_of_the_games() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let all = Decorations::open(&game, Some(PathBuf::from("../data/names.txt"))).unwrap();
+        let d = &all.b.d;
+        let store = sixng_core::ttpf::global(&game);
+        let mut count: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        for i in 0..all.count().unwrap() {
+            let p = all.preset(i).unwrap();
+            let n = u32_at(d, p + LAYERS).unwrap() as usize;
+            if n == 0 { continue }
+            let at = all.b.place(u64_at(d, p + LAYERS + 8).unwrap()).unwrap().1;
+            for l in (0..n).map(|k| at + k * LAYER) {
+                let hash = |k: usize| u64_at(d, l + PICTURES + 8 * k).unwrap();
+                let kinds: Vec<String> = (0..5).map(|k| match (hash(k), store.get(hash(k))) {
+                    (0, _) => "-".into(),
+                    (_, None) => "?".into(),
+                    (_, Some(t)) => format!("{}", t.1.dxgi_format),
+                }).collect();
+                let e = count.entry(format!("{kinds:?} flags {:08x}", u32_at(d, l + FLAGS).unwrap())).or_default();
+                e.0 += 1;
+                if e.1.is_empty() {
+                    e.1 = format!("{:08x}: {}", u32_at(d, p + NAME).unwrap(), (0..5).map(|k| format!("{:016x}", hash(k))).collect::<Vec<_>>().join(" "));
+                }
+            }
+        }
+        let mut list: Vec<_> = count.into_iter().collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.1.0));
+        list.iter().for_each(|(k, n)| println!("{:5} {k}  {}", n.0, n.1));
+        let Some(out) = std::env::var_os("VCS_OUT").map(PathBuf::from) else { return };
+        let mut left = 24;
+        let mut sizes: BTreeMap<String, usize> = BTreeMap::new();
+        for i in 0..all.count().unwrap() {
+            let p = all.preset(i).unwrap();
+            if u32_at(d, p + LAYERS).unwrap() == 0 { continue }
+            let l = all.b.place(u64_at(d, p + LAYERS + 8).unwrap()).unwrap().1;
+            let at: Vec<_> = (0..3).map(|k| store.get(u64_at(d, l + PICTURES + 8 * k).unwrap())).collect();
+            let Some(bump) = at[1].filter(|t| t.1.dxgi_format == 83) else { continue };
+            *sizes.entry(format!("{} bump {}x{} colour {:?} surface {:?} zone {:08x}", bump.0.label(), bump.1.width, bump.1.height, at[0].map(|t| t.1.width), at[2].map(|t| (t.1.width, t.1.dxgi_format)), u32_at(d, p + ZONE).unwrap())).or_default() += 1;
+            if left > 0 && (at[2].is_some() || i % 40 == 0) {
+                left -= 1;
+                println!("{:08x} flags {:08x} words {:?}", u32_at(d, p + NAME).unwrap(), u32_at(d, l + FLAGS).unwrap(), (200..272).step_by(4).map(|o| f32::from_bits(u32_at(d, l + o).unwrap())).collect::<Vec<_>>());
+                for (k, t) in at.iter().enumerate() {
+                    if let Some((s, t)) = t {
+                        let (px, w, h) = sixng_core::ttpf::decode_rgba(t, &s.data(t).unwrap(), 0).unwrap();
+                        image::RgbaImage::from_raw(w, h, px).unwrap().save(out.join(format!("{:08x}-{k}.png", u32_at(d, p + NAME).unwrap()))).unwrap();
+                    }
+                }
+            }
+        }
+        sizes.iter().for_each(|(k, n)| println!("{n:5} {k}"));
     }
 }

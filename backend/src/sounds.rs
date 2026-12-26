@@ -1407,7 +1407,7 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
             ensure!(data.len() == bank.size(), "{path} changed its size ({} bytes, the game's {})", data.len(), bank.size());
         }
         let back = Bank::new(data.clone())?;
-        changes.par_iter().try_for_each(|s| back.decode(unhex(&s.id)?).map(|_| ()).context("the changed bank doesn't read back"))?;
+        changes.par_iter().try_for_each(|s| bank.check(&back, unhex(&s.id)?).with_context(|| s.name()))?;
         let Some((archive, name)) = path.split_once('/') else { bail!("a bank is archive/name") };
         write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}"), &data)?;
     }
@@ -1464,6 +1464,54 @@ mod research {
             n += f64::from(x - y).powi(2);
         }
         10.0 * (s / n.max(1e-12)).log10()
+    }
+
+    /// The game's own recordings, coded again as they are and with the fewest bits a bank is given, pass for the same ones. Prints those that don't.
+    #[test]
+    #[ignore = "needs the game"]
+    fn the_games_recordings_pass_the_check() {
+        let (Ok(game), Ok(work)) = (std::env::var("VCS_GAME"), std::env::var("VCS_WORK")) else { return };
+        let index: Value = serde_json::from_slice(&std::fs::read(Path::new(&work).join("index/sounds.json")).unwrap()).unwrap();
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let mut of: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for r in index["recordings"].as_array().unwrap() {
+            of.entry(r["bank"].as_str().unwrap().to_owned()).or_default().push(unhex(r["id"].as_str().unwrap()).unwrap());
+        }
+        let step = (of.len() / 60).max(1);
+        let of: Vec<_> = of.into_iter().collect();
+        let done: Vec<(u8, bool)> = of
+            .par_iter()
+            .enumerate()
+            .filter(|(i, _)| i % step == 0)
+            .flat_map_iter(|(_, (path, ids))| {
+                let first = audio.bank(path).unwrap();
+                let bytes = first.write().unwrap();
+                let mut out = Vec::new();
+                for &id in ids.iter().step_by((ids.len() / 6).max(1)) {
+                    let Some(h) = first.head(id) else { continue };
+                    let Ok((_, x)) = first.decode(id) else { continue };
+                    let g = first.grains(id).unwrap();
+                    for size in [None, Some(if h.codec == XMA2 { 1000 } else { 80 })] {
+                        let mut bank = Bank::new(bytes.clone()).unwrap();
+                        let Ok(new) = bank.encoded(id, &x, g.as_ref(), size) else { continue };
+                        bank.take(new);
+                        let good = bank.check(&Bank::new(bank.write().unwrap()).unwrap(), id).is_ok();
+                        if !good {
+                            println!("{path} {id:08x} codec {} {:.2} s peak {:.3} size {size:?}", h.codec, h.seconds(), peak(&x));
+                        }
+                        out.push((h.codec, good));
+                    }
+                }
+                out
+            })
+            .collect();
+        let mut sum: BTreeMap<u8, (usize, usize)> = BTreeMap::new();
+        for (c, good) in done {
+            let e = sum.entry(c).or_default();
+            e.0 += 1;
+            e.1 += good as usize;
+        }
+        println!("by codec, coded and passed: {sum:?}");
     }
 
     /// Research, read only: the form of the game's engine recordings (codec, rate, bit rate) and how near ours come to

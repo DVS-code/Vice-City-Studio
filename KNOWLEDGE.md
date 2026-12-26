@@ -122,6 +122,13 @@ checked on the files or with the tools; **[assumed]** means not checked.
   OpenVI's carved index (kinds, resource names from `recover_names`), which the TOC doesn't hold. Replacing the
   carving with the TOC would mean rebuilding that index's fields from it; not done.
 
+### Small checks around mods (2026-12-26, **[app]**, hidden app)
+
+- A map.json or layers.json that can't be read shows a red bar and is never written over (`MapEdits.Kept`). outfits.json and a livery's file still open as empty when damaged.
+- A mod with scripts and a name with a space is refused before anything is built; if only the scripts can't be copied it says the mod is in the game (`ModInstaller.WithoutScripts`).
+- `ReadLater` in the settings (Game Setup, two boxes): those parts of the game are not read when the app starts. Seen with an empty work folder: only the ticked ones start.
+- `Community.Private` looks in the files that would be shared, those in vicerpf-mod.json, for the Windows user's name (texts only) and any `Users` folder (UTF-8, UTF-16, JSON).
+
 ### Small installs (0.6.9)
 
 - Rebuilding moves the game's data by whole 4 KiB pages and changes little of it: five car mods took 109 GB installed, 118 MB of it new. levels.rpf is
@@ -316,6 +323,10 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   header `+0xC8` points at a composite bound (type 6 at `+0x10`). `prefab_am_concrete_base_01`'s has one box child
   (type 3). `map.rs` `fit_collision` writes the box's size in every place it is kept, and the player then stands on
   the own model's top **[game]**. The box follows the entity's scale. No `.zbn` is needed for props.
+- **An entity's flag 4 switches off the collision in its model (2026-12-26, runs n8 and n9).** `flags` of a map's entity: with 1573012 (0x180094) a player put on an own house's
+  roof fell through it and a car drove through its walls; with 1573008 (0x180090, what most entities have) he stands on it and the car stops **[game]**. As GTA V's "disable embedded
+  collision". Added objects had taken the flags of whichever entity they were copied from; `MapFile.Put` gives them 1573008 now. A house of 13 boxes (`Solid::Boxes`, one piece
+  each) is solid in all its parts tried: roof and front wall **[game]**.
 - **Own-model textures (2026-12-17, runs g22 to g26).** A drawable's shader names its textures by 64-bit hash
   (32-byte records `{u32 6, u32 slot hash, ptr, u64 texture}`); the pictures are in the loose `data/ttdb/**/*.ttpf`
   stores. **The game streams only the textures an entry lists**: column 0x97C27D974803FFEC's array of indexes into
@@ -325,6 +336,22 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
   glb's picture shows, lit, near) **[game]**. The picture goes in place of a store texture that only unplaced props
   use (`map-textures`), at that texture's size. A test cube wound clockwise drew dark on its sides: glTF wants
   counter-clockwise faces.
+
+### Map files the story switches (2026-12-26, **[offline]**)
+
+- The first bit of a map file's own `flags` (0x80 into its root `_0xD3593FA6`) is on in files the game's scripts put in and take out. In Suburbs South and lo_slv it is on in 422 of
+  5,934 files, and their names tell of events (`airportheist_highwaydefault`, `druglab_burnt`, `house_party`, `sahara_delivery_3`); the rest are plain. The second bit goes with the distant levels.
+- The Map Editor says so of a selected object, and never puts a new object into such a file (it would come and go with it).
+
+### Own models: many materials, heavy ones, whole scenes (2026-12-26)
+
+- A model is built in at most 64 pieces, its collision among them. With more materials than fit, those with the same picture and colour go in together, and all plain colours on one
+  palette of 32 x 32 (`alike`, `on_palette`). A material over 65,535 points or 131,071 triangles becomes several pieces.
+- `map-scene` takes a .glb of several objects apart: each different mesh a model of its own (at most 256), copies share it when they are only moved, turned and evenly resized; what else
+  a node does (a mirror, uneven sizes) is built in. A mesh whose origin is away from it gets the middle of its foot as origin.
+  The size of the largest object is built into the model: collision is made in metres, and a house of a .glb in centimetres (nodes at scale 100) became one block.
+- The app's `OwnModels.Maker` says which version wrote an own model's `.json`: raise it when what is built changes, or Save finds nothing to do on older mods.
+- What was tried for the names of collision surfaces (none matches the hashes in the files): joaat, crc32, fnv1 and 1a, parts of murmur3, elf, x31, djb, x65599, shifts and remainders.
 
 ### One spot, several entries (2026-12-25, **[offline]**)
 
@@ -376,10 +403,9 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - Converted clothes (garment.rs): ped clothing drawables have their box 1 m higher in z than their models' boxes
   and vertices (seen on shirtpajama_mr1_000). Bounds must be grown in the drawable's own frame, or the box and
   sphere reach a metre below the feet. With the wrong bounds, converted jerseys made the world render dark with
-  huge planes **[game]**. The planes had another cause: **a clothing geometry can't take more vertices than its
-  stock version had**: the game makes room for that many, and more are drawn as world-sized planes or spikes
-  (runs g5 to g12, 2026-12-17). garment.rs now caps each level at its chosen geometry's stock vertex and triangle
-  counts, and spreads the garment over all the level's usable geometries in bands (g13: fuller, a few small spikes); then the converted jersey is drawn on the body and the world looks normal (g12, g13) **[game]**.
+  huge planes **[game]**. **There is no cap on a clothing geometry's vertices** (2026-12-26, runs n10, n11): the world-sized planes and spikes of runs
+  g5 to g12 came from the vertex declaration, which has the count too (+0x138) and kept the old one. `mesh_store::write` writes both; garments with
+  up to 4 times the stock points (`FINER`) are drawn right **[game]**. Older notes that speak of a cap mean this.
 - Not every clothing geometry whose shader has the flat clothes textures gives materials by vertex: the second byte
   of colour stream 24 is `4 × material + 2` on most, but 255 on all of `tshirtcrewneck_mr1_029_disheveled`. A
   garment written there with material numbers is drawn black (run g19). garment.rs checks the vertices.
@@ -394,8 +420,8 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - Vertex slot 30 places the stitches: strips at u 0.40 to 0.46 and 0.56 to 0.63, v 40 to 60 a metre; plain cloth is mostly at u 0.26 to 0.37, where an import lies now. Slot 31:
   38 % of the cloth is near (0.5, 0.365), its meaning unknown. The stitch picture itself wasn't looked at **[offline]**.
 - Pictures printed into a garment's triangles (2026-12-18, runs pr3 to pr7; given up 2026-12-19 for the game's own way, "Prints on clothes" below) **[game]**:
-  - The vertex cap holds here too: one extra vertex for each material wanted (10 to 25% more per geometry) drew
-    huge planes in the tee's colours around Jason (pr7).
+  - One extra vertex for each material wanted (10 to 25% more per geometry) drew huge planes in the tee's colours around Jason (pr7): the
+    declaration's old count again, no cap.
   - The game's clothes have no triangle whose corners differ in material (tshirtcrewneck_mr1_012,
     tshirtscrubs_mr1_000, sweatshirtcrewneck_mr1_002, every geometry, probed offline): where colours change they
     have vertices that differ in the material byte alone.
@@ -422,7 +448,8 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
 - **Fabrics** (fabric.rs, material library): a preset has 8 materials, each a colour, a weave under a 3-stop gradient and up to 4 mask layers, on
   UV set 1. The material is `_COLOR0` green >> 2 & 7.
 - Shoe state 1e2f0834 is worn without socks; material 5 (UV0 u > 0.88) is the sock (`bare_ankles`).
-- Item field `35ff19d7`: 64-bit masks of regions that a garment hides below it, not decoded. `hide_underwear` and `hide_under` do it by shape; two
+- Item field `35ff19d7`: the regions that a garment hides below it, decoded 2026-12-26 ("What a garment hides"). The app's view does it by shape still
+  (`hide_underwear`, `hide_under`); two
   small spots of cs_annabelle's leggings still come through her dress.
 - **Hair colours** (hairdye.rs) **[game]**: `packs/base/secondary_motion/material_databases/hair_color_database.zmt` and
   `hair_color_presets_database.zmt` (RBF0, plain names). A preset is four colours; a colour is four stops from root to tip, as the screen shows
@@ -447,6 +474,37 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   hair has a little of the sky on it; an iris is darker than its picture when dark and lighter when light. These are in the
   view only, but for the irises, which are in the picture. The app's skin at Jason's cheek is within 14% of the game's (linear), Lucia's within 29%.
 - Jason and Lucia, spawned by a script, are invisible until they have a look: `ped.outfit(person)` **[game]**.
+
+### What a garment hides (kit.rs, `garment.rs hidden`), 2026-12-26
+
+- A state of an item is 184 bytes: name 0, colour 4, model 8, picture 16, KitLayer 64, map `35ff19d7` 88, map `3b7601de` 112, `7e43b9a9` 136, tags 160. A map's record
+  is 36 bytes: the layer's hash and 256 bits, the regions of that layer to leave out. An empty map comes from the parent item.
+- **A region is byte 0 of vertex stream 26, and bit n hides region n + 1**; a triangle is of one region **[game]** (n13 to n15).
+- The bodies: `hand_<fit>_000_nude_cull` (trunk, arms, hands; 146 regions) and `feet_<fit>_000_nude_cull` (hips, legs, feet).
+- An imported garment kept the regions of the one it replaced: a jacket worn open over what was a closed top showed the street through the chest. It names its own now: regions
+  with no point in the open and at most 1 in 8 beside an opening (cloth over it, yet 5 to 23 of 32 looks go past the garment; skin level with the cloth sees nearly everything and
+  must go, or it comes through a hoodie's back) **[game]** (n18: whole chest, clean back and sleeves on a jacket and a hoodie). A face piece hides nothing of the head: the tactical mask hid 38 regions, so a smaller one left holes **[game]** (n11).
+  The trousers' regions aren't written, so shorts can come through the hem of a hoodie at the back.
+- Layers: 3273158893 head, teeth, buzzcut · 3034174576 upper body, brows, lashes · 3527184185 body hair, grills · 3764530052 lower body · 1704188969 shoes ·
+  1689573735 and 2850514155 trousers, shorts · 360266117 T-shirts · 1965715130 shirts · 2379092678 jackets · 3153724188 hoodies · 3206516575 boots · 4270034446 socks ·
+  964328495 underwear · 688184132 bras · 4037864897 hats · 2622958712 glasses · 3196455284 masks · 649549973 balaclavas · 715580384 bandanas · 3962791122 neck gaiters ·
+  1077415686 gloves · 3937167552 watches · 2577188510 bracelets · 3342442971 rings · 2415145805 piercings · 1244626717 and 412916728 necklaces.
+- The game takes hat and glasses off while a mask is worn; without it both are there **[game]** (n12).
+
+### Forza's garments: weights, folds, lenses (2026-12-26)
+
+- **A mesh names its own list of weights**: the second of the two i32 after its list of vertex buffers is the id of a `Skin` blob. With the first list for all, 221 of 1,318
+  garments had parts without weights (sleeves stayed straight); now none **[offline]**, and sleeves follow the arms **[game]** (n12).
+- `stitches_*` and `trim_*` normal maps are sheets shared by all garments and lie on other UVs, not folds: taken for folds they made ribs all over a jacket **[game]** (n14).
+- One scale of the weave for a whole garment, or the cloth changes in a jagged line where two geometries meet **[game]** (n14).
+- Lenses with both sides in one place lose one of each two triangles when points are joined; the sides are held 0.3 mm apart **[game]** (n14).
+
+### Faces that talk: not possible for a converted head as it stands (2026-12-26)
+
+- The game's 1,035 face clips (`face@face_human@*`) move no bones but about 91 values from 0 to 1 (track kind 911031259), which the head's own shapes answer to **[offline]**.
+- `player.animation` with three of them showed nothing on the face in the pictures taken, stock face too **[game]** (t1). Falling from 90 m does open the stock mouth after about 3 s (rig `scream.lua`) **[game]** (t3).
+- Tried: chin and lower lip of a Forza head with a jaw tied to `FB_Teeth_Additive_Bot`, the bone of the lower teeth. In the same fall the mouth stayed shut **[game]** (t3): with
+  the person's own head off, nothing moves that bone. Taken out again. What is left to try is giving a converted head the stock head's shapes; that format isn't read.
 
 ### The face's hair (people.rs), 2026-12-20, **[offline]**
 
@@ -719,6 +777,56 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
 - The converted Mustang GT on dominator9 was blotchy at the nose **[game]**; the M4 GTS and GT-R, whose points were plain, were not. Its pictures' place, wear, dirt
   and the material's constants were the same as theirs: only these bytes differed. `unmarked` (parts.rs) gives new body parts the plain ones when clean paint
   is on. That this ends the blotches is inferred: not seen in the game yet.
+
+### Black or yellow shade around converted cars: a second count of vertices (2026-12-26)
+- A geometry's vertex declaration has its **count of vertices at +0x138, bits 10 and up** (the low 10 bits stay as they are). It is what the
+  streams have in 2,944 of 2,944 stock geometries (all 1,941 wheel models, eleven cars' models) **[offline]**. `mesh_store::write` didn't know it.
+- With too low a count there, the game's bounced light goes bad while the model is near: noisy yellow on lit ground and paint, pitch black in the
+  shade, on every car around it; gone a moment after the car is deleted **[game]**. It showed with rims finer than the stock one they replace: only
+  their `_hi` model does it (`_mid` and the farthest alone were clean), and rims with fewer points than the stock one never did.
+- It isn't the number of triangles: 12,000 were bad and stock rims go up to 17,844; with the count right 46,000 are clean **[game]**. Nor vertex colours,
+  bones, tangents or the grain (each tried alone). FurrVI's car was clean until it wore our rims.
+- Fixed in the writer, and `vicerpf mod install` puts the count right in any model it installs (`model::recount`, WRITER 6), so mods made before are
+  repaired when they are installed again: the same mod folder was yellow and black before, clean after **[game]**.
+- Before that, and apart from it: outside parts have to be in list 1 of a level and the cabin in list 2, with tangents as the game's; else the car itself has black patches.
+
+### The tangents of a vehicle's mesh (2026-12-26, **[offline]**; ours made so look right, **[game]**)
+
+- The plain one (slot 9 or 11, three 10-bit numbers) runs along UV set 29; its top two bits are 3 where the bitangent is on its right. The packed one (slot 4, format 0x29: bit 31
+  set, bits 20-29 the angle, bit 30 the side) runs along UV set 28, its flag means left. Props have only the packed one. Both are square to the normal at every vertex.
+- UV set 29 is the grain: 0.15 repeats a metre on bodies, 0.36 of the model's width on wheels.
+- Rims have no ray-tracing copies in `core_bvh4`; bodies do (add-ons of ours need the pool 7eb40e0f raised for theirs: not done).
+
+### A livery in the paint of a converted car (2026-12-26, **[game]** runs n6 and n7)
+
+- The paint draws a livery through UV set 30 and the last byte of stream 25 (0 takes it, 63 none). Written on the paint of a converted Wraith, our own livery and the donor's stock
+  "Redi Racer" both show, on doors that open as well. The bare paint keeps its colour where our mask has red 128. Checked near only, not far off or dirty.
+  Where two views meet, corners are doubled (1,900 to 2,700 a mesh on the Wraith), so a converted car leaves 6,000 corners free in each mesh of paint (`LIVERY_ROOM`): in a full
+  mesh 1 % of the paint showed strips of the whole picture and 8 % ran into bare paint.
+- **A recipe wears the first part of each livery slot** (`805D8F10`, `46268FEE`). Most recipes without a livery list a shared part of common_vehicle.zmt there that stands for none
+  (1,712 in the picture slot, 4 in the other): a livery added after it isn't worn. The app takes those out and puts its own first (`VehicleData.Liveries`, `Liveries.WearAsync`):
+  a converted dominator9 spawned by three of its recipes, with no livery put on by hand, wears it **[game]** (runs n8, n9; 435796FE, 251BC33F, ED70C929).
+- `vehicle.item(car, <part>, true)` puts a livery on a car that stands there.
+
+### A far model as one closed skin (`parts/shell.rs`), 2026-12-26
+
+- Stock dominator9's farthest body has 4,828 triangles and no gaps. Ours had 7,852, and up to 8 % of what is seen from 8 sides was the inside of something. The new one, made of
+  2.5 cm cubes, has 6,541 in all and next to no gaps **[offline]**; at 14 to 55 m it looks whole **[game]**.
+
+### Lamps that flash (2026-12-26, **[offline]**)
+
+- Numbered `siren<n>` bones are only on ambulance, ambulance2, buzzard, crake and polmav. Police cars have mounts (`siren_grill_bar1`, `siren_roof_round_1`), and their light bars are
+  parts of their own. So a converted police car flashes only on an ambulance. The flashing itself wasn't seen: the test scripts can't start a siren.
+
+### A converted car in a crash, and how far a wheel goes out (2026-12-26)
+- A converted car (Wraith on dominator9) after two hits into a truck (14 and 26 m/s) and one backwards (22): nothing tore, doors and trunk still open, plates stay. The hood is pushed
+  and stands off a little; the body itself doesn't dent, where a stock hood (elegy, 14 m/s) bends **[game]**.
+- Why: all our vertices are on bones in stream 33. In a stock car (dominator9) every panel is in cells, and each bone's in **one piece of the cage** only: `bodyshell`, `chassis`, `interior` in the first, `bonnet_mesh`,
+  `boot_mesh`, both bumpers, each door with its card, each arch liner in one of their own; lamps in front, suspension, pedals and roof parts on bones. The cell gives the vertex's place to 0.1 mm, up to 3.7 cm off
+  where it is outside the cage (on its wall) **[offline]**, `held.rs` `what_is_in_the_cage`.
+- So ours could dent only if the cage were stretched to the new body, with all that is in it (kept stock vertices of all three models, the held list) written anew. Not tried. Half of a panel in cells would tear.
+- **Further out**: spacing `161B797E` and offset `534C819F` both count whole, for each wheel. Measured on comet7 from behind: options of 0+10, 10+10, 0+30, 10+30 and 10+19 cm moved each wheel 10, 20, 31, 41 and 30 cm **[game]**.
+  (FurrVI's "half the spacing" is wrong.)
 
 ### What a vehicle's farthest model says about its bones: held list, damage cage, part matrices (2026-12-25)
 
@@ -1153,6 +1261,12 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - The zone says what clothes a preset is for; an item's is at its offset 24, or its parent's.
 - Until 0.6.4 a print took the place of a store's texture. Since 0.6.5 it is one of its own (Texture stores, below), 2048².
 - A Forza shirt with its own picture as such a print, and a print on a top of the game: seen **[game]** 2026-12-22.
+- **The five picture slots of a layer** (2026-12-26): 1 the colour; 2 a bump map (BC5, DXGI 83, green pointing down, laid as the colour picture) **[game]**: domes and ridges of a test tee
+  are lit from the right side (runs n8, n10); 3 the surface (red metal, green roughness, blue 0; BC7 or BC1; cloth's green is 130 to 160). Layer flags 0x200 and 0x400000 often go with a bump map,
+  but 101 of the game's layers have one with flags 0. `decor.rs` `relief_textures` writes both.
+- **Sleeves in the place of a tank top**: most of the game's garments follow bones of their own cloth (458 hashes that aren't in the skeleton), and a sleeveless one has nothing along the arms: a
+  jersey's sleeves stood out from the arms (n8). What hugs the body (`basetops…compression`, `basebottoms…`, `mannequin…body`, `fullbodyscuba`) follows the body's own bones along whole limbs:
+  `garment.rs` `covering` takes the weights from those where the replaced piece has none.
 - `Keep its own picture` (garment.rs `own_picture`): the garment's texture, seen from the front and from the back, is made
   into the two prints. Thinned triangles that mixed front and back drew streaks: `sided()` keeps them apart.
 
@@ -1435,6 +1549,9 @@ All of this is **[offline]**: read from the files, no game run (no-launch rule f
 The Sound Editor (sounds.rs, bank.rs, xma.rs, opus.rs, grains.rs, `Views/SoundsPage`) is in the menu as
 **Sound Editor (beta)** since 2026-12-17; its doc is `docs/07-sounds.md`. The user tests it themselves: agents don't
 test it, and release notes call it a beta build and say to expect bugs. Nothing about it is proven in game.
+
+- **A changed bank is compared with what went in** (2026-12-26, `bank.rs same_course`): length, and the level of each 2,048 samples. Samples themselves can't be compared: noise comes
+  back as other noise. 1,184 codings of the game's own recordings, also at the fewest bits, all pass; silence, a cut, a reversed and a much quieter sound don't **[offline]**.
 
 ### Engines from Forza Horizon 6 (forza_sound.rs), 2026-12-19, all **[offline]**
 

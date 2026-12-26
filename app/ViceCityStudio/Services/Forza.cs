@@ -149,8 +149,12 @@ public static partial class Forza
 
     private static readonly (string Folder, string Category)[] Clothes =
     {
-        ("UpperBodyLayer1", "Tops"), ("UpperBodyLayer2", "Jackets and coats"), ("LowerBody", "Trousers and skirts"), ("Footwear", "Shoes"), ("Outfit", "Full outfits"), ("hat", "Hats"), ("Hands", "Gloves")
+        ("UpperBodyLayer1", "Tops"), ("UpperBodyLayer2", "Jackets and coats"), ("LowerBody", "Trousers and skirts"), ("Footwear", "Shoes"), ("Outfit", "Full outfits"), ("hat", "Hats"), ("Hands", "Gloves"), ("Accessories", "")
     };
+
+    /// <summary>What an accessory is, by its name.</summary>
+    private static string Accessory(string name) => name.StartsWith("Glasses", StringComparison.OrdinalIgnoreCase) ? "Glasses" : name.StartsWith("Face_Mask", StringComparison.OrdinalIgnoreCase) ? "Masks and scarves"
+        : name.StartsWith("Bracelet", StringComparison.OrdinalIgnoreCase) || name.StartsWith("WristBand", StringComparison.OrdinalIgnoreCase) ? "Jewellery" : "";
 
     /// <summary>The clothes of the game whose cars are in <paramref name="cars"/>.</summary>
     public static List<ForzaGarment> Garments(string cars)
@@ -158,6 +162,7 @@ public static partial class Forza
         var root = Path.Combine(Path.GetDirectoryName(cars.TrimEnd('\\', '/')) ?? "", "Cinematic_Assets", "Characters", "Garments");
         return Clothes.Where(c => Directory.Exists(Path.Combine(root, c.Folder)))
             .SelectMany(c => Directory.EnumerateFiles(Path.Combine(root, c.Folder), "*.zip").Select(f => (c.Category, File: f, Name: Path.GetFileNameWithoutExtension(f))))
+            .Select(x => x.Category.Length > 0 ? x : (Category: Accessory(x.Name), x.File, x.Name)).Where(x => x.Category.Length > 0)
             // simpler ones of the same, for other drivers and for the driver's seat
             .Where(x => !x.Name.EndsWith("_AI", StringComparison.OrdinalIgnoreCase) && !x.Name.EndsWith("_Driver", StringComparison.OrdinalIgnoreCase))
             .Select(x =>

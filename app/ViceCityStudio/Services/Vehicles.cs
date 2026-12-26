@@ -54,7 +54,8 @@ public sealed class VehicleScene
 }
 
 /// <summary>A game car a model could go on; <see cref="Off"/> 0: the same shape.</summary>
-public sealed record Donor(string Name, float Off, float Wheelbase, float Track, float Length);
+/// <param name="OtherDoors">it has rear doors and the model has none, or the other way round</param>
+public sealed record Donor(string Name, float Off, float Wheelbase, float Track, float Length, int Doors = 0, bool OtherDoors = false);
 
 /// <summary>A part of a converted car: a glTF, the finish it should have and the piece it opens with.</summary>
 /// <param name="Unit">the kind of part it belongs to, when one of the car's upgrades can stand in for that</param>
@@ -74,8 +75,10 @@ public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, str
 /// <param name="SeatsDown">how far the game car's seats have to go down for the people in them to fit under the roof, metres</param>
 /// <param name="Stance">what the front and the rear wheels of the game car have to change by to be where the model's were; null: those weren't found</param>
 /// <param name="Warning">the first thing about the fit that will be seen in the game, as the backend says it</param>
+/// <param name="Cabin">the colour (RRGGBB) of the parts in the cabin's own, or null: it has none</param>
 /// <param name="OwnWheel">the model's own wheel by itself, a .glb; null: it has none, or its rims stay behind</param>
-public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null, string? OwnWheel = null, string? Warning = null)
+/// <param name="OwnTyre">the tyre of that wheel comes too</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null, string? OwnWheel = null, string? Warning = null, string? Cabin = null, bool OwnTyre = false)
 {
     /// <summary>How the name of <see cref="OwnWheel"/> ends: a wheel whose face is at the low end of its axle.</summary>
     public const string OwnWheelEnd = ".rim.glb";
@@ -196,14 +199,15 @@ public static class Vehicles
     }
 
     /// <summary>The vehicle's most detailed model in pieces, kept in the work folder; <paramref name="car"/>: a converted
-    /// car saved on the vehicle, in place of the game's own; <paramref name="look"/>: its changed wheels and the upgrades it has on.</summary>
-    public static async Task<VehicleScene> SceneAsync(VehicleInfo vehicle, string? paint = null, SavedPartsMod? car = null, CarLook? look = null)
+    /// car saved on the vehicle, in place of the game's own; <paramref name="look"/>: its changed wheels and the upgrades it has on;
+    /// <paramref name="seen"/>: another of its models, as the game draws it from farther off (without the upgrades).</summary>
+    public static async Task<VehicleScene> SceneAsync(VehicleInfo vehicle, string? paint = null, SavedPartsMod? car = null, CarLook? look = null, string? seen = null)
     {
         await Making.WaitAsync();
         try
         {
-            var scene = await MakeSceneAsync(vehicle, paint, car, look?.Wheels);
-            if (look?.Upgrades is not { } on) return scene;
+            var scene = await MakeSceneAsync(vehicle, paint, car, look?.Wheels, seen);
+            if (seen != null || look?.Upgrades is not { } on) return scene;
             var stem = Path.ChangeExtension(scene.Glb, null);
             var glb = $"{stem}~{on.Key()}.glb";
             var newest = new[] { scene.Glb, ToolRunner.ToolPath(Core) }.Max(File.GetLastWriteTimeUtc);
@@ -219,11 +223,11 @@ public static class Vehicles
         finally { Making.Release(); }
     }
 
-    private static async Task<VehicleScene> MakeSceneAsync(VehicleInfo vehicle, string? paint, SavedPartsMod? car, ShownWheels? wheels)
+    private static async Task<VehicleScene> MakeSceneAsync(VehicleInfo vehicle, string? paint, SavedPartsMod? car, ShownWheels? wheels, string? seen = null)
     {
-        var entry = vehicle.Models.First();
+        var entry = seen ?? vehicle.Models.First();
         paint ??= car?.Paint;
-        var name = $"{vehicle.Name}{(car == null ? "" : "@" + car.Name)}";
+        var name = $"{vehicle.Name}{(seen == null ? "" : seen == vehicle.Low ? "~far" : "~mid")}{(car == null ? "" : "@" + car.Name)}";
         var glb = Path.Combine(S.WorkFolder, "vehicles", "pieces", $"{name}{(paint == null ? "" : "-" + paint)}{(wheels == null ? "" : "+" + wheels.Key)}.glb");
         var report = glb + ".json";
         // a mod's file can come back older than the one before it: told by what it is, not by being newer
@@ -295,7 +299,7 @@ public static class Vehicles
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
         return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0,
             node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json), (string?)node["driver"]?["wheel"],
-            (string?)(node["fit"]?["warnings"] as JsonArray)?.FirstOrDefault());
+            (string?)(node["fit"]?["warnings"] as JsonArray)?.FirstOrDefault(), (string?)node["cabin"]);
     }
 
     /// <summary>
@@ -331,6 +335,10 @@ public static class Vehicles
             if (e["points"] is JsonObject p && p.Count > 0) points[VehicleLamps.ModelOf((string)e["entry"]!)] = (JsonObject)p.DeepClone();
         return new PartsBuilt(notes, points);
     }
+
+    /// <summary>What a failed build says of the one part that can't be read or put on, or null when something else is wrong. With
+    /// <c>leaveOut</c> in the plan that part is left out and told of in the notes.</summary>
+    public static string? FailedPart(Exception ex) => ex is ToolException && ex.Message.IndexOf("This part can't be built", StringComparison.Ordinal) is >= 0 and var at ? ex.Message[at..] : null;
 
     /// <summary>What <see cref="BuildPartsAsync"/> tells of a build: its notes, and the points of light of the new lamps
     /// of each model, by their bones (<c>{"headlight_l": [[x, y, z], ...]}</c>, in the model's space).</summary>

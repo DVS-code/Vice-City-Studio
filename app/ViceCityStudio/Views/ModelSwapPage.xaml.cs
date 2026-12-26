@@ -367,6 +367,7 @@ public sealed partial class ModelSwapPage : Page
         Busy.IsActive = false;
         InstallButton.IsEnabled = true;
         if (result.Ok) Show(InfoBarSeverity.Success, "Installed", $"Start the game under {App.Settings.Host}. The Mod Manager lists, orders and removes mods.");
+        else if (result.StdErr.StartsWith(ModInstaller.WithoutScripts, StringComparison.Ordinal)) Show(InfoBarSeverity.Error, ModInstaller.Failed(result.StdErr), result.StdErr);
         else Show(InfoBarSeverity.Error, "Install failed", "Nothing was changed (installs are all or nothing). See the log.");
     }
 

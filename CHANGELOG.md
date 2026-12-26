@@ -1,3 +1,63 @@
+## 0.7.1 - 2026-12-26
+
+The dark and yellow shade around converted cars and imported rims is gone, FiveM cars bring more of their own, objects you add to the map are really solid, and own glasses, masks and jewellery for characters. **After updating, press Redeploy in the Mod Manager**: that alone takes the shade away, also from mods you made before. For the other car fixes, open the car in the Part Editor, save it and install it again; where it says so, convert it again.
+
+**Cars**
+
+- **Black or yellow shade around converted cars and imported rims is fixed.** A model finer than the game's own made the light around it wrong. Checked in the game with a mod made before
+- **Dark patches on the paint** of converted cars are fixed: some panels were filed with the cabin and got the light of an interior
+- **From far away a converted car is one closed shell**, without gaps to look through
+- Farther models of a car no longer poke through the body, and triangles that were folded over face the right way again
+- **When one part can't be built**, saving asks whether to go on without it, where the whole save failed before
+- **License plates**: **Long, as in Europe (52 × 11 cm)** makes a plate long and flat. Not tested in the game yet. See [License plates](docs/06-parts.md#license-plates)
+- **Car Tuning Shop**: see the car up close, from a few metres or from far off, with the model the game has for each
+
+**Car Converter**
+
+- **Bring its own tyres**, below **Bring its own rims**. **Convert the car again** to get them. See [Its rims, seats and steering wheel](docs/07-cars.md#its-rims-seats-and-steering-wheel)
+- **The suggested game cars** also go by the number of doors and by lamps on the trunk lid, and the list says how many doors each has
+- After converting, it says where one can see through the car
+- **Cars made for FiveM (GTA V)**, **convert them again** to get these:
+  - The cabin's leather and the rims have the colours of the pack
+  - Roof racks, bars and other extras are kept beside the car, to put into a tuning option
+  - The parts of a tuning kit become upgrades of the car
+  - A design drawn on the body comes along as its livery
+  - Flat pictures of light on the ground are left out
+  - Police lights can flash on a car built on an ambulance, the one road vehicle found with lamps for it. Not seen in the game yet
+
+**Livery Editor**
+
+- **A livery on a car you converted is now in its paint**: it goes on all the car's models, for every distance, and every version of the car wears it. Save the car again in the Part Editor, then build the livery again to get it. Seen in the game up close; far off hasn't been checked there yet. It needs a game car the shops have liveries for. See [Cars you converted](docs/09-livery.md#cars-you-converted)
+- With that, the shops' own liveries for the game car lie on the converted car too
+
+**Map Editor**
+
+- **Your own models are now solid in the game**: people can stand on them and cars stop at them. Open a map mod in the Map Editor, save it and install it again to get it
+- **Solid** chooses what one bumps into: a box around the model, its shape made of boxes, or nothing. A house can be walked into. See [Your own models](docs/09-map.md#your-own-models)
+- **A .glb with several objects** can be added as separate objects, each in its place, or as one model
+- Models with very many materials or triangles are joined and split so that they fit
+- **.blend, .fbx, .dae, .stl and .ply** files are taken too, if Blender is on this PC. Not tried with a real Blender yet
+- It tells you when an object is only there for a part of the story or an event
+- A damaged list of map changes is shown as a red bar, and nothing is written over it
+
+**Clothes and animations**
+
+- **Own glasses, masks, necklaces, bracelets and watches**, under **Model file** in the Outfit Editor. See [Your own clothes](docs/11-outfits.md#your-own-clothes)
+- **Clothes packs** can be `.rar`, `.7z` and `.oiv` as well as `.zip` and folders
+- **Folds and shine** of a garment's own pictures are on it in the game, and clothes keep up to four times the detail of the game's
+- The lists show a picture of each garment and colour
+- **Sleeves of Forza's clothes follow the arms**: 221 of its 1,318 garments had parts on the wrong bones. **Convert them again**
+- An open jacket shows the chest under it, and no skin comes through the back or the sleeves. **Convert them again**
+- Lenses of glasses are whole, clear or dark
+- **Animation Editor**: **Someone else…** plays a clip on any character
+
+**Mods and setup**
+
+- **Game Setup**: choose whether people and clothes, the map or both are read ahead
+- **Share…** warns you when a file names your Windows user or your folders, before it goes online
+- A mod with scripts and a space in its name is refused at once, and it says so when a mod was installed without its scripts
+- **Sound Editor** (beta): a sound that comes out as another one is refused when you save
+
 ## 0.7.0 - 2026-12-25
 
 Converted cars bring their own rims and fit their driver, FiveM cars keep their badges and second colour, and many fixes for cars, clothes and maps. To get the fixes for a car you converted before, open it in the Part Editor, save it and install it again; where it says so, convert it again.

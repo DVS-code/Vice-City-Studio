@@ -217,6 +217,8 @@
                                         <TextBlock x:Name="ThingDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <InfoBar x:Name="LossBar" IsOpen="False" IsClosable="False" Severity="Warning"/>
+                                    <ComboBox x:Name="SolidPick" Header="Solid" HorizontalAlignment="Stretch" Visibility="Collapsed" SelectionChanged="SolidPick_Changed"
+                                              ToolTipService.ToolTip="What people and cars bump into; all copies of the model have the same."/>
                                     <InfoBar x:Name="UnitBar" IsOpen="False" IsClosable="False" Severity="Informational">
                                         <InfoBar.ActionButton>
                                             <Button x:Name="UnitButton" Click="Unit_Click"/>

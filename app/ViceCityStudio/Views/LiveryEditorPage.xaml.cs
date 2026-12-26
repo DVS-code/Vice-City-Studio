@@ -580,12 +580,12 @@ public sealed partial class LiveryEditorPage : Page
             if (_car != null && await ModInstaller.PackageAsync(EditMod.Folder, EditMod.Name) is { } wrong) throw new InvalidOperationException(wrong);
             const string closeOnly = "This car can carry a livery only on its closest model.";
             foreach (var line in built.Lines) App.Log($"livery: {line}");
-            BuildText.Text = built.Added == 0 ? "Nothing was printed." : $"{built.Files.Count - 1} models and the picture are in {EditMod.Name}." + (built.CloseOnly ? " It shows only up close." : "");
+            BuildText.Text = built.Added == 0 ? "Nothing was printed." : $"{built.Files.Count(f => f.EndsWith(".zft"))} models and the picture are in {EditMod.Name}." + (built.CloseOnly ? " It shows only up close." : "");
             BuildCard.Visibility = Visibility.Visible;
             if (built.Added == 0) Mod.Show(InfoBarSeverity.Warning, "No livery was printed", "None of the pictures is on the car's paint.");
             else if (built.CloseOnly) Mod.Show(InfoBarSeverity.Warning, "Livery built, seen only up close", closeOnly);
             else if (built.Missed > 0.03) Mod.Show(InfoBarSeverity.Warning, "Livery built, with gaps", $"{built.Missed:P0} of the paint is without it: the car has more triangles than a livery can cover.");
-            else Mod.Show(InfoBarSeverity.Success, "Livery built", $"{_vehicle.Title}: {built.Files.Count - 1} models and the picture are in {EditMod.Name}.");
+            else Mod.Show(InfoBarSeverity.Success, "Livery built", $"{_vehicle.Title}: {built.Files.Count(f => f.EndsWith(".zft"))} models and the picture are in {EditMod.Name}.");
             EditMod.Raise();
             FillLayers(Selected);
             return $"built {built.Added} triangles{(built.CloseOnly ? " (close only)" : "")}: {string.Join(" | ", built.Lines)}; files {string.Join(", ", built.Files)}";
@@ -610,7 +610,7 @@ public sealed partial class LiveryEditorPage : Page
             PrimaryButtonText = "Remove", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
         if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
-        Liveries.Remove(_project, EditMod.Folder);
+        await Liveries.RemoveAsync(_project, EditMod.Folder);
         _dirty = false;
         EditMod.Raise();
         await OpenVehicleAsync(_vehicle);
@@ -737,7 +737,7 @@ public sealed partial class LiveryEditorPage : Page
                 }
                 return $"{ForBox.Visibility}, {(ForBox.SelectedItem as Goal)?.Title}; {_project?.Look} {_project?.Layers.Count} pictures; windows {WindowsBox.Visibility}; {string.Join(" / ", ForBox.Items.Cast<Goal>().Select(g => g.Title))}";
             case "build": return await BuildAsync();
-            case "remove": Liveries.Remove(_project!, EditMod.Folder); EditMod.Raise(); await OpenVehicleAsync(_vehicle!); return $"{_project!.Layers.Count} pictures, files {_project.Built.Count}";
+            case "remove": await Liveries.RemoveAsync(_project!, EditMod.Folder); EditMod.Raise(); await OpenVehicleAsync(_vehicle!); return $"{_project!.Layers.Count} pictures, files {_project.Built.Count}";
             case "state": return $"{_vehicle?.Name} {_project?.Layers.Count ?? 0} pictures, built {_project?.Built.Count ?? 0}, texture {_project?.Texture} in {_project?.Store}, dirty {_dirty}";
         }
         return "?";

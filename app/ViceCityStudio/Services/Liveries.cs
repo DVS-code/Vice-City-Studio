@@ -122,29 +122,17 @@ public static class Liveries
         }
         if (project.Texture == null || project.Store == null)
             (project.Texture, project.Store) = StoreTexture.New(StoreTexture.Vehicles);
+        var liveries = own is { AddOn: null } && !project.Windows ? await ShopLiveries.AllAsync(vehicle.Name) : new();
+        if (liveries.Where(l => l.TakesPicture).OrderBy(l => l.Sold ? 0 : 1).ThenBy(l => l.Kind == "design" ? 1 : 0).FirstOrDefault() is { } shown)
+            return await InPaintAsync(vehicle, project, folder, own!, shown, liveries);
+        await OutOfPaintAsync(project, folder);
         var picture = StoreTexture.FileIn(folder, project.Store, project.Texture);
         var plan = Plan(vehicle, project, folder, (project.Texture, picture));
         var file = Path.Combine(WorkDir, $"{NameOf(vehicle, own)}-build.json");
         Directory.CreateDirectory(WorkDir);
         if (own != null)
         {
-            // saved before the Part Editor wrote down which files are its own: without that it would not keep the livery
-            PartProject.OwnFiles(folder, onlyNew: true);
-            var models = new JsonObject();
-            foreach (var entry in vehicle.Models)
-            {
-                if (own.FileOf(entry) is not { } model) continue;
-                var plain = own.BaseOf(model);
-                if (!File.Exists(plain))
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(plain)!);
-                    File.Copy(model, plain);
-                }
-                models[entry] = new JsonObject { ["from"] = plain, ["out"] = model };
-            }
-            if (models.Count == 0) throw new InvalidOperationException($"{own.Name} holds no models. Save it again in the Part Editor.");
-            plan["own"] = models;
-            plan["entries"] = new JsonArray(models.Select(m => (JsonNode)m.Key).ToArray());
+            PutOwn(plan, vehicle, folder, own);
         }
         await File.WriteAllTextAsync(file, plan.ToJsonString());
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-build", "--game", S.GameFolder, "--plan", file, "--out", folder }), $"Building {vehicle.Title}'s livery");
@@ -167,6 +155,102 @@ public static class Liveries
         project.Built = files;
         await project.SaveAsync(folder);
         return new Built(lines, added, files, (string?)node["reach"] == "close", missed);
+    }
+
+    /// <summary>Has a plan print on a converted car's own models, which are kept without the livery beside the mod's parts.</summary>
+    private static void PutOwn(JsonObject plan, VehicleInfo vehicle, string folder, SavedPartsMod own)
+    {
+        // saved before the Part Editor wrote down which files are its own: without that it would not keep the livery
+        PartProject.OwnFiles(folder, onlyNew: true);
+        var models = new JsonObject();
+        foreach (var entry in vehicle.Models)
+        {
+            if (own.FileOf(entry) is not { } model) continue;
+            var plain = own.BaseOf(model);
+            if (!File.Exists(plain))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(plain)!);
+                File.Copy(model, plain);
+            }
+            models[entry] = new JsonObject { ["from"] = plain, ["out"] = model };
+        }
+        if (models.Count == 0) throw new InvalidOperationException($"{own.Name} holds no models. Save it again in the Part Editor.");
+        plan["own"] = models;
+        plan["entries"] = new JsonArray(models.Select(m => (JsonNode)m.Key).ToArray());
+    }
+
+    /// <summary>
+    /// Puts the livery in the paint of a converted car, which shows it at every distance: its models get the livery's layout, one of the car's looks
+    /// (<paramref name="shown"/>) the picture, and every version of the car that look, as another livery of the game's would lie on the paint anyhow.
+    /// </summary>
+    private static async Task<Built> InPaintAsync(VehicleInfo vehicle, LiveryProject project, string folder, SavedPartsMod own, ShopLivery shown, List<ShopLivery> liveries)
+    {
+        if (project.Mask == null || project.MaskStore == null) (project.Mask, project.MaskStore) = StoreTexture.New(StoreTexture.Vehicles);
+        string picture = StoreTexture.FileIn(folder, project.Store!, project.Texture!), mask = StoreTexture.FileIn(folder, project.MaskStore, project.Mask);
+        Directory.CreateDirectory(WorkDir);
+        var plan = Plan(vehicle, project, folder, null);
+        PutOwn(plan, vehicle, folder, own);
+        var file = Path.Combine(WorkDir, $"{NameOf(vehicle, own)}-build.json");
+        await File.WriteAllTextAsync(file, plan.ToJsonString());
+        var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-wrap", "--game", S.GameFolder, "--plan", file, "--picture", picture, "--mask", mask }), $"Building {vehicle.Title}'s livery");
+        var data = DataChanges.Read(folder, ShopLiveries.EntryOf(vehicle.Name));
+        foreach (var (at, value) in shown.With(project.Texture!, project.Mask)) data.Values[at] = value;
+        data.Write(folder, ShopLiveries.EntryOf(vehicle.Name));
+        await WearAsync(folder, vehicle.Name, liveries, shown);
+        project.InPaint = shown.Look;
+        var lines = new List<string>();
+        var files = new[] { picture, mask }.Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).ToList();
+        int added = 0;
+        double missed = 0;
+        foreach (var e in node["entries"] as JsonArray ?? new())
+        {
+            files.Add(Path.GetRelativePath(folder, (string)e!["out"]!).Replace('\\', '/'));
+            var levels = (e["levels"] as JsonArray ?? new()).Select(l => (Added: l!["added"]!.GetValue<int>(), Skipped: l["skipped"]!.GetValue<int>())).ToList();
+            added += levels.Sum(l => l.Added);
+            foreach (var l in levels.Where(l => l.Skipped > 0)) missed = Math.Max(missed, (double)l.Skipped / (l.Skipped + l.Added));
+            lines.Add($"{Path.GetFileName((string?)e["entry"])}: in the paint of {string.Join("; ", levels.Select(l => $"{l.Added} triangles"))}");
+        }
+        TakeOut(project.Built.Except(files, StringComparer.OrdinalIgnoreCase), folder);
+        project.Built = files;
+        await project.SaveAsync(folder);
+        return new Built(lines, added, files, false, missed);
+    }
+
+    /// <summary>Gives every version of a car the livery <paramref name="shown"/> in place of its own, or (null) its own back.</summary>
+    private static async Task WearAsync(string folder, string vehicle, List<ShopLivery> liveries, ShopLivery? shown)
+    {
+        uint of = Vehicles.Joaat(vehicle);
+        var data = await VehicleData.GetAsync();
+        // with the parts that say a car has none: of several the game takes the first
+        var all = liveries.Select(l => Convert.ToUInt32(l.Part, 16)).Concat(data.Liveries).ToHashSet();
+        var changes = new VehicleChanges(folder, vehicle, null);
+        var to = changes.Of(of);
+        foreach (var r in data.Recipes.Where(r => r.Vehicle == of))
+        {
+            var at = $"B411FA7E[{r.Name:X8}]/E89B8540";
+            var now = to.Lists.TryGetValue(at, out var list) ? list.Now.Select(h => Convert.ToUInt32(h[2..], 16)).ToArray() : r.Parts;
+            var parts = (shown != null ? new[] { Convert.ToUInt32(shown.Part, 16) } : r.Parts.Where(all.Contains)).Concat(now.Where(p => !all.Contains(p))).ToArray();
+            to.Lists.Remove(at);
+            if (!parts.ToHashSet().SetEquals(r.Parts)) to.Lists[at] = (DataChanges.Hashes(r.Parts), DataChanges.Hashes(parts));
+        }
+        await changes.SaveAsync();
+    }
+
+    /// <summary>Takes back what <see cref="InPaintAsync"/> changed in the car's data.</summary>
+    private static async Task OutOfPaintAsync(LiveryProject project, string folder)
+    {
+        if (project.InPaint is not { } look) return;
+        ForgetLook(project.Vehicle, look, folder);
+        await WearAsync(folder, project.Vehicle, await ShopLiveries.AllAsync(project.Vehicle), null);
+        project.InPaint = null;
+    }
+
+    private static void ForgetLook(string vehicle, string look, string folder)
+    {
+        var entry = ShopLiveries.EntryOf(vehicle);
+        var data = DataChanges.Read(folder, entry);
+        foreach (var at in data.Values.Keys.Where(k => k.StartsWith(ShopLivery.At(look), StringComparison.Ordinal)).ToList()) data.Values.Remove(at);
+        data.Write(folder, entry);
     }
 
     /// <summary>
@@ -194,16 +278,11 @@ public static class Liveries
     }
 
     /// <summary>Takes the livery out of the mod: its models, its picture and its project.</summary>
-    public static void Remove(LiveryProject project, string folder)
+    public static async Task RemoveAsync(LiveryProject project, string folder)
     {
         TakeOut(project.Built, folder);
-        if (project.Look is { } look)
-        {
-            var entry = ShopLiveries.EntryOf(project.Vehicle);
-            var data = DataChanges.Read(folder, entry);
-            foreach (var at in data.Values.Keys.Where(k => k.StartsWith(ShopLivery.At(look), StringComparison.Ordinal)).ToList()) data.Values.Remove(at);
-            data.Write(folder, entry);
-        }
+        await OutOfPaintAsync(project, folder);
+        if (project.Look is { } look) ForgetLook(project.Vehicle, look, folder);
         // a converted car's models are its own again
         foreach (var f in project.Built)
             if (BaseIn(folder, f) is { } plain && File.Exists(plain)) File.Delete(plain);

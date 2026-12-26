@@ -224,7 +224,7 @@ public sealed partial class ModBar : UserControl
                 wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => { EditMod.Leave(line); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }); });
             });
             if (wrong == null) Show(InfoBarSeverity.Success, "Installed", "Start the game to see it.");
-            else Show(InfoBarSeverity.Error, "Not installed", Short(wrong));
+            else Show(InfoBarSeverity.Error, ModInstaller.Failed(wrong), Short(wrong));
         }
         catch (Exception ex)
         {

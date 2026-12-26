@@ -240,6 +240,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     Ok(n)
 }
 
+/// A model of a mod with its counts of vertices put right (`model::recount`). `entry`: where the virtual block of the one it replaces ends.
+fn recounted(path: &str, (mut bytes, virt): (Vec<u8>, Option<u64>), entry: u64) -> (Vec<u8>, Option<u64>) {
+    if [".zft", ".zdr", ".zdd"].iter().any(|x| path.to_ascii_lowercase().ends_with(x)) {
+        crate::model::recount(&mut bytes, virt.unwrap_or(entry) as usize);
+    }
+    (bytes, virt)
+}
+
 /// A mod's resource that says where its virtual block ends: one whose block was made longer than the entry's (`stock`), or
 /// that has a list across two pieces of the game's memory, gets it padded to whole 64 KiB (`pso::one_block`). Vice City
 /// Studio wrote such files up to 0.6.0, and they would crash the game.
@@ -305,7 +313,7 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
                 // (one like an entry that is here, a new car's model like its donor's, is held against that one)
                 let (bytes, virt) = write::virtual_tag(read(&file)?);
                 let stock = like_of(&bytes).and_then(|l| a.entries.iter().find(|e| e.name == l && e.ty == ty && e.virt > 0)).map(|e| e.virt);
-                let (bytes, virt) = settled((bytes, virt), stock)?;
+                let (bytes, virt) = recounted(&path, settled((bytes, virt), stock)?, 0);
                 changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -314,7 +322,7 @@ fn changes_of(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, built:
     type Raw = (String, Vec<u8>, Option<u64>);
     let looked = looks.into_par_iter().map(|(i, path, file)| -> Result<(Report, Raw)> {
         let (e, mut r) = (&a.entries[i], Report::default());
-        let (bytes, virt) = if e.virt > 0 { settled(write::virtual_tag(read(&file)?), Some(e.virt))? } else { (read(&file)?, None) };
+        let (bytes, virt) = if e.virt > 0 { recounted(&path, settled(write::virtual_tag(read(&file)?), Some(e.virt))?, e.virt) } else { (read(&file)?, None) };
         check_raw(ctx, a, e, &bytes, virt, &path, &mut r);
         Ok((r, (path, bytes, virt)))
     }).collect::<Result<Vec<_>>>()?;

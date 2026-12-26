@@ -172,7 +172,7 @@ public sealed partial class PartsPage
         PlatePicture picture;
         try
         {
-            picture = await Plates.PickedAsync(file, was, _folder == null ? null : Path.GetFileName(_folder));
+            picture = await Plates.PickedAsync(file, was, _folder == null ? null : Path.GetFileName(_folder)) with { Long = Look.Long };
             await Plates.ReadyAsync(picture, _folder);
         }
         catch (Exception ex)
@@ -208,6 +208,20 @@ public sealed partial class PartsPage
 
     private void PlateNoFrame_Click(object sender, RoutedEventArgs e) => ChangePlate(l => l with { NoFrame = PlateNoFrame.IsChecked == true });
 
+    private async void PlateLong_Click(object sender, RoutedEventArgs e) => await LongPlateAsync(PlateLong.IsChecked == true);
+
+    /// <summary>Makes the plate a long one or the game's own size. The game's frame doesn't fit a long one: it goes.</summary>
+    private async Task LongPlateAsync(bool on)
+    {
+        var picture = Look.Picture is { } p ? p with { Long = on } : null;
+        try { if (picture != null) await Plates.ReadyAsync(picture, _folder); }
+        catch (Exception ex) { App.Log($"plates: {picture?.Title}: {ex}"); }
+        ChangePlate(l => l with { Long = on, NoFrame = on || l.NoFrame && !l.Long, Picture = l.Picture == null ? null : l.Picture with { Long = on } });
+    }
+
+    /// <summary>Where a plate is and how large.</summary>
+    private Matrix4x4 PlatePlace(PartState p) => Look.Long ? Matrix4x4.CreateScale(Plates.LongWidth / Plates.Width, Plates.LongHeight / Plates.Height, 1) * Place(p) : Place(p);
+
     private void PlateReset_Click(object sender, RoutedEventArgs e) => ChangePlate(_ => PlateLook.Stock);
 
     private async void PlateMove_Click(object sender, RoutedEventArgs e)
@@ -236,8 +250,10 @@ public sealed partial class PartsPage
         PlateBare.Visibility = look.Picture != null ? Visibility.Visible : Visibility.Collapsed;
         PlateBare.IsChecked = look.Bare;
         PlateNoFrame.IsChecked = look.NoFrame;
+        PlateLong.IsChecked = look.Long;
+        PlateBorder.Height = look.Long ? 60 : 142;
         PlateText.IsEnabled = !IsBare(look);
-        PlateOwn.Text = look is { Picture: { } bare, Bare: true } ? bare.Title : look.Picture is { } own ? $"{own.Title}. The letters are those of the plate picked on the left." : "The game's picture. An own one covers the whole plate: twice as wide as high fits best.";
+        PlateOwn.Text = look is { Picture: { } bare, Bare: true } ? bare.Title : look.Picture is { } own ? $"{own.Title}. The letters are those of the plate picked on the left." : "The game's picture. An own one covers the whole plate: " + (look.Long ? "52 to 11 fits best." : "twice as wide as high fits best.");
         PlatePick.Content = look.Picture == null ? "Own picture…" : "Other picture…";
         PlateNoPicture.IsEnabled = look.Picture != null;
         PlateFill.Visibility = look.Picture != null ? Visibility.Visible : Visibility.Collapsed;
@@ -290,7 +306,7 @@ public sealed partial class PartsPage
         }
         foreach (var (p, file) in now)
         {
-            var is_ = (Place: Place(p), Over: OnLights);
+            var is_ = (Place: PlatePlace(p), Over: OnLights);
             bool had = _platesShown.TryGetValue(p.Bone, out var s);
             if (had && s.Is == is_) continue;
             var views = had ? s.Views : Views(file);
@@ -329,7 +345,7 @@ public sealed partial class PartsPage
 
     /// <summary>The changed plates as the other vehicle tools draw them.</summary>
     private IEnumerable<FittedModel> PlatesChanged() => Look.IsStock ? Array.Empty<FittedModel>()
-        : PlatesNow().Select(n => new FittedModel($"license plate {n.Place.Bone}", n.File, Array.Empty<string>(), PartProject.Values(Place(n.Place)), null));
+        : PlatesNow().Select(n => new FittedModel($"license plate {n.Place.Bone}", n.File, Array.Empty<string>(), PartProject.Values(PlatePlace(n.Place)), null));
 
 #if DEBUG
     /// <summary>plates | on, off, pick &lt;part or name&gt;, text &lt;text&gt;, front game/on/off, find &lt;text&gt;, group &lt;name&gt;, reset, move</summary>
@@ -354,6 +370,7 @@ public sealed partial class PartsPage
             case "no-picture": PlateNoPicture_Click(this, null!); break;
             case "bare": ChangePlate(l => l with { Bare = a[2] == "on" }); break;
             case "no-frame": ChangePlate(l => l with { NoFrame = a[2] == "on" }); break;
+            case "long": await LongPlateAsync(a[2] == "on"); break;
             case "reset": PlateReset_Click(this, null!); break;
             case "move": PlateMove_Click(this, null!); break;
             case "frame" when PlateKeeper is { } k:
