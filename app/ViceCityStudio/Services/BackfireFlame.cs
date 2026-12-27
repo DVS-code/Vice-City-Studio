@@ -102,7 +102,7 @@ public sealed class BackfireFlame
     public sealed record Spark(V Way, float Life, float Fall);
 
     private readonly FlamePictures _with;
-    private readonly float _size, _zoom, _bigSide, _bigTop, _roll;
+    private readonly float _size, _life, _zoom, _bigSide, _bigTop, _roll;
     private readonly int _side, _blue, _top;
     private readonly bool _flipSide, _flipBlue;
     private readonly List<Wisp> _wisps = new();
@@ -113,9 +113,9 @@ public sealed class BackfireFlame
     /// <summary>Where the light's brightness lies in the recipe's range, 0 to 1.</summary>
     private readonly float _power;
 
-    public BackfireFlame(FlamePictures with, float size, float delay, Random random)
+    public BackfireFlame(FlamePictures with, float size, float life, float delay, Random random)
     {
-        (_with, _size, Age) = (with, size, -delay);
+        (_with, _size, _life, Age) = (with, size, life, -delay);
         var r = with.Recipe;
         float next() => (float)random.NextDouble();
         float either() => next() * 2 - 1;
@@ -125,13 +125,13 @@ public sealed class BackfireFlame
         (_flipSide, _flipBlue) = (random.Next(2) == 0, random.Next(2) == 0);
         // how wide they spread isn't read from the recipe: by eye, from the game's frames
         for (int n = (int)MathF.Round(r.Linger.Rate.Pick(random)); n > 0; n--)
-            _wisps.Add(new Wisp(next(), either() * MathF.PI, either() * 2 * MathF.PI, r.Linger.Life.Pick(random), new V(either() * 0.18f, either() * 0.18f, 1) * r.Linger.Speed.Pick(random), next()));
+            _wisps.Add(new Wisp(next(), either() * MathF.PI, either() * 2 * MathF.PI, r.Linger.Life.Pick(random) * life, new V(either() * 0.18f, either() * 0.18f, 1) * r.Linger.Speed.Pick(random), next()));
         // about a third of the recipe's sparks are seen in the frames
         for (int n = (int)MathF.Round(r.Sparks.Rate.Pick(random) / 3); n > 0; n--)
             Sparks.Add(new Spark(new V(either() * 0.22f, either() * 0.18f - 0.06f, 1) * r.Sparks.Speed.Pick(random), r.Sparks.Life.Pick(random), 5 + 4.8f * next()));
     }
 
-    private float Life => _with.Recipe.Side.Life.At(0);
+    private float Life => _with.Recipe.Side.Life.At(0) * _life;
     public bool Over => Age > Math.Max(Life, _wisps.Count == 0 ? 0 : _wisps.Max(w => w.Life));
 
     /// <summary>How far something thrown at a speed of 1 has come after <paramref name="t"/> seconds of this drag.</summary>

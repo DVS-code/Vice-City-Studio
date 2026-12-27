@@ -744,6 +744,37 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
 - A wheel's axle is measured from its shape (`DynoRoom.AxleOf`): with the owner's camber (8.8 and 6.9 degrees) the tyre's top swung 22 to 47 mm
   sideways when turned about x, 0.1 mm at most about the measured axle.
 
+### What converting four more Forza cars showed (2026-12-27: RX-7 on growler, 911 GT3 RS on comet7, Aventador SVJ on zorrusso, M5 CS on animus)
+
+- **`bonnet` is the lid over the engine and `boot` the one over the luggage, wherever they are.** With the engine behind (comet7, zorrusso, thrax, italirsx, cometretro)
+  `bonnet` hinges at the back and `boot` at the front. By name, Forza's front hood went on the hinge at the back and opened inside out. `opens_with`
+  (car_convert.rs) takes the lid at the same end of the car; the app names them engine lid and front trunk, and puts such a car's hoods into the trunk's options.
+- **Pop-up headlights**: Forza keeps them shut and says how they open in animations, which aren't read. In 37 of 705 cars the lamp's own reflector or lens, on a
+  headlight's bone, looks 20 to 70 degrees up when shut: turning the lid until it looks ahead raises it (`Facing`, forza.rs). Two Corvettes turn over by 180. `--lamps-shut` leaves them.
+- **The wheels' height**: Forza's file has the suspension hanging. Low cars whose tightest arch leaves over 8 cm get their wheels up to 3 cm under it (the SVJ stood 9 cm
+  too high). Only cars up to 1.26 m high: trucks, rally and desert cars are meant to stand so (40 of 705 have such gaps, 6 of them low cars).
+- **Parts named "antenna"** are dropped only when they are whips (over 15 cm high, under 7 cm wide): the M5's fuel flap is in `bodyAntenna_a`.
+- **Paint in the inside list**: outside paint that only finds room in the cabin's mesh (list 2, not drawn from beside the car) now counts as not fitting, so the car is
+  made lighter (`crowded`, parts.rs). The R34 on ruiner: 81 %, nothing left in the inside list.
+- **The driver goes to the model's cabin [game]**: the donor's driver, seat and wheel bones move along the car by as much as the two steering wheels differ (`ahead`, driver.rs;
+  `Plan.ahead`, parts.rs; `DriverAhead` in vcs-parts.json). Moving the model's wheel and seats to the donor's driver put the RX-7's driver in the dashboard.
+- **Lamp glass has two namings**: `taillight_l_glass`, and `taillight_glass_l` on zorrusso and others. `lamp_of_glass` (parts.rs) and `LampBoneOf` (app) know both.
+
+### Where a car is heard from (2026-12-27, 1.0.2.1; addresses are RVAs of game_scarlett_master.exe)
+
+- **The engine is heard at the bone `engine`** (id 0x78; 0x8ba2d0) **and an offset, the exhaust at the car's origin and an offset, not at its bones [game]**. Both offsets are in the
+  engine's object (first byte 139, table 1f59393d72ae05bb): three floats x, y ahead, z up at +16 (engine) and at +32 (exhaust). 253 such objects; 236 have 0, eleven (0, 0, -0.5), and
+  1183584f, 21885b96 (0, -3.5, 1), e484e505 (0, -5.5, 1), c04c6c4c (0, -3, 1), 9f55fdb5 (0, 1.5, 0), cafeb768 only for the exhaust. The owner's Corvette borrowed 1183584f, so
+  both came from the back. The rest of +48 on (-200, 60, 165; -200, 45, 160) reads as the cones of the two: how much quieter, and from which to which angle.
+- How it was measured (`rigs/where.lua` with KIT_WAV=1, a tone of 750 Hz for the engine and 1,620 Hz for the exhaust, left ear less right ear from the side, + is the front):
+  offsets as they were -13 | -23 dB; all bones but the wheels and seats 15 m ahead +27 | -23; exhaust offset (0, 10, 0) +7 | +35; both offsets 0 +7 | 0, the same with the exhausts' bones
+  15 m ahead; exhaust offset (0, 1.17, 0.63), where the Corvette's exhausts are, +7 | +7. RX-7 on growler: engine +6, exhaust to the rear right, where its pipe is.
+- 0x8bad70 does fill places from the bones `exhaust`, `exhaust_2`.. (ids 0x68 to 0x77); what they are for is not known.
+- **`place` (sounds.rs)** writes them: `places` in the sound plan, `Places` in sounds.json (`SoundEdits.PlaceAsync`), the middle of the exhausts that are on, at every save of a converted car
+  or one with moved exhausts (`ExhaustPlace`, PartsPage). The engine's goes to 0. Not where another car has the same engine object, as it would move for both.
+- The app has the bone as a place, `Engine sound`. The converter puts it at the middle of what has an engine's finish or name (`engine_of`, car_convert.rs), or at Forza's engine
+  smoke when that is over 0.5 m from the middle (the ZR1's is by the windscreen).
+
 ### Which mesh a converted part goes into (2026-12-22, the owner's Silvia on penumbraff)
 
 - **Materials differ in more than their colour.** UV 28 picks from the shade sheet (346394EA), the masks (7D4F12E2) and the small bumps (84C69350) at once. Its right
@@ -917,6 +948,14 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - **Lamps.** The glass (shader 389206d1) only tints. What shines is the emitter shader 29648098 on the lamp's own bone: stream 24
   (255, 255, 255, 255), stream 25 (255, 0, 15, 15), UV 28 at about (0.624, 0.736) of picture `1918f352de57c135`. Brake, tail, indicators on
   both sides, headlights, daytime and plate lights were seen working. zion2's only brake lamps are `brakelight_m1` and `_m2`.
+- **The bulb of a headlight [game, 2026-12-27].** The emitter is plain white while the lamp is off, so a round of it behind clear glass was a white dot by day (converted cars up to 0.7.1).
+  The game's cars have a third material there, 03b27476 (`BULB`, parts/glow.rs): on 251 of 252 cars (not `neon`), in the most detailed level of `_hi` and `_mid` only. `glow.rs` takes the
+  donor's own, scaled to the room behind the glass, with all its streams (24, 25, 26, 28 to 31: `Piece.more`). The emitter is the way out only when no stock bulb is found.
+- **An emitter that is off is black at night and hides what is behind it [game, 2026-12-27].** The brake light's copy of the tail light lay 1.5 mm in front of it: the
+  GT3 RS had no tail lights until it braked. A round rear indicator was a black ball in the tail lights of the RX-7 and the SVJ. Lamps that share a glass now
+  each have every second 4 mm line of it: brake and tail in level lines, the indicator in upright ones 12 cm wide (`bands`, parts/glow.rs).
+- **What lights up at night is not that mesh but the points of light** (`lit` in the class list's `.zmt.vcsadd`): with the bulb's streams the same as stock's to the bit and no points it stayed
+  dark; with a point at its front it has the stock cars' glare. By day, off and on, no dot on the RX-7, GT3 RS, SVJ, M5 and Corvette (`rigs/headoff.lua`).
   A car spawned without a recipe has no working lamps: `vehicle.spawn` takes one of the car's stock recipes now.
   `Services/Lamps.cs` gives each lamp of the donor the nearest light of the model on its side and end. The ones between the axles (`_lm`, `_rm`) often
   sit on the front wing (sentinelclassic2): counted as front ones they took the only front light, and the front indicators were switched off.

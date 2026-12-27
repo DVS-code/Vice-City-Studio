@@ -293,6 +293,124 @@ impl Turning {
     }
 }
 
+/// Big cams on a V8: at idle its eight firings are uneven, some hardly fire at all, and every few rounds it surges and sags (the "chop"). It
+/// smooths out as the revs rise.
+struct Cams {
+    /// 0: as it comes, to 1
+    much: f32,
+}
+
+impl Cams {
+    /// How strong each firing of a round is, one after the other round the engine: the overlap of the valves spoils some of them.
+    const FIRES: [f32; 8] = [1.0, 0.42, 0.86, 0.30, 0.95, 0.55, 0.22, 0.74];
+    /// How strong whole rounds are, and how long: it surges, then falls back and nearly dies.
+    const ROUNDS: [(f32, f32); 7] = [(1.0, 0.93), (0.52, 1.07), (0.78, 1.0), (0.34, 1.10), (0.96, 0.94), (0.60, 1.05), (0.44, 1.02)];
+    /// The low thump that comes with a strong round, and up to where it goes, Hz.
+    const THUMP: (f32, f32) = (0.9, 140.0);
+    /// Over how many rounds a minute above the idle it is gone.
+    const GONE: f32 = 1400.0;
+
+    /// Where in a round (0 to 1 eighth) the firings of an engine lie, from how strong its sound is.
+    fn first(x: &[f32], long: f64) -> f64 {
+        let (mut a, mut b) = (0f64, 0f64);
+        for (n, v) in x.iter().enumerate() {
+            let (s, c) = (n as f64 / long * 8.0 * std::f64::consts::TAU).sin_cos();
+            (a, b) = (a + f64::from(v * v) * c, b + f64::from(v * v) * s);
+        }
+        (b.atan2(a) / std::f64::consts::TAU).rem_euclid(1.0) / 8.0
+    }
+
+    /// What makes the uneven firings as loud on the whole as the even ones were.
+    fn back(&self) -> f32 {
+        let all = Self::ROUNDS.iter().flat_map(|r| Self::FIRES.iter().map(|f| (r.0 * f).powf(2.0 * self.much)));
+        ((Self::ROUNDS.len() * Self::FIRES.len()) as f32 / all.sum::<f32>()).sqrt()
+    }
+
+    /// How strong the engine is at `at` (0 to 1) of round `round`, its firings lying `first` in.
+    fn strong(&self, round: usize, at: f64, first: f64) -> f32 {
+        let of = |k: i64| {
+            let (r, f) = ((round as i64 + k.div_euclid(8)).rem_euclid(Self::ROUNDS.len() as i64) as usize, k.rem_euclid(8) as usize);
+            // another cylinder is the weak one the next time round
+            (Self::ROUNDS[r].0 * Self::FIRES[(f + 3 * r) % 8]).powf(self.much)
+        };
+        let p = (at - first) * 8.0;
+        let (k, along) = (p.round(), p - p.round());
+        let (here, there) = (of(k as i64), of(k as i64 + if along < 0.0 { -1 } else { 1 }));
+        // each firing keeps its strength, and goes over to the next one's halfway between them
+        let t = ((along.abs() as f32 - 0.3) / 0.4).clamp(0.0, 0.5);
+        here + (there - here) * t
+    }
+
+    fn low(x: &[f32]) -> Vec<f32> {
+        let k = 1.0 - (-std::f32::consts::TAU * Self::THUMP.1 / RATE as f32).exp();
+        let (mut a, mut b) = (0f32, 0f32);
+        x.iter()
+            .map(|v| {
+                a += (v - a) * k;
+                b += (a - b) * k;
+                b
+            })
+            .collect()
+    }
+
+    /// The engine idling at `rpm`.
+    fn idle(&self, x: &[f32], rpm: f32) -> Vec<f32> {
+        let long = f64::from(RATE as f32 * 120.0 / rpm);
+        let rounds = (x.len() as f64 / long) as usize;
+        if self.much <= 0.0 || rounds < 2 {
+            return x.to_vec();
+        }
+        let (first, low, back) = (Self::first(x, long), Self::low(x), self.back());
+        // whole patterns, so that it goes round without a jump
+        let many = rounds.div_ceil(Self::ROUNDS.len()).max(3) * Self::ROUNDS.len();
+        let mut out = Vec::with_capacity((many as f64 * long * 1.1) as usize);
+        let fade = (RATE as usize / 200).min(long as usize / 4);
+        let mut tail: Vec<f32> = Vec::new();
+        for r in 0..many {
+            let time = 1.0 + f64::from(self.much * (Self::ROUNDS[r % Self::ROUNDS.len()].1 - 1.0));
+            let (from, n) = ((r % rounds) as f64 * long, (long * time) as usize);
+            let one = |i: usize| {
+                let at = i as f64 / n as f64;
+                let (s, p) = (self.strong(r, at, first) * back, from + at * long);
+                audio_file::at(x, p, 1.0 / time) * s + audio_file::at(&low, p, 1.0 / time) * Self::THUMP.0 * self.much * s
+            };
+            for i in 0..n {
+                let mut v = one(i);
+                // where the recording starts over, or a round is another length, the one before dies away under it
+                if let Some(t) = tail.get(i) {
+                    let w = i as f32 / fade as f32;
+                    v = v * w + t * (1.0 - w);
+                }
+                out.push(v);
+            }
+            tail = (n..n + fade).map(one).collect();
+        }
+        for (i, t) in tail.iter().enumerate() {
+            let w = i as f32 / fade as f32;
+            out[i] = out[i] * w + t * (1.0 - w);
+        }
+        out
+    }
+
+    /// The engine going through its speeds: what is just over `idle` rounds a minute has some of it still.
+    fn sweep(&self, d: &mut Turning, idle: f32) {
+        let low = Self::low(&d.x);
+        for i in 0..d.turns.len() {
+            let much = self.much * (1.0 - (d.turns[i].1 * 120.0 - idle) / Self::GONE).clamp(0.0, 1.0);
+            let (from, to) = (d.turns[i].0 as usize, d.end(i));
+            if much <= 0.0 || to <= from + 8 {
+                continue;
+            }
+            let (now, long) = (Cams { much }, (to - from) as f64);
+            let (first, back) = (Self::first(&d.x[from..to], long), now.back());
+            for n in from..to {
+                let s = now.strong(i, (n - from) as f64 / long, first);
+                d.x[n] = ((d.x[n] + low[n] * Self::THUMP.0 * much) * s * back).clamp(-0.98, 0.98);
+            }
+        }
+    }
+}
+
 /// How much of a blow-off valve is heard, in seconds, over how much of the engine's speeds: from the highest down to this share under it.
 const BLOW_LONG: f32 = 1.0;
 const BLOW_DOWN: f32 = 0.45;
@@ -627,6 +745,8 @@ pub struct How {
     pub scale: Option<f32>,
     /// The sound of its turbo's blow-off valve.
     pub valve: Option<PathBuf>,
+    /// How big its cams are: 0 as it comes, to 1 (`Cams`).
+    pub cams: f32,
     /// Where the texts are that say how loud a pack is, the first that has one goes.
     folders: Vec<PathBuf>,
 }
@@ -634,7 +754,7 @@ pub struct How {
 impl How {
     pub fn new(intake: Option<PathBuf>, scale: Option<f32>, valve: Option<PathBuf>, chosen: Option<&Path>, cars: Option<&Path>, original: bool) -> Self {
         let media: Vec<&Path> = cars.and_then(Path::parent).into_iter().collect();
-        Self { intake, valve, scale: scale.filter(|s| (0.5..=1.5).contains(s)), folders: sounds_of(&media, chosen, original).iter().filter_map(|a| inside(a, "EngineSynth")).collect() }
+        Self { intake, valve, cams: 0.0, scale: scale.filter(|s| (0.5..=1.5).contains(s)), folders: sounds_of(&media, chosen, original).iter().filter_map(|a| inside(a, "EngineSynth")).collect() }
     }
 }
 
@@ -757,6 +877,8 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
             };
             let mut got = BTreeMap::new();
             let n = read.len();
+            let idling = p.idle().with_context(|| title.clone())?;
+            let cams = Cams { much: how.cams.clamp(0.0, 1.0) };
             for (role, throttle) in [(first, "acc"), (first + 2, "dec")] {
                 if let Some(mut d) = p.sweep(throttle).with_context(|| title.clone())? {
                     let on = throttle == "acc";
@@ -766,6 +888,9 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
                     {
                         i.shape(|rpm| volume.at(on, rpm));
                         d.put_on(&i);
+                    }
+                    if cams.much > 0.0 {
+                        cams.sweep(&mut d, idling.as_ref().map_or(800.0, |i| i.1));
                     }
                     if on {
                         strengths.insert(key.clone(), strength(&d.x));
@@ -786,7 +911,14 @@ pub fn plan(game: &Path, names: Option<PathBuf>, index: &Path, donor: &str, engi
                     got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &d.file(faster))?, format!("{title} {throttle}"), None));
                 }
             }
-            if let Some((d, rpm)) = p.idle().with_context(|| title.clone())? {
+            if let Some((mut d, rpm)) = idling {
+                if cams.much > 0.0 {
+                    d = cams.idle(&d, rpm);
+                    let top = d.iter().fold(0f32, |a, b| a.max(b.abs()));
+                    if top > 0.95 {
+                        d.iter_mut().for_each(|v| *v *= 0.95 / top);
+                    }
+                }
                 let role = first + 4;
                 got.insert(role, (put(&format!("{}-{n}.wav", ROLES[usize::from(role)]), &audio_file::wav(&d, 1, RATE))?, format!("{title} idle"), Some(rpm * faster)));
             }
@@ -949,6 +1081,32 @@ mod tests {
         );
         assert!((l.at(true, 4000.0) - 0.75).abs() < 1e-5 && (l.at(false, 8000.0) - 0.4).abs() < 1e-5 && (l.at(true, 20_000.0) - 1.0).abs() < 1e-5);
         assert_eq!(Loud::default().at(true, 3000.0), 1.0);
+    }
+
+    #[test]
+    fn cams_make_an_idle_uneven_and_leave_the_high_revs_alone() {
+        // a V8 at 800: eight like pulses each round of 0.15 s
+        let long = (RATE as f32 * 0.15) as usize;
+        let pulse = |n: usize, long: usize| (-((n * 8 % long) as f32 / long as f32) * 5.0).exp() * 0.4 * if n % 2 == 0 { 1.0 } else { -0.6 };
+        let x: Vec<f32> = (0..long * 10).map(|n| pulse(n, long)).collect();
+        let firings = |x: &[f32], long: usize| -> Vec<f32> { x.chunks_exact(long / 8).map(strength).collect() };
+        let spread = |v: &[f32]| v.iter().fold(0f32, |a, b| a.max(*b)) / v.iter().fold(f32::MAX, |a, b| a.min(*b)).max(1e-6);
+        assert!(spread(&firings(&x, long)) < 1.2);
+        assert_eq!(Cams { much: 0.0 }.idle(&x, 800.0), x);
+        let y = Cams { much: 1.0 }.idle(&x, 800.0);
+        assert!(spread(&firings(&y, long)) > 4.0, "{}", spread(&firings(&y, long)));
+        assert!(y.iter().all(|v| v.is_finite()) && y.len() > x.len());
+        assert!((strength(&y) / strength(&x) - 1.0).abs() < 0.35, "{}", strength(&y) / strength(&x));
+        // it ends where it starts: no louder step there than within
+        let step = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+        assert!((y[0] - y[y.len() - 1]).abs() <= step);
+        // and on the throttle: at 6000 the same as before, just over the idle not
+        let fast = RATE as usize / 50;
+        let mut d = Turning { x: x[..long * 4].iter().copied().chain((0..fast * 4).map(|n| pulse(n, fast))).collect(), turns: (0..4).map(|i| ((i * long) as u32, 1.0 / 0.15)).chain((0..4).map(|i| ((4 * long + i * fast) as u32, 50.0))).collect() };
+        let was = d.x.clone();
+        Cams { much: 1.0 }.sweep(&mut d, 800.0);
+        assert_eq!(d.x[4 * long..], was[4 * long..]);
+        assert!(spread(&firings(&d.x[..long * 4], long)) > 3.0);
     }
 
     #[test]

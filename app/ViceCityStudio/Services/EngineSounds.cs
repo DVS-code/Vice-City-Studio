@@ -53,7 +53,7 @@ public sealed class ForzaEngine
 /// at Forza's Stock, Street, Sport and Race (<c>|</c> between them), for the game's stock exhaust and its three upgrades.
 /// <c>Intake</c> goes into the engine, and so does the blow-off valve, <c>Valve</c> (null: the usual one with a turbo; see <see cref="BlowOff.None"/>). <c>Vanilla</c>: Forza's own sounds, not those a sound mod changed.
 /// </summary>
-public sealed record EngineSound(string? Engine, string? Exhaust, string? ExhaustLevels = null, string? Intake = null, double? Scale = null, string? Valve = null, bool Vanilla = false, string? Turbo = null);
+public sealed record EngineSound(string? Engine, string? Exhaust, string? ExhaustLevels = null, string? Intake = null, double? Scale = null, string? Valve = null, bool Vanilla = false, string? Turbo = null, double Cams = 0);
 
 /// <summary>
 /// The engine sound of a converted car (gta6ts-core, forza_sound.rs). It goes into the mod as changes of the Sound Editor,
@@ -64,10 +64,10 @@ public static class EngineSounds
     /// <summary><c>Host</c>: the car whose engine the recordings went into, by the hash of its name. <c>Voice</c>: the car's sound that a new
     /// car made of <c>Car</c> has for its own, which no vehicle of the game uses; null when it sounds as <c>Car</c> does.</summary>
     private sealed record Kept(string? Engine, string? Exhaust, string Host, List<string> Keys, List<SoundSwap> Swaps, string? ExhaustLevels = null, string? Car = null, string? Voice = null, int Made = 0,
-        string? Intake = null, double? Scale = null, string? Valve = null, bool Vanilla = false, string? Turbo = null)
+        string? Intake = null, double? Scale = null, string? Valve = null, bool Vanilla = false, string? Turbo = null, double Cams = 0)
     {
         [System.Text.Json.Serialization.JsonIgnore]
-        public EngineSound Sound => new(Engine, Exhaust, ExhaustLevels, Intake, Scale, Valve, Vanilla, Turbo);
+        public EngineSound Sound => new(Engine, Exhaust, ExhaustLevels, Intake, Scale, Valve, Vanilla, Turbo, Cams);
     }
 
     /// <summary>How the sounds are made: goes up when those of older mods have to be made again. 1: banks no larger than the game has room for (a
@@ -133,6 +133,7 @@ public static class EngineSounds
         if (sound.ExhaustLevels != null) args.AddRange(new[] { "--exhaust-levels", sound.ExhaustLevels });
         if (sound.Intake != null && File.Exists(sound.Intake)) args.AddRange(new[] { "--intake", sound.Intake });
         if (sound.Scale is { } scale) args.AddRange(new[] { "--scale", scale.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        if (sound.Cams > 0) args.AddRange(new[] { "--cams", sound.Cams.ToString(System.Globalization.CultureInfo.InvariantCulture) });
         if (valve && await BlowOff.FileAsync(sound) is { } blow) args.AddRange(new[] { "--valve", blow });
         args.AddRange(From(sound.Vanilla));
         return args;
@@ -169,11 +170,11 @@ public static class EngineSounds
         finally { if (Directory.Exists(output)) Directory.Delete(output, true); }
     }
 
-    /// <summary>Gives the Forza engine in a mod another blow-off valve, or none.</summary>
-    public static async Task ValveAsync(string folder, string? valve)
+    /// <summary>Gives the Forza engine in a mod another blow-off valve, or none, and its cams (0: as it comes, to 1: the choppiest idle).</summary>
+    public static async Task SetUpAsync(string folder, string? valve, double cams)
     {
         if (Read(folder) is not { Car: { } vehicle } was) return;
-        await PutAsync(folder, folder, folder, vehicle, PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), was.Sound with { Valve = valve ?? BlowOff.None });
+        await PutAsync(folder, folder, folder, vehicle, PartProject.AddOnOf(Path.Combine(folder, PartProject.FileName)), was.Sound with { Valve = valve ?? BlowOff.None, Cams = cams });
     }
 
     /// <summary>Gives a converted car that is saved another engine of Forza. A mod that has Forza's backfire pops gets those of
@@ -295,8 +296,13 @@ public static class EngineSounds
             {
                 var args = await PlanArgsAsync(sound, vehicle, output);
                 if (addOn != null) args.Add("--new-car");
-                if (Taken(folder, build) is { Count: > 0 } taken) args.AddRange(new[] { "--taken", string.Join(",", taken) });
-                var plan = ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, args), "Making the engine's sound");
+                async Task<ToolResult> PlanAsync(HashSet<string> taken) =>
+                    await ToolRunner.RunAsync(Vehicles.Core, taken.Count == 0 ? args : args.Concat(new[] { "--taken", string.Join(",", taken) }));
+                var taken = Taken(folder, build);
+                var planned = await PlanAsync(taken);
+                // all are taken, its own too (by a copy of this mod): it keeps the one it has
+                if (planned.ExitCode != 0 && was?.Host is { } mine && taken.Remove(mine)) planned = await PlanAsync(taken);
+                var plan = ToolRunner.ParseJson(planned, "Making the engine's sound");
                 var newSwaps = plan["swaps"].Deserialize<List<SoundSwap>>(Outfits.Json)!;
                 var made = new List<SoundChange>();
                 foreach (var s in plan["sounds"]!.AsArray())
@@ -315,7 +321,7 @@ public static class EngineSounds
                 // an engine no car has (a spare), or the car's whose engine it took: no other mod can take it then
                 var spare = plan["spare"]?.GetValue<string>();
                 var voice = plan["voice"]?.GetValue<string>();
-                await File.WriteAllTextAsync(FileOf(build), JsonSerializer.Serialize(new Kept(sound.Engine, sound.Exhaust, spare ?? host ?? $"{Vehicles.Joaat(vehicle):x8}", keys.ToList(), newSwaps, sound.ExhaustLevels, vehicle, voice, Making, sound.Intake, sound.Scale, sound.Valve, sound.Vanilla, sound.Turbo), Outfits.Json));
+                await File.WriteAllTextAsync(FileOf(build), JsonSerializer.Serialize(new Kept(sound.Engine, sound.Exhaust, spare ?? host ?? $"{Vehicles.Joaat(vehicle):x8}", keys.ToList(), newSwaps, sound.ExhaustLevels, vehicle, voice, Making, sound.Intake, sound.Scale, sound.Valve, sound.Vanilla, sound.Turbo, sound.Cams), Outfits.Json));
                 tuned = voice ?? $"{Vehicles.Joaat(vehicle):x8}";
                 if (voice != null) await VoiceAsync(build, vehicle, addOn!, voice);
                 else if (addOn != null) said = "Your other new cars use every sound there is for them, so the car it is built on sounds like it too.";

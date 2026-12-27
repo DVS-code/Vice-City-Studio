@@ -166,7 +166,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "joined", "collision", "new-car", "original", "windows"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "lamps-shut", "cutout", "joined", "collision", "new-car", "original", "windows"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -747,7 +747,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         }
 
         // A Forza Horizon car's zip as a glTF (forza.rs).
-        "forza-car" => forza::car(Path::new(args.word(0, "car.zip")?), args.opts.get("stock").map(Path::new), &args.path("out")?, args.flag("keep-side"))?,
+        "forza-car" => forza::car(Path::new(args.word(0, "car.zip")?), args.opts.get("stock").map(Path::new), &args.path("out")?, args.flag("keep-side"), args.flag("lamps-shut"))?,
         // GTA V add-on cars (fivem.rs): the ones in a folder or the one in a file, and one as a glTF
         "fivem-cars" => fivem::cars(Path::new(args.word(0, "folder or car.yft")?))?,
         "fivem-car" => {
@@ -795,7 +795,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             // the exhaust at Forza's Stock, Street, Sport and Race, `|` between them (an empty one: none)
             let levels: Vec<Option<&Path>> = args.opts.get("exhaust-levels").map(|l| l.split('|').map(|p| (!p.is_empty()).then(|| Path::new(p))).collect()).unwrap_or_default();
             let scale = args.opts.get("scale").map(|s| s.parse::<f32>()).transpose().context("--scale")?;
-            let how = forza_sound::How::new(pack("intake").map(Path::to_path_buf), scale, pack("valve").map(Path::to_path_buf), pack("packs"), pack("stock"), args.flag("original"));
+            let mut how = forza_sound::How::new(pack("intake").map(Path::to_path_buf), scale, pack("valve").map(Path::to_path_buf), pack("packs"), pack("stock"), args.flag("original"));
+            how.cams = args.opts.get("cams").map(|c| c.parse::<f32>()).transpose().context("--cams")?.unwrap_or(0.0);
             forza_sound::plan(&ctx.game, names, &ctx.index_dir(), args.opt("donor")?, pack("engine"), pack("exhaust"), &levels, &how, &taken, args.flag("new-car"), &args.path("out")?)?
         }
         "forza-wheel" => forza::wheel(Path::new(args.word(0, "wheel.zip")?), &args.path("out")?)?,

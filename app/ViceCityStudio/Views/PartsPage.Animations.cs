@@ -39,6 +39,11 @@ public sealed partial class PartsPage
     private Vector3? Hinge(Opening o) => _scene?.Pieces.FirstOrDefault(p => string.Equals(p.Name, o.Bone, StringComparison.OrdinalIgnoreCase))?.Origin is { Length: 3 } at
         ? new Vector3(at[0], at[1], at[2]) : null;
 
+    /// <summary>Whether the vehicle's "bonnet" is the lid of an engine behind the seats, as on the Comet S2: its hinge is then behind the trunk's.</summary>
+    private bool EngineBehind => Hinge(Openings.First(o => o.Bone == "bonnet_mesh")) is { } hood && Hinge(Openings.First(o => o.Bone == "boot_mesh")) is { } trunk && hood.Z > trunk.Z;
+
+    private string LidName(string bone) => bone.StartsWith("bonnet") ? EngineBehind ? "Engine lid" : "Hood" : EngineBehind ? "Front trunk" : "Trunk";
+
     /// <summary>The opening a part on this bone moves with: the bone's own, or that of a piece it hangs on (a window on its door).</summary>
     private Opening? OpeningOf(string bone)
     {
@@ -117,7 +122,7 @@ public sealed partial class PartsPage
         foreach (var o in here)
         {
             var on = _open.TryGetValue(o.Bone, out var f) && f.To > 0;
-            var toggle = new ToggleSwitch { Header = o.Name, IsOn = on, OnContent = "Open", OffContent = "Shut", Tag = o.Bone };
+            var toggle = new ToggleSwitch { Header = o.Door ? o.Name : LidName(o.Bone), IsOn = on, OnContent = "Open", OffContent = "Shut", Tag = o.Bone };
             toggle.Toggled += (_, _) => OpenTo(o.Bone, toggle.IsOn ? 1 : 0);
             AnimList.Children.Add(toggle);
         }

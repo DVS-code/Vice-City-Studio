@@ -125,7 +125,7 @@ public static class ModInstaller
         }
         if (await Task.Run(() => Unlisted(folder)) is { } missed)
         {
-            App.Log($"install: {folder}: {missed} is not in the mod's list of files; the list is made again");
+            App.Log($"install: {folder}: {missed} is only in the mod or only in its list of files; the list is made again");
             if (await PackageAsync(folder, ModActions.NameOf(folder), log) is { } bad) return bad;
         }
         var result = await Vicerpf.ModInstallAsync(folder, log);
@@ -143,7 +143,7 @@ public static class ModInstaller
     }
 
     /// <summary>A file for the game that is in a mod made here but not in its list of files, which is all that gets installed: an editor put it
-    /// there after the mod was saved (a rim or tyre from outside the game). Null when there is none.</summary>
+    /// there after the mod was saved (a rim or tyre from outside the game). Or one in the list that an editor took away since (a sound). Null when there is none.</summary>
     private static string? Unlisted(string folder)
     {
         var manifest = Path.Combine(folder, "vicerpf-mod.json");
@@ -152,7 +152,8 @@ public static class ModInstaller
         {
             var listed = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(manifest))?["files"]?.AsArray().Select(f => f?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             return listed == null ? null : Directory.EnumerateDirectories(folder, "*.rpf")
-                .SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).FirstOrDefault(f => !listed.Contains(f));
+                .SelectMany(d => Directory.EnumerateFiles(d, "*", SearchOption.AllDirectories)).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).FirstOrDefault(f => !listed.Contains(f))
+                    ?? listed.FirstOrDefault(f => !File.Exists(Path.Combine(folder, f.Replace('/', Path.DirectorySeparatorChar))));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
         {

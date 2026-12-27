@@ -192,6 +192,18 @@ impl Model {
     fn seat_rig(&self, i: usize) -> usize {
         std::iter::successors(Some(i), |&i| self.bones[i].parent).find(|&i| self.bones[i].name.to_ascii_lowercase().starts_with("seat_base_")).unwrap_or(i)
     }
+    /// What the driver holds and steps on: the bones the steering wheel and the pedals hang on, the highest that is only theirs.
+    fn holds(&self) -> BTreeSet<&str> {
+        ["steeringwheel", "brake", "gas", "clutch"]
+            .iter()
+            .filter_map(|n| {
+                let i = self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n))?;
+                let own = if *n == "steeringwheel" { "steer" } else { *n };
+                std::iter::successors(Some(i), |&i| self.bones[i].parent.filter(|&p| self.bones[p].name.to_ascii_lowercase().starts_with(own))).last()
+            })
+            .map(|i| self.bones[i].name.as_str())
+            .collect()
+    }
     /// The door, bonnet or boot `bone` opens with, if it hangs on one: zion2's brake, reversing and plate lamps are on its
     /// boot (2026-12-21).
     pub(crate) fn opens(&self, bone: &str) -> Option<String> {
@@ -739,13 +751,13 @@ pub fn split_car(reader: &Reader, game: &Path, model: &Path, entry: &str, donor_
         let x = m.mesh(b)?;
         for t in x.idx.chunks_exact(3) {
             let name = m.bone_name(x.triangle_bone(t));
-            if shader == LAMP_GLASS && is_light(name.trim_end_matches("_glass")) {
+            if shader == LAMP_GLASS && is_light(&lamp_of_glass(&name)) {
                 glass.entry(name.clone()).or_default().extend(t.iter().map(|&i| x.pos[i as usize]));
             }
             boxes.entry(name).or_default().extend(t.iter().map(|&i| x.pos[i as usize]));
         }
     }
-    if let Some(b) = m.bones.iter().find(|b| b.name == LID_LAMP && !glass.keys().any(|n| n.trim_end_matches("_glass") == LID_LAMP) && !boxes.contains_key(&b.name)) {
+    if let Some(b) = m.bones.iter().find(|b| b.name == LID_LAMP && !glass.keys().any(|n| lamp_of_glass(n) == LID_LAMP) && !boxes.contains_key(&b.name)) {
         // one that was lent has no glass yet
         glass.insert(LID_LAMP.into(), vec![[b.world[3][0], b.world[3][1], b.world[3][2]]]);
     }
@@ -825,7 +837,12 @@ struct Piece {
     name: String,
     /// a livery part's picture
     picture: Option<cc::Picture>,
+    /// a stock lamp's bulb: what each vertex has in the streams `MORE` too, which tell the game how it is lit
+    more: Option<Vec<[[u8; 4]; 4]>>,
 }
+
+/// The streams of a bulb that are kept as they are, with its colours (seen in the game, 2026-12-27: without 31 it stays dark).
+const MORE: [usize; 4] = [26, 29, 30, 31];
 
 /// Reads a part: a model file (.glb, .gltf, .obj), or the pieces named `bones` (all, when none) of a game entry.
 fn source(reader: &Reader, game: &Path, from: &str, bones: &[String]) -> Result<Vec<Piece>> {
@@ -838,7 +855,7 @@ fn source(reader: &Reader, game: &Path, from: &str, bones: &[String]) -> Result<
             "fbx" | "blend" | "stl" | "dae" | "max" | "3ds" => bail!("a .{ext} file can't be read: export it as .glb or .obj first (Blender: File > Export > glTF 2.0)"),
             _ => bail!("{}: a .glb, .gltf or .obj file is needed", path.display()),
         };
-        let v: Vec<Piece> = parts.into_iter().filter(|p| !p.idx.is_empty()).map(|p| Piece { name: p.name, pos: p.pos, nrm: p.nrm, uv: p.uv, idx: p.idx, shader: None, colours: None, picture: p.picture }).collect();
+        let v: Vec<Piece> = parts.into_iter().filter(|p| !p.idx.is_empty()).map(|p| Piece { name: p.name, pos: p.pos, nrm: p.nrm, uv: p.uv, idx: p.idx, shader: None, colours: None, picture: p.picture, more: None }).collect();
         ensure!(!v.is_empty(), "{from} has no triangles");
         return Ok(v);
     }
@@ -867,7 +884,7 @@ fn source(reader: &Reader, game: &Path, from: &str, bones: &[String]) -> Result<
             }
             _ => None,
         };
-        out.push(Piece { name: format!("geometry {bi}"), uv: x.uvs(), nrm, colours, shader: Some(shader), idx: x.idx, pos: x.pos, picture: None });
+        out.push(Piece { name: format!("geometry {bi}"), uv: x.uvs(), nrm, colours, shader: Some(shader), idx: x.idx, pos: x.pos, picture: None, more: None });
     }
     ensure!(!out.is_empty(), "{from} has no piece {}", bones.join(", "));
     Ok(out)
@@ -919,6 +936,9 @@ pub struct Plan {
     /// how far the seats go down, metres: a converted car's roof can be lower than the game car's
     #[serde(default)]
     pub seats: f32,
+    /// how far the front seats go forward, metres, with the steering wheel and the pedals: a converted car's cabin can be elsewhere
+    #[serde(default)]
+    pub ahead: f32,
     /// a new part that can't be read or put on is left out and told of, not the end of it all
     #[serde(default)]
     pub leave_out: bool,
@@ -999,6 +1019,15 @@ pub(crate) fn is_light(bone: &str) -> bool {
         && !b.contains("case")
 }
 
+/// The lamp that the glass on a bone belongs to: `taillight_l` of `taillight_l_glass`, and of `taillight_glass_l` as zorrusso and others have it.
+pub(crate) fn lamp_of_glass(bone: &str) -> String {
+    let b = bone.to_ascii_lowercase();
+    match b.strip_suffix("_glass") {
+        Some(lamp) => lamp.to_owned(),
+        None => b.replacen("_glass_", "_", 1),
+    }
+}
+
 /// The look of a part printed with its own picture, the car's livery: drawn by the stickers' shader (livery.rs).
 const LIVERY: &str = "livery";
 
@@ -1013,11 +1042,12 @@ fn shines(bone: &str) -> bool {
 }
 
 /// Whether the game hangs something other than a light on a bone by its name: the exhausts' fumes and backfire
-/// (exhaust_vfxs names them), the number plates, and the smoke of an engine that is done for.
+/// (exhaust_vfxs names them), the number plates, the smoke of an engine that is done for, and the sound of one that runs
+/// (`engine`: 1.0.2.1, 0x8ba2d0).
 fn marks(bone: &str) -> bool {
     let b = bone.to_ascii_lowercase();
     b.strip_prefix("exhaust").is_some_and(|n| n.is_empty() || n.strip_prefix('_').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())))
-        || matches!(b.as_str(), "plate_f" | "plate_r" | "overheat" | "overheat_2")
+        || matches!(b.as_str(), "plate_f" | "plate_r" | "overheat" | "overheat_2" | "engine")
 }
 
 /// Whether people sit on a bone: `seat_dside_f`, `seat_pside_r` and so on, not what a seat is made of (`seat_dside_f_mesh`).
@@ -1034,22 +1064,27 @@ fn vent(bone: &str) -> Option<usize> {
     Some(rest.split('_').find_map(|w| w.parse::<usize>().ok()).unwrap_or(1).max(1))
 }
 
+/// Whether a bone is one of the car's exhausts: `exhaust`, `exhaust_2` and so on.
+fn is_exhaust(bone: &str) -> bool {
+    marks(bone) && bone.to_ascii_lowercase().starts_with("exhaust")
+}
+
 /// Where the exhausts of the options go when the car's own have been moved. A fitted exhaust option brings its own places for the
 /// fumes and backfires, and the game uses those: on the owner's Silvia, whose exhaust leaves through the hood, the flames came out where
 /// the game car's pipe had been. Only for options whose own shape is gone; by entry.
 fn vents<'a>(reader: &Reader, game: &Path, main: &ModelPlan, options: impl Iterator<Item = &'a ModelPlan>) -> Result<HashMap<String, Vec<LightMove>>> {
     let mut out = HashMap::new();
-    let is_exhaust = |b: &str| marks(b) && b.to_ascii_lowercase().starts_with("exhaust");
-    if !main.lights.iter().any(|l| is_exhaust(&l.bone)) {
+    let lights = &main.lights;
+    if !lights.iter().any(|l| is_exhaust(&l.bone)) {
         return Ok(out);
     }
     let entry = main.entries.first().context("the plan's vehicle")?;
     let car = Model::open(reader, game, entry)?;
-    let moved = car.moved(&main.lights)?;
+    let moved = car.moved(lights)?;
     // the car's exhausts as they are now, by their number
     let mut now: BTreeMap<usize, Mat4> = BTreeMap::new();
     for (b, to) in car.bones.iter().zip(&moved) {
-        if is_exhaust(&b.name) && !main.lights.iter().any(|l| l.off && l.bone.eq_ignore_ascii_case(&b.name)) {
+        if is_exhaust(&b.name) && !lights.iter().any(|l| l.off && l.bone.eq_ignore_ascii_case(&b.name)) {
             now.insert(b.name.rsplit('_').next().and_then(|n| n.parse().ok()).unwrap_or(1), to.unwrap_or(b.world));
         }
     }
@@ -1988,11 +2023,13 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 x.lend_lid_lamp()?;
             }
             let mut lights: Vec<LightMove> = m.lights.iter().chain(vents.get(entry).into_iter().flatten()).cloned().collect();
-            if plan.seats > 0.0 && plan.models.first().is_some_and(|f| std::ptr::eq(f, m)) {
-                // the game sits people on these
-                let down = vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -plan.seats, 0.0, 1.0];
-                let seats: BTreeSet<&str> = (0..x.bones.len()).filter(|&i| is_seat(&x.bones[i].name)).map(|i| x.bones[x.seat_rig(i)].name.as_str()).collect();
-                lights.extend(seats.into_iter().map(|b| LightMove { bone: b.into(), matrix: Some(down.clone()), off: false, size: None }));
+            if (plan.seats > 0.0 || plan.ahead != 0.0) && plan.models.first().is_some_and(|f| std::ptr::eq(f, m)) {
+                // the game sits people on these, and gives them these to hold and step on
+                let by = |down: f32, ahead: f32| vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -down, -ahead, 1.0];
+                let seats: BTreeSet<(&str, bool)> = (0..x.bones.len()).filter(|&i| is_seat(&x.bones[i].name)).map(|i| (x.bones[x.seat_rig(i)].name.as_str(), x.bones[i].name.ends_with("_f"))).collect();
+                let holds: BTreeSet<&str> = if plan.ahead == 0.0 { BTreeSet::new() } else { x.holds() };
+                lights.extend(seats.into_iter().map(|(b, front)| (b, by(plan.seats, if front { plan.ahead } else { 0.0 }))).chain(holds.into_iter().map(|b| (b, by(0.0, plan.ahead))))
+                    .map(|(b, matrix)| LightMove { bone: b.into(), matrix: Some(matrix), off: false, size: None }));
             }
             let before = x.d.len();
             let sets = ge::bone_sets(&x.d, x.virt, &x.l);
@@ -2031,6 +2068,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 work.tidy(&mut known);
                 work.wanted = known.iter().flat_map(|k| &k.looks).filter_map(|l| l.0.map(|l| l.geometry)).collect();
                 // an empty mesh for what shines in the new lamps; without one they are glass all through
+                let bulbs = glow.as_ref().map(|w| &w.bulbs);
                 let glow = glow.as_ref().and_then(|w| Some((w, glow::spare(&work, &known)?)));
                 let lit: Vec<(usize, u32)> = geoms.iter().map(|&g| if glow.as_ref().is_some_and(|w| w.1 == g.0) { (g.0, glow::EMITTER) } else { g }).collect();
                 if let Some((_, spare)) = glow {
@@ -2077,6 +2115,11 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                             work.add(&Edit::default(), a, Some(Look { geometry: *spare, vertex: 0, surface: None }), (None, 0), parts, None, 0, &mut r).with_context(|| entry.to_owned())?;
                         }
                     }
+                    // where the game's model has no bulbs, far away, the new one has none either
+                    let home = work.geoms.iter().find(|g| g.1 == glow::BULB).map(|g| Look { geometry: g.0, vertex: 0, surface: None });
+                    for (a, parts) in home.iter().flat_map(|_| bulbs.into_iter().flatten()) {
+                        work.add(&Edit::default(), a, home, (None, 0), parts, None, 0, &mut r).with_context(|| entry.to_owned())?;
+                    }
                     let Some((meshes, changed, stickers, added, livery, notes)) = before.as_ref().filter(|_| work.short > 0 && work.ease > 0.05) else { break };
                     (*work.meshes, *work.changed, *work.stickers) = (meshes.clone(), changed.clone(), stickers.clone());
                     work.dressed.clear();
@@ -2100,7 +2143,8 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 glow::dress(&mut x, &list).with_context(|| entry.to_owned())?;
             }
             let moved = x.moved(&lights)?;
-            for l in lights.iter().filter(|l| !(l.off && l.bone.eq_ignore_ascii_case(LID_LAMP)) && !x.bones.iter().any(|b| b.name.eq_ignore_ascii_case(&l.bone))) {
+            // a number plate's place is asked for in every model, and only the car's own have one
+            for l in lights.iter().filter(|l| !l.bone.starts_with("plate_") && !(l.off && l.bone.eq_ignore_ascii_case(LID_LAMP)) && !x.bones.iter().any(|b| b.name.eq_ignore_ascii_case(&l.bone))) {
                 r.notes.push(format!("no lamp {} in this model", l.bone));
             }
             // the points of a geometry that follows one bone are told from that bone: they stay where they are on the car
@@ -2511,7 +2555,7 @@ impl Level<'_> {
             let pos = s.pos.iter().map(|&p| cc::apply(&back, p)).collect();
             let mirrored = cc::normal_matrix(&t).1 < 0.0;
             let idx = if mirrored { s.idx.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { s.idx };
-            out.insert((k, i), Piece { pos, nrm, uv: None, idx, shader: None, colours: None, name: "the far body".into(), picture: None });
+            out.insert((k, i), Piece { pos, nrm, uv: None, idx, shader: None, colours: None, name: "the far body".into(), picture: None, more: None });
         }
         Ok(Some(out))
     }
@@ -2541,7 +2585,8 @@ impl Level<'_> {
         let tint = a.look.as_deref().and_then(lens_tint);
         if tint.is_some() && look.is_none() {
             let note = format!("level {}: the vehicle has no lamp glass at this distance", self.level);
-            if !r.notes.contains(&note) {
+            // farther models have none, which isn't worth telling
+            if self.nearest && !r.notes.contains(&note) {
                 r.notes.push(note);
             }
             return Ok(());
@@ -2618,8 +2663,14 @@ impl Level<'_> {
                 let flats = dressed.filter(|&s| s != GLASS).and_then(|s| self.wear.0.get(&s)).map(|s| &s.flats);
                 let material = self.dress(to.geometry);
                 let corners = self.corners(to.geometry);
+                // paint in the cabin's mesh isn't drawn from beside the car: the car has to be lighter, so that the outside's have room
+                let crowded = !inside && !shines && paint && self.sides.get(&to.geometry) == Some(&true)
+                    && self.geoms.iter().any(|g| Some(g.1) == shader && self.sides.get(&g.0) == Some(&false) && holds(&self.meshes[&g.0], bone) && !self.meshes[&g.0].pos.is_empty());
                 let m = self.meshes.get_mut(&to.geometry).unwrap();
                 let (used, idx, rest) = fill(&left, corners, ms::MAX_TRIANGLES.saturating_sub(m.idx.len() / 3));
+                if crowded {
+                    self.short += used.len();
+                }
                 // a few corners' room isn't worth a split, and then nothing is left
                 if idx.is_empty() || split && used.len() < 200 {
                     self.short += need.0;
@@ -2697,7 +2748,7 @@ impl Level<'_> {
                         }
                     }
                     if shines {
-                        m.set_uv(at, glow::spot(name.map_or("", |n| n)), 28..=28);
+                        m.set_uv(at, p.uv.as_ref().map_or_else(|| glow::spot(name.map_or("", |n| n)), |uv| uv[v]), 28..=28);
                         for (slot, bytes) in [(24, [0xff; 4]), (25, [0xff, 0, 15, 15])] {
                             if let Some(s) = m.streams.iter_mut().find(|s| s.slot == slot && s.size == 4) {
                                 s.data[4 * at..4 * at + 4].copy_from_slice(&bytes);
@@ -2720,7 +2771,8 @@ impl Level<'_> {
                         m.set_uv(at, place, 31..=31);
                     }
                     if let (true, Some(c)) = (own.is_some(), &p.colours) {
-                        for (slot, c) in [(24, &c[v][..4]), (25, &c[v][4..])] {
+                        let more = p.more.iter().flat_map(|m| MORE.iter().zip(&m[v])).map(|(&slot, c)| (slot, &c[..]));
+                        for (slot, c) in [(24, &c[v][..4]), (25, &c[v][4..])].into_iter().chain(more) {
                             if let Some(s) = m.streams.iter_mut().find(|s| s.slot == slot && s.size == 4) {
                                 s.data[4 * at..4 * at + 4].copy_from_slice(c);
                             }
@@ -2779,7 +2831,7 @@ impl Level<'_> {
                 .map(|g| g.0)
             else {
                 let note = format!("level {}: no geometry of the stickers' shader: no livery or badges at this distance", self.level);
-                if !r.notes.contains(&note) {
+                if self.nearest && !r.notes.contains(&note) {
                     r.notes.push(note);
                 }
                 return Ok(());
@@ -3578,7 +3630,7 @@ mod tests {
                 }
             }
         }
-        let p = Piece { pos, nrm, uv: None, idx, shader: None, colours: None, name: "roof".into(), picture: None };
+        let p = Piece { pos, nrm, uv: None, idx, shader: None, colours: None, name: "roof".into(), picture: None, more: None };
         let want = p.idx.len() / 3 / 5;
         let (keep, idx) = lighten(&p, want, 60_000, 60_000);
         assert!(idx.len() / 3 <= want * 2, "{} triangles for {want}", idx.len() / 3);
@@ -3633,7 +3685,7 @@ mod tests {
                 pos.extend([[x, y, 0.0], [x + 0.01, y, 0.0], [x, y + 0.01, 0.0], [x, y, 0.01]]);
                 idx.extend([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2].map(|i| i + n));
             }
-            let p = Piece { nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, shader: None, colours: None, name: "bolts".into(), picture: None };
+            let p = Piece { nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, shader: None, colours: None, name: "bolts".into(), picture: None, more: None };
             for want in [12, 30, 60, 300] {
                 let (keep, idx) = lighten(&p, want, 60_000, 60_000);
                 assert!(!idx.is_empty() && idx.iter().all(|&i| (i as usize) < keep.len()), "{across} across, {want} wanted");
@@ -3657,7 +3709,7 @@ mod tests {
     /// A bumper of 40,000 triangles with four letters on it: made lighter to a tenth, the bumper gives and the letters stay.
     #[test]
     fn a_badge_keeps_its_letters() {
-        let mut p = Piece { pos: Vec::new(), nrm: Vec::new(), uv: None, idx: Vec::new(), shader: None, colours: None, name: String::new(), picture: None };
+        let mut p = Piece { pos: Vec::new(), nrm: Vec::new(), uv: None, idx: Vec::new(), shader: None, colours: None, name: String::new(), picture: None, more: None };
         let mut sheet = |x: f32, z: f32, w: f32, h: f32, n: usize, m: usize, out: f32| {
             let first = p.pos.len() as u32;
             for i in 0..=n {
@@ -3684,6 +3736,11 @@ mod tests {
         assert!(letters.chunks_exact(3).all(|t| there.contains(&[0, 1, 2].map(|k| t[k] as usize))));
         // no room for them: they give with the rest
         assert!(badges(&p, 50).is_empty());
+    }
+
+    #[test]
+    fn the_glass_of_a_lamp_is_known_however_it_is_named() {
+        assert_eq!(["taillight_l_glass", "taillight_glass_l", "brakelight_glass_m", "headlight_l"].map(lamp_of_glass), ["taillight_l", "taillight_l", "brakelight_m", "headlight_l"]);
     }
 
     #[test]
@@ -3728,7 +3785,7 @@ mod tests {
         let pos: Vec<[f32; 3]> = (0..w * w).map(|i| [(i % w) as f32 * 0.02, (i / w) as f32 * 0.02, 0.0]).map(|p| [p[0], p[1], high(p[0])]).collect();
         let nrm: Vec<[f32; 3]> = pos.iter().map(|p| ms::unit([-0.16 * (p[0] * 8.0).cos(), 0.0, 1.0])).collect();
         let idx: Vec<u32> = (0..w - 1).flat_map(|y| (0..w - 1).flat_map(move |x| { let i = y * w + x; [i, i + 1, i + w, i + 1, i + w + 1, i + w] })).collect();
-        let p = Piece { pos: pos.clone(), nrm: nrm.clone(), uv: None, idx, shader: None, colours: None, name: String::new(), picture: None };
+        let p = Piece { pos: pos.clone(), nrm: nrm.clone(), uv: None, idx, shader: None, colours: None, name: String::new(), picture: None, more: None };
         let (keep, less) = lighten(&p, 60, usize::MAX, usize::MAX);
         assert!(less.len() / 3 < 400);
         let to = tuck(&p, &keep, &less, &nrm, TUCK);
@@ -3750,7 +3807,7 @@ mod tests {
                 idx.extend([i, i + 1, i + w, i + 1, i + w + 1, i + w]);
             }
         }
-        let (keep, idx) = lighten(&Piece { pos, nrm: Vec::new(), uv: None, idx, shader: None, colours: None, name: String::new(), picture: None }, usize::MAX, 500, usize::MAX);
+        let (keep, idx) = lighten(&Piece { pos, nrm: Vec::new(), uv: None, idx, shader: None, colours: None, name: String::new(), picture: None, more: None }, usize::MAX, 500, usize::MAX);
         assert!(keep.len() <= 500 && idx.len() >= 300 && idx.iter().all(|&i| (i as usize) < keep.len()));
     }
 
@@ -3785,10 +3842,10 @@ mod tests {
         for b in ["siren_roof_1", "siren_grill_bar1", "siren11_glass", "siren_case_ext_5", "siren_l", "bonnet", "doorlight_glass", "sirens"] {
             assert!(!shines(b), "{b}");
         }
-        for b in ["exhaust", "exhaust_2", "exhaust_4", "plate_f", "plate_r", "overheat", "overheat_2"] {
+        for b in ["exhaust", "exhaust_2", "exhaust_4", "plate_f", "plate_r", "overheat", "overheat_2", "engine"] {
             assert!(marks(b) && !shines(b), "{b}");
         }
-        for b in ["exhaust_pipe_break", "exhaust_tip_lr", "exhaust_", "exhaust_mesh", "mod_attach_exhaust_lr", "platelight", "plate_frame", "engine"] {
+        for b in ["exhaust_pipe_break", "exhaust_tip_lr", "exhaust_", "exhaust_mesh", "mod_attach_exhaust_lr", "platelight", "plate_frame", "engine_mesh", "engineblock"] {
             assert!(!marks(b), "{b}");
         }
     }
@@ -3926,6 +3983,40 @@ mod tests {
             .collect();
         println!("{} of {}", done.len(), all.len());
         std::fs::write(std::env::var("VCS_OUT").unwrap(), serde_json::to_string(&done).unwrap()).unwrap();
+    }
+
+    /// Moves bones of a built model file (VCS_FILE) of VCS_ENTRY in place: VCS_MOVE has `name=x,y,z;name=x,y,z` in metres. For tests in the game.
+    #[test]
+    #[ignore = "needs the game"]
+    fn move_bones_of_a_file() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let file = PathBuf::from(std::env::var("VCS_FILE").unwrap());
+        let (mut m, _) = Model::open_from(&reader, &game, &std::env::var("VCS_ENTRY").unwrap(), Some(&file)).unwrap();
+        // `*` is all of them but what the car stands on and people sit on
+        let ask = std::env::var("VCS_MOVE").unwrap();
+        let stays = |n: &str| ["wheel", "suspension", "susp", "hub", "seat", "chassis", "root", "axle", "misc", "steer", "handle"].iter().any(|w| n.to_ascii_lowercase().contains(w));
+        let ask: Vec<String> = ask.split(';').flat_map(|s| match s.strip_prefix('*') {
+            Some(by) => m.bones.iter().filter(|b| b.parent.is_some() && !b.name.is_empty() && !stays(&b.name)).map(|b| format!("{}{by}", b.name)).collect(),
+            None => vec![s.to_owned()],
+        }).collect();
+        let moves: Vec<LightMove> = ask.iter().map(|s| {
+            let (bone, by) = s.split_once('=').unwrap();
+            let v: Vec<f32> = by.split(',').map(|n| n.parse().unwrap()).collect();
+            let mut t = cc::IDENTITY;
+            t[3][..3].copy_from_slice(&v);
+            LightMove { bone: bone.into(), matrix: Some(flat(&to_app(&t))), off: false, size: None }
+        }).collect();
+        let (moved, was) = (m.moved(&moves).unwrap(), m.d.clone());
+        m.place(&moved, &moves).unwrap();
+        let mut raw = std::fs::read(&file).unwrap();
+        assert_eq!(raw[..m.virt], was[..m.virt], "the file is laid out another way");
+        raw[..m.virt].copy_from_slice(&m.d[..m.virt]);
+        std::fs::write(&file, raw).unwrap();
+        let x = Model::new(m.d, m.virt).unwrap();
+        for (i, b) in x.bones.iter().enumerate().filter(|b| moved[b.0].is_some()) {
+            println!("{} {:.2?} -> {:.2?}", b.name, &m.bones[i].world[3][..3], &b.world[3][..3]);
+        }
     }
 
     /// The body shader's geometries of the cars in VCS_CARS up close (or of the model file VCS_FILE): their materials' textures and their
@@ -4136,7 +4227,7 @@ mod tests {
                 put(format!("{level}_{g}_bone"), x.idx.chunks_exact(3).flat_map(|t| x.triangle_bone(t).unwrap_or(0xFFFF).to_le_bytes()).collect());
                 x.streams.iter().for_each(|s| put(format!("{level}_{g}_s{}", s.slot), s.data.clone()));
                 let t: Vec<_> = shaders.get(of[&g]).map(|s| s.textures.iter().map(|t| json!([t.param_hash, t.hash64])).collect()).unwrap_or_default();
-                index.push(json!({ "level": level, "g": g, "shader": format!("{s:08x}"), "material": of[&g], "follows": x.follows, "streams": x.streams.iter().map(|s| json!([s.slot, s.size, s.format])).collect::<Vec<_>>(), "textures": t }));
+                index.push(json!({ "level": level, "g": g, "list": m.l.models.iter().filter(|(l, m)| *l == level && m.drawable == 0).position(|(_, m)| m.geoms.contains(&g)), "shader": format!("{s:08x}"), "material": of[&g], "follows": x.follows, "streams": x.streams.iter().map(|s| json!([s.slot, s.size, s.format])).collect::<Vec<_>>(), "textures": t }));
             }
         }
         std::fs::write(out.join("index.json"), serde_json::to_string(&json!({ "bones": m.bones.iter().map(|b| json!([b.name, b.parent, b.world])).collect::<Vec<_>>(), "geoms": index })).unwrap()).unwrap();

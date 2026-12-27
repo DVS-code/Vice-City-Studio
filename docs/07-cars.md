@@ -33,6 +33,7 @@ If you have Forza Horizon 6 on this PC, its cars can be put into GTA VI directly
 - Its lamps are lamps: the glass of headlights, tail lights, brake lights, indicators and side markers gets the game car's lamp glass in its own colour, and the lights shine from where this car has them, in its own colours. The bright dots the game draws on a lit lamp's bulbs and LEDs are on this car's own. You can change them: see [Lights](06-parts.md#lights).
 - Its upgrades come with it: see **Its upgrades** below. So can its engine: see **The engine's sound**.
 - Forza keeps the size of the tyres elsewhere. It is worked out from the wheel arches; if a car stands too high or too low, choose **To the wheels, same proportions**.
+- **Pop-up headlights** come up, as the game's cars can't raise them: shut, they would shine on nothing. To keep them down, untick **Pop-up headlights up** under **How it fits**.
 - **Steering wheel on the right**: people in the game only get in and drive on the left. So the cabin of such a car is mirrored, with its steering wheel, seats and dashboard. Writing in the cabin is then mirrored too, but not the gauges. To keep it as it is, tick **Keep the steering wheel on the right** under **How it fits**; the driver then sits on the left, without a steering wheel.
 - **Gauges**: the speedometer, rev counter, fuel and temperature gauges work. They are where the car has them, with the dials of the donor. The game only moves the needles in some views, the same as on its own cars.
 - Forza's files are only read. The cars belong to its makers: use them for yourself and don't share the converted mods.
@@ -102,7 +103,7 @@ To change a car of the game instead, see [Cars in Blender](07-editing-cars.md).
 
 - **Bring its own rims** (under **How it fits**) puts the model's own rims on the car. They take the place of a rim in the game that no car wears, and you can change them on the Part Editor's **Wheels** tab.
 - **Bring its own tyres**, below it, puts the model's own tyres on too. Every tyre of the game is on some vehicle, so the few cars with the one it replaces get yours as well.
-- The steering wheel is moved to the driver's hands and turns with them. The front seats slide forwards or back by up to 20 cm, to where the driver sits.
+- The driver sits where the model has its cabin: they move forwards or back with the steering wheel, which turns in their hands. The front seats go to where the driver sits.
 - This works when the model says what these parts are, as Forza's and FiveM's cars do. In a model of your own, give them objects named `steeringwheel` and `seat`.
 
 ## Preparing the model

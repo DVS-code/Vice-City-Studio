@@ -6,8 +6,15 @@
 //! same plates on `*_glass` and on the chassis never). 65 of the game's 143 cars have such strips and rings in their lamps.
 //!
 //! So `plan` takes what lies behind a new lamp's glass (the rings, rods and bulbs of the model's lamp) for the emitter, or
-//! a copy of the glass just behind it when there is nothing; headlights get a bulb. A lamp the model has no glass for shines
-//! through its neighbour's: indicators through the tail light or the headlight, the brake light through the tail light.
+//! a copy of the glass just behind it when there is nothing. A lamp the model has no glass for shines through its neighbour's:
+//! indicators through the tail light or the headlight, the brake light through the tail light.
+//!
+//! The emitter is white when it is off: a round of it in a headlight was a white dot by day (seen in the game, 2026-12-27). The game's
+//! cars have a bulb of another material there (`BULB`, on 251 of its 252 cars with headlights), dark until it is lit, so headlights, fog
+//! lamps and the front indicators in them get the stock car's own bulb, on its own mesh.
+//!
+//! It is black at night while it is off, and hides what is behind it: a brake light on top of the tail light put that out (GT3 RS), and a round
+//! rear indicator was a black ball in it (both seen in the game, 2026-12-27). Lamps that share a glass each have every second line of it.
 //!
 //! The emitter's material is put into a model that has none (`material`), and one of the meshes the old body left empty
 //! draws with it (`spare`, `repoint`).
@@ -15,6 +22,8 @@
 use super::*;
 
 pub(super) const EMITTER: u32 = 0x2964_8098;
+/// What the bulbs and reflectors of the game's lamps are drawn with.
+pub(super) const BULB: u32 = 0x03b2_7476;
 /// The look of the parts of `plan`.
 pub(super) const LOOK: &str = "glow";
 /// The emitter's picture on most cars, and an evenly lit spot of it.
@@ -32,6 +41,13 @@ const FROM: &str = "levels.rpf/levels/americas/vehicles/vehicles_cars_convertibl
 /// The squares lamps are looked at in, and how far behind the glass a light lies (metres).
 const CELL: f32 = 0.0025;
 const BEHIND: f32 = 0.004;
+/// The least half width of a bulb (metres).
+const LEAST_BULB: f32 = 0.024;
+/// How wide the lines are that lamps shining through the same glass share it in (metres), and the least an indicator needs of them (square
+/// metres).
+const BAND: f32 = 0.004;
+const LEAST_LINES: f32 = 0.0006;
+const MOST_LINES: usize = 12_000;
 
 // ---- the material ----
 
@@ -194,6 +210,8 @@ pub(super) fn spare(work: &Level, known: &[Known]) -> Option<usize> {
         .filter_map(|g| {
             let rank = match g.1 {
                 EMITTER => 0,
+                // the new lamps' bulbs go there
+                BULB => 4,
                 s if BODY.contains(&s) => (more(g) > 1).then_some(3)?,
                 LAMP_GLASS | GLASS => (more(g) > 0).then_some(2)?,
                 _ => 1,
@@ -211,6 +229,8 @@ pub(super) struct Glow {
     pub glass: HashMap<(usize, usize), Vec<Piece>>,
     /// what shines, on its lamp's bone, in the model's space
     pub lit: Vec<(Add, Vec<Piece>)>,
+    /// the stock car's bulbs in the new headlights, the same way
+    pub bulbs: Vec<(Add, Vec<Piece>)>,
     /// the points of light of each lamp (the game's bright dots of its bulbs and LEDs), in the model's space
     pub points: BTreeMap<String, Vec<[f32; 3]>>,
 }
@@ -401,8 +421,19 @@ impl Sheet {
         (inner, filled as f32 / self.cells.len().max(1) as f32)
     }
 
-    /// A round light of radius `r` just behind the glass, as near to `at` as the glass has room for it.
-    fn bulb(&self, at: [f32; 3], r: f32) -> Option<Piece> {
+    /// The middle and the radius of a lamp that is about as high as it is wide, not a strip: up to 6 cm.
+    fn round(&self) -> Option<([f32; 3], f32)> {
+        let side = |k: usize| Some((self.cells.keys().map(|c| c[k]).min()?, self.cells.keys().map(|c| c[k]).max()?));
+        let (a, b) = (side(0)?, side(1)?);
+        let (w, h) = ((a.1 - a.0 + 1) as f32, (b.1 - b.0 + 1) as f32);
+        let full = self.cells.len() as f32 / (w * h);
+        let mid = [(a.0 + a.1) as f32 / 2.0, (b.0 + b.1) as f32 / 2.0];
+        let r = w.min(h) / 2.0 * CELL;
+        (w.max(h) < 1.7 * w.min(h) && full > 0.6 && r > 0.015).then(|| (std::array::from_fn(|k| (self.across[k] * mid[0] + self.up[k] * mid[1]) * CELL), r.min(0.06)))
+    }
+
+    /// The square nearest to `at` where the glass has room for something of radius `r`.
+    fn room(&self, at: [f32; 3], r: f32) -> Option<[i32; 2]> {
         let near = (r / CELL) as i32;
         let want = self.cell(at);
         let room = |c: [i32; 2]| {
@@ -418,7 +449,13 @@ impl Sheet {
         let off = |c: [i32; 2]| ((c[0] - want[0]) as f32).hypot((c[1] - want[1]) as f32) * CELL;
         let mut cells: Vec<[i32; 2]> = self.cells.keys().copied().collect();
         cells.sort_unstable();
-        let mid = cells.into_iter().map(|c| (room(c) - 4.0 * off(c), c)).max_by(|a, b| a.0.total_cmp(&b.0))?.1;
+        Some(cells.into_iter().map(|c| (room(c) - 4.0 * off(c), c)).max_by(|a, b| a.0.total_cmp(&b.0))?.1)
+    }
+
+    /// A round light of radius `r` just behind the glass, as near to `at` as the glass has room for it.
+    fn bulb(&self, at: [f32; 3], r: f32) -> Option<Piece> {
+        let near = (r / CELL) as i32;
+        let mid = self.room(at, r)?;
         let place = |a: f32, b: f32| -> Option<[f32; 3]> {
             let c = [mid[0] + a.round() as i32, mid[1] + b.round() as i32];
             let deep = self.skin(c)? - BEHIND;
@@ -453,6 +490,73 @@ impl Sheet {
         p.nrm = vec![self.out; p.pos.len()];
         Some(p)
     }
+
+    /// A stock car's bulb behind the glass, as near to `at` as there is room for it and as far out as the glass lets it: it looks ahead as
+    /// it did. Its half width is from `least` to `r`. With the middle of its front.
+    fn fit(&self, stock: &Piece, at: [f32; 3], least: f32, r: f32) -> Option<(Piece, [f32; 3])> {
+        let (lo, hi) = cc::bbox(stock.pos.iter())?;
+        let half = ((hi[0] - lo[0]).max(hi[2] - lo[2]) / 2.0).max(1e-4);
+        let by = half.clamp(least.min(r), r) / half;
+        let mid = self.room(at, half * by)?;
+        let to: [f32; 3] = std::array::from_fn(|k| self.across[k] * (mid[0] as f32 + 0.5) * CELL + self.up[k] * (mid[1] as f32 + 0.5) * CELL);
+        let from: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0);
+        let put = |v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| (v[k] - from[k]) * by + to[k]) };
+        let mut p = Piece { pos: stock.pos.iter().map(|&v| put(v)).collect(), ..stock.clone() };
+        let out = p.pos.iter().filter_map(|&v| Some(self.skin(self.cell(v))? - BEHIND - ms::dot(v, self.out))).min_by(f32::total_cmp)?;
+        p.pos.iter_mut().for_each(|v| *v = std::array::from_fn(|k| v[k] + self.out[k] * out));
+        let front = if self.out[1] < 0.0 { lo[1] } else { hi[1] };
+        let f = put([from[0], front, from[2]]);
+        Some((p, std::array::from_fn(|k| f[k] + self.out[k] * out)))
+    }
+}
+
+/// The bulbs of the stock car's headlights, fog lamps and front indicators, by their bones, in the model's space.
+fn bulbs_of(x: &Model) -> Result<BTreeMap<String, Piece>> {
+    let mut all: BTreeMap<String, Piece> = BTreeMap::new();
+    for (g, _) in x.level(0).into_iter().filter(|g| g.1 == BULB) {
+        let m = x.mesh(g)?;
+        let (Some(a), Some(b), Some(uv)) = (m.stream(24).filter(|s| s.size == 4), m.stream(25).filter(|s| s.size == 4), m.uvs()) else { continue };
+        let more = MORE.map(|slot| m.stream(slot).filter(|s| s.size == 4));
+        // one that hangs on a single bone can't take the others'
+        if m.follows.is_some() || m.stream(20).is_none() {
+            continue;
+        }
+        let mut at: HashMap<(String, u32), u32> = HashMap::new();
+        for t in m.idx.chunks_exact(3) {
+            let bone = x.bone_name(m.triangle_bone(t)).to_ascii_lowercase();
+            let mine = ["headlight_", "foglight_", "indicator_lf", "indicator_rf"].iter().any(|s| bone.starts_with(s)) && !bone.contains("case") && !bone.contains("glass");
+            if !mine {
+                continue;
+            }
+            let p = all.entry(bone.clone()).or_insert_with(|| Piece { uv: Some(Vec::new()), colours: Some(Vec::new()), more: Some(Vec::new()), shader: Some(BULB), name: "a lamp's bulb".into(), ..empty() });
+            for &v in t {
+                let i = *at.entry((bone.clone(), v)).or_insert_with(|| {
+                    let k = v as usize;
+                    p.pos.push(m.pos[k]);
+                    p.nrm.push(m.normal(k).unwrap_or([0.0, 1.0, 0.0]));
+                    p.uv.as_mut().unwrap().push(uv[k]);
+                    p.colours.as_mut().unwrap().push(std::array::from_fn(|c| if c < 4 { a.data[4 * k + c] } else { b.data[4 * k + c - 4] }));
+                    p.more.as_mut().unwrap().push(std::array::from_fn(|c| more[c].map_or([0; 4], |s| std::array::from_fn(|b| s.data[4 * k + b]))));
+                    p.pos.len() as u32 - 1
+                });
+                p.idx.push(i);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The bulb for a lamp: its own, else the high beam's or another one of its kind, else a headlight's; of the other side mirrored.
+fn bulb_for(all: &BTreeMap<String, Piece>, lamp: &str) -> Option<Piece> {
+    let kind = lamp.split('_').next().unwrap_or(lamp);
+    let side = |n: &str| n.split('_').skip(1).find_map(|w| w.starts_with(['l', 'r']).then(|| w.as_bytes()[0]));
+    let (name, p) = all.iter().min_by_key(|(n, _)| (n.as_str() != lamp, n.split('_').next() != Some(kind), !n.starts_with("headlight"), side(n) != side(lamp), n.contains("_hi")))?;
+    let mut p = p.clone();
+    if side(name).is_some() && side(lamp).is_some() && side(name) != side(lamp) {
+        p.pos.iter_mut().chain(p.nrm.iter_mut()).for_each(|v| v[0] = -v[0]);
+        p.idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
+    Some(p)
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -463,7 +567,7 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ms::dot(d, d).sqrt()
 }
 fn empty() -> Piece {
-    Piece { pos: Vec::new(), nrm: Vec::new(), uv: None, idx: Vec::new(), shader: None, colours: None, name: "a lamp's light".into(), picture: None }
+    Piece { pos: Vec::new(), nrm: Vec::new(), uv: None, idx: Vec::new(), shader: None, colours: None, name: "a lamp's light".into(), picture: None, more: None }
 }
 
 /// Triangles as a part, each point moved by `by` times its normal.
@@ -484,6 +588,66 @@ fn piece<'a>(tris: impl Iterator<Item = &'a Tri>, by: f32) -> Piece {
     p
 }
 
+/// What of a part lies in the bands `keep` names, `wide` metres each and numbered along `axis`: triangles are cut where a band ends.
+fn bands(p: &Piece, axis: [f32; 3], wide: f32, keep: impl Fn(i32) -> bool) -> Piece {
+    type Corner = ([f32; 3], [f32; 3]);
+    let mut out = empty();
+    let mut at: HashMap<[u32; 6], u32> = HashMap::new();
+    let side = |poly: &[Corner], edge: f32, sign: f32| -> Vec<Corner> {
+        let far = |c: &Corner| sign * (ms::dot(c.0, axis) - edge);
+        let mut new = Vec::new();
+        for (i, a) in poly.iter().enumerate() {
+            let b = &poly[(i + 1) % poly.len()];
+            let (da, db) = (far(a), far(b));
+            if da >= 0.0 {
+                new.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                let mix = |u: [f32; 3], v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| u[k] + (v[k] - u[k]) * t) };
+                new.push((mix(a.0, b.0), ms::unit(mix(a.1, b.1))));
+            }
+        }
+        new
+    };
+    for t in p.idx.chunks_exact(3) {
+        let tri: Vec<Corner> = t.iter().map(|&i| (p.pos[i as usize], p.nrm[i as usize])).collect();
+        let (lo, hi) = tri.iter().map(|c| ms::dot(c.0, axis)).fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c), b.max(c)));
+        if !(hi - lo).is_finite() {
+            continue;
+        }
+        for k in ((lo / wide).floor() as i32..=(hi / wide).floor() as i32).filter(|k| keep(*k)) {
+            let poly = side(&side(&tri, k as f32 * wide, 1.0), (k + 1) as f32 * wide, -1.0);
+            let ids: Vec<u32> = poly
+                .iter()
+                .map(|(a, n)| {
+                    *at.entry([a[0], a[1], a[2], n[0], n[1], n[2]].map(f32::to_bits)).or_insert_with(|| {
+                        out.pos.push(*a);
+                        out.nrm.push(*n);
+                        out.pos.len() as u32 - 1
+                    })
+                })
+                .collect();
+            for i in 1..ids.len().max(1) - 1 {
+                if ids[0] != ids[i] && ids[i] != ids[i + 1] && ids[i + 1] != ids[0] {
+                    out.idx.extend([ids[0], ids[i], ids[i + 1]]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Square metres.
+fn area(p: &Piece) -> f32 {
+    let one = |t: &[u32]| {
+        let c = [0, 1, 2].map(|k| p.pos[t[k] as usize]);
+        let n = ms::cross(sub(c[1], c[0]), sub(c[2], c[0]));
+        ms::dot(n, n).sqrt() / 2.0
+    };
+    p.idx.chunks_exact(3).map(one).sum()
+}
+
 fn moved(p: &Piece, by: [f32; 3]) -> Piece {
     Piece { pos: p.pos.iter().map(|v| std::array::from_fn(|k| v[k] + by[k])).collect(), ..p.clone() }
 }
@@ -494,7 +658,7 @@ fn lamps_of(m: &ModelPlan, sources: &Sources) -> Result<Vec<Lamp>> {
     for (ei, e) in m.edits.iter().enumerate() {
         for (ai, a) in e.add.iter().enumerate().filter(|(_, a)| a.look.as_deref().and_then(lens_tint).is_some()) {
             let Some(name) = a.bone.as_ref().or(e.bones.first()).map(|n| n.to_ascii_lowercase()) else { continue };
-            let name = name.trim_end_matches("_glass").to_owned();
+            let name = lamp_of_glass(&name);
             if !is_light(&name) || name.starts_with("platelight") {
                 continue;
             }
@@ -533,7 +697,7 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     for (g, _) in x.level(0).into_iter().filter(|g| [LAMP_GLASS, EMITTER].contains(&g.1)) {
         let mesh = x.mesh(g)?;
         let bones: HashSet<Option<u16>> = mesh.idx.chunks_exact(3).map(|t| mesh.triangle_bone(t)).collect();
-        left.extend(bones.into_iter().map(|b| x.bone_name(b).to_ascii_lowercase()).filter(|n| !gone(n)).map(|n| n.trim_end_matches("_glass").to_owned()));
+        left.extend(bones.into_iter().map(|b| x.bone_name(b).to_ascii_lowercase()).filter(|n| !gone(n)).map(|n| lamp_of_glass(&n)));
     }
     let places = x.moved(&m.lights)?;
     // a lamp of the car that can shine, and where
@@ -545,6 +709,8 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     };
     let bare = |n: &str| !left.contains(n) && !lamps.iter().any(|l| l.name == n);
     let mut shine: Vec<(String, Piece, [f32; 3])> = Vec::new();
+    let stock = bulbs_of(x)?;
+    let mut bulbs: Vec<(String, Piece)> = Vec::new();
     let mut points: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
     let mut sheets: HashMap<String, Sheet> = HashMap::new();
     let mut out: HashMap<(usize, usize, usize), HashSet<usize>> = HashMap::new();
@@ -560,7 +726,10 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
             points.insert(l.name.clone(), own);
         }
         if l.name.starts_with("headlight") || l.name.starts_with("foglight") {
-            if let Some(p) = s.bulb(at, 0.032) {
+            if let Some((p, front)) = bulb_for(&stock, &l.name).and_then(|b| s.fit(&b, at, LEAST_BULB, 0.036)) {
+                points.entry(l.name.clone()).or_default().insert(0, front);
+                bulbs.push((l.name.clone(), p));
+            } else if let Some(p) = s.bulb(at, 0.032) {
                 points.entry(l.name.clone()).or_insert_with(|| vec![p.pos[0]]);
                 shine.push((l.name.clone(), p, s.out));
             }
@@ -570,6 +739,14 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         let mut p = piece(l.islands.iter().zip(&inner).filter(|i| *i.1).flat_map(|i| &i.0.0), 0.0);
         for (i, _) in l.islands.iter().zip(&inner).filter(|i| *i.1) {
             out.entry((i.1.0, i.1.1, i.1.2)).or_default().extend(&i.1.3);
+        }
+        // a round one with nothing in it has a bulb too: all of its glass white by day is a dot as well
+        let round = s.round().filter(|_| p.idx.is_empty() && l.name.starts_with("drlight"));
+        if let Some((p, front)) = round.and_then(|(mid, r)| s.fit(&bulb_for(&stock, &l.name)?, mid, 0.9 * r, r)) {
+            points.entry(l.name.clone()).or_insert_with(|| vec![front]);
+            bulbs.push((l.name.clone(), p));
+            sheets.insert(l.name.clone(), s);
+            continue;
         }
         // nothing much in it: all of it shines
         if filled < 0.05 {
@@ -586,6 +763,7 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         sheets.insert(l.name.clone(), s);
     }
     // an indicator without glass shines through the lamp beside it
+    let mut behind_red = Vec::new();
     for (name, left_side, front) in [("indicator_lf", true, true), ("indicator_rf", false, true), ("indicator_lr", true, false), ("indicator_rr", false, false)] {
         let Some(at) = lamp(name).filter(|_| bare(name)) else { continue };
         let kinds: &[&str] = if front { &["headlight", "drlight"] } else { &["taillight", "brakelight"] };
@@ -597,7 +775,15 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         if tris.is_empty() {
             continue;
         }
-        if let Some((p, way)) = Sheet::of(&[&tris]).and_then(|s| Some((s.bulb(at, 0.045)?, s.out))) {
+        let Some(s) = Sheet::of(&[&tris]) else { continue };
+        if !front {
+            behind_red.push((name, left_side, at, s));
+            continue;
+        }
+        if let Some((p, front)) = bulb_for(&stock, name).and_then(|b| s.fit(&b, at, LEAST_BULB, 0.03)) {
+            points.insert(name.to_owned(), vec![front]);
+            bulbs.push((name.to_owned(), p));
+        } else if let Some((p, way)) = Some(&s).and_then(|s| Some((s.bulb(at, 0.045)?, s.out))) {
             shine.push((name.to_owned(), p, way));
         }
     }
@@ -612,11 +798,65 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         if any || ones.is_empty() {
             continue;
         }
-        let theirs: Vec<(Piece, [f32; 3])> = shine.iter().filter(|s| s.0.starts_with(from)).map(|s| (s.1.clone(), s.2)).collect();
+        // each has every second line of it: one in front of the other would hide it, as the emitter is black while it is off
+        let mut theirs: Vec<(Piece, [f32; 3])> = Vec::new();
+        for (_, p, way) in shine.iter_mut().filter(|s| s.0.starts_with(from)) {
+            // a strip that curves down round the car crosses many lines: wider ones then
+            let (mine, other) = (0..4)
+                .map(|w| [0, 1].map(|half| bands(p, [0.0, 0.0, 1.0], BAND * (1 << w) as f32, |k| k.rem_euclid(2) == half)))
+                .map(|[a, b]| (a, b))
+                .find(|(a, b)| a.idx.len() + b.idx.len() < 3 * MOST_LINES)
+                .unwrap_or_else(|| (p.clone(), empty()));
+            if mine.idx.is_empty() || other.idx.is_empty() {
+                theirs.push((moved(p, way.map(|c| c * 0.0015)), *way));
+            } else {
+                *p = mine;
+                theirs.push((other, *way));
+            }
+        }
         for (name, side) in ones {
             for (p, way) in theirs.iter().filter(|(p, _)| side * p.pos.iter().map(|v| v[0]).sum::<f32>() >= 0.0) {
-                shine.push((name.clone(), moved(p, way.map(|c| c * 0.0015)), *way));
+                shine.push((name.clone(), p.clone(), *way));
             }
+        }
+    }
+    // a rear indicator has every second upright line of what shines there, or a round one where nothing does
+    for (name, left_side, at, s) in behind_red {
+        let Some(mid) = s.room(at, 0.045) else { continue };
+        let mid = mid.map(|c| (c as f32 + 0.5) * CELL);
+        let near = |k: i32| ((k as f32 + 0.5) * BAND - mid[0]).abs() < 0.06;
+        let mut own = empty();
+        let mut rest = Vec::new();
+        for (i, (lamp, p, _)) in shine.iter().enumerate() {
+            // a middle one reaches both sides
+            if !(lamp.starts_with("taillight") || lamp.starts_with("brakelight")) || !p.pos.iter().any(|v| (v[0] < 0.0) == left_side) {
+                continue;
+            }
+            // not the reflectors under it, nor the brake light in the rear window
+            let (level, far): (Vec<&[u32]>, Vec<&[u32]>) = p.idx.chunks_exact(3).partition(|t| (t.iter().map(|&i| ms::dot(p.pos[i as usize], s.up)).sum::<f32>() / 3.0 - mid[1]).abs() < 0.08);
+            let [level, mut far] = [level, far].map(|t| Piece { idx: t.concat(), ..p.clone() });
+            let q = bands(&level, s.across, BAND, |k| k % 2 != 0 && near(k));
+            if q.idx.is_empty() {
+                continue;
+            }
+            let from = own.pos.len() as u32;
+            own.pos.extend(q.pos);
+            own.nrm.extend(q.nrm);
+            own.idx.extend(q.idx.iter().map(|i| i + from));
+            let keep = bands(&level, s.across, BAND, |k| k % 2 == 0 || !near(k));
+            let from = far.pos.len() as u32;
+            far.pos.extend(keep.pos);
+            far.nrm.extend(keep.nrm);
+            far.idx.extend(keep.idx.iter().map(|i| i + from));
+            rest.push((i, far));
+        }
+        if area(&own) >= LEAST_LINES {
+            rest.into_iter().for_each(|(i, p)| shine[i].1 = p);
+            // the tail light beside its lines is lit too, and behind red glass orange doesn't turn white: at full light
+            own.uv = Some(vec![SPOT; own.pos.len()]);
+            shine.push((name.to_owned(), own, s.out));
+        } else if let Some(p) = s.bulb(at, 0.045) {
+            shine.push((name.to_owned(), p, s.out));
         }
     }
     let mut glass: HashMap<(usize, usize), Vec<Piece>> = HashMap::new();
@@ -644,9 +884,10 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
             points.insert(name.clone(), own);
         }
     }
-    points.retain(|name, _| shine.iter().any(|s| &s.0 == name));
+    points.retain(|name, _| shine.iter().any(|s| &s.0 == name) || bulbs.iter().any(|b| &b.0 == name));
     let lit = shine.into_iter().map(|(bone, p, _)| (Add { bone: Some(bone), look: Some(LOOK.into()), whole: true, ..Default::default() }, vec![p])).collect();
-    Ok(Some(Glow { glass, lit, points }))
+    let bulbs = bulbs.into_iter().map(|(bone, p)| (Add { bone: Some(bone), own_look: true, whole: true, ..Default::default() }, vec![p])).collect();
+    Ok(Some(Glow { glass, lit, bulbs, points }))
 }
 
 #[cfg(test)]
@@ -658,6 +899,101 @@ mod tests {
         let p = |a: f32, b: f32| [x + a * w / 2.0, y, z + b * h / 2.0];
         let n = [[0.0, -1.0, 0.0]; 3];
         vec![([p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0)], n), ([p(-1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)], n)]
+    }
+
+    #[test]
+    fn lamps_that_share_a_glass_share_it_in_lines() {
+        let tris = plate(-0.5, 0.4, 0.3, 0.1, -2.0);
+        let p = piece(tris.iter(), 0.0);
+        let (a, b) = (bands(&p, [0.0, 0.0, 1.0], BAND, |k| k % 2 == 0), bands(&p, [0.0, 0.0, 1.0], BAND, |k| k % 2 != 0));
+        assert!((area(&a) + area(&b) - 0.03).abs() < 1e-5, "nothing is lost: {} {}", area(&a), area(&b));
+        assert!((area(&a) - area(&b)).abs() < 0.002, "{} {}", area(&a), area(&b));
+        let n = |p: &Piece| ms::cross(sub(p.pos[p.idx[1] as usize], p.pos[p.idx[0] as usize]), sub(p.pos[p.idx[2] as usize], p.pos[p.idx[0] as usize]))[1];
+        assert!(n(&a) * n(&p) > 0.0, "it looks the way it did");
+        // the lines of one never cover the other's
+        let line = |v: &[f32; 3]| v[2] / BAND;
+        for t in a.idx.chunks_exact(3) {
+            let m = t.iter().map(|&i| line(&a.pos[i as usize])).sum::<f32>() / 3.0;
+            assert_eq!(m.floor() as i32 % 2, 0);
+        }
+    }
+
+    /// What shines on which bone of a model made here: material, square centimetres, where (VCS_GAME, VCS_NAMES, VCS_ENTRY, VCS_FILE). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn lamps_of_a_file() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let file = PathBuf::from(std::env::var("VCS_FILE").unwrap());
+        let (m, _) = Model::open_from(&reader, &game, &std::env::var("VCS_ENTRY").unwrap(), Some(&file)).unwrap();
+        let mut all: BTreeMap<(String, u32), Vec<[[f32; 3]; 3]>> = BTreeMap::new();
+        for (g, s) in m.level(0).into_iter().filter(|g| [LAMP_GLASS, EMITTER, BULB].contains(&g.1)) {
+            let x = m.mesh(g).unwrap();
+            for t in x.idx.chunks_exact(3) {
+                all.entry((m.bone_name(x.triangle_bone(t)).to_ascii_lowercase(), s)).or_default().push([0, 1, 2].map(|i| x.pos[t[i] as usize]));
+            }
+        }
+        // and what one meets on the way ahead from behind at VCS_AT=x,z
+        if let Ok(at) = std::env::var("VCS_AT") {
+            let at: Vec<f32> = at.split(',').map(|n| n.parse().unwrap()).collect();
+            let mut met = Vec::new();
+            for (g, s) in m.level(0) {
+                let x = m.mesh(g).unwrap();
+                for t in x.idx.chunks_exact(3) {
+                    let c = [0, 1, 2].map(|i| x.pos[t[i] as usize]);
+                    let w = [0, 1, 2].map(|i| (c[(i + 1) % 3][0] - at[0]) * (c[(i + 2) % 3][2] - at[1]) - (c[(i + 1) % 3][2] - at[1]) * (c[(i + 2) % 3][0] - at[0]));
+                    let all: f32 = w.iter().sum();
+                    if all != 0.0 && w.iter().all(|v| v * all >= 0.0) {
+                        met.push(((0..3).map(|i| w[i] * c[i][1]).sum::<f32>() / all, all < 0.0, s, m.bone_name(x.triangle_bone(t)), x.uv_at(t[0] as usize, 28)));
+                    }
+                }
+            }
+            met.sort_by(|a, b| a.0.total_cmp(&b.0));
+            met.iter().take(8).for_each(|m| println!("met {m:x?} y {:.4} cm2", m.0));
+        }
+        for ((n, s), l) in all {
+            let area: f32 = l.iter().map(|t| ms::cross(sub(t[1], t[0]), sub(t[2], t[0]))).map(|c| ms::dot(c, c).sqrt() / 2.0).sum();
+            let (lo, hi) = cc::bbox(l.iter().flatten()).unwrap();
+            let back: f32 = l.iter().map(|t| ms::cross(sub(t[1], t[0]), sub(t[2], t[0]))[1]).filter(|c| *c < 0.0).sum::<f32>() / -2.0;
+            println!("{n:24} {} {:7.1} cm2 {:5} tris, {:6.1} cm2 look back  {lo:.3?} {hi:.3?}", match s { LAMP_GLASS => "glass", EMITTER => "light", _ => "bulb " }, area * 1e4, l.len(), back * 1e4);
+        }
+    }
+
+    /// What the game's own cars have on the bones of their headlights and fog lamps: material, square centimetres, how large, the places on the
+    /// material's picture (VCS_GAME, VCS_NAMES, VCS_BONES: starts of names). Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn headlights_of_the_game() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let of = std::env::var("VCS_BONES").unwrap_or("headlight,foglight".into());
+        for v in crate::vehicle::list(&reader, &game).unwrap() {
+            let Some(Ok(m)) = v.high.as_ref().map(|h| Model::open(&reader, &game, h)) else { continue };
+            let mut all: BTreeMap<(String, u32), Vec<(f32, [f32; 3], [f32; 2])>> = BTreeMap::new();
+            for (g, s) in m.level(0) {
+                let Ok(x) = m.mesh(g) else { continue };
+                for t in x.idx.chunks_exact(3) {
+                    let n = m.bone_name(x.triangle_bone(t)).to_ascii_lowercase();
+                    if !of.split(',').any(|b| n.starts_with(b)) {
+                        continue;
+                    }
+                    let [a, b, c] = [0, 1, 2].map(|i| x.pos[t[i] as usize]);
+                    let size = ms::dot(ms::cross(sub(b, a), sub(c, a)), ms::cross(sub(b, a), sub(c, a))).sqrt() / 2.0;
+                    all.entry((n, s)).or_default().push((size, std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0), x.uv_at(t[0] as usize, 28).unwrap_or([9.0; 2])));
+                }
+            }
+            let has = |e: &Option<String>| {
+                let Some(Ok(m)) = e.as_ref().map(|h| Model::open(&reader, &game, h)) else { return "-".to_owned() };
+                (0..4).map(|l| if m.level(l).is_empty() { '.' } else if m.level(l).iter().any(|g| g.1 == BULB) { 'y' } else { 'n' }).collect()
+            };
+            println!("{} levels with bulbs: {} | {} | {}", v.name, has(&v.high), has(&v.medium), has(&v.low));
+            for ((n, s), l) in all {
+                let area: f32 = l.iter().map(|x| x.0).sum();
+                let span = |k: usize| l.iter().map(|x| x.1[k]).fold(f32::MIN, f32::max) - l.iter().map(|x| x.1[k]).fold(f32::MAX, f32::min);
+                let u: [f32; 2] = std::array::from_fn(|k| l.iter().map(|x| x.0 * x.2[k]).sum::<f32>() / area.max(1e-9));
+                println!("{} {n} {s:08x} {:.1} cm2 {:.0}x{:.0}x{:.0} mm n {} uv {:.3} {:.3}", v.name, area * 1e4, span(0) * 1e3, span(1) * 1e3, span(2) * 1e3, l.len(), u[0], u[1]);
+            }
+        }
     }
 
     #[test]
@@ -689,6 +1025,79 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| p.pos[t[k] as usize]);
             assert!(ms::cross(sub(b, a), sub(c, a))[1] <= 1e-9);
         }
+    }
+
+    /// Which models of VCS_CAR and of its parts have bones that start with one of VCS_BONES, and where. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn bones_of_all_its_models() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let (cars, want) = (std::env::var("VCS_CAR").unwrap(), std::env::var("VCS_BONES").unwrap());
+        for v in crate::vehicle::list(&reader, &game).unwrap().into_iter().filter(|v| cars.split(',').any(|c| c == v.name)) {
+            for e in [&v.high, &v.medium, &v.low].into_iter().flatten().chain(&v.parts).chain(&v.loose) {
+                let Ok(m) = Model::open(&reader, &game, e) else { continue };
+                let has: Vec<String> = m.bones.iter().filter(|b| want.split(',').any(|w| b.name.to_ascii_lowercase().starts_with(w))).map(|b| format!("{} {:.2} {:.2} {:.2}", b.name, b.world[3][0], b.world[3][1], b.world[3][2])).collect();
+                if !has.is_empty() {
+                    println!("{}: {} bones: {}", e.rsplit('/').next().unwrap(), m.bones.len(), has.join(" | "));
+                }
+            }
+        }
+    }
+
+    /// The streams of the bulbs of VCS_CAR (VCS_FILE: a built file of it), with what each bone's corners have in them. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn streams_of_the_bulbs() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let own = std::env::var("VCS_FILE").ok().map(PathBuf::from);
+        let car = std::env::var("VCS_CAR").unwrap();
+        let v = crate::vehicle::list(&reader, &game).unwrap().into_iter().find(|v| v.name == car).unwrap();
+        let (m, _) = Model::open_from(&reader, &game, v.high.as_ref().unwrap(), own.as_deref()).unwrap();
+        for (g, _) in m.level(0).into_iter().filter(|g| g.1 == BULB) {
+            let x = m.mesh(g).unwrap();
+            println!("{g}: {} triangles, streams {:?}", x.idx.len() / 3, x.streams.iter().map(|s| (s.slot, s.size, s.format)).collect::<Vec<_>>());
+            let mut of: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+            x.idx.chunks_exact(3).for_each(|t| of.entry(m.bone_name(x.triangle_bone(t))).or_default().extend(t.iter().map(|&v| v as usize)));
+            for (bone, vs) in of.iter().filter(|b| ["headlight", "foglight", "drlight", "indicator_lf", "taillight_l"].iter().any(|s| b.0.starts_with(s))) {
+                println!("  {bone}: {} corners", vs.len());
+                for s in x.streams.iter().filter(|s| s.slot > 20) {
+                    let mut n: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+                    vs.iter().for_each(|&v| *n.entry(s.data[s.size * v..s.size * (v + 1)].to_vec()).or_default() += 1);
+                    let mut n: Vec<_> = n.into_iter().collect();
+                    n.sort_by_key(|n| std::cmp::Reverse(n.1));
+                    let uv = if s.slot >= 28 { format!("{:?}", vs.iter().take(3).map(|&v| x.uv_at(v, s.slot)).collect::<Vec<_>>()) } else { String::new() };
+                    println!("    {}: {} kinds, {:02x?} {uv}", s.slot, n.len(), &n[..n.len().min(3)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stock_bulb_goes_behind_the_new_glass() {
+        let glass = plate(0.6, 0.5, 0.2, 0.2, 2.2).into_iter().map(|(p, _)| ([p[0], p[2], p[1]], [[0.0, 1.0, 0.0]; 3])).collect::<Vec<_>>();
+        let s = Sheet::of(&[&glass]).unwrap();
+        // a bulb of 0.2 m across and 0.05 deep, somewhere else on the stock car
+        let mut stock = piece(plate(-0.7, 0.3, 0.2, 0.2, 1.8).iter().chain(&plate(-0.7, 0.3, 0.1, 0.1, 1.85)), 0.0);
+        stock.colours = Some(vec![[9; 8]; stock.pos.len()]);
+        let all = BTreeMap::from([("headlight_l".to_string(), stock.clone()), ("indicator_lf".to_string(), piece(plate(0.0, 0.0, 0.01, 0.01, 0.0).iter(), 0.0))]);
+        assert_eq!(bulb_for(&all, "headlight_l").unwrap().idx, stock.idx);
+        // the other side's is mirrored, its triangles still face the same way
+        let right = bulb_for(&all, "headlight_r").unwrap();
+        assert!(right.pos.iter().zip(&stock.pos).all(|(a, b)| a[0] == -b[0] && a[1] == b[1]) && right.idx != stock.idx);
+        assert_eq!(bulb_for(&all, "foglight_rf").unwrap().pos, right.pos);
+        assert_eq!(bulb_for(&all, "indicator_lf").unwrap().pos.len(), 4);
+        let (p, front) = s.fit(&right, [0.62, 2.0, 0.5], LEAST_BULB, 0.036).unwrap();
+        let (lo, hi) = cc::bbox(p.pos.iter()).unwrap();
+        assert!((hi[0] - lo[0] - 0.072).abs() < 1e-4 && (hi[1] - lo[1] - 0.018).abs() < 1e-4, "{lo:?} {hi:?}");
+        assert!((hi[1] - (2.2 - BEHIND)).abs() < 1e-4 && (front[1] - hi[1]).abs() < 1e-4, "just behind the glass, not {hi:?}");
+        assert!(lo[0] > 0.5 && hi[0] < 0.7 && ((lo[0] + hi[0]) / 2.0 - 0.62).abs() < 0.01, "where the lamp is, not {lo:?} {hi:?}");
+        assert_eq!(p.colours, right.colours);
+        // a round lamp and a strip
+        let (mid, r) = s.round().unwrap();
+        assert!((mid[0] - 0.6).abs() < 0.003 && (mid[2] - 0.5).abs() < 0.003 && r == 0.06, "{mid:?} {r}");
+        assert!(Sheet::of(&[&plate(0.6, 0.5, 0.3, 0.04, -2.2)]).unwrap().round().is_none());
     }
 
     #[test]

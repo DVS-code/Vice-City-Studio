@@ -229,7 +229,7 @@ public sealed partial class PartsPage : Page
         _pendingAddOn = null;
         if (car == null && !await MayLeaveAsync() || !await OpenAsync(vehicle, _pendingPaint, more: car != null) || car == null) return;
         await PutCarAsync(car.Value.Car, _pendingMods);
-        if (_project != null) _project.SeatsDown = car.Value.Car.SeatsDown;
+        if (_project != null) (_project.SeatsDown, _project.DriverAhead) = (car.Value.Car.SeatsDown, car.Value.Car.DriverAhead);
         ConvertedCars.Unsaved = vehicle.Name;
         NameBox.Text = car.Value.Name;
         SetAddOn(addOn);
@@ -1954,6 +1954,14 @@ public sealed partial class PartsPage : Page
                     notes.Add($"The engine sound was left out: {ex.Message}");
                 }
             }
+            // the exhaust is heard from where the exhausts are now
+            if (ExhaustPlace(project, SoundEdits.Places(build, EngineSounds.SoundsOf(build, project.Vehicle))) is { } exhaust)
+                try { await SoundEdits.PlaceAsync(build, new(EngineSounds.SoundsOf(build, project.Vehicle), exhaust.X, exhaust.Y, exhaust.Z)); }
+                catch (Exception ex)
+                {
+                    App.Log($"parts: the exhaust's sound: {ex}");
+                    notes.Add($"The exhaust is heard from the middle of the car: {ex.Message}");
+                }
             Working("Checking…");
             if (await ModInstaller.PackageAsync(build, name, Progress) is { } wrong)
             {
@@ -2000,6 +2008,16 @@ public sealed partial class PartsPage : Page
             hold.Dispose();
             Working(null);
         }
+    }
+
+    /// <summary>The middle of the exhausts that are on, in the model's space, in whole centimetres; null when the car's are as the game has them, and always were (<paramref name="placed"/>: the mod has its sound somewhere already).</summary>
+    private Vector3? ExhaustPlace(PartProject project, bool placed)
+    {
+        var all = project.Parts.Where(p => p.Light && VehicleLamps.KindOf(p.Bone).Id == "exhaust").ToList();
+        var on = all.Where(p => !p.Hidden).Select(p => Pivot(p) + p.Pose.Move).ToList();
+        if (on.Count == 0 || !placed && !project.IsConverted && !all.Any(p => p.IsEdited)) return null;
+        var at = on.Aggregate(Vector3.Zero, (a, b) => a + b) / on.Count;
+        return new(MathF.Round(at.X, 2), MathF.Round(-at.Z, 2), MathF.Round(at.Y, 2));
     }
 
     /// <summary>Prints the car's livery from the Livery Editor on the models just built: the old ones it was on are gone.</summary>
@@ -2078,7 +2096,7 @@ public sealed partial class PartsPage : Page
             (_project!.Colour, _project.Shine, _project.Coat) = PartProject.ColourOf(Path.Combine(folder, PartProject.FileName));
             _project.Cabin = PartProject.CabinOf(Path.Combine(folder, PartProject.FileName));
             ShowPaint();
-            if (_project != null) _project.SeatsDown = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
+            if (_project != null) (_project.SeatsDown, _project.DriverAhead) = PartProject.SeatsOf(Path.Combine(folder, PartProject.FileName));
             _engine = EngineSounds.Of(folder);
             FillBones();
             Sync();

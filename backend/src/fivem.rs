@@ -898,7 +898,7 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
         .filter_map(|b| {
             let kind = shine::gta_lamp(&b.name)?;
             let at = b.world[3];
-            let to = if kind == "platelight" { [0.0, 0.0, -1.0] } else if kind == "overheat" { [0.0, 0.0, 1.0] } else if kind == "exhaust" { [0.0, -1.0, 0.0] } else { [0.0, if at[1] > middle { 1.0 } else { -1.0 }, 0.0] };
+            let to = if kind == "platelight" { [0.0, 0.0, -1.0] } else if matches!(kind, "overheat" | "engine") { [0.0, 0.0, 1.0] } else if kind == "exhaust" { [0.0, -1.0, 0.0] } else { [0.0, if at[1] > middle { 1.0 } else { -1.0 }, 0.0] };
             // as the meshes: a glTF's front faces +z, which is -y here
             Some(Shine { kind: kind.into(), at: [-at[0], -at[1], at[2]], to: [0.0, -to[1], to[2]], colour: None, count: 1 })
         })

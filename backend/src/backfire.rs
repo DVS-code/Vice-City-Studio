@@ -45,11 +45,13 @@ pub struct Look {
     pub colour: Option<[f32; 3]>,
     /// The flame's size against the game's (1: the same).
     pub size: f32,
+    /// How long it burns against the game's tenth of a second (1: the same).
+    pub life: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { colour: None, size: 1.0 }
+        Look { colour: None, size: 1.0, life: 1.0 }
     }
 }
 
@@ -74,6 +76,7 @@ fn put(d: &mut [u8], at: usize, v: f32) {
 /// The game's vehicle effects with the backfire as `look` has it, written where the entry goes in the mod folder `out`.
 pub fn build(reader: &Reader, game: &Path, look: &Look, out: &Path) -> Result<Value> {
     anyhow::ensure!(look.size.is_finite() && (0.1..=10.0).contains(&look.size), "the size is a factor from 0.1 to 10");
+    anyhow::ensure!(look.life.is_finite() && (0.1..=20.0).contains(&look.life), "how long it lasts is a factor from 0.1 to 20");
     let (mut d, virt) = open(reader, game)?;
     let r = sixng_core::resource::Resource { sys: d[..virt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
     let described = sixng_core::drawable::describe(&r);
@@ -83,7 +86,19 @@ pub fn build(reader: &Reader, game: &Path, look: &Look, out: &Path) -> Result<Va
         let top = c.iter().cloned().fold(0.0f32, f32::max).max(1e-3);
         [c[0] / top, c[1] / top, c[2] / top]
     });
-    let (mut sized, mut coloured, mut lit, mut whitened) = (0, 0, 0, 0);
+    let (mut sized, mut coloured, mut lit, mut whitened, mut lasting) = (0, 0, 0, 0, 0);
+    // the seconds its particles live, between two numbers; the sparks fly on as they do
+    for e in rules.emitters.iter().filter(|e| look.life != 1.0 && e.name.starts_with(PREFIX) && !e.name.contains("sparks")) {
+        for prop in e.props.iter().filter(|p| p.name == Some("ptxEmitterRule:m_particleLifeKFP")) {
+            for &at in &prop.values_at {
+                for k in 0..2 {
+                    let v = f32_at(&d, at + 4 * k) * look.life;
+                    put(&mut d, at + 4 * k, v);
+                }
+            }
+            lasting += 1;
+        }
+    }
     for p in rules.particles.iter().filter(|p| p.name.starts_with(PREFIX)) {
         if tint.is_some() && p.texture_refs.iter().any(|(at, h)| *at == FLAME_SLOT && h == FLAME) {
             let at = p.offset as usize + FLAME_SLOT as usize;
@@ -124,7 +139,7 @@ pub fn build(reader: &Reader, game: &Path, look: &Look, out: &Path) -> Result<Va
     let at = ENTRY.split('/').fold(out.to_path_buf(), |p, s| p.join(s));
     std::fs::create_dir_all(at.parent().unwrap())?;
     std::fs::write(&at, &d).with_context(|| format!("writing {}", at.display()))?;
-    Ok(json!({ "entry": ENTRY, "out": at, "sizeCurves": sized, "colourCurves": coloured, "lightColours": lit, "whiteFlames": whitened }))
+    Ok(json!({ "entry": ENTRY, "out": at, "sizeCurves": sized, "colourCurves": coloured, "lightColours": lit, "whiteFlames": whitened, "lifeCurves": lasting }))
 }
 
 /// The game's backfire pops: recordings of `core.resident/vehicles.extras.awc` that the engines are heard with. A car

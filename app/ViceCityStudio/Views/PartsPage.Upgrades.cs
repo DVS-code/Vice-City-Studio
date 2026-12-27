@@ -559,6 +559,8 @@ public sealed partial class PartsPage
         string Seat(SplitPart p) => p.On is { } on && (Lamp(p) || p.Unit == null || car.All(x => x.On != on || x.Unit == p.Unit)) ? on
             : (p.Unit == null ? null : p.Loose ? loose[p.Unit] : seats[p.Unit]) ?? p.On ?? body;
 
+        // where the game car has its engine behind, its hoods are lids over the engine, and the front's are its trunk's
+        var frontIsBoot = converted.Parts.Any(p => p.Unit == "bonnet" && p.On?.StartsWith("boot") == true);
         var taken = new HashSet<string>();
         var homes = new Dictionary<int, (string? Key, IReadOnlyList<string>? Takes)>();
         var off = new Dictionary<string, (string Key, IReadOnlyList<string> Takes)>();   // the car's own kinds that go into an option
@@ -577,7 +579,8 @@ public sealed partial class PartsPage
                 put.Add(CarOptions.KindName(u.Kind).ToLowerInvariant());
                 continue;
             }
-            var free = u.Slot == null ? null : _options.FirstOrDefault(o => o.Slot == CarOptions.SlotNamed(u.Slot) && !taken.Contains(o.Key));
+            var slot = u.Slot == "bonnet" && frontIsBoot ? "boot" : u.Slot;
+            var free = slot == null ? null : _options.FirstOrDefault(o => o.Slot == CarOptions.SlotNamed(slot) && !taken.Contains(o.Key));
             if (free != null) taken.Add(free.Key);
             if (u.Original && !mods && free != null && takes.All(k => !off.ContainsKey(k)) && car.Any(p => p.Unit != null && takes.Contains(p.Unit)))
             {

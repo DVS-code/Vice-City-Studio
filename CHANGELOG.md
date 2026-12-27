@@ -1,3 +1,37 @@
+## 0.7.2 - 2026-12-27
+
+Converted cars without white dots in their lamps, with tail lights and turn signals that show at night, a driver who sits in the cabin and hoods that open the right way, and new in the Car Tuning Shop: cams for V8s and longer flames. **Convert a car again** to get everything here for it. For the white dots, the tail lights and the exhaust's sound it is enough to open it in the Part Editor, save it and install it again.
+
+**Car Converter**
+
+- **Hoods of cars with the engine behind** open the right way: on game cars such as the Comet S2, Zorrusso or Thrax the front hood hung on the hinge of the engine lid
+- **Pop-up headlights come up**, so that they light the road. Untick **Pop-up headlights up** to keep them shut. See [Forza Horizon 6 cars](docs/07-cars.md#cars-from-forza-horizon-6)
+- **Low cars no longer stand too high over their wheels**, as the Aventador SVJ did
+- **Doors, mirrors and wings of very detailed cars no longer vanish from the side**: the car is made a little lighter instead
+- A fuel flap that was taken for an aerial is back on the car
+- An engine lid and a front trunk are called so
+- The build's notes no longer list what is missing far off
+- **The driver sits where the model has its cabin**, with the steering wheel in their hands. In cars such as the RX-7 they sat in the dashboard
+- **Tail lamps that stayed dark at night** on cars built on the Zorrusso and others that name their lamp glass another way light up
+- **Tail lights are no longer hidden by the brake light** on cars such as the 911 GT3 RS, and a rear turn signal is no longer a black ball in the lamp at night
+- **The engine is heard where the model has it**: a car with its engine in front, built on one with it behind, sounded from the back
+- **The exhaust is heard where the exhausts are**, also when you move them. The game has it in the middle of a car, or behind it, whatever the car looks like
+- **The white dots in headlights are gone**, by day and with the lights off. New headlights now have the bulb of the game's cars behind their glass, and light up as those do
+
+**Part Editor**
+
+- **Engine sound** on the **Lights and places** tab moves where the engine is heard. On a car you converted before, move it to its engine and save: the exhaust's sound goes to its exhausts then too. See [Lights](docs/06-parts.md#lights)
+
+**Car Tuning Shop**
+
+- **Cams** gives a V8 with an engine sound from Forza the choppy idle of big cams, 0 to 100%. See [Forza Horizon 6 engines](docs/09-tuning.md#forza-horizon-6-engines)
+- **Flame lasts** sets how long the backfire's flames burn, up to ten times as long
+- Changing the cams or the blow-off valve no longer fails when other mods use every spare engine: the car keeps the one it has
+
+**Mods**
+
+- A mod no longer fails to install with "is listed in the manifest but missing" after an editor took a sound out of it
+
 ## 0.7.1 - 2026-12-26
 
 The dark and yellow shade around converted cars and imported rims is gone, FiveM cars bring more of their own, objects you add to the map are really solid, and own glasses, masks and jewellery for characters. **After updating, press Redeploy in the Mod Manager**: that alone takes the shade away, also from mods you made before. For the other car fixes, open the car in the Part Editor, save it and install it again; where it says so, convert it again.

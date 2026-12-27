@@ -98,6 +98,7 @@ public sealed partial class CarTuningPage
     {
         _bfFilling = true;
         FlameSlider.Value = _bf.Size;
+        LifeSlider.Value = _bf.Life;
         var pops = _bf.Pops == null ? GameOwnPops : PopsTitle(_bf.Pops);
         if (!PopsBox.Items.Contains(pops)) PopsBox.Items.Add(pops);
         PopsBox.SelectedItem = pops;
@@ -117,7 +118,7 @@ public sealed partial class CarTuningPage
 
     private void ShowBackfire(bool sound = true)
     {
-        _room?.FlameLook(_bf.Colour, (float)_bf.Size);
+        _room?.FlameLook(_bf.Colour, (float)_bf.Size, (float)_bf.Life);
         var accent = (Application.Current.Resources["AccentFillColorDefaultBrush"] as Brush) ?? new SolidColorBrush(Colors.White);
         for (int i = 0; i < _swatches.Count; i++)
         {
@@ -125,6 +126,7 @@ public sealed partial class CarTuningPage
             _swatches[i].BorderBrush = on ? accent : new SolidColorBrush(Colors.Transparent);
         }
         FlameSlider.Header = Math.Abs(_bf.Size - 1) < 0.001 ? "Flame size: as big as the game's" : $"Flame size: {_bf.Size.ToString("0.0", CultureInfo.CurrentCulture)} times the game's";
+        LifeSlider.Header = Math.Abs(_bf.Life - 1) < 0.001 ? "Flame lasts: as long as the game's" : $"Flame lasts: {_bf.Life.ToString("0.0", CultureInfo.CurrentCulture)} times as long";
         LoudSlider.Header = _bf.Over == 0 ? "Pops volume: the game's" : $"Pops volume: {_bf.Over.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
         PopKindBox.Visibility = _bf.Pops != null ? Visibility.Visible : Visibility.Collapsed;
         BackfireReset.IsEnabled = !_bf.IsStock;
@@ -133,6 +135,8 @@ public sealed partial class CarTuningPage
     }
 
     private void FlameSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetBackfire(_bf with { Size = Math.Round(e.NewValue, 1) });
+
+    private void LifeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetBackfire(_bf with { Life = Math.Round(e.NewValue * 2) / 2 });
 
     private void PopsBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -286,6 +290,7 @@ public sealed partial class CarTuningPage
         {
             case "colour": SetBackfire(_bf with { Colour = a[3] == "-" ? null : a[3].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray() }); break;
             case "size": FlameSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
+            case "life": LifeSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
             case "pops":
                 PopsBox.SelectedItem = a[3] == "-" ? GameOwnPops : PopsTitle(a[3]);
                 if (a.Length > 4) PopKindBox.SelectedIndex = Array.IndexOf(PopKinds, a[4]);
@@ -315,7 +320,7 @@ public sealed partial class CarTuningPage
         }
         for (int i = 0; i < 600 && PopsNote.Text.StartsWith("Making"); i++) await Task.Delay(100);
         await Task.Delay(200);
-        return $"colour {(_bf.Colour == null ? "-" : string.Join(",", _bf.Colour.Select(v => v.ToString(CultureInfo.InvariantCulture))))} size {_bf.Size.ToString(CultureInfo.InvariantCulture)} " +
+        return $"colour {(_bf.Colour == null ? "-" : string.Join(",", _bf.Colour.Select(v => v.ToString(CultureInfo.InvariantCulture))))} size {_bf.Size.ToString(CultureInfo.InvariantCulture)} life {_bf.Life.ToString(CultureInfo.InvariantCulture)} " +
             $"pops {_bf.Pops ?? "-"} {_bf.Kind} {_bf.Over:+0;-0;0} dB; car {_carPops ?? "?"}, {_popSet.Count} to play; fired {_fired}; unsaved {Mod.Unsaved}; forza {PopsBox.Items.Count - 1}\n{PopsNote.Text}\nflames: {_room?.FlameNote}; wheels: {_room?.WheelNote}; at most {_room?.FlameCost:0.0} ms a frame";
     }
 #endif

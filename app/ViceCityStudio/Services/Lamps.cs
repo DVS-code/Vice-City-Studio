@@ -62,7 +62,8 @@ public sealed class VehicleLamps
         new("boot", "Trunk", false, "bootlight"),
         new("exhaust", "Exhausts", true, "exhaust") { IsPlace = true },
         new("plate", "License plates", true, "plate_") { IsPlace = true },
-        new("overheat", "Engine smoke", true, "overheat") { IsPlace = true }
+        new("overheat", "Engine smoke", true, "overheat") { IsPlace = true },
+        new("engine", "Engine sound", true, "engine") { IsPlace = true }
     };
     private static readonly Kind Other = new("other", "Other lights", false);
 
@@ -350,6 +351,9 @@ public static class LampFitting
                 var at = smoke.MinBy(s => Vector3.Distance(s.Place, spot.At))!.Place;
                 to[spot.Bone] = new(new(MathF.Abs(at.X) < 0.12f ? at.X + spot.At.X : at.X, MathF.Max(at.Y, spot.At.Y), at.Z), Quaternion.Identity, false);
             }
+        // the engine is heard from there: a Corvette's in front, whatever car it is built on
+        if (Of("engine") is { Count: > 0 } engine)
+            foreach (var spot in Own("engine")) to[spot.Bone] = new(engine[0].Place, Quaternion.Identity, false);
         return to;
     }
 }

@@ -40,7 +40,7 @@ public sealed partial class PartsPage
         }
         if (project.Shut() is { Count: > 0 } shut)
         {
-            var lids = PartNames.List(shut.Select(l => PartNames.Friendly(l).ToLowerInvariant()).ToList());
+            var lids = PartNames.List(shut.Select(l => (l is "bonnet" or "boot" ? LidName(l) : PartNames.Friendly(l)).ToLowerInvariant()).ToList());
             return new($"Not everything opens", $"The model has no parts of its own for these, so they stay shut in the game: {lids}.");
         }
         return null;

@@ -926,6 +926,30 @@ impl Options {
     }
 }
 
+/// Where a car's engine is, and is heard from: the middle of what is made of an engine's metal and paint or named so, by the size of its
+/// triangles. A model without one may tell where its engine smokes, which counts when it is clearly at one end (a ZR1's is by the windscreen).
+fn engine_of<'a>(parts: &'a [Part], look: impl Fn(&'a Part) -> &'a str, lights: &[Shine]) -> Option<[f32; 3]> {
+    let named = |p: &Part| {
+        let n = p.name.to_ascii_lowercase();
+        n.contains("engine") && !["bay", "cover", "hood", "lid", "bonnet", "light", "glass"].iter().any(|w| n.contains(w))
+    };
+    let (mut sum, mut all) = ([0f64; 3], 0f64);
+    for p in parts.iter().filter(|p| p.kind != Kind::Wheel && !matches!(p.tag, Some(Tag::Upgrade(..))) && (matches!(look(p), "enginemetal" | "enginepaint") || named(p))) {
+        for t in p.idx.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| p.pos[t[i] as usize].map(f64::from));
+            let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+            let size = ((u[1] * v[2] - u[2] * v[1]).powi(2) + (u[2] * v[0] - u[0] * v[2]).powi(2) + (u[0] * v[1] - u[1] * v[0]).powi(2)).sqrt();
+            all += size;
+            (0..3).for_each(|k| sum[k] += size * (a[k] + b[k] + c[k]) / 3.0);
+        }
+    }
+    // a bolt or two with an engine's finish is none
+    if all > 0.5 {
+        return Some([0.0, (sum[1] / all) as f32, (sum[2] / all) as f32]);
+    }
+    lights.iter().find(|l| l.kind == "overheat" && l.at[1].abs() > 0.5).map(|l| [0.0, l.at[1], l.at[2]])
+}
+
 /// When nothing of the model is named as bodywork, the light or coloured parts are, or else everything; the warning
 /// says so.
 fn guess_paint(parts: &mut [Part], warnings: &mut Vec<String>) {
@@ -1041,14 +1065,11 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
             .min_by(|x, y| (x.1[1] - mid[1]).abs().total_cmp(&(y.1[1] - mid[1]).abs()))
             .map(|x| x.0.clone());
     }
-    let one_of = |names: &[&str]| names.iter().find(|n| pieces.contains_key(**n)).map(|n| n.to_string());
-    if has(&["hood", "bonnet"]) && mid[1] > 0.0 {
-        one_of(&["bonnet", "bonnet_mesh"])
-    } else if has(&["trunk", "tailgate", "hatch", "bootlid"]) && mid[1] < 0.0 {
-        one_of(&["boot", "boot_mesh"])
-    } else {
-        None
+    if !has(&["hood", "bonnet", "trunk", "tailgate", "hatch", "bootlid"]) {
+        return None;
     }
+    // the lid at that end: `bonnet` is the engine's, which the Comet S2 and the Zorrusso have at the back, and their `boot` is in front
+    ["bonnet", "bonnet_mesh", "boot", "boot_mesh"].iter().find(|n| pieces.get(**n).is_some_and(|at| at[1] * mid[1] > 0.0)).map(|n| n.to_string())
 }
 
 /// How the file of a converted car's own wheel ends, beside its parts. The Wheel Editor knows it by that: its face is at the low end of its axle.
@@ -1084,7 +1105,8 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         }
         None => None,
     };
-    let seats = room::seats(&f.parts, seats);
+    let seats: Vec<Seat> = seats.iter().map(|s| Seat { at: [s.at[0], s.at[1] + driver.ahead, s.at[2]], ..*s }).collect();
+    let seats = room::seats(&f.parts, &seats);
     if seats.missing > 0.02 {
         // what is seen first comes first
                     f.fit.warnings.insert(0, format!("The roof is {:.0} cm too low for the people in it, and their heads show through: pick a car with a lower roof.", seats.missing * 100.0));
@@ -1109,6 +1131,11 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
         l.at = std::array::from_fn(|a| l.at[a] + l.to[a] * d);
     }
     let fitted: Vec<Part> = std::mem::take(&mut f.parts).into_iter().chain(more).collect();
+    if f.lights.iter().all(|l| l.kind != "engine")
+        && let Some(at) = engine_of(&fitted, |p| opt.finish_of(p), &f.lights)
+    {
+        f.lights.push(Shine { kind: "engine".into(), at, to: [0.0, 0.0, 1.0], colour: None, count: 1 });
+    }
     // under a hand's breadth is a seam or the edge of a trim
     let holes: Vec<holes::Hole> = holes::find(&fitted, opt).into_iter().filter(|h| h.size >= 60.0).take(12).collect();
     if let Some(h) = holes.first() {
@@ -1582,9 +1609,30 @@ mod tests {
         assert_eq!(opens(&part("door_rr", [0.8, -1.0, 0.3], [1.0, -0.2, 1.0])).as_deref(), Some("door_pside_r"));
         assert_eq!(opens(&part("Hood", [-0.8, 1.0, 0.7], [0.8, 2.0, 0.9])).as_deref(), Some("bonnet"));
         assert_eq!(opens(&part("Trunk_Lid", [-0.8, -2.0, 0.7], [0.8, -1.5, 0.9])).as_deref(), Some("boot"));
+        // a car with its engine in the back: its bonnet is there, and its boot in front
+        let turned: HashMap<String, [f32; 3]> = [("bonnet_mesh", [0.0, -1.9, 0.8]), ("boot_mesh", [0.0, 1.4, 0.7])].map(|(n, at)| (n.to_string(), at)).into();
+        assert_eq!(opens_with(&part("Hood", [-0.8, 1.0, 0.7], [0.8, 2.0, 0.9]), &turned).as_deref(), Some("boot_mesh"));
+        assert_eq!(opens_with(&part("Trunk", [-0.8, -2.0, 0.7], [0.8, -1.5, 0.9]), &turned).as_deref(), Some("bonnet_mesh"));
         // one joined mesh, or both doors in one object: nothing opens
         assert_eq!(opens(&part("Car", [-1.0, -2.2, 0.0], [1.0, 2.2, 1.4])), None);
         assert_eq!(opens(&part("Doors", [-1.0, 0.0, 0.3], [1.0, 0.8, 1.0])), None);
+    }
+
+    #[test]
+    fn the_engine_is_heard_from_where_the_model_has_it() {
+        let block = |name: &str, material: &str, y: f32| Part {
+            name: name.into(), kind: Kind::Other, material: material.into(), colour: None,
+            pos: vec![[-0.5, y - 0.5, 0.5], [0.5, y - 0.5, 0.5], [0.5, y + 0.5, 0.5], [-0.5, y + 0.5, 0.5]], nrm: vec![[0.0, 0.0, 1.0]; 4], uv: None, idx: vec![0, 1, 2, 0, 2, 3], picture: None, tag: None, opens: None,
+        };
+        let smoke = |y: f32| [Shine { kind: "overheat".into(), at: [0.1, y, 0.9], to: [0.0, 0.0, 1.0], colour: None, count: 1 }];
+        fn of(parts: &[Part], lights: &[Shine]) -> Option<[f32; 3]> {
+            engine_of(parts, |p| finish(p), lights).map(|a| a.map(|v| (v * 100.0).round() / 100.0))
+        }
+        // by its finish or by its name, and not what only covers it
+        assert_eq!(of(&[block("Body", "Enginemetal", 1.2), block("Body", "Paint", -1.0)], &smoke(-1.0)), Some([0.0, 1.2, 0.5]));
+        assert_eq!(of(&[block("V8_engine", "x", 1.4), block("engine_cover", "x", -1.0)], &[]), Some([0.0, 1.4, 0.5]));
+        assert_eq!(of(&[block("Body", "Paint", 0.0)], &smoke(-1.5)), Some([0.0, -1.5, 0.9]));
+        assert_eq!(of(&[block("Body", "Paint", 0.0)], &smoke(0.06)), None);
     }
 
     #[test]

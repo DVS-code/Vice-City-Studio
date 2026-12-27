@@ -59,6 +59,17 @@ public static partial class Forza
         else OnTheRight.TryRemove(zip, out _);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> ShutLamps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether a car's pop-up headlights stay down.</summary>
+    public static bool LampsShut(string zip) => ShutLamps.ContainsKey(zip);
+
+    public static void ShutTheLamps(string zip, bool shut)
+    {
+        if (shut) ShutLamps[zip] = true;
+        else ShutLamps.TryRemove(zip, out _);
+    }
+
     private static readonly Dictionary<string, string> Makers = new(StringComparer.OrdinalIgnoreCase)
     {
         ["343"] = "Halo", ["AC"] = "AlumiCraft", ["ACU"] = "Acura", ["AH"] = "Austin-Healey", ["ALF"] = "Alfa Romeo", ["APO"] = "Apollo", ["ARI"] = "Ariel",
@@ -245,8 +256,8 @@ public static partial class Forza
 
     private static string ReadCar(string zip)
     {
-        var keep = KeepsSide(zip);
-        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza", Mark(new FileInfo(zip)) + (keep ? "-right" : ""), Path.GetFileNameWithoutExtension(zip) + ".glb");
+        var (keep, shut) = (KeepsSide(zip), LampsShut(zip));
+        var glb = Path.Combine(App.Settings.WorkFolder, "parts", "files", "forza", Mark(new FileInfo(zip)) + (keep ? "-right" : "") + (shut ? "-shut" : ""), Path.GetFileNameWithoutExtension(zip) + ".glb");
         if (File.Exists(glb)) return glb;
         Directory.CreateDirectory(Path.GetDirectoryName(glb)!);
         var part = glb + ".part";
@@ -254,6 +265,7 @@ public static partial class Forza
         var args = new List<string> { "forza-car", zip, "--out", part };
         if (FindCars() is { } stock) args.AddRange(new[] { "--stock", stock });
         if (keep) args.Add("--keep-side");
+        if (shut) args.Add("--lamps-shut");
         var node = ToolRunner.ParseJson(Task.Run(() => ToolRunner.RunAsync(Vehicles.Core, args)).GetAwaiter().GetResult(), $"Reading {Path.GetFileName(zip)}");
         foreach (var skipped in node["skipped"]?.AsArray() ?? new()) App.Log($"forza: {Path.GetFileName(zip)}: {skipped}");
         File.Move(part, glb, overwrite: true);

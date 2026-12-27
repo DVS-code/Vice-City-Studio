@@ -48,6 +48,9 @@ kind (I6 turbo, V6 twin turbo, rotary and so on), the engine and its exhaust. Th
 - **This car's own in Forza** is there for a car you converted from Forza: its engine, air intake, exhaust at each upgrade and blow-off valve.
 - **Put it on this car too** changes the sound in the converted car's mod, so you hear it in the game after installing the mod. If the mod has
   Forza's backfire pops, **This car's own** changes them to the car's as well.
+- **Cams** gives the engine the choppy idle of a V8 with big cams: 0% is as Forza has it, 100% is the choppiest. It fades out as the revs
+  rise, about 1,400 rpm over the idle. You hear it here and in the game once the mod is saved. It is for a car with an engine sound from
+  Forza, and only V8s sound right with it.
 - The sounds stay in your copy of Forza and don't come with the app: they belong to their makers.
 
 ## Turbo
@@ -86,12 +89,13 @@ for every car, so this changes it for all of them, trucks too.
 
 1. **Flame colour**: click a colour, or the last button for any other. The first is the game's own orange.
 2. **Flame size**: how big the flame is against the game's. 2 is twice as big.
-3. **Pops**: one of Forza Horizon 6's backfire sounds (V8, I4, Rotary and others), from your copy of the game, or
+3. **Flame lasts**: how long each flame burns against the game's tenth of a second. 10 is a second.
+4. **Pops**: one of Forza Horizon 6's backfire sounds (V8, I4, Rotary and others), from your copy of the game, or
    **The game's own**.
-4. **On the cars with**: each car of the game has either bangs or crackles, or no pops. Change both, or only one kind.
-5. **Pops volume**: how much louder or quieter the pops are than the game's, up to 12 dB. It starts at +8 dB when you pick pops of Forza
+5. **On the cars with**: each car of the game has either bangs or crackles, or no pops. Change both, or only one kind.
+6. **Pops volume**: how much louder or quieter the pops are than the game's, up to 12 dB. It starts at +8 dB when you pick pops of Forza
    or the car has an engine sound of Forza, so that they are heard over the engine. For a mod saved with 0.6.5 or older, save the car again.
-6. **Save**, then **Install in game**. **Reset** puts the game's own backfire back.
+7. **Save**, then **Install in game**. **Reset** puts the game's own backfire back.
 
 ### On the dyno
 

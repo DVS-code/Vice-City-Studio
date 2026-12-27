@@ -49,9 +49,9 @@ public sealed partial class CarTuningPage
             _tuneFilling = true;
             ValveBox.ItemsSource = All("None", valves, valve);
             WhistleBox.ItemsSource = All("The game's", whistles, kept.Whistle);
-            ValveBox.IsEnabled = engine?.Engine != null;
+            ValveBox.IsEnabled = CamsSlider.IsEnabled = engine?.Engine != null;
             _tuneFilling = false;
-            (_tuneSaved, _setUp) = (kept with { Valve = valve }, of);
+            (_tuneSaved, _setUp) = (kept with { Valve = valve, Cams = engine?.Cams ?? 0 }, of);
         }
         catch (Exception ex)
         {
@@ -72,6 +72,8 @@ public sealed partial class CarTuningPage
         TurboClearCheck.IsChecked = now?.Clear == true;
         ValveBox.SelectedItem = (ValveBox.ItemsSource as List<Valve>)?.FirstOrDefault(v => v.Name == now?.Valve);
         WhistleBox.SelectedItem = (WhistleBox.ItemsSource as List<Valve>)?.FirstOrDefault(v => v.Name == now?.Whistle);
+        CamsSlider.Value = Math.Round((now?.Cams ?? 0) * 100);
+        if (now == null) CamsSlider.IsEnabled = false;
         _tuneFilling = false;
         ShowTune();
     }
@@ -80,6 +82,7 @@ public sealed partial class CarTuningPage
     {
         int db = (int)TurboSlider.Value;
         TurboSlider.Header = db == 0 ? "Turbo volume: the game's" : $"Turbo volume: {db.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
+        CamsSlider.Header = CamsSlider.Value == 0 ? "Cams: stock" : $"Cams: {CamsSlider.Value.ToString("0", CultureInfo.CurrentCulture)}% choppy idle";
         TurboReset.IsEnabled = TuneNow is { } t && (!t.Nothing || t.Valve != null);
         UpdateButtons();
     }
@@ -87,7 +90,7 @@ public sealed partial class CarTuningPage
     private void SetTune()
     {
         if (_tuneFilling || _tuneSaved is not { } saved || _setUp == null) return;
-        var tune = saved with { Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = (ValveBox.SelectedItem as Valve)?.Name, Whistle = (WhistleBox.SelectedItem as Valve)?.Name };
+        var tune = saved with { Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = (ValveBox.SelectedItem as Valve)?.Name, Whistle = (WhistleBox.SelectedItem as Valve)?.Name, Cams = CamsSlider.Value / 100 };
         if (tune == saved) _tunes.Remove(saved.Car); else _tunes[saved.Car] = tune;
         // heard at once on the dyno; another whistle, once it is saved
         if (_synth is RecordedEngine { Whistle: not null } playing) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
@@ -113,14 +116,14 @@ public sealed partial class CarTuningPage
     {
         var edits = new SoundEdits();
         edits.Load(EditMod.Folder);
-        foreach (var t in _tunes.Values) edits.Set(t with { Valve = null });
+        foreach (var t in _tunes.Values) edits.Set(t with { Valve = null, Cams = 0 });
         await edits.SaveAsync(EditMod.Folder);
         if (_tuneSaved is { } s)
         {
             var now = _tunes.GetValueOrDefault(s.Car, s);
-            if (now.Valve != s.Valve) await EngineSounds.ValveAsync(EditMod.Folder, now.Valve);
+            if (now.Valve != s.Valve || now.Cams != s.Cams) await EngineSounds.SetUpAsync(EditMod.Folder, now.Valve, now.Cams);
             edits.Load(EditMod.Folder);
-            _tuneSaved = edits.Tune(s.Car) with { Valve = now.Valve };
+            _tuneSaved = edits.Tune(s.Car) with { Valve = now.Valve, Cams = now.Cams };
         }
         _tunes.Clear();
         FillTune();
@@ -129,13 +132,14 @@ public sealed partial class CarTuningPage
     }
 
 #if DEBUG
-    /// <summary>tuning | turbo | volume | dB ; clear | on or off ; reset ; show ; state</summary>
+    /// <summary>tuning | turbo | volume | dB ; cams | percent ; clear | on or off ; reset ; show ; state</summary>
     private async Task<string> TurboTestAsync(string[] a)
     {
         for (int i = 0; i < 300 && _setUp == null; i++) await Task.Delay(100);
         switch (a.Length > 2 ? a[2] : "state")
         {
             case "volume": TurboSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
+            case "cams": CamsSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
             case "clear": TurboClearCheck.IsChecked = a[3] == "on"; break;
             case "valve": ValveBox.SelectedItem = ((List<Valve>)ValveBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;
             case "whistle": WhistleBox.SelectedItem = ((List<Valve>)WhistleBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;

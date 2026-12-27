@@ -11,12 +11,13 @@ namespace GTA6TechStudio.Services;
 /// </summary>
 /// <param name="Colour">The flame's colour (0..1 each); null: the game's orange.</param>
 /// <param name="Size">The flame's size against the game's.</param>
+/// <param name="Life">How long the flame burns against the game's tenth of a second.</param>
 /// <param name="Pops">The Forza backfire bank the pops come from (<c>V8</c>); null: the game's own.</param>
 /// <param name="Kind">Which pops: <c>both</c>, <c>bangs</c> or <c>crackles</c>.</param>
 /// <param name="Loud">How much louder than the game's the pops of every car are, in decibels. The game turns them down until the engine covers them.
 /// Null: nobody chose, so Forza's pops and a converted car's own engine make them <see cref="Usual"/>.</param>
 /// <param name="Keys">The sounds the pops changed (as the Sound Editor knows them), so they go back when the pops do.</param>
-public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, string Kind, List<string>? Keys = null, double? Loud = null)
+public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, string Kind, List<string>? Keys = null, double? Loud = null, double Life = 1)
 {
     public static readonly BackfireLook Stock = new(null, 1, null, "both");
 
@@ -24,7 +25,7 @@ public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, s
     public const double Loudest = 12, Usual = 8;
 
     public bool SameAs(BackfireLook o) =>
-        (Colour == null ? o.Colour == null : o.Colour != null && Colour.SequenceEqual(o.Colour)) && Math.Abs(Size - o.Size) < 0.001 && Pops == o.Pops && (Pops == null || Kind == o.Kind) && Loud == o.Loud;
+        (Colour == null ? o.Colour == null : o.Colour != null && Colour.SequenceEqual(o.Colour)) && Math.Abs(Size - o.Size) < 0.001 && Math.Abs(Life - o.Life) < 0.001 && Pops == o.Pops && (Pops == null || Kind == o.Kind) && Loud == o.Loud;
 
     /// <summary>The decibels the pops are louder than the game's.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public double Over => Loud ?? 0;
@@ -32,7 +33,7 @@ public sealed record BackfireLook(double[]? Colour, double Size, string? Pops, s
     [System.Text.Json.Serialization.JsonIgnore] public bool IsStock => FlameIsStock && Pops == null && Over == 0;
 
 
-    [System.Text.Json.Serialization.JsonIgnore] public bool FlameIsStock => Colour == null && Math.Abs(Size - 1) < 0.001;
+    [System.Text.Json.Serialization.JsonIgnore] public bool FlameIsStock => Colour == null && Math.Abs(Size - 1) < 0.001 && Math.Abs(Life - 1) < 0.001;
 }
 
 public static class Backfire
@@ -116,7 +117,7 @@ public static class Backfire
         }
         else
         {
-            var json = JsonSerializer.Serialize(new { colour = look.Colour, size = look.Size });
+            var json = JsonSerializer.Serialize(new { colour = look.Colour, size = look.Size, life = look.Life });
             ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, new[] { "backfire-build", "--game", App.Settings.GameFolder, "--look", json, "--out", folder }), "Writing the backfire's flame");
         }
         var keys = was.Keys ?? new();

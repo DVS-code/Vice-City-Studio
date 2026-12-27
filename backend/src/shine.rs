@@ -335,6 +335,7 @@ pub fn gta_lamp(bone: &str) -> Option<&'static str> {
         "platelight" => "platelight",
         "exhaust" if b["exhaust".len()..].trim_start_matches('_').bytes().all(|c| c.is_ascii_digit()) => "exhaust",
         "overheat" => "overheat",
+        "engine" if b == "engine" => "engine",
         _ => return None,
     })
 }

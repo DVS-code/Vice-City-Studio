@@ -77,7 +77,7 @@ public sealed partial class PartsPage
     }
 
     /// <summary>The bone of the lamp that a piece belongs to: its glass and what shines behind it.</summary>
-    private static string LampBoneOf(PartState p) => p.Bone.EndsWith("_glass", StringComparison.OrdinalIgnoreCase) ? p.Bone[..^6] : p.Bone;
+    private static string LampBoneOf(PartState p) => p.Bone.EndsWith("_glass", StringComparison.OrdinalIgnoreCase) ? p.Bone[..^6] : p.Bone.Replace("_glass_", "_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>How a piece of a lamp that is on looks, or null.</summary>
     private SDX.Color4? LitFace(PartState p)

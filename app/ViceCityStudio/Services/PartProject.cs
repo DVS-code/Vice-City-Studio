@@ -163,7 +163,7 @@ public sealed class PartProject
         Parts = pieces.Select(p => new PartState { Id = _nextId++, Bone = p, Label = PartNames.Friendly(p) })
             .Concat((lights ?? Array.Empty<SceneLight>()).Select(l => new PartState
             {
-                Id = _nextId++, Bone = l.Bone, Label = PartNames.Friendly(l.Bone), Light = true, Fit = Matrix4x4.CreateTranslation(l.At[0], l.At[1], l.At[2])
+                Id = _nextId++, Bone = l.Bone, Label = l.Bone == "engine" ? "Engine sound" : PartNames.Friendly(l.Bone), Light = true, Fit = Matrix4x4.CreateTranslation(l.At[0], l.At[1], l.At[2])
             })).Concat((options ?? Array.Empty<CarOption>()).SelectMany(o => o.Models.Select(m => (o.Label, Model: m))).DistinctBy(m => m.Model.Name).Select(m => new PartState
             {
                 Id = _nextId++, Bone = m.Model.Name, Option = m.Model.Name, Label = m.Label, Fit = m.Model.Place
@@ -465,7 +465,8 @@ public sealed class PartProject
             }).ToArray()),
             ["empty"] = new JsonArray(empty.Select(x => (JsonNode)x).ToArray()),
             ["clean"] = Clean,
-            ["seats"] = SeatsDown
+            ["seats"] = SeatsDown,
+            ["ahead"] = DriverAhead
         };
     }
 
@@ -527,7 +528,7 @@ public sealed class PartProject
     /// <summary><c>AddOn</c>: the model name of the new car the mod makes of the vehicle (it then stays as it is), or null.</summary>
     /// <param name="Forza">what the Forza car it was converted from had changed, and the upgrades it came with (backend/src/forza_parts.rs)</param>
     /// <param name="Clean">the new parts' paint takes no wear and is of one colour (<see cref="Clean"/>)</param>
-    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null, string? Shine = null, string? Coat = null, string? Cabin = null);
+    private sealed record Saved(string Vehicle, string? Paint, PartState[] Parts, string? AddOn = null, JsonNode? Forza = null, bool Clean = false, string? Title = null, float SeatsDown = 0, string? Colour = null, string? Shine = null, string? Coat = null, string? Cabin = null, float DriverAhead = 0);
 
     /// <summary>The new parts' paint stays clean and of one colour: no rust, dirt or mud where the game car has them, and no
     /// panel (bonnet, door, bumper) that the game paints another colour. Mods saved before it was there have it off.</summary>
@@ -536,9 +537,12 @@ public sealed class PartProject
     /// <summary>How far a converted car's seats are below the game car's, metres, for the people in them to fit under its roof.</summary>
     public float SeatsDown { get; set; }
 
-    /// <summary>A saved mod's <see cref="SeatsDown"/>.</summary>
-    public static float SeatsOf(string path) =>
-        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")).SeatsDown;
+    /// <summary>How far a converted car's driver sits ahead of where the game car's does, metres, with the front seats, the steering wheel and the pedals.</summary>
+    public float DriverAhead { get; set; }
+
+    /// <summary>A saved mod's <see cref="SeatsDown"/> and <see cref="DriverAhead"/>.</summary>
+    public static (float Down, float Ahead) SeatsOf(string path) =>
+        (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path), Options) ?? throw new InvalidDataException("It is empty.")) is var s ? (s.SeatsDown, s.DriverAhead) : default;
 
     /// <summary>The colour the game paints every one of the vehicle in (RRGGBB as on the screen, <see cref="VehiclePaint"/>), or null for its own.</summary>
     public string? Colour { get; set; }
@@ -615,7 +619,7 @@ public sealed class PartProject
         var forza = Forza?.DeepClone();
         foreach (var u in forza?["upgrades"]?.AsArray() ?? new())
             if (u?["n"]?.ToString() is { } n) u["fitted"] = Parts.FirstOrDefault(p => p.Set == n) is { } p ? p.IsSpare ? null : p.Option ?? "on the car" : null;
-        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour, Colour == null ? null : Shine, Coat, Cabin);
+        var saved = new Saved(Vehicle, paint, Parts.Where(p => p.IsChanged).Select(Keep).ToArray(), addOn, forza, Clean, Title, SeatsDown, Colour, Colour == null ? null : Shine, Coat, Cabin, DriverAhead);
         File.WriteAllText(path, JsonSerializer.Serialize(saved, Options));
     }
 

@@ -696,7 +696,19 @@ struct Shape {
 
 type Shapes = BTreeMap<(String, &'static str), Shape>;
 
+fn area(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+    let (u, v): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]].iter().map(|x| x * x).sum::<f32>().sqrt() / 2.0
+}
+
 impl Shape {
+    /// How broad it would be, laid out flat along its length: centimetres for a rod, more for a panel.
+    fn breadth(&self) -> f32 {
+        let Some((lo, hi)) = bbox(self.pos.iter()) else { return 0.0 };
+        let long = (0..3).map(|k| hi[k] - lo[k]).fold(1e-6, f32::max);
+        self.idx.chunks_exact(3).map(|t| area(self.pos[t[0] as usize], self.pos[t[1] as usize], self.pos[t[2] as usize])).sum::<f32>() / long
+    }
+
     /// As it would be on the other side of the car.
     fn mirror(&mut self) {
         self.pos.iter_mut().chain(&mut self.nrm).for_each(|v| v[0] = -v[0]);
@@ -951,13 +963,19 @@ impl Model {
 /// this in the game.
 const UPGRADE: usize = 100_000;
 const KIT: usize = 400_000;
+/// The most that can lie between the tyres and the arches over them.
+const UNDER_ARCH: f32 = 0.08;
+/// How high a car is at the most that has its wheels right under its arches.
+const LOW_CAR: f32 = 1.26;
+/// A headlight on a bone of its own that faces this many degrees up or down is a pop-up one, shut.
+const POPPED: f32 = 20.0;
 /// How much of the car's length an upgrade is of, from where on it is no hood, bumper or spoiler but a body.
 const WHOLE_CAR: f32 = 0.66;
 
 /// A Forza car's zip as a glTF: the car as it is sold, and each of its upgrades beside it (forza_parts.rs). `stock`: the game's own
 /// zip of the car, or the folder it is in, to tell what a modified car has otherwise. A car with its wheel on the right gets
-/// its cabin mirrored, as the game has only cars with it on the left, unless `keep_side`.
-pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Result<Value> {
+/// its cabin mirrored, as the game has only cars with it on the left, unless `keep_side`. Pop-up headlights come up, unless `lamps_shut`.
+pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool, lamps_shut: bool) -> Result<Value> {
     let mut car = Car::open(path)?;
     let ids = car.scene.stock();
     let cars_in = stock.and_then(|s| if s.is_dir() { Some(s.to_owned()) } else { s.parent().map(Path::to_owned) });
@@ -999,6 +1017,24 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
             tag => (tag, v),
         })
         .collect();
+    // pop-up lamps are shut in the files: they come up, as nothing would shine otherwise. Those of an upgrade are looked at by themselves
+    let upgrade_of = |tag: &Option<Tag>| if let Some(Tag::Upgrade(n, _)) = tag { Some(*n) } else { None };
+    let mut lids: HashMap<Option<usize>, HashMap<String, Facing>> = HashMap::new();
+    for (tag, v) in &all {
+        let m = &if v.original { original.as_ref().unwrap() } else { &car }.scene.models[v.shown.model];
+        let assembly = m.assembly.to_lowercase();
+        let Some(entry) = forza_parts::file_of(&m.path).filter(|_| assembly == "primarylights") else { continue };
+        let Ok(bytes) = (if v.original { original.as_mut().unwrap() } else { &mut car }).read(&entry) else { continue };
+        let m = &if v.original { original.as_ref().unwrap() } else { &car }.scene.models[v.shown.model];
+        // what can't be read is told of below
+        let _ = facing(&bytes, m, v.shown.level, &assembly, lids.entry(upgrade_of(tag)).or_default());
+    }
+    let none = HashMap::new();
+    let raised: HashMap<Option<usize>, HashMap<String, Mat4>> =
+        lids.iter().filter(|_| !lamps_shut).map(|(n, l)| (*n, l.iter().filter_map(|(b, f)| Some((b.clone(), f.turn()?))).collect())).collect();
+    if lids.get(&None).is_some_and(|l| l.values().any(|f| f.turn().is_some())) {
+        told["popUps"] = json!(if lamps_shut { "shut" } else { "up" });
+    }
     for (tag, v) in &all {
         let from = if v.original { original.as_ref().unwrap() } else { &car };
         let m = &from.scene.models[v.shown.model];
@@ -1053,7 +1089,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         } else {
             sets.entry(tag.clone()).or_default()
         };
-        if let Err(e) = add(&read[&key], m, v.shown.level, &assembly, forza_parts::plain(&m.path).contains("/interior/"), livery, to, &mut pictures) {
+        if let Err(e) = add(&read[&key], m, v.shown.level, &assembly, forza_parts::plain(&m.path).contains("/interior/"), livery, raised.get(&upgrade_of(tag)).unwrap_or(&none), to, &mut pictures) {
             skipped.push(format!("{short}: {e:#}"));
         }
     }
@@ -1163,20 +1199,22 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
         }
     }
 
+    // how far over a wheel's middle the car's side begins
+    let above = |sets: &BTreeMap<Option<Tag>, Shapes>, c: [f32; 4]| {
+        sets.iter()
+            .filter(|s| worn(s.0))
+            .flat_map(|s| s.1)
+            .filter(|((_, look), _)| matches!(*look, "Paint" | "Carbon" | "Plastic"))
+            .flat_map(|(_, s)| s.pos.iter())
+            .filter(|p| p[0] * c[0] > 0.0 && p[0].abs() > c[0].abs() - 0.08 && (p[2] - c[2]).abs() < 0.07 && p[1] - c[1] > 0.22)
+            .map(|p| p[1] - c[1])
+            .fold(f32::MAX, f32::min)
+    };
     // the wheels: the rim as wide and high as the arch above it asks for, with a tyre around it
     let mut radii: Vec<f32> = wheels
         .values()
         .map(|(m, _)| {
-            let c = m[3];
-            let arch = sets
-                .iter()
-                .filter(|s| worn(s.0))
-                .flat_map(|s| s.1)
-                .filter(|((_, look), _)| matches!(*look, "Paint" | "Carbon" | "Plastic"))
-                .flat_map(|(_, s)| s.pos.iter())
-                .filter(|p| p[0] * c[0] > 0.0 && p[0].abs() > c[0].abs() - 0.08 && (p[2] - c[2]).abs() < 0.07 && p[1] - c[1] > 0.22)
-                .map(|p| p[1] - c[1])
-                .fold(f32::MAX, f32::min);
+            let arch = above(&sets, m[3]);
             if arch < 1.0 { (arch * 0.9).clamp(0.27, 0.5) } else { 0.33 }
         })
         .collect();
@@ -1205,6 +1243,15 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
     let at = |f: fn(f32, f32) -> f32, from: f32| wheels.values().map(|(m, _)| m[3][2]).fold(from, f);
     let base = at(f32::max, f32::MIN) - at(f32::min, f32::MAX);
     radius = radius.map(|r| if base > 1.0 && r > 0.15 * base { 0.13 * base } else { r });
+    // a sports car's wheels that still hang far under all their arches go up into them, all by as much (the Aventador SVJ stood 9 cm too
+    // high); trucks and rally cars are meant to stand so
+    let gap = wheels.values().map(|(m, _)| above(&sets, m[3])).map(|a| if a < 1.0 { a } else { 0.0 }).fold(f32::MAX, f32::min) - radius.unwrap_or(1.0);
+    let roof = sets.iter().filter(|s| worn(s.0)).flat_map(|s| s.1).filter(|((_, look), _)| *look == "Paint").flat_map(|(_, s)| s.pos.iter()).map(|p| p[1]).fold(f32::MIN, f32::max);
+    let ground = wheels.values().map(|(m, _)| m[3][1]).sum::<f32>() / wheels.len().max(1) as f32 + gap - 0.03 - radius.unwrap_or(0.0);
+    if !wheels.is_empty() && gap > UNDER_ARCH && roof - ground < LOW_CAR {
+        wheels.values_mut().for_each(|(m, _)| m[3][1] += gap - 0.03);
+        told["wheelsUp"] = json!(gap - 0.03);
+    }
     let shapes = sets.entry(None).or_default();
     for (at, (matrix, entry)) in &wheels {
         let (radius, width) = (radius.unwrap(), 0.24);
@@ -1253,6 +1300,16 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool) -> Re
     };
     // and what else goes to a place of it: the exhausts' fumes, the number plates
     let mut lights = lights;
+    // what shines in a lamp that came up came up with it
+    let up = |f: &Facing| Some((f.mid.0.map(|v| v / f.mid.1.max(1e-9)), f.turn()?));
+    let lifted: Vec<([f32; 3], Mat4)> = lids.get(&None).filter(|_| !lamps_shut).into_iter().flat_map(|l| l.values()).filter_map(up).collect();
+    for l in lights.iter_mut().filter(|l| matches!(l.kind.as_str(), "headlight" | "highbeam" | "drlight")) {
+        let at = [-l.at[0], l.at[2], -l.at[1]];
+        let far = |to: &[f32; 3]| (0..3).map(|k| (at[k] - to[k]).powi(2)).sum::<f32>().sqrt();
+        if let Some((mid, m)) = lifted.iter().filter(|x| far(&x.0) < 0.25).min_by(|a, b| far(&a.0).total_cmp(&far(&b.0))) {
+            l.at = turn(&apply(m, *mid));
+        }
+    }
     if car.has("locators.xml") {
         match car.read("locators.xml") {
             Ok(b) => lights.extend(crate::shine::forza_places(&String::from_utf8_lossy(&b))),
@@ -1319,7 +1376,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 fn whole(bytes: &[u8], level: u16) -> Result<(Vec<[f32; 3]>, Vec<u32>)> {
     let model = Model { part: 0, upgrades: None, path: String::new(), matrix: crate::car_convert::IDENTITY, detail: level, assembly: "body".into(), bone: String::new(), ao: Vec::new(), materials: Vec::new() };
     let mut shapes = Shapes::default();
-    add(bytes, &model, level, "body", false, false, &mut shapes, &mut Vec::new())?;
+    add(bytes, &model, level, "body", false, false, &HashMap::new(), &mut shapes, &mut Vec::new())?;
     let (mut pos, mut idx) = (Vec::new(), Vec::new());
     for s in shapes.into_values() {
         let base = pos.len() as u32;
@@ -1341,9 +1398,70 @@ fn off_the_car(mid: [f32; 3]) -> bool {
     mid[0].abs() > 4.0 || !(-1.5..5.0).contains(&mid[1])
 }
 
-/// Adds one model's meshes to the shapes of the parts they move with.
+/// Which way the lamps on one bone face: of what shines and of the glass over it, the sums of the normals (up, ahead); and the bone's place.
+#[derive(Default)]
+struct Facing {
+    lit: [f32; 2],
+    glass: [f32; 2],
+    at: [f32; 3],
+    /// the sum of its triangles' middles by their sizes, and of the sizes
+    mid: ([f32; 3], f32),
+}
+
+impl Facing {
+    /// How far a lamp has to turn up to face ahead, in degrees. None: it does.
+    fn shut(&self) -> Option<f32> {
+        let [up, ahead] = if self.lit != [0.0; 2] { self.lit } else { self.glass };
+        Some((-up).atan2(ahead).to_degrees()).filter(|a| a.abs() > POPPED && up.hypot(ahead) > 1e-6)
+    }
+
+    /// The turn about its bone, across the car, that makes it face ahead.
+    fn turn(&self) -> Option<Mat4> {
+        let (s, c) = self.shut()?.to_radians().sin_cos();
+        let [_, y, z] = self.at;
+        Some([[1.0, 0.0, 0.0, 0.0], [0.0, c, -s, 0.0], [0.0, s, c, 0.0], [0.0, y - c * y - s * z, z + s * y - c * z, 1.0]])
+    }
+}
+
+/// Notes which way the lamps of a model face that hang on a headlight's own bone, as pop-up lamps do.
+fn facing(bytes: &[u8], model: &Model, level: u16, assembly: &str, found: &mut HashMap<String, Facing>) -> Result<()> {
+    let blobs = bundle(bytes)?;
+    let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
+    let materials = templates(&blobs);
+    for blob in blobs.iter().filter(|b| &b.tag == b"Mesh") {
+        let mesh = Mesh::read(blob)?;
+        let Some(bone) = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i)).filter(|b| on_a_lid(&b.0)) else { continue };
+        let Some(made_of) = materials.get(&mesh.material) else { continue };
+        if mesh.detail & level == 0 || mesh.indices < 3 || mesh.nothing() || look(made_of, mesh.bucket, false, assembly, true, false, &model.path) != Some("Headlight") {
+            continue;
+        }
+        let m = mul(&model.matrix, &bone.2);
+        let shape = triangles(&mesh, &blobs)?;
+        let f = found.entry(bone.0.to_lowercase()).or_default();
+        f.at = apply(&m, [0.0; 3]);
+        let to = if made_of.starts_with("lamp/") { &mut f.lit } else { &mut f.glass };
+        for t in shape.idx.chunks_exact(3) {
+            let c = [0, 1, 2].map(|k| shape.pos[t[k] as usize]);
+            let (size, n) = (area(c[0], c[1], c[2]), shape.nrm[t[0] as usize]);
+            let mid = apply(&m, std::array::from_fn(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.0));
+            f.mid.0.iter_mut().zip(mid).for_each(|(sum, v)| *sum += size * v);
+            f.mid.1 += size;
+            for (sum, k) in to.iter_mut().zip([1, 2]) {
+                *sum += size * (0..3).map(|j| n[j] * m[j][k]).sum::<f32>();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a bone is one that a headlight comes up with.
+fn on_a_lid(bone: &str) -> bool {
+    bone.to_lowercase().contains("headlight")
+}
+
+/// Adds one model's meshes to the shapes of the parts they move with; what hangs on a bone of `raised` is turned by its matrix.
 #[allow(clippy::too_many_arguments)]
-fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, shapes: &mut Shapes, pictures: &mut Vec<prints::Print>) -> Result<()> {
+fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, livery: bool, raised: &HashMap<String, Mat4>, shapes: &mut Shapes, pictures: &mut Vec<prints::Print>) -> Result<()> {
     let blobs = bundle(bytes)?;
     let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(skeleton).transpose()?.unwrap_or_default();
     let materials = templates(&blobs);
@@ -1356,15 +1474,18 @@ fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, li
             continue;
         }
         let bone = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i));
-        let m = mul(&model.matrix, bone.map_or(&IDENTITY, |b| &b.2));
+        let mut m = mul(&model.matrix, bone.map_or(&IDENTITY, |b| &b.2));
+        if let Some(up) = bone.and_then(|b| raised.get(&b.0.to_lowercase())) {
+            m = mul(up, &m);
+        }
         let shape = triangles(mesh, &blobs)?;
         let Some(bx) = bbox(shape.pos.iter()) else { continue };
         let mid = apply(&m, std::array::from_fn(|k| (bx.0[k] + bx.1[k]) / 2.0));
         if off_the_car(mid) {
             continue;
         }
-        // a whip aerial: the car's height would be its
-        if model.path.to_lowercase().contains("antenna") && (bx.1[1] - bx.0[1]) > 0.15 {
+        // a whip aerial: the car's height would be its. The flap over the fuel cap can be in the same file (the M5 CS)
+        if model.path.to_lowercase().contains("antenna") && (bx.1[1] - bx.0[1]) > 0.15 && shape.breadth() < 0.07 {
             continue;
         }
         let Some(look) = look(made_of, mesh.bucket, inside, assembly, mid[2] > 0.0, livery, &model.path) else { continue };
@@ -1910,5 +2031,99 @@ mod tests {
         for (t, m) in by {
             println!("{t}: {}", m.iter().take(8).map(|(n, (c, p))| format!("{n} x{c} [{p}]")).collect::<Vec<_>>().join(", "));
         }
+    }
+
+    /// Only looks: the meshes of a car as it is sold (`VCS_ZIP`), those whose model or bone has `VCS_NAME` in it: what each is made of and
+    /// taken for, the bones it hangs on, where it is, and the way its faces look on the whole.
+    #[test]
+    #[ignore]
+    fn meshes_of_a_car() {
+        let mut car = Car::open(Path::new(&std::env::var("VCS_ZIP").unwrap())).unwrap();
+        let named = std::env::var("VCS_NAME").unwrap_or_default().to_lowercase();
+        let ids = car.scene.stock();
+        for s in car.scene.shown(&ids) {
+            let m = &car.scene.models[s.model];
+            let (path, assembly, matrix) = (m.path.to_lowercase(), m.assembly.to_lowercase(), m.matrix);
+            let Some(entry) = forza_parts::file_of(&m.path) else { continue };
+            let Ok(bytes) = car.read(&entry) else {
+                println!("{path}: not in the zip");
+                continue;
+            };
+            let blobs = bundle(&bytes).unwrap();
+            let bones = blobs.iter().find(|b| &b.tag == b"Skel").map(|b| skeleton(b).unwrap()).unwrap_or_default();
+            let made = templates(&blobs);
+            for b in blobs.iter().filter(|b| &b.tag == b"Mesh") {
+                let mesh = Mesh::read(b).unwrap();
+                let bone = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i));
+                let mut on = Vec::new();
+                let mut at = bone;
+                while let Some((n, up, _)) = at {
+                    on.push(n.clone());
+                    at = usize::try_from(*up).ok().and_then(|p| bones.get(p)).filter(|_| on.len() < 9);
+                }
+                if !path.contains(&named) && !on.iter().any(|n| n.to_lowercase().contains(&named)) || mesh.detail & s.level == 0 || mesh.indices < 3 {
+                    continue;
+                }
+                let place = mul(&matrix, bone.map_or(&IDENTITY, |b| &b.2));
+                let shape = triangles(&mesh, &blobs).unwrap();
+                let pos: Vec<[f32; 3]> = shape.pos.iter().map(|p| apply(&place, *p)).collect();
+                let Some((lo, hi)) = bbox(pos.iter()) else { continue };
+                let mut way = [0.0f32; 3];
+                for n in &shape.nrm {
+                    (0..3).for_each(|k| way[k] += (0..3).map(|j| n[j] * place[j][k]).sum::<f32>() / shape.nrm.len() as f32);
+                }
+                let t = made.get(&mesh.material).cloned().unwrap_or_default();
+                let to = look(&t, mesh.bucket, path.contains("/interior/"), &assembly, lo[2] + hi[2] > 0.0, path.contains("livery"), &path);
+                println!("{assembly} {} | {t}:{} -> {to:?} | {} tris | {on:?} at {:.3?} | {lo:.2?} {hi:.2?} | {way:.2?}", path.rsplit(['/', '\\']).next().unwrap(), mesh.bucket, mesh.indices / 3, bone.map(|b| apply(&mul(&matrix, &b.2), [0.0; 3])));
+            }
+        }
+    }
+
+    /// Only looks: the lamps of every car in `VCS_CARS` that hang on a bone of their own, with the way they face shut (up, ahead) and where
+    /// that bone is.
+    #[test]
+    #[ignore]
+    fn lamps_on_bones() {
+        use rayon::prelude::*;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("VCS_CARS").unwrap()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))).collect();
+        files.sort();
+        files.par_iter().for_each(|f| {
+            let Ok(mut car) = Car::open(f) else { return };
+            let ids = car.scene.stock();
+            let mut by: BTreeMap<(String, bool), ([f32; 3], f32, [f32; 3])> = BTreeMap::new();
+            let shown: Vec<(usize, u16)> = car.scene.shown(&ids).iter().map(|s| (s.model, s.level)).collect();
+            for (k, level) in shown {
+                let (path, assembly, matrix) = (car.scene.models[k].path.to_lowercase(), car.scene.models[k].assembly.to_lowercase(), car.scene.models[k].matrix);
+                if assembly != "primarylights" {
+                    continue;
+                }
+                let Some(bytes) = forza_parts::file_of(&car.scene.models[k].path).and_then(|e| car.read(&e).ok()) else { continue };
+                let Ok(blobs) = bundle(&bytes) else { continue };
+                let bones = blobs.iter().find(|b| &b.tag == b"Skel").and_then(|b| skeleton(b).ok()).unwrap_or_default();
+                let made = templates(&blobs);
+                for b in blobs.iter().filter(|b| &b.tag == b"Mesh") {
+                    let Ok(mesh) = Mesh::read(b) else { continue };
+                    let Some(bone) = usize::try_from(mesh.bone).ok().and_then(|i| bones.get(i)).filter(|b| !b.0.to_lowercase().contains("root")) else { continue };
+                    let Some(t) = made.get(&mesh.material) else { continue };
+                    if mesh.detail & level == 0 || mesh.indices < 3 || look(t, mesh.bucket, false, &assembly, true, false, &path) != Some("Headlight") {
+                        continue;
+                    }
+                    let place = mul(&matrix, &bone.2);
+                    let Ok(s) = triangles(&mesh, &blobs) else { continue };
+                    let e = by.entry((bone.0.clone(), t.starts_with("lamp/"))).or_default();
+                    for t in s.idx.chunks_exact(3) {
+                        let [a, b, c] = [0, 1, 2].map(|k| apply(&place, s.pos[t[k] as usize]));
+                        let area = area(a, b, c);
+                        let n: [f32; 3] = std::array::from_fn(|k| (0..3).map(|j| s.nrm[t[0] as usize][j] * place[j][k]).sum());
+                        (0..3).for_each(|k| e.0[k] += area * n[k]);
+                        e.1 += area;
+                    }
+                    e.2 = apply(&place, [0.0; 3]);
+                }
+            }
+            for ((bone, lit), (n, area, at)) in by.iter().filter(|x| !x.0.0.to_lowercase().ends_with('r')) {
+                println!("POP {} {bone} {} | up {:.2} ahead {:.2} | {:.0} deg | at {at:.2?}", f.file_stem().unwrap().to_string_lossy(), if *lit { "lit" } else { "glass" }, n[1] / area, n[2] / area, n[1].atan2(n[2]).to_degrees());
+            }
+        });
     }
 }

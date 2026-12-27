@@ -21,7 +21,9 @@ pub struct Steering {
 #[derive(Serialize, Default, Clone, Debug)]
 pub struct Driver {
     pub seats: f32,
-    /// how far the steering wheel went, metres; null when the model has none that is known as one
+    /// how far the driver goes forward, with what they sit on, hold and step on
+    pub ahead: f32,
+    /// how far the steering wheel was from the donor's, metres; null when the model has none that is known as one
     pub steering: Option<f32>,
 }
 
@@ -100,6 +102,8 @@ pub fn back<'a>(seat: V3, triangles: impl Iterator<Item = [&'a V3; 3]>) -> Optio
 /// How far a model's steering wheel may be from the donor's, and lean from it: more, and it isn't one or was read wrong.
 const REACH: f32 = 0.3;
 const LEAN: f32 = 0.75;
+/// Cabins that differ by less along the car are left as they are.
+const NEAR: f32 = 0.02;
 /// The seats go no further than this.
 const SLIDE: (f32, f32) = (-0.2, 0.1);
 
@@ -109,28 +113,41 @@ fn named(p: &Part, what: &str) -> bool {
     })
 }
 
-/// Puts the model's steering wheel where the donor's is, to turn with it, and its front seats behind the driver's back.
-/// `seat`: the driver's, with the place of the donor's own back rest.
+/// Puts the model's steering wheel on the donor's bone, to turn with it, and its front seats behind the driver's back. How far along the
+/// car the two cabins differ is what the driver goes (`ahead`), and the donor's bones with them: a wheel moved into the dashboard of the
+/// RX-7 is none. `seat`: the driver's, with the place of the donor's own back rest.
 pub(super) fn fit(parts: &mut [Part], steering: Option<&Steering>, seat: Option<(V3, f32)>) -> Driver {
     let mut told = Driver::default();
-    if let Some((at, own)) = seat {
-        let is = |p: &Part| named(p, "seatfront");
+    let ours = |p: &Part| named(p, "steeringwheel");
+    let own: Vec<V3> = parts.iter().filter(|p| ours(p)).flat_map(|p| p.pos.iter().copied()).collect();
+    let rings = steering.and_then(|s| {
+        let axle = [s.world[1][0], s.world[1][1], s.world[1][2]];
+        let to = ring(&s.corners, axle).filter(|r| (0.12..0.3).contains(&r.2)).unwrap_or(([s.world[3][0], s.world[3][1], s.world[3][2]], normalize(axle), 0.0));
+        let (c, n, r) = ring(&own, to.1)?;
+        let way = dot(sub(to.0, c), sub(to.0, c)).sqrt();
+        ((0.1..0.35).contains(&r) && way <= REACH && dot(n, to.1) >= LEAN).then_some((s, to, c, n, r, way))
+    });
+    let is = |p: &Part| named(p, "seatfront");
+    // where the model's own back rest is, looked for from over a seat that is so far ahead
+    let rest = |parts: &[Part], ahead: f32| {
+        let (at, own) = seat?;
         let tris = parts.iter().filter(|p| is(p)).flat_map(|p| p.idx.chunks_exact(3).map(|t| [&p.pos[t[0] as usize], &p.pos[t[1] as usize], &p.pos[t[2] as usize]]));
-        if let Some(by) = back(at, tris).map(|y| own - y).filter(|by| by.abs() > 0.015) {
-            told.seats = by.clamp(SLIDE.0, SLIDE.1);
-            parts.iter_mut().filter(|p| is(p)).flat_map(|p| &mut p.pos).for_each(|v| v[1] += told.seats);
-        }
+        back([at[0], at[1] + ahead, at[2]], tris).map(|y| own + ahead - y)
+    };
+    let far = match &rings {
+        Some((_, to, c, ..)) => c[1] - to.0[1],
+        None => rest(parts, 0.0).map_or(0.0, |by| -by),
+    };
+    if far.abs() > NEAR {
+        told.ahead = far.clamp(-REACH, REACH);
     }
-    let Some(s) = steering else { return told };
-    let is = |p: &Part| named(p, "steeringwheel");
-    let own: Vec<V3> = parts.iter().filter(|p| is(p)).flat_map(|p| p.pos.iter().copied()).collect();
-    let axle = [s.world[1][0], s.world[1][1], s.world[1][2]];
-    let to = ring(&s.corners, axle).filter(|r| (0.12..0.3).contains(&r.2)).unwrap_or(([s.world[3][0], s.world[3][1], s.world[3][2]], normalize(axle), 0.0));
-    let Some((c, n, r)) = ring(&own, to.1) else { return told };
-    let way = dot(sub(to.0, c), sub(to.0, c)).sqrt();
-    if !(0.1..0.35).contains(&r) || way > REACH || dot(n, to.1) < LEAN {
-        return told;
+    if let Some(by) = rest(parts, told.ahead).filter(|by| by.abs() > 0.015) {
+        told.seats = by.clamp(SLIDE.0, SLIDE.1);
+        parts.iter_mut().filter(|p| is(p)).flat_map(|p| &mut p.pos).for_each(|v| v[1] += told.seats);
     }
+    let Some((s, mut to, c, n, r, way)) = rings else { return told };
+    to.0[1] += told.ahead;
+    let is = ours;
     // the turn from the one axle to the other, about what stands on both
     let (k, cos) = (cross(n, to.1), dot(n, to.1));
     let turn = |v: V3| -> V3 {
@@ -187,7 +204,7 @@ pub(super) fn wheel(parts: &[Part], wheels: &[Wheel; 4]) -> Option<Vec<Group>> {
 }
 
 pub(super) fn told(d: &Driver, wheel: Option<&std::path::Path>) -> Value {
-    json!({ "seats": d.seats, "steering": d.steering, "wheel": wheel })
+    json!({ "seats": d.seats, "ahead": d.ahead, "steering": d.steering, "wheel": wheel })
 }
 
 #[cfg(test)]
@@ -217,7 +234,9 @@ mod tests {
         let was = parts[1].pos.clone();
         let told = fit(&mut parts, Some(&donor), None);
         assert!((told.steering.unwrap() - 0.115).abs() < 0.01, "{told:?}");
-        let off = parts[0].pos[..64].iter().zip(&theirs).map(|(a, b)| dot(sub(*a, *b), sub(*a, *b)).sqrt()).fold(0.0, f32::max);
+        // across and up it goes to the donor's, along the car the driver comes to it
+        assert!((told.ahead + 0.09).abs() < 0.005, "{told:?}");
+        let off = parts[0].pos[..64].iter().zip(&theirs).map(|(a, b)| [a[0], a[1] - told.ahead, a[2]].iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
         assert!(off < 0.004, "{off}");
         assert_eq!((parts[0].opens.as_deref(), parts[1].opens.is_none(), &parts[1].pos), (Some("steeringwheel"), true, &was));
         // one that is somewhere else stays there
@@ -232,8 +251,15 @@ mod tests {
         let idx = vec![0, 1, 2, 0, 2, 3];
         let (seat, own) = ([-0.4, 0.0, 0.3], -0.12);
         let mut parts = vec![part("SeatFront | | |", Kind::Other, rest(-0.02), idx.clone()), part("Body | | |", Kind::Other, rest(0.05), idx.clone())];
-        assert!((fit(&mut parts, None, Some((seat, own))).seats + 0.1).abs() < 1e-4);
-        assert!((parts[0].pos[0][1] - own).abs() < 1e-4 && parts[1].pos[0][1] == 0.05);
+        // without a steering wheel to go by the driver goes to the seat
+        let told = fit(&mut parts, None, Some((seat, own)));
+        assert!((told.ahead - 0.1).abs() < 1e-4 && told.seats == 0.0 && parts[0].pos[0][1] == -0.02 && parts[1].pos[0][1] == 0.05, "{told:?}");
+        // with one the seat goes behind the driver
+        let (ring, _) = steering([-0.36, 0.5, 0.2], 0.18, 0.43);
+        let donor = Steering { piece: "steeringwheel".into(), world: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.91, -0.42, 0.0], [0.0, 0.0, 1.0, 0.0], [-0.36, 0.5, 0.2, 1.0]], corners: ring.clone() };
+        let mut parts = vec![part("SeatFront | | |", Kind::Other, rest(-0.02), idx.clone()), part("SteeringWheel | | |", Kind::Other, ring, (0..9).collect())];
+        let told = fit(&mut parts, Some(&donor), Some((seat, own)));
+        assert!(told.ahead == 0.0 && (told.seats + 0.1).abs() < 1e-4 && (parts[0].pos[0][1] - own).abs() < 1e-4, "{told:?}");
         let mut parts = vec![part("SeatFront | | |", Kind::Other, rest(-0.12), idx)];
         assert_eq!(fit(&mut parts, None, Some((seat, own))).seats, 0.0);
     }

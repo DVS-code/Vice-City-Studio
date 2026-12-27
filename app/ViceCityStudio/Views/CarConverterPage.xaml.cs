@@ -246,6 +246,11 @@ public sealed partial class CarConverterPage : Page
             if (a.Length > 2) { KeepSideBox.IsChecked = a[2] == "keep"; while (PreviewBusy.IsActive) await Task.Delay(100); }
             return $"{SidePanel.Visibility} keep {KeepSideBox.IsChecked} {Path.GetFileName(Path.GetDirectoryName(ModelFile.Open(ModelPath)))}";
         }
+        if (a[1] == "popups")   // workshop|popups[|<up or shut>]: whether pop-up headlights are up
+        {
+            if (a.Length > 2) { PopUpsBox.IsChecked = a[2] == "up"; while (PreviewBusy.IsActive) await Task.Delay(100); }
+            return $"{PopUpsBox.Visibility} up {PopUpsBox.IsChecked} {Path.GetFileName(Path.GetDirectoryName(ModelFile.Open(ModelPath)))}";
+        }
         if (a[1] == "mods") { ModsBox.SelectedIndex = int.Parse(a[2]); return $"{ModsBox.Visibility} {(ModsBox.SelectedItem as ComboBoxItem)?.Content ?? ModsBox.SelectedItem}; {UpgradesText.Text}"; }   // workshop|mods|<0 Forza's own parts, 1 the mod's>
         if (a[1] == "mode") { ViewModeBox.SelectedItem = a[2]; await Task.Delay(500); return "ok"; }
         if (a[1] == "addon")   // workshop|addon|<model name>, or workshop|addon|- to replace the donor
@@ -784,6 +789,8 @@ public sealed partial class CarConverterPage : Page
         ModsBox.SelectedIndex = (bool?)forza?["shell"] == true ? 1 : 0;
         SidePanel.Visibility = (string?)forza?["wheel"] == "right" ? Visibility.Visible : Visibility.Collapsed;
         KeepSideBox.IsChecked = Forza.KeepsSide(ModelPath);
+        PopUpsBox.Visibility = forza?["popUps"] != null ? Visibility.Visible : Visibility.Collapsed;
+        PopUpsBox.IsChecked = !Forza.LampsShut(ModelPath);
         ShowEngineCard();
     }
 
@@ -793,6 +800,15 @@ public sealed partial class CarConverterPage : Page
         var keep = KeepSideBox.IsChecked == true;
         if (SidePanel.Visibility != Visibility.Visible || Forza.KeepsSide(ModelPath) == keep) return;
         Forza.KeepSide(ModelPath, keep);
+        await LoadPreviewAsync(ModelPath);
+    }
+
+    /// <summary>Reads a car with pop-up headlights again, with them up or shut.</summary>
+    private async void PopUps_Changed(object sender, RoutedEventArgs e)
+    {
+        var shut = PopUpsBox.IsChecked != true;
+        if (PopUpsBox.Visibility != Visibility.Visible || Forza.LampsShut(ModelPath) == shut) return;
+        Forza.ShutTheLamps(ModelPath, shut);
         await LoadPreviewAsync(ModelPath);
     }
 

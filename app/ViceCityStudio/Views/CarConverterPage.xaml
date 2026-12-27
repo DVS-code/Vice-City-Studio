@@ -130,6 +130,8 @@
                             <CheckBox x:Name="OwnTyresBox" Content="Bring its own tyres" IsEnabled="{Binding IsChecked, ElementName=OwnRimsBox}"
                                       ToolTipService.ToolTip="The few cars in the game with the tyre they replace get them too"/>
                             <CheckBox x:Name="SwapEndsLeft" Content="Swap ends: its front is at the back" Checked="SwapEndsLeft_Changed" Unchecked="SwapEndsLeft_Changed"/>
+                            <CheckBox x:Name="PopUpsBox" Content="Pop-up headlights up" Visibility="Collapsed" Checked="PopUps_Changed" Unchecked="PopUps_Changed"
+                                      ToolTipService.ToolTip="Shut, they don't light the road"/>
                             <StackPanel x:Name="SidePanel" Spacing="4" Visibility="Collapsed">
                                 <TextBlock Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"
                                            Text="This car's steering wheel is on the right. People in the game only get in and sit on the left, so its cabin is mirrored."/>

@@ -68,6 +68,7 @@ The **Lights and places** tab has every lamp of the vehicle: headlights, high be
 - The switch turns a lamp off, for a lamp your car hasn't got.
 - Many lamps share one light in the game. The panel says which others change with the one you picked.
 - The glass in front of a light is a part on the **Parts** tab. Its **Finish** has lamp glass in clear, amber and red: choose it for a lamp that looks like plain plastic.
+- **Exhausts** are where the fumes, the flames and the exhaust's sound come from, and **Engine sound** is where the engine is heard. When you put an engine at the other end of the car, move both.
 - Only lamps the game car has can be used; none can be added. A game car without side markers gives none to the car built on it.
 
 When you convert a car, the game car's lamps go to where the new car has them, with its own colours and beams if the model has lights (Forza's cars do). Lamps the new car hasn't got are turned off.

@@ -27,7 +27,7 @@ public sealed partial class DynoRoom
     private PointLight3D? _flash;
     private LineGeometryModel3D? _sparkModel;
     private double[]? _flameColour;
-    private float _flameSize = 1;
+    private float _flameSize = 1, _flameLife = 1;
     private float? _held;
     /// <summary>What a flame's quad shows while there is none: without a picture it would be white until the first has been taken in.</summary>
     private static readonly TextureModel Clear4 = new(new SDX.Color4[16], 4, 4);
@@ -107,7 +107,7 @@ public sealed partial class DynoRoom
     public V? FirstExhaust => _flames.Count > 0 ? _flames[0].At : null;
 
     /// <summary>The flame's colour (null: the game's own) and its size against the game's.</summary>
-    public void FlameLook(double[]? colour, float size) => (_flameColour, _flameSize) = (colour, size);
+    public void FlameLook(double[]? colour, float size, float life) => (_flameColour, _flameSize, _flameLife) = (colour, size, life);
 
     /// <summary>A backfire at every exhaust, after <paramref name="delay"/> seconds, which the sound takes to be heard. The game plays its effect once a pop.</summary>
     public void Fire(float delay, int? seed = null)
@@ -115,7 +115,7 @@ public sealed partial class DynoRoom
         if (Pictures == null) return;
         _held = null;
         var random = seed is { } s ? new Random(s) : _random;
-        for (int i = 0; i < _flames.Count; i++) _fires.Add((new BackfireFlame(Pictures, _flameSize, delay, random), i));
+        for (int i = 0; i < _flames.Count; i++) _fires.Add((new BackfireFlame(Pictures, _flameSize, _flameLife, delay, random), i));
     }
 
     /// <summary>One backfire kept as it is <paramref name="age"/> seconds after it began, for a picture; null lets it go.</summary>

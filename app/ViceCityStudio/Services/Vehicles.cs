@@ -78,7 +78,8 @@ public sealed record ForzaUpgrade(int N, string Kind, string? Slot, long Id, str
 /// <param name="Cabin">the colour (RRGGBB) of the parts in the cabin's own, or null: it has none</param>
 /// <param name="OwnWheel">the model's own wheel by itself, a .glb; null: it has none, or its rims stay behind</param>
 /// <param name="OwnTyre">the tyre of that wheel comes too</param>
-public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null, string? OwnWheel = null, string? Warning = null, string? Cabin = null, bool OwnTyre = false)
+/// <param name="DriverAhead">how far the driver goes forward to be where the model's steering wheel is, metres</param>
+public sealed record SplitCar(List<SplitPart> Parts, List<SplitLight> Lights, List<ForzaUpgrade> Upgrades, JsonNode? Told, float SeatsDown = 0, List<WheelStance>? Stance = null, string? OwnWheel = null, string? Warning = null, string? Cabin = null, bool OwnTyre = false, float DriverAhead = 0)
 {
     /// <summary>How the name of <see cref="OwnWheel"/> ends: a wheel whose face is at the low end of its axle.</summary>
     public const string OwnWheelEnd = ".rim.glb";
@@ -299,7 +300,7 @@ public static class Vehicles
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
         return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0,
             node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json), (string?)node["driver"]?["wheel"],
-            (string?)(node["fit"]?["warnings"] as JsonArray)?.FirstOrDefault(), (string?)node["cabin"]);
+            (string?)(node["fit"]?["warnings"] as JsonArray)?.FirstOrDefault(), (string?)node["cabin"], DriverAhead: node["driver"]?["ahead"]?.GetValue<float>() ?? 0);
     }
 
     /// <summary>

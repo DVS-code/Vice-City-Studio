@@ -504,6 +504,54 @@ struct Swap {
     from: String,
 }
 
+/// Where a car is heard from: the middle of its exhausts, in the model's space (x to the right, y ahead, z up).
+#[derive(Deserialize)]
+struct Placed {
+    car: String,
+    exhaust: [f32; 3],
+}
+
+/// The object of an engine: its first byte, and where in it are the places its engine and its exhaust are heard from. The engine is at
+/// the bone `engine` and this on top; the exhaust is at the middle of the car and this on top, wherever its bones are (heard in the
+/// game, 1.0.2.1). Most have 0; an engine for a car with it behind can have (0, -3.5, 1).
+const ENGINE_OBJECT: u8 = 139;
+const ENGINE_AT: usize = 16;
+const EXHAUST_AT: usize = 32;
+
+/// The changes that have cars heard from their own `places`, on top of `words`. An engine that several cars have stays as it is, as it
+/// would move for all of them: returns the cars with one of those.
+fn place(objects: &Objects, places: &[Placed], words: &mut BTreeMap<usize, (u32, u32)>) -> Result<Vec<String>> {
+    if places.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slot = joaat("engine");
+    let mut engines: HashMap<u32, u32> = HashMap::new();
+    for car in objects.cars()? {
+        if let Some(&(at, own)) = objects.car(car).ok().and_then(|c| c.slots.get(&slot).copied()).as_ref() {
+            engines.insert(car, words.get(&at).and_then(|w| objects.references.get(w.1 as usize)).map_or(own, |r| r.0));
+        }
+    }
+    let mut shared = Vec::new();
+    for p in places {
+        ensure!(p.exhaust.iter().all(|v| v.is_finite() && v.abs() < 50.0), "the exhaust's place isn't one on a car");
+        let Some(engine) = engines.get(&unhex(&p.car)?) else { continue };
+        let Some(&(o, end)) = objects.at.get(engine).filter(|r| objects.d[r.0] == ENGINE_OBJECT) else { continue };
+        let old: Vec<f32> = (0..7).map(|i| Ok(f32::from_bits(u32_at(&objects.d, o + ENGINE_AT + 4 * i)?))).collect::<Result<_>>()?;
+        ensure!(o + EXHAUST_AT + 12 <= end && old.iter().all(|v| v.is_finite() && v.abs() < 50.0), "the car's engine is laid out in another way");
+        if engines.values().filter(|e| *e == engine).count() > 1 {
+            shared.push(p.car.clone());
+            continue;
+        }
+        for (from, to) in [(ENGINE_AT, [0.0; 3]), (EXHAUST_AT, p.exhaust)] {
+            for (i, v) in to.into_iter().enumerate() {
+                let at = o + from + 4 * i;
+                words.insert(at, (u32_at(&objects.d, at)?, (v + 0.0).to_bits()));
+            }
+        }
+    }
+    Ok(shared)
+}
+
 /// What is set of a car's own sound besides its recordings.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -524,6 +572,8 @@ struct Tune {
 pub struct Plan {
     #[serde(default)]
     swaps: Vec<Swap>,
+    #[serde(default)]
+    places: Vec<Placed>,
     #[serde(default)]
     tunes: Vec<Tune>,
     /// Spare turbos that other mods use.
@@ -1254,7 +1304,7 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
 
 /// The mod's files: the changed table of which car sounds how, and the banks with other recordings.
 pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Result<Value> {
-    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0, "nothing was changed");
+    ensure!(!plan.swaps.is_empty() || !plan.sounds.is_empty() || !plan.places.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0, "nothing was changed");
     let audio = Audio::open(game, names)?;
     let mut files = Vec::new();
     let mut missing: Vec<Value> = Vec::new();
@@ -1265,8 +1315,8 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         files.push(path);
         Ok(())
     };
-    let mut tuned = Vec::new();
-    if !plan.swaps.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0 {
+    let (mut tuned, mut shared) = (Vec::new(), Vec::new());
+    if !plan.swaps.is_empty() || !plan.places.is_empty() || !plan.tunes.is_empty() || plan.pops != 0.0 {
         status("Changing which car sounds how...");
         let tables = audio.tables()?;
         let objects = &tables.objects;
@@ -1296,6 +1346,7 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
                 _ => missing.push(json!({ "car": s.car, "slot": s.slot })),
             }
         }
+        shared = place(objects, &plan.places, &mut words)?;
         let mut others = BTreeMap::new();
         let valves = if plan.tunes.iter().any(|t| t.whistle.is_some()) { Some(audio.bank(HISSES)?) } else { None };
         let blown;
@@ -1411,12 +1462,58 @@ pub fn build(game: &Path, names: Option<PathBuf>, plan: &Plan, out: &Path) -> Re
         let Some((archive, name)) = path.split_once('/') else { bail!("a bank is archive/name") };
         write(format!("{ARCHIVE}/sfx/{archive}.rpf/{name}"), &data)?;
     }
-    Ok(json!({ "files": files, "missing": missing, "limited": limited, "tuned": tuned }))
+    Ok(json!({ "files": files, "missing": missing, "limited": limited, "tuned": tuned, "shared": shared }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cars_exhaust_is_heard_where_it_is() {
+        // three cars: 1 has engine 21, 2 and 3 share engine 22
+        let (mut d, mut at, mut places) = (Vec::<u8>::new(), HashMap::new(), Vec::new());
+        let references: Vec<(u32, u32)> = vec![(11, 0), (12, 0), (13, 0), (21, 0), (22, 0)];
+        let word = |d: &mut Vec<u8>, v: u32| d.extend(v.to_le_bytes());
+        for v in [0, 3, 1, 0, 2, 0, 3, 0] {
+            word(&mut d, v);
+        }
+        at.insert(CARS, (0, d.len()));
+        for car in 1..=3u32 {
+            let o = d.len();
+            for v in [0, 0, 0, car - 1] {
+                word(&mut d, v);
+            }
+            at.insert(car, (o, o + 16));
+            places.push(o + 12);
+            for v in [0, 1, joaat("engine"), if car == 1 { 3 } else { 4 }] {
+                word(&mut d, v);
+            }
+            at.insert(10 + car, (o + 16, o + 32));
+            places.push(o + 28);
+        }
+        for engine in [21, 22] {
+            let o = d.len();
+            d.extend([ENGINE_OBJECT; 1]);
+            d.resize(o + 64, 0);
+            d[o + EXHAUST_AT + 4..o + EXHAUST_AT + 8].copy_from_slice(&(-3.5f32).to_le_bytes());
+            at.insert(engine, (o, o + 64));
+        }
+        let o = Objects { d, at, references, places, recordings: Vec::new() };
+        let put = |car: u32, exhaust| Placed { car: format!("{car:08x}"), exhaust };
+        let mut words = BTreeMap::new();
+        assert!(place(&o, &[put(1, [0.5, 1.75, -0.25])], &mut words).unwrap().is_empty());
+        let at = o.at[&21].0;
+        let new = |k: usize| f32::from_bits(words[&(at + k)].1);
+        assert_eq!([0, 4, 8].map(|k| new(EXHAUST_AT + k)), [0.5, 1.75, -0.25]);
+        assert_eq!([0, 4, 8].map(|k| new(ENGINE_AT + k)), [0.0; 3]);
+        assert_eq!(words.len(), 6);
+        // one that another car has too would move for both
+        let mut words = BTreeMap::new();
+        assert_eq!(place(&o, &[put(2, [0.0; 3])], &mut words).unwrap(), ["00000002"]);
+        assert!(words.is_empty());
+        assert!(place(&o, &[put(1, [f32::NAN; 3])], &mut words).is_err());
+    }
 
     #[test]
     fn a_whistle_goes_round_without_a_seam() {

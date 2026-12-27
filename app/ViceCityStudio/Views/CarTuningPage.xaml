@@ -138,6 +138,7 @@
                                 <TextBlock x:Name="VoiceNote" TextWrapping="Wrap"/>
                                 <Button x:Name="ForzaButton" Content="Forza Horizon 6 engine…" HorizontalAlignment="Stretch" Click="Forza_Click" ToolTipService.ToolTip="Hear any engine of your Forza Horizon 6, and put it on a converted car"/>
                                 <Button x:Name="SoundsButton" Content="Change its recordings…" HorizontalAlignment="Stretch" Click="Sounds_Click" ToolTipService.ToolTip="Opens this car in the Sound Editor"/>
+                                <Slider x:Name="CamsSlider" Header="Cams: stock" Minimum="0" Maximum="100" StepFrequency="10" Value="0" IsEnabled="False" ValueChanged="TurboSlider_ValueChanged" ToolTipService.ToolTip="The choppy idle of a V8 with big cams, for a car with a Forza engine sound"/>
                                 <ComboBox x:Name="VoiceBox" Header="Play another engine, only here" HorizontalAlignment="Stretch" SelectionChanged="Voice_SelectionChanged"/>
                             </StackPanel>
                         </Border>
@@ -169,6 +170,7 @@
                                 <TextBlock Text="Flame colour" FontSize="12" Opacity="0.8"/>
                                 <StackPanel x:Name="Swatches" Orientation="Horizontal" Spacing="5"/>
                                 <Slider x:Name="FlameSlider" Header="Flame size: as big as the game's" Minimum="0.5" Maximum="4" StepFrequency="0.1" Value="1" ValueChanged="FlameSlider_ValueChanged"/>
+                                <Slider x:Name="LifeSlider" Header="Flame lasts: as long as the game's" Minimum="0.5" Maximum="10" StepFrequency="0.5" Value="1" ValueChanged="LifeSlider_ValueChanged"/>
                                 <ComboBox x:Name="PopsBox" Header="Pops" HorizontalAlignment="Stretch" SelectionChanged="PopsBox_SelectionChanged"/>
                                 <ComboBox x:Name="PopKindBox" Header="On the cars with" HorizontalAlignment="Stretch" SelectionChanged="PopKindBox_SelectionChanged">
                                     <x:String>Bangs and crackles</x:String>

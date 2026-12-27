@@ -72,10 +72,14 @@ public sealed record SoundChange(string Bank, string Id)
 /// <summary>A car that gets another one's sound in a slot. Both by the hash of their names.</summary>
 public sealed record SoundSwap(string Car, string Slot, string From);
 
+/// <summary>Where a car's exhaust is heard from: the middle of its exhausts in the model's space, metres (y ahead, z up). The game has it at
+/// the middle of every car otherwise, wherever the exhausts are (backend/src/sounds.rs, Placed).</summary>
+public sealed record SoundPlace(string Car, double X, double Y, double Z);
+
 /// <summary>What is set of a car's sound besides its recordings (gta6ts-core, sounds.rs <c>Tune</c>). <c>Turbo</c>: its turbo, in decibels over
 /// the game's at its best upgrade; null: as it is. <c>Clear</c>: brought forward, to be heard over the engine. <c>Spare</c>: the unused turbo of the game that it got for its own. <c>Whistle</c>: Forza's
-/// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it.</summary>
-public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null)
+/// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it. <c>Cams</c>: only while it is edited, as the valve; it is in the engine sound.</summary>
+public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null, double Cams = 0)
 {
     /// <summary>The most decibels over the game's: +12, as 0.6.5 first had it, hurt the ears. The backend holds to the same.</summary>
     public const double Loudest = 3;
@@ -218,12 +222,13 @@ public static class Sounds
 
     /// <summary>The changed files, laid out like the game under <paramref name="output"/>, and which spare turbo each car got.
     /// <paramref name="taken"/>: those of other mods.</summary>
-    public static async Task<(List<string> Files, Dictionary<string, string> Spares)> BuildAsync(IEnumerable<SoundSwap> swaps, IEnumerable<SoundChange> sounds, IEnumerable<CarTune> tunes, double pops, IEnumerable<string> taken, string output)
+    public static async Task<(List<string> Files, Dictionary<string, string> Spares)> BuildAsync(IEnumerable<SoundSwap> swaps, IEnumerable<SoundChange> sounds, IEnumerable<CarTune> tunes, double pops, IEnumerable<string> taken, IEnumerable<SoundPlace> places, string output)
     {
         Directory.CreateDirectory(output);
         var plan = Path.Combine(output, "plan.json");
-        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes = await Task.WhenAll(tunes.Select(BlowOff.PlanAsync)), pops, taken }, Json));
+        await File.WriteAllTextAsync(plan, JsonSerializer.Serialize(new { swaps, sounds = sounds.Select(Plan), tunes = await Task.WhenAll(tunes.Select(BlowOff.PlanAsync)), pops, taken, places = places.Select(p => new { car = p.Car, exhaust = new[] { p.X, p.Y, p.Z } }) }, Json));
         var made = await RunAsync("Writing the sounds", null, "sound-build", "--plan", plan, "--out", output);
+        foreach (var car in made["shared"]?.AsArray() ?? new()) App.Log($"sounds: {car} has an engine that other cars have too: its exhaust is heard from where the game has it");
         var spares = new Dictionary<string, string>();
         foreach (var t in made["tuned"]!.AsArray()) if (t!["spare"] is { } s) spares[t["car"]!.GetValue<string>()] = s.GetValue<string>();
         return (made["files"]!.AsArray().Select(f => f!.GetValue<string>()).ToList(), spares);
@@ -242,12 +247,14 @@ public sealed class SoundEdits
         public List<CarTune> Tunes { get; init; } = new();
         /// <summary>The backfire's pops, in decibels over the game's.</summary>
         public double Pops { get; init; }
+        public List<SoundPlace> Places { get; init; } = new();
         /// <summary>The game files this made: they go when they aren't wanted any more.</summary>
         public List<string> Files { get; init; } = new();
     }
 
     private sealed record Moment(List<SoundSwap> Swaps, List<SoundChange> Sounds, List<CarTune> Tunes, double Pops);
 
+    private List<SoundPlace> _places = new();
     private Moment _now = new(new(), new(), new(), 0);
     private readonly Stack<Moment> _undo = new(), _redo = new();
 
@@ -359,6 +366,7 @@ public sealed class SoundEdits
     {
         var kept = Read(folder);
         _now = new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList(), kept.Pops);
+        _places = kept.Places;
         _undo.Clear();
         _redo.Clear();
         Unsaved = false;
@@ -382,12 +390,12 @@ public sealed class SoundEdits
             files.Add(file);
         }
         var tunes = now.Tunes;
-        if (now.Swaps.Count > 0 || make.Count > 0 || tunes.Count > 0 || now.Pops != 0)
+        if (now.Swaps.Count > 0 || make.Count > 0 || tunes.Count > 0 || now.Pops != 0 || _places.Count > 0)
         {
             var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"build-{Guid.NewGuid():N}");
             try
             {
-                var (made, spares) = await Sounds.BuildAsync(now.Swaps, make, tunes, now.Pops, TakenTurbos(tunes), output);
+                var (made, spares) = await Sounds.BuildAsync(now.Swaps, make, tunes, now.Pops, TakenTurbos(tunes), _places, output);
                 tunes = tunes.Select(t => t with { Spare = spares.GetValueOrDefault(t.Car) }).ToList();
                 foreach (var f in made)
                 {
@@ -406,10 +414,40 @@ public sealed class SoundEdits
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
-        if (files.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Pops = now.Pops, Files = files }, Outfits.Json));
+        if (files.Count > 0 || _places.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Pops = now.Pops, Places = _places, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
         Unsaved = !ReferenceEquals(now, _now);
         if (!Unsaved) _now = now with { Tunes = tunes };
+    }
+
+    /// <summary>Whether a mod has a car heard from a place of its own.</summary>
+    public static bool Places(string folder, string car) => Read(folder).Places.Any(p => p.Car == car);
+
+    /// <summary>Has a car of the mod in <paramref name="folder"/> heard from where its exhausts are. Its recordings stay as they are made.</summary>
+    public static async Task PlaceAsync(string folder, SoundPlace place)
+    {
+        var edits = new SoundEdits();
+        edits.Load(folder);
+        if (edits._places.Contains(place)) return;
+        var kept = Read(folder);
+        edits._places = kept.Places.Where(p => p.Car != place.Car).Append(place).ToList();
+        var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"build-{Guid.NewGuid():N}");
+        try
+        {
+            var made = (await Sounds.BuildAsync(kept.Swaps, Array.Empty<SoundChange>(), edits._now.Tunes, kept.Pops, TakenTurbos(edits._now.Tunes), edits._places, output)).Files;
+            foreach (var f in made)
+            {
+                var to = Path.Combine(folder, Local(f));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(Path.Combine(output, Local(f)), to, true);
+            }
+            var now = new Kept { Swaps = kept.Swaps, Sounds = kept.Sounds, Tunes = kept.Tunes, Pops = kept.Pops, Places = edits._places, Files = kept.Files.Union(made, StringComparer.OrdinalIgnoreCase).ToList() };
+            await File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(now, Outfits.Json));
+        }
+        finally
+        {
+            if (Directory.Exists(output)) Directory.Delete(output, true);
+        }
     }
 
     private static string Local(string path) => path.Replace('/', Path.DirectorySeparatorChar);

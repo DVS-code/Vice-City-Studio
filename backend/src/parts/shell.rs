@@ -371,6 +371,7 @@ fn skin(g: &Grid, s: &Soup, on: &HashMap<usize, Vec<u32>>, out: &[bool], want: u
         colours: None,
         name: String::new(),
         picture: None,
+        more: None,
     };
     let (keep, idx) = as_one(&dense, want);
     let own = kept_normals(&dense, &keep, &idx);

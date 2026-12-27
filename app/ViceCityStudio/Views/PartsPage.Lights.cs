@@ -296,6 +296,8 @@ public sealed partial class PartsPage
                 ("exhaust", true) => "Off: nothing comes out here.",
                 ("plate", false) => "The license plate sits here and looks the way the arrow points.",
                 ("plate", true) => "Off: the car has no license plate here.",
+                ("engine", false) => "The engine is heard from here.",
+                ("engine", true) => "Off: the engine isn't heard from here.",
                 (_, false) => "The engine smokes from here when it is broken.",
                 _ => "Off: no smoke comes from here."
             }
@@ -419,7 +421,7 @@ public sealed partial class PartsPage
     private Dictionary<string, Vector3> GlassOf(IReadOnlyList<PartState> car, IReadOnlyList<LampFitting.Lamp> lamps)
     {
         var glass = new Dictionary<string, Vector3>();
-        foreach (var lamp in car.Where(p => p.Finish?.StartsWith(LampFinish) == true).GroupBy(p => p.Bone.EndsWith("_glass") ? p.Bone[..^6] : p.Bone))
+        foreach (var lamp in car.Where(p => p.Finish?.StartsWith(LampFinish) == true).GroupBy(LampBoneOf))
         {
             if (lamps.FirstOrDefault(l => l.Bone == lamp.Key) is not { } light) continue;
             var points = PointsOver(lamp, Vector3.Zero, float.MaxValue).ToList();
