@@ -1,3 +1,12 @@
+## 0.7.3 - not released yet
+
+Get plugins from vicecitymodz.com inside the app.
+
+**Plugins**
+
+- **Get plugins** on the Plugins page shows what others share on vicecitymodz.com, and installs and updates it. See [Plugins](docs/16-plugins.md#getting-a-plugin)
+- Share your own on the website, in its new **Plugins** tab. See [Making plugins](docs/17-making-plugins.md#passing-it-on)
+
 ## 0.7.2 - 2026-12-27
 
 Converted cars without white dots in their lamps, with tail lights and turn signals that show at night, a driver who sits in the cabin and hoods that open the right way, and new in the Car Tuning Shop: cams for V8s and longer flames. **Convert a car again** to get everything here for it. For the white dots, the tail lights and the exhaust's sound it is enough to open it in the Part Editor, save it and install it again.

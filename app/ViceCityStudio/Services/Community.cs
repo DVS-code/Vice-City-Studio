@@ -32,6 +32,11 @@ public static class Community
     /// <summary>The site's categories, as it names them and as they are shown.</summary>
     public static readonly (string Id, string Label)[] Categories = { ("cars", "Cars"), ("parts", "Parts"), ("liveries", "Liveries"), ("menus", "Menus"), ("characters", "Characters"), ("animations", "Animations"), ("other", "Other") };
 
+    /// <summary>The site's category of plugins for this app. They are listed only when asked for, and shared on the site only.</summary>
+    public const string PluginCategory = "plugins";
+
+    public static string LabelOf(string category) => category == PluginCategory ? "Plugins" : Categories.FirstOrDefault(c => c.Id == category).Label;
+
     private static readonly HttpClient Http = Client();
 
     private static HttpClient Client()
@@ -95,7 +100,8 @@ public static class Community
         var o = (await AskAsync(HttpMethod.Get, path, key, null, Short, stop)).Body!;
         return (o["assets"]!.AsArray().Select(a => new LibraryMod(a!["id"]!.GetValue<long>(), a["name"]!.GetValue<string>(), a["author"]!.GetValue<string>(), a["category"]!.GetValue<string>(),
             a["description"]!.GetValue<string>(), a["picture"]?.GetValue<string>() is { } p ? Site + p : null, a["size"]!.GetValue<long>(), a["sha256"]!.GetValue<string>(), a["downloads"]!.GetValue<long>(),
-            a["rating"]!.GetValue<double>(), a["ratings"]!.GetValue<int>(), a["myStars"]!.GetValue<int>(), a["mine"]!.GetValue<bool>(), a["scripts"]!.GetValue<bool>(), a["actions"]!.GetValue<bool>())).ToList(),
+            a["rating"]!.GetValue<double>(), a["ratings"]!.GetValue<int>(), a["myStars"]!.GetValue<int>(), a["mine"]!.GetValue<bool>(), a["scripts"]!.GetValue<bool>(), a["actions"]!.GetValue<bool>(),
+            a["plugin"]?.GetValue<string>(), a["version"]?.GetValue<string>())).ToList(),
             o["more"]!.GetValue<bool>());
     }
 

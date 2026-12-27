@@ -168,6 +168,6 @@ Say(new { type = "done", text = "Done" });
 
 ## Passing it on
 
-Zip the folder, with `plugin.json` at the top or in one folder, and share the `.zip`. Raise `version` when you change something. A newer one takes the place of the old one when it is installed; what is in `data` stays.
+Zip the folder, with `plugin.json` at the top or in one folder, and share the `.zip`. To have it in the app's library, upload it on [vicecitymodz.com](https://vicecitymodz.com/upload) with the category **Plugins**. The site takes plugins in Python only, and each version shows up once the site's admin has approved it. An `id` belongs to whoever shared it first. Raise `version` when you change something. A newer one takes the place of the old one when it is installed; what is in `data` stays.
 
 The rules here are `api` 1. They may get additions, but what works with them will go on working.

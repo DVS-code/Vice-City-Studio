@@ -4,9 +4,13 @@ Plugins add tools that others have made. Each one gets a page of its own in the 
 
 ## Getting a plugin
 
-1. Open **Plugins** and press **Install plugin**.
-2. Choose the plugin's `.zip`. The app shows its name and who made it, and asks before it is installed.
+1. Open **Plugins** and press **Get plugins**. This opens the [Asset Library](13-library.md) with the plugins others share on [vicecitymodz.com](https://vicecitymodz.com/?cat=plugins).
+2. Click one, then **Install**. The app shows its name and who made it, and asks before it is installed.
 3. Open it from the list or the menu.
+
+**Update** shows on a plugin in the library when it has another version than yours.
+
+You have a plugin as a `.zip`? Press **Install plugin** and choose it.
 
 A plugin is a program, and it can do on your PC whatever you can do. Only install plugins from people you trust. Nothing of a plugin runs until you start one of its actions.
 

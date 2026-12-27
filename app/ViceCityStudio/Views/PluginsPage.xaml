@@ -18,6 +18,7 @@
             </Grid.ColumnDefinitions>
             <local:PageTitle Text="Plugins" Topic="plugins"/>
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton Icon="Globe" Label="Get plugins" Click="Library_Click"/>
                 <AppBarButton Icon="Add" Label="Install plugin…" Click="Install_Click"/>
                 <AppBarButton Label="New plugin…" Click="New_Click">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE943;"/></AppBarButton.Icon>
@@ -78,7 +79,7 @@
         <StackPanel x:Name="EmptyPanel" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16" Visibility="Collapsed">
             <FontIcon Glyph="&#xEA86;" FontSize="44" Opacity="0.5"/>
             <TextBlock Text="No plugins yet" Opacity="0.7" HorizontalAlignment="Center"/>
-            <Button Content="Install plugin…" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="Install_Click"/>
+            <Button Content="Get plugins" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="Library_Click"/>
         </StackPanel>
     </Grid>
 </Page>

@@ -327,6 +327,17 @@ public sealed partial class PartsPage
                 var bar = (Microsoft.UI.Xaml.Controls.InfoBar)page.FindName("ResultBar");
                 return $"{bar.Severity}: {bar.Title} {bar.Message}";
             }
+            // library|plugins: from the Plugins page to the plugins of the site; library|install|<plugin id>; library|open|<plugin id>: its dialog, which stays; library|state
+            case "library":
+            {
+                if (a[1] == "plugins") { ShellPage.Current.Navigate(typeof(LibraryPage), new LibraryPage.ShowPlugins()); await Task.Delay(3000); }
+                var shelf = (LibraryPage)ShellPage.Current.TestPage;
+                var rows = ((Microsoft.UI.Xaml.Controls.GridView)shelf.FindName("ModGrid")).Items.OfType<LibraryRow>().ToList();
+                if (a[1] == "install") await shelf.InstallPluginAsync(rows.First(r => r.Mod.Plugin == a[2]).Mod);
+                if (a[1] == "open") { _ = shelf.OpenAsync(rows.First(r => r.Mod.Plugin == a[2])); await Task.Delay(1500); return "ok"; }
+                var tells = (Microsoft.UI.Xaml.Controls.InfoBar)shelf.FindName("ResultBar");
+                return string.Join("; ", ((Microsoft.UI.Xaml.Controls.GridView)shelf.FindName("ModGrid")).Items.OfType<LibraryRow>().Select(r => $"{r.Mod.Name} {r.Mod.Plugin} v{r.Mod.Version} [{r.State}] {r.Numbers}")) + (tells.IsOpen ? $" | {tells.Severity}: {tells.Title} {tells.Message}" : "");
+            }
             case "doc": ShellPage.Current.Navigate(typeof(DocsPage), a[1]); await Task.Delay(800); break;
             case "swap": return await ((ModelSwapPage)ShellPage.Current.TestPage).TestBuild(a[1], a[2], a[3]);
             case "wait": await Task.Delay(int.Parse(a[1])); break;

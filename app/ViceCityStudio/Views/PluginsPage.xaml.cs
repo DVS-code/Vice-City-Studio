@@ -78,21 +78,7 @@ public sealed partial class PluginsPage : Page
         ResultBar.IsOpen = false;
         try
         {
-            var plugin = await Task.Run(() => Plugins.Unpack(zip));
-            var old = Plugins.Installed(plugin.Id);
-            var said = string.Join("\n", new[] { plugin.ByLine, plugin.Description, "", Warning }.SkipWhile(t => t.Length == 0));
-            if (!await App.ConfirmAsync(old == null ? $"Install {plugin.Name}?" : $"Replace {old.Name} {old.Version} with {plugin.Name} {plugin.Version}?", said, old == null ? "Install" : "Replace"))
-            {
-                Plugins.CancelInstall(plugin);
-                return;
-            }
-            try { Plugins.FinishInstall(plugin); }
-            catch
-            {
-                Plugins.CancelInstall(plugin);
-                throw;
-            }
-            Show(InfoBarSeverity.Success, $"{plugin.Name} is installed");
+            if (await AskAndInstallAsync(zip) is { } plugin) Show(InfoBarSeverity.Success, $"{plugin.Name} is installed");
         }
         catch (Exception ex)
         {
@@ -100,6 +86,27 @@ public sealed partial class PluginsPage : Page
             Show(InfoBarSeverity.Error, "Not installed", ex.Message);
         }
     }
+
+    /// <summary>Unpacks a plugin's .zip, asks, and installs it. Null when the user says no.</summary>
+    /// <param name="id">the id it has to have; null: any</param>
+    internal static async Task<Plugin?> AskAndInstallAsync(string zip, string? id = null)
+    {
+        var plugin = await Task.Run(() => Plugins.Unpack(zip));
+        bool done = false;
+        try
+        {
+            if (id != null && plugin.Id != id) throw new ToolException($"It is another plugin than the library says: {plugin.Id}.");
+            var old = Plugins.Installed(plugin.Id);
+            var said = string.Join("\n", new[] { plugin.ByLine, plugin.Description, "", Warning }.SkipWhile(t => t.Length == 0));
+            if (!await App.ConfirmAsync(old == null ? $"Install {plugin.Name}?" : $"Replace {old.Name} {old.Version} with {plugin.Name} {plugin.Version}?", said, old == null ? "Install" : "Replace")) return null;
+            Plugins.FinishInstall(plugin);
+            done = true;
+            return plugin;
+        }
+        finally { if (!done) Plugins.CancelInstall(plugin); }
+    }
+
+    private void Library_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(LibraryPage), new LibraryPage.ShowPlugins());
 
     private async void New_Click(object sender, RoutedEventArgs e)
     {

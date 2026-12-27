@@ -13,13 +13,13 @@ namespace GTA6TechStudio.Views;
 public sealed class LibraryRow
 {
     public LibraryMod Mod { get; init; } = null!;
-    /// <summary>On this PC: "Downloaded", or "Update" when the site has another version. Empty when it isn't.</summary>
+    /// <summary>On this PC: "Downloaded" (a plugin: "Installed"), or "Update" when the site has another version. Empty when it isn't.</summary>
     public string State { get; init; } = "";
     public Visibility StateShown => State.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     public ImageSource? Picture => Mod.Picture is { } p ? new BitmapImage(new Uri(p)) { DecodePixelWidth = 500 } : null;
     public string Glyph => Mod.Category switch
     {
-        "cars" => "\uE804", "parts" => "\uE70F", "liveries" => "\uE790", "menus" => "\uE7F4", "characters" => "\uE716", "animations" => "\uE805", _ => "\uE7B8"
+        "cars" => "\uE804", "parts" => "\uE70F", "liveries" => "\uE790", "menus" => "\uE7F4", "characters" => "\uE716", "animations" => "\uE805", Community.PluginCategory => "\uEA86", _ => "\uE7B8"
     };
     public string Numbers => $"{Mod.Downloads:N0} {(Mod.Downloads == 1 ? "download" : "downloads")}" + (Mod.Ratings > 0 ? $"  ·  ★ {Mod.Rating:0.0}" : "");
 }
@@ -44,6 +44,7 @@ public sealed partial class LibraryPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;   // a download goes on while another page is open
         CategoryBox.Items.Add(new ComboBoxItem { Content = "All", Tag = "" });
         foreach (var (id, label) in Community.Categories) CategoryBox.Items.Add(new ComboBoxItem { Content = label, Tag = id });
+        CategoryBox.Items.Add(new ComboBoxItem { Content = Community.LabelOf(Community.PluginCategory), Tag = Community.PluginCategory });
         CategoryBox.Items.Add(new ComboBoxItem { Content = "My uploads", Tag = Mine });
         foreach (var (id, label) in Sorts) SortBox.Items.Add(new ComboBoxItem { Content = label, Tag = id });
         CategoryBox.SelectedIndex = SortBox.SelectedIndex = 0;
@@ -55,12 +56,27 @@ public sealed partial class LibraryPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        if (e is { Parameter: ShowPlugins, NavigationMode: NavigationMode.New } && Tag(CategoryBox) != Community.PluginCategory)
+        {
+            CategoryBox.SelectedItem = CategoryBox.Items.OfType<ComboBoxItem>().First(i => i.Tag as string == Community.PluginCategory);   // loads them
+            return;
+        }
         // back within a few minutes: the list and where it was scrolled to stay
-        if (_rows.Count > 0 && DateTime.UtcNow - _loaded < TimeSpan.FromMinutes(5)) return;
+        if (_rows.Count > 0 && DateTime.UtcNow - _loaded < TimeSpan.FromMinutes(5))
+        {
+            // a plugin may have been removed since
+            for (int i = 0; i < _rows.Count; i++)
+                if (_rows[i].Mod.Plugin != null && Row(_rows[i].Mod, NoneHere) is var now && now.State != _rows[i].State) { _rows[i] = now; ResultBar.IsOpen = false; }
+            return;
+        }
         await LoadAsync();
     }
 
     private DateTime _loaded;
+    private static readonly Dictionary<long, Library.Here> NoneHere = new();
+
+    /// <summary>What the page opens with, for <see cref="ShellPage.Navigate"/>: the plugins.</summary>
+    public sealed record ShowPlugins;
 
     private static string Tag(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
 
@@ -82,7 +98,8 @@ public sealed partial class LibraryPage : Page
     private static string Say(Exception ex) => ex is HttpRequestException or OperationCanceledException or TimeoutException ? "The site can't be reached. Check your connection and try again." : ex.Message;
 
     private static LibraryRow Row(LibraryMod mod, IReadOnlyDictionary<long, Library.Here> here) =>
-        new() { Mod = mod, State = !here.TryGetValue(mod.Id, out var h) ? "" : h.Sha256 == mod.Sha256 ? "Downloaded" : "Update" };
+        new() { Mod = mod, State = mod.Plugin is { } id ? Plugins.Installed(id) is not { } p ? "" : p.Version == mod.Version ? "Installed" : "Update"
+            : !here.TryGetValue(mod.Id, out var h) ? "" : h.Sha256 == mod.Sha256 ? "Downloaded" : "Update" };
 
     // ---------- the list ----------
 
@@ -152,24 +169,30 @@ public sealed partial class LibraryPage : Page
 
     private async void ModGrid_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is not LibraryRow row) return;
+        if (e.ClickedItem is LibraryRow row) await OpenAsync(row);
+    }
+
+    internal async Task OpenAsync(LibraryRow row)
+    {
         var mod = row.Mod;
         bool login = false;
         var about = new StackPanel { Spacing = 14, Width = 460 };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = mod.Name, Content = new ScrollViewer { Content = about, Padding = new Thickness(0, 0, 14, 0) },
-            PrimaryButtonText = row.State switch { "" => "Download", "Update" => "Update", _ => "Install in game" }, SecondaryButtonText = "Open its page", CloseButtonText = "Close",
+            PrimaryButtonText = row.State switch { "" => mod.Plugin != null ? "Install" : "Download", "Update" => "Update", "Installed" => "Open", _ => "Install in game" }, SecondaryButtonText = "Open its page", CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Primary, IsPrimaryButtonEnabled = _work == null
         };
         if (row.Picture is { } picture) about.Children.Add(new Border { CornerRadius = new CornerRadius(8), Child = new Image { Source = picture, MaxHeight = 280 } });
         about.Children.Add(new TextBlock
         {
-            Text = $"{mod.Author}  ·  {Community.Categories.FirstOrDefault(c => c.Id == mod.Category).Label}  ·  {Math.Max(0.1, mod.Size / 1048576.0):N1} MB  ·  {row.Numbers}",
+            Text = $"{mod.Author}  ·  {Community.LabelOf(mod.Category)}  ·  {(mod.Version != null ? $"v{mod.Version}  ·  " : "")}{Math.Max(0.1, mod.Size / 1048576.0):N1} MB  ·  {row.Numbers}",
             Opacity = 0.7, TextWrapping = TextWrapping.Wrap
         });
         if (mod.Description.Length > 0) about.Children.Add(new TextBlock { Text = mod.Description, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        if (mod.Scripts || mod.Actions)
+        if (mod.Plugin != null)
+            about.Children.Add(new TextBlock { Text = "Runs as a program on your PC.", Foreground = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"], TextWrapping = TextWrapping.Wrap });
+        else if (mod.Scripts || mod.Actions)
             about.Children.Add(new TextBlock
             {
                 Text = string.Join(" ", new[] { mod.Scripts ? "Runs scripts in the game." : null, mod.Actions ? "Has buttons that open links or start programs." : null }.OfType<string>()),
@@ -191,6 +214,12 @@ public sealed partial class LibraryPage : Page
         catch (System.Runtime.InteropServices.COMException) { return; }   // another dialog is open
         if (login) { if (await ShareDialog.LoginAsync(XamlRoot)) await LoadAsync(); }
         else if (pressed == ContentDialogResult.Secondary) Updates.Open(Community.PageOf(mod.Id));
+        else if (pressed == ContentDialogResult.Primary && mod.Plugin is { } plugin)
+        {
+            if (row.State != "Installed") await InstallPluginAsync(mod);
+            else if (Plugins.Installed(plugin) is { Enabled: true }) PluginPage.Open(plugin);
+            else ShellPage.Current.Navigate(typeof(PluginsPage));   // it is turned off there
+        }
         else if (pressed == ContentDialogResult.Primary && row.State == "Downloaded" && Library.Read(List).TryGetValue(mod.Id, out var here)) await InstallAsync(mod.Name, here.Folder);
         else if (pressed == ContentDialogResult.Primary) await DownloadAsync(mod);
     }
@@ -262,6 +291,40 @@ public sealed partial class LibraryPage : Page
             try { File.Delete(zip); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         if (folder != null && App.Settings.GameFolderValid) await InstallAsync(mod.Name, folder);
+    }
+
+    /// <summary>Downloads a plugin, asks, and puts it among the others.</summary>
+    internal async Task InstallPluginAsync(LibraryMod mod)
+    {
+        if (_work != null) return;
+        var stop = (_work = new CancellationTokenSource()).Token;
+        var zip = Path.Combine(AppSettings.DataFolder, "share", $"{Guid.NewGuid():N}.zip");
+        ResultBar.IsOpen = false;
+        StopButton.IsEnabled = true;
+        try
+        {
+            Work($"Downloading {mod.Name}…", 0);
+            Directory.CreateDirectory(Path.GetDirectoryName(zip)!);
+            bool here = false;
+            await Community.DownloadAsync(mod, Key(), zip, new Progress<double>(p => { if (_work != null && !here) Work($"Downloading {mod.Name}… {p:P0}", p); }), stop);
+            here = true;
+            WorkPanel.Visibility = Visibility.Collapsed;
+            if (await PluginsPage.AskAndInstallAsync(zip, mod.Plugin) is not { } plugin) return;
+            for (int i = 0; i < _rows.Count; i++)
+                if (_rows[i].Mod.Id == mod.Id) _rows[i] = new LibraryRow { Mod = _rows[i].Mod with { Downloads = _rows[i].Mod.Downloads + (_rows[i].State.Length == 0 ? 1 : 0) }, State = "Installed" };
+            Show(InfoBarSeverity.Success, $"{plugin.Name} is installed", "It is in the menu, under Plugins.");
+        }
+        catch (Exception ex)
+        {
+            if (!stop.IsCancellationRequested) { App.Log($"library: plugin: {ex}"); Show(InfoBarSeverity.Error, $"{mod.Name} was not installed", Say(ex)); }
+        }
+        finally
+        {
+            _work.Dispose();
+            _work = null;
+            WorkPanel.Visibility = Visibility.Collapsed;
+            try { File.Delete(zip); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     private static bool IsInstalled(string name) => ModActions.IsInstalled(name)

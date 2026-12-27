@@ -8,8 +8,10 @@ namespace GTA6TechStudio.Services;
 /// <param name="Picture">its address, null when it has none</param>
 /// <param name="MyStars">what the user gave it, 0 for nothing</param>
 /// <param name="Actions">it has buttons that open links or start programs</param>
+/// <param name="Plugin">of a plugin for the app: its id. Null for a mod.</param>
+/// <param name="Version">of a plugin: its version</param>
 public sealed record LibraryMod(long Id, string Name, string Author, string Category, string Description, string? Picture, long Size, string Sha256, long Downloads,
-    double Rating, int Ratings, int MyStars, bool Mine, bool Scripts, bool Actions);
+    double Rating, int Ratings, int MyStars, bool Mine, bool Scripts, bool Actions, string? Plugin = null, string? Version = null);
 
 /// <summary>Unpacks mods of the asset library into the mods folder, and knows which are there.</summary>
 public static class Library
