@@ -30,4 +30,12 @@ If you only moved points, everything else stays exactly as it was. If you added 
 - New clothes, longer sleeves and whole characters belong in the [Outfit Editor](11-outfits.md): it fits them to the body and keeps the picture. Here a longer sleeve would bend with the upper arm. The app says so when a new mesh lies far from the old one.
 - Water can't be edited this way.
 
+### Checking a rebuilt mesh
+
+**Build and check** lists points, triangles and topology before and after writing each rebuilt geometry. Open edges have one incident face. Non-manifold edges have more than two. Winding conflicts have two faces that traverse their shared edge in the same direction. These counts join identical decoded positions within one geometry so a UV or normal split does not count as a hole. Open edges and opposite-facing pairs can be deliberate, and these counts do not measure surface fit, shading, collision or visibility in the game.
+
+The log also identifies unmatched glTF primitives by mesh and primitive number, material and LOD. It distinguishes a skipped primitive from another entry (such as a car wheel) from a primitive assigned to a nearby geometry because its original material name is missing or unavailable at that detail level. The target geometry tells you which buffer received the assignment attempt. The usual refusal messages still say which rebuilds failed.
+
+The backend JSON from `model-edit` on its rebuild path and from `model-replace` includes `meshQuality` and `unmatchedPrimitives` when those lists have entries. Geometry numbers are zero-based buffer indices in the resource. A `null` before or after value means that mesh could not be read for the topology comparison. Kept and cleared geometries are counted separately. The desktop log displays up to twenty unmatched entries per resource.
+
 For cars there is more to know, such as the three files of each car: see [Cars in Blender](07-editing-cars.md).
