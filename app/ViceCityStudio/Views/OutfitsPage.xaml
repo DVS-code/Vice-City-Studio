@@ -187,6 +187,8 @@
                                     <Expander x:Name="PicturesExpander" Header="Picture layers" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                         <StackPanel Spacing="8">
                                             <Button Content="Add picture" Click="AddPicture_Click"/>
+                                            <Button x:Name="ImportPrints" Content="Import print plan" Click="ImportPrints_Click"
+                                                    ToolTipService.ToolTip="Replace the print layers from a JSON plan for this same model, including calibrated sleeves and nape."/>
                                             <StackPanel x:Name="PictureRows" Spacing="4"/>
                                             <StackPanel x:Name="LayoutPanel" Spacing="4" Visibility="Collapsed">
                                                 <TextBlock Text="Front · Back" Style="{StaticResource MutedTextStyle}"/>

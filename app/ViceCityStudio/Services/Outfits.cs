@@ -127,13 +127,15 @@ public sealed record OwnGarment
     public JsonArray? Hides { get; init; }
 }
 
-/// <summary>A front/back picture layer in a garment project, in centimetres where noted.</summary>
+/// <summary>A picture layer in a garment project, in centimetres where noted.</summary>
 public sealed record GarmentPicture
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N")[..12];
     public string File { get; init; } = "";
     public string Side { get; init; } = "Front";
     public string Mode { get; init; } = "Logo";
+    public float[]? UvMatrix { get; init; }
+    public string? UvNormal { get; init; }
     public bool Enabled { get; init; } = true;
     public bool Mirror { get; init; }
     public float SizeCm { get; init; } = 10;
@@ -280,6 +282,35 @@ public static class Outfits
         catch (IOException) { return null; }
     }
 
+    /// Import only picture layers. Do not accept model changes, paths outside the recipe folder or caller-supplied IDs.
+    public static async Task<List<GarmentPicture>> ReadPrintsAsync(OwnGarment g, string file)
+    {
+        var recipe = JsonSerializer.Deserialize<OwnGarment>(await File.ReadAllTextAsync(file), Json);
+        if (!g.InPlace || recipe is not { InPlace: true, Pictures.Count: > 0 } ||
+            !string.Equals(recipe.Replaces, g.Replaces, StringComparison.OrdinalIgnoreCase))
+            throw new ToolException($"Choose an in-place print plan for {g.Replaces}.");
+        var from = Path.GetDirectoryName(file)!;
+        var to = Path.Combine(Folder, "garments", g.Id, "pictures");
+        Directory.CreateDirectory(to);
+        string Keep(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name) || name.Contains(':') ||
+                !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                throw new ToolException("Use PNG file names next to the plan.");
+            var path = Path.Combine(from, name);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new ToolException("Use local PNG files, not links.");
+            var target = Path.Combine(to, Guid.NewGuid().ToString("N") + ".png");
+            File.Copy(path, target);
+            return target;
+        }
+        return recipe.Pictures.Select(p => p with
+        {
+            Id = Guid.NewGuid().ToString("N")[..12], File = Keep(p.File),
+            UvNormal = p.UvNormal == null ? null : Keep(p.UvNormal)
+        }).ToList();
+    }
+
     /// <summary>Converts a garment, unless that is done already.</summary>
     /// <param name="files">also the game files of it, not only how it looks; one of the game's has none</param>
     /// <param name="worn">the piece it is worn as: the colours of one of the game's, for the flat picture of it</param>
@@ -289,6 +320,9 @@ public static class Outfits
         var source = g.InPlace ? null : Source(g.Id) ?? throw new ToolException($"The file of {g.Title} isn't there any more.");
         var shown = !g.InPlace || worn == null ? null : Enumerable.Range(0, Math.Max(1, worn.Stock?.Count ?? 0))
             .Select(i => worn.Colours?.ElementAtOrDefault(i) ?? worn.Colour ?? worn.Stock?.ElementAtOrDefault(i) ?? worn.StockColour ?? "#808080").ToList();
+        foreach (var p in g.Pictures.Where(p => p.Enabled && p.UvMatrix != null))
+            if (!File.Exists(p.File) || p.UvNormal != null && !File.Exists(p.UvNormal))
+                throw new ToolException($"Missing {p.Side} sheet or normal.");
         var pictures = g.Pictures.Where(p => p.Enabled && File.Exists(p.File)).ToList();
         var plan = new
         {
@@ -298,7 +332,7 @@ public static class Outfits
         };
         var text = JsonSerializer.Serialize(plan, Json);
         var core = new FileInfo(ToolRunner.ToolPath(Exe));
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{text}|{(source == null ? 0 : new FileInfo(source).LastWriteTimeUtc.Ticks)}|{string.Join(",", pictures.Select(p => new FileInfo(p.File).LastWriteTimeUtc.Ticks))}|{core.Length}|{core.LastWriteTimeUtc.Ticks}")))[..16].ToLowerInvariant();
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{text}|{(source == null ? 0 : new FileInfo(source).LastWriteTimeUtc.Ticks)}|{string.Join(",", pictures.Select(p => new FileInfo(p.File).LastWriteTimeUtc.Ticks + ":" + (p.UvNormal == null ? 0 : new FileInfo(p.UvNormal).LastWriteTimeUtc.Ticks)))}|{core.Length}|{core.LastWriteTimeUtc.Ticks}")))[..16].ToLowerInvariant();
         bool Done(out MadeGarment m) => Made.TryGetValue(key, out m!) && (!files || m.Hides != null) && (g.InPlace || File.Exists(m.Preview)) && m.Prints.All(p => File.Exists(p.Picture) && (p.Relief == null || File.Exists(p.Relief))) && (!files || Directory.Exists(m.Folder));
         if (Done(out var made)) return made;
         // the view and the layout ask at once when a garment is opened: two builds wrote the same files (os error 32)
@@ -478,7 +512,7 @@ public sealed class OutfitEdits
         string Here(string file) => Path.IsPathFullyQualified(file) ? file : Path.GetFullPath(Path.Combine(folder, file));
         var garments = kept.Garments.Select(g => g with
         {
-            Pictures = g.Pictures.Select(p => p with { File = Here(p.File) }).ToList(), Prints = g.Prints?.Select(p => p with { Picture = Here(p.Picture), Relief = p.Relief == null ? null : Here(p.Relief) }).ToList()
+            Pictures = g.Pictures.Select(p => p with { File = Here(p.File), UvNormal = p.UvNormal == null ? null : Here(p.UvNormal) }).ToList(), Prints = g.Prints?.Select(p => p with { Picture = Here(p.Picture), Relief = p.Relief == null ? null : Here(p.Relief) }).ToList()
         }).ToList();
         _now = new(kept.People.ToDictionary(p => p.Name, p => p.Changes), garments);
         _undo.Clear();
@@ -550,7 +584,15 @@ public sealed class OutfitEdits
                     Copy(picture.File, target);
                     var relative = Path.GetRelativePath(folder, target).Replace('\\', '/');
                     files.Add(relative);
-                    pictures.Add(picture with { File = relative });
+                    string? normal = null;
+                    if (picture.UvNormal != null)
+                    {
+                        var xy = Path.Combine(folder, "pictures", g.Id, picture.Id + "-xy.png");
+                        Copy(picture.UvNormal, xy);
+                        normal = Path.GetRelativePath(folder, xy).Replace('\\', '/');
+                        files.Add(normal);
+                    }
+                    pictures.Add(picture with { File = relative, UvNormal = normal });
                 }
                 // a picture that is gone isn't named, with where it was on this PC
                 else if (!Path.IsPathRooted(picture.File)) pictures.Add(picture);

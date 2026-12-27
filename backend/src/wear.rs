@@ -677,6 +677,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
     let mut decorations: Option<Decorations> = None;
     let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     let mut prints = 0;
+    let mut expected_prints = Vec::new();
     let mut made = HashSet::new();
     let mut files = Vec::new();
     let mut write = |path: &str, raw: &[u8]| -> Result<()> {
@@ -697,6 +698,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
         let file = wear.file(&plan.name)?;
         let stock = wear.kit(file)?;
         let mut kit = stock.clone();
+        let mut tagged = Vec::new();
         let mut others: HashMap<String, Kit> = HashMap::new();
         for change in &plan.changes {
             let id = unhex(&change.outfit)?;
@@ -738,7 +740,11 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                                 }
                             }
                             decorations.as_mut().unwrap().add(name, zone, &sheet.matrix, picture, keys, pixels)?;
-                            pictures.push((format!("{store}/{picture:016x}.new.png"), bytes));
+                            expected_prints.push((name, zone, sheet.matrix, [picture, keys[0], keys[1]], pixels));
+                            let path = format!("{store}/{picture:016x}.new.png");
+                            if !pictures.iter().any(|p| p.0 == path) {
+                                pictures.push((path, bytes));
+                            }
                             prints += 1;
                         }
                         decor.push(name);
@@ -798,6 +804,9 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
                         Ok(new)
                     };
                     let new = dress(&mut kit)?;
+                    if !decor.is_empty() {
+                        tagged.push((id, new, state, decor.clone()));
+                    }
                     if let Some(ix) = index.as_mut().filter(|_| index_had.1.contains(&id)) {
                         dress(ix).context("the game's index of outfits")?;
                     }
@@ -819,13 +828,28 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
         let (mut raw, virt) = kit.finish()?;
         // what is written has to read as what was meant
         let again = Kit::read(raw.clone(), virt).context("the new outfit file doesn't read back")?;
-        let (items, sets) = (again.items()?.len(), again.outfits()?.len());
+        let saved_items = again.items()?;
+        let saved_sets = again.outfits()?;
+        let (items, sets) = (saved_items.len(), saved_sets.len());
+        if !tagged.is_empty() {
+            let outfits = saved_sets.into_iter().map(|o| (o.id, o)).collect();
+            for (id, item, state, tags) in &tagged {
+                let mut links = Vec::new();
+                flatten(&outfits, *id, &mut Vec::new(), &mut links);
+                ensure!(links.contains(&(*item, *state)), "printed item missing from outfit {id:08x}");
+                ensure!(saved_items.iter().find(|i| i.id == *item).and_then(|i| i.tags.get(&decor::TAG)) == Some(tags),
+                    "wrong print tags on item {item:08x}");
+            }
+        }
         let (had, had_sets) = (stock.items()?.len(), stock.outfits()?.len());
         ensure!(items >= had && sets >= had_sets, "the new outfit file lost something");
         raw.extend_from_slice(b"VCSVIRT\0");
         raw.extend_from_slice(&(virt as u64).to_le_bytes());
         write(&file.path, &raw)?;
-        people.push(json!({ "name": file.name, "newItems": items - had, "newSets": sets - had_sets, "bytes": raw.len() }));
+        people.push(json!({ "name": file.name, "newItems": items - had, "newSets": sets - had_sets, "bytes": raw.len(),
+            "printedItems": tagged.iter().map(|(outfit, item, state, tags)| json!({
+                "outfit": hex(*outfit), "item": hex(*item), "state": hex(*state), "presets": tags.iter().copied().map(hex).collect::<Vec<_>>()
+            })).collect::<Vec<_>>() }));
     }
     let mut index_items = 0;
     if let Some(ix) = index {
@@ -840,7 +864,12 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plans: &Plans, ou
         write(&format!("{}/{}", presets::ARCHIVE, presets::FILE), &shades.finish())?;
     }
     if let Some(all) = decorations {
-        write(&format!("{}/{}", presets::ARCHIVE, decor::FILE), &all.finish())?;
+        let raw = all.finish();
+        let read = Decorations::read(raw.clone())?;
+        for (name, zone, matrix, keys, size) in &expected_prints {
+            read.check_print(*name, *zone, matrix, *keys, *size).with_context(|| format!("checking print {name:08x}"))?;
+        }
+        write(&format!("{}/{}", presets::ARCHIVE, decor::FILE), &raw)?;
     }
     for (path, picture) in &pictures {
         write(path, picture)?;

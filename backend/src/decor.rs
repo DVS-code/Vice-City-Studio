@@ -49,12 +49,12 @@ fn logo() -> String {
     "Logo".into()
 }
 
-/// A picture of the user's on the front or back of a garment (`GarmentPicture` of the app).
+/// A picture on a garment (`GarmentPicture` of the app).
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Print {
     pub file: PathBuf,
-    /// `Front` or `Back`
+    /// Front, Back, LeftSleeve, RightSleeve or Nape
     #[serde(default = "front")]
     pub side: String,
     /// `Logo`: `size_cm` wide, about the middle of that side; `Cover`: over the whole side
@@ -77,6 +77,12 @@ pub struct Print {
     /// 0 to 1: how much of the cloth's colour it covers
     #[serde(default = "whole")]
     pub strength: f32,
+    /// Optional calibrated UV29 transform for a separate sleeve or nape sheet.
+    #[serde(default)]
+    pub uv_matrix: Option<[f32; 6]>,
+    /// Optional XY normal PNG, with green pointing down.
+    #[serde(default)]
+    pub uv_normal: Option<PathBuf>,
 }
 
 /// The pictures of one side of a garment as one picture, and where it lies: what the app keeps and hands back to
@@ -351,7 +357,76 @@ pub fn sheets(cloth: &Cloth, own: &[(&str, Layer)], prints: &[Print], folder: &P
         };
         out.push(Sheet { side: side.to_owned(), matrix, picture: at, relief, set: second() });
     }
+    for p in prints.iter().filter(|p| p.enabled) {
+        if ["Front", "Back"].iter().any(|s| p.side.eq_ignore_ascii_case(s)) {
+            ensure!(p.uv_matrix.is_none() && p.uv_normal.is_none(), "UV sheets require a sleeve or nape side");
+            continue;
+        }
+        let side = ["LeftSleeve", "RightSleeve", "Nape"].into_iter().find(|s| p.side.eq_ignore_ascii_case(s))
+            .with_context(|| format!("unknown garment print side: {}", p.side))?;
+        ensure!(!out.iter().any(|s| s.side == side), "provide one prepared sheet for {side}");
+        out.push(placed_sheet(cloth, p, side, folder).with_context(|| format!("placing {side}"))?);
+    }
     Ok(out)
+}
+
+/// An already laid-out print. Keep its native resolution and UV29 transform, including a
+/// negative axis on a sleeve. The centre must hit the intended part of this exact garment.
+fn placed_sheet(cloth: &Cloth, p: &Print, side: &str, folder: &Path) -> Result<Sheet> {
+    let matrix = p.uv_matrix.with_context(|| format!("{side} needs a calibrated uvMatrix"))?;
+    let [a, b, c, d, _, _] = matrix;
+    let det = a * d - b * c;
+    ensure!(matrix.iter().all(|v| v.is_finite()) && det.is_finite() && det.abs() > 1e-8, "invalid {side} UV matrix");
+    ensure!(!p.mirror && p.turn == 0. && p.left_cm == 0. && p.up_cm == 0. && p.strength == 1. && p.mode.eq_ignore_ascii_case("Logo"),
+        "{side} uses uvMatrix and a prepared picture, not additional transforms");
+    let mut hits = 0;
+    for t in cloth.idx.chunks_exact(3) {
+        let [q, r, s] = [0, 1, 2].map(|j| place(&matrix, cloth.uv[t[j] as usize]));
+        let cross = |u: V2, v: V2| (u[0] - q[0]) * (v[1] - q[1]) - (u[1] - q[1]) * (v[0] - q[0]);
+        let area = cross(r, s);
+        if area.abs() < 1e-10 { continue; }
+        let u = cross([0.5; 2], s) / area;
+        let v = cross(r, [0.5; 2]) / area;
+        let weights = [1. - u - v, u, v];
+        if !weights.iter().all(|w| *w >= -1e-5) { continue; }
+        let interp = |values: &[V3], axis: usize| (0..3).map(|j| weights[j] * values[t[j] as usize][axis]).sum::<f32>();
+        let outward = match side {
+            "LeftSleeve" => interp(&cloth.pos, 0) > 0. && interp(&cloth.nrm, 0) > 0.,
+            "RightSleeve" => interp(&cloth.pos, 0) < 0. && interp(&cloth.nrm, 0) < 0.,
+            _ => interp(&cloth.nrm, 1) > 0.,
+        };
+        ensure!(outward, "{side} centre lands on the wrong side or on a shared island");
+        hits += 1;
+    }
+    ensure!(hits > 0, "{side} centre misses this garment's decoration UVs");
+    let read = |file: &Path| -> Result<image::RgbaImage> {
+        let reader = image::ImageReader::open(file)?.with_guessed_format()?;
+        ensure!(reader.format() == Some(image::ImageFormat::Png), "{side} needs a PNG");
+        let (w, h) = reader.into_dimensions()?;
+        ensure!(w == h && matches!(w, 128 | 256 | 512 | 1024 | 2048), "{side} needs a square 128–2048 power-of-two sheet");
+        Ok(image::open(file)?.to_rgba8())
+    };
+    let image = read(&p.file)?;
+    ensure!(image.pixels().any(|px| px[3] > 0), "{side} is empty");
+    let n = image.width() - 1;
+    ensure!((0..=n).all(|i| [(i, 0), (i, n), (0, i), (n, i)].iter().all(|&(x,y)| image.get_pixel(x,y)[3] == 0)),
+        "{side} needs a transparent outer border");
+    let normal = p.uv_normal.as_ref().map(|file| read(file)).transpose()?;
+    std::fs::create_dir_all(folder)?;
+    let stem = side.to_ascii_lowercase();
+    let relief = if let Some(mut xy) = normal {
+        ensure!(xy.dimensions() == image.dimensions(), "{side} normal size differs from its sheet");
+        for pixel in xy.pixels_mut() {
+            pixel[2] = LEVEL[2];
+            pixel[3] = LEVEL[3];
+        }
+        let at = folder.join(format!("{stem}-relief.png"));
+        xy.save(&at)?;
+        Some(at)
+    } else { None };
+    let picture = folder.join(format!("{stem}.png"));
+    image.save(&picture)?;
+    Ok(Sheet { side: side.to_owned(), matrix, picture, relief, set: second() })
 }
 
 fn layer(p: &Print, lo: V2, hi: V2) -> Result<Layer> {
@@ -492,6 +567,22 @@ impl Decorations {
             }
         }
         Ok(None)
+    }
+
+    /// Verify an emitted single-layer garment preset after the table was serialized.
+    pub fn check_print(&self, name: u32, zone: u32, matrix: &[f32; 6], pictures: [u64; 3], size: u32) -> Result<()> {
+        let p = self.find(name)?.context("missing print preset")?;
+        let data = &self.b.d;
+        ensure!(u32_at(data, p + ZONE)? == zone && u32_at(data, p + LAYERS)? == 1, "wrong zone or layer count");
+        let layer = self.b.place(u64_at(data, p + LAYERS + 8)?)?.1;
+        for (j, key) in pictures.iter().enumerate() {
+            ensure!(u64_at(data, layer + PICTURES + j * 8)? == *key, "wrong print texture {j}");
+        }
+        for (offset, expected) in [0, 4, 16, 20, 32, 36].iter().zip(matrix) {
+            ensure!(u32_at(data, p + MATRIX + offset)? == expected.to_bits(), "wrong print transform");
+        }
+        ensure!(u32_at(data, p + SIZES)? & 0xffff == size, "wrong print size");
+        Ok(())
     }
 
     /// Adds preset `new`: `picture`, of `pixels` a side, on clothes of `zone`, laid by `matrix`; `more`: the pictures of its folds and its
@@ -812,7 +903,64 @@ mod tests {
     }
 
     fn print(file: PathBuf, side: &str) -> Print {
-        Print { file, side: side.into(), mode: "Logo".into(), enabled: true, mirror: false, size_cm: 20.0, left_cm: 0.0, up_cm: 5.0, turn: 0.0, strength: 1.0 }
+        Print { file, side: side.into(), mode: "Logo".into(), enabled: true, mirror: false, size_cm: 20.0, left_cm: 0.0, up_cm: 5.0, turn: 0.0, strength: 1.0, uv_matrix: None, uv_normal: None }
+    }
+
+    #[test]
+    fn calibrated_sheet_keeps_uvs_and_uses_only_the_normal_channels() {
+        let at = picture("nape");
+        let mut p = print(at.join("nape-input.png"), "Nape");
+        p.up_cm = 0.;
+        let matrix = [100., 0., 0., 200., -61.5, -122.7];
+        p.uv_matrix = Some(matrix);
+        let normal = at.join("xy.png");
+        p.uv_normal = Some(normal.clone());
+        image::RgbaImage::from_fn(128, 128, |x, y| image::Rgba([12, 34, 56, if (8..120).contains(&x) && (8..120).contains(&y) { 255 } else { 0 }])).save(&p.file).unwrap();
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([180, 127, 255, 255])).save(normal).unwrap();
+        let cloth = shirt();
+        let output = sheets(&cloth, &[], &[p.clone()], &at).unwrap();
+        assert_eq!(output.len(), 1);
+        let sheet = &output[0];
+        assert_eq!((sheet.matrix, sheet.set), (matrix, 1));
+        assert_eq!(image::open(&sheet.picture).unwrap().to_rgba8(), image::open(&p.file).unwrap().to_rgba8());
+        let bytes = std::fs::read(sheet.relief.as_ref().unwrap()).unwrap();
+        let maps = relief_textures(&bytes).unwrap();
+        assert!(maps[0].is_some() && maps[1].is_none());
+        assert!(sheets(&cloth, &[], &[p.clone(), p.clone()], &at).is_err());
+        for bad in [
+            Print { uv_matrix: None, ..p.clone() },
+            Print { uv_matrix: Some([0.; 6]), ..p.clone() },
+            Print { uv_matrix: Some([1., 0., 0., 1., 50., 50.]), ..p.clone() },
+            Print { side: "Neck".into(), ..p.clone() },
+            Print { side: "Front".into(), ..p.clone() },
+            Print { side: "LeftSleeve".into(), ..p.clone() },
+            Print { uv_normal: Some(at.join("p.png")), ..p.clone() },
+            Print { file: at.join("p.png"), ..p.clone() },
+            Print { mirror: true, ..p.clone() },
+        ] {
+            assert!(sheets(&cloth, &[], &[bad], &at).is_err());
+        }
+        p.enabled = false;
+        assert!(sheets(&cloth, &[], &[p], &at).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sleeves_use_the_wearers_side() {
+        let at = picture("sleeve");
+        let mut p = print(at.join("stripe.png"), "LeftSleeve");
+        p.up_cm = 0.;
+        p.uv_matrix = Some([-10., 0., 0., -10., 5.5, 5.5]);
+        image::RgbaImage::from_fn(128, 128, |x, y| image::Rgba([255, 0, 0, if x == y && x > 1 && x < 120 { 255 } else { 0 }])).save(&p.file).unwrap();
+        for (side, sign) in [("LeftSleeve", 1.), ("RightSleeve", -1.)] {
+            let sleeve = Cloth {
+                uv: vec![[0., 0.], [1., 0.], [0.5, 1.]],
+                pos: vec![[sign * 0.3, 0., 0.]; 3], nrm: vec![[sign, 0., 0.]; 3], idx: vec![0, 1, 2]
+            };
+            p.side = side.to_owned();
+            assert_eq!(sheets(&sleeve, &[], &[p.clone()], &at).unwrap()[0].side, side);
+            p.side = if sign > 0. { "RightSleeve" } else { "LeftSleeve" }.to_owned();
+            assert!(sheets(&sleeve, &[], &[p.clone()], &at).is_err());
+        }
     }
 
     #[test]

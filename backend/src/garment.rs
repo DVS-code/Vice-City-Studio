@@ -2118,6 +2118,10 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
         Some(folder) => decor::sheets(cloth, own, &plan.pictures, folder),
         None => Ok(Vec::new()),
     };
+    if plan.pictures.iter().any(|p| p.enabled && (p.uv_matrix.is_some() || p.uv_normal.is_some() ||
+        !["Front", "Back"].iter().any(|s| p.side.eq_ignore_ascii_case(s)))) {
+        ensure!(plan.in_place && prints.is_some(), "calibrated pictures need an inPlace garment and --prints");
+    }
     if plan.in_place {
         let reader = toc::Reader::new(game, names)?;
         let (cloth, material) = cloth_of(&reader, &places(&reader, game, work)?, game, &plan.replaces.to_lowercase())?;

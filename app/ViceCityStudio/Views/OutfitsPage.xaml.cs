@@ -864,6 +864,30 @@ public sealed partial class OutfitsPage : Page
 
     // ---------- pictures printed on a garment of one's own ----------
 
+    private async void ImportPrints_Click(object sender, RoutedEventArgs e)
+    {
+        if (_edits.Garment(Selected?.Now?.Garment) is not { InPlace: true } own) return;
+        var picker = new FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        picker.FileTypeFilter.Add(".json");
+        if (await picker.PickSingleFileAsync() is not { } file) return;
+        try
+        {
+            var layers = await Outfits.ReadPrintsAsync(own, file.Path);
+            var made = await Outfits.MakeAsync(own with { Pictures = layers }, false, Busy, Selected?.Now);
+            if (made.Prints.Count == 0) throw new ToolException("No enabled pictures in this plan.");
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = "Import print layers?", PrimaryButtonText = "Replace layers", CloseButtonText = "Cancel",
+                Content = $"{own.Replaces}\n{string.Join(", ", made.Prints.Select(p => p.Side))}\nReplaces this garment’s pictures only. Colours stay as selected."
+            };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && _edits.Garment(Selected?.Now?.Garment) == own)
+                await SetPicturesAsync(own, layers);
+        }
+        catch (Exception ex) { Fail("Can't import these pictures", ex); }
+        finally { Busy(null); }
+    }
+
     private async void AddPicture_Click(object sender, RoutedEventArgs e)
     {
         if (_edits.Garment(Selected?.Now?.Garment) is not { } own || await Pictures.PickAsync() is not { } file) return;
@@ -883,6 +907,18 @@ public sealed partial class OutfitsPage : Page
     /// <summary>Where a picture lies, asked of the user; null when they cancel.</summary>
     private async Task<GarmentPicture?> PictureDialogAsync(GarmentPicture p, string title, string button)
     {
+        if (p.UvMatrix is { } matrix)
+        {
+            var numbers = new TextBox { Header = "UV29 matrix (a, b, c, d, e, f)", Text = string.Join(", ", matrix.Select(v => v.ToString("R", CultureInfo.InvariantCulture))) };
+            var info = new TextBlock { Text = "A calibrated sheet uses the model's decoration UVs. Edit its transform or reimport a new plan.", TextWrapping = TextWrapping.Wrap };
+            var edit = new ContentDialog { XamlRoot = XamlRoot, Title = p.Side, PrimaryButtonText = button, CloseButtonText = "Cancel",
+                Content = new StackPanel { Spacing = 8, Children = { info, numbers } } };
+            if (await edit.ShowAsync() != ContentDialogResult.Primary) return null;
+            if (TryMatrix(numbers.Text, out var values)) return p with { UvMatrix = values };
+            ViewError.Message = "Enter six finite numbers separated by commas, with a nonzero determinant.";
+            ViewError.IsOpen = true;
+            return null;
+        }
         var side = new ComboBox { Header = "Side", ItemsSource = new[] { "Front", "Back" }, SelectedItem = p.Side == "Back" ? "Back" : "Front", HorizontalAlignment = HorizontalAlignment.Stretch };
         var mode = new ComboBox { Header = "Kind", ItemsSource = new[] { "Logo", "Cover" }, SelectedItem = p.Mode == "Cover" ? "Cover" : "Logo", HorizontalAlignment = HorizontalAlignment.Stretch };
         ToolTipService.SetToolTip(mode, "Cover: over the whole side");
@@ -910,9 +946,21 @@ public sealed partial class OutfitsPage : Page
         };
     }
 
+    private static bool TryMatrix(string text, out float[] values)
+    {
+        values = new float[6];
+        var parts = text.Split(',');
+        if (parts.Length != 6) return false;
+        for (int i = 0; i < 6; i++)
+            if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) || !float.IsFinite(values[i])) return false;
+        float det = values[0] * values[3] - values[1] * values[2];
+        return float.IsFinite(det) && Math.Abs(det) > 1e-8f;
+    }
+
     /// <summary>A row for each picture: shown or not, its place in the stack, change and delete.</summary>
     private void FillPictures(OwnGarment own)
     {
+        ImportPrints.Visibility = own.InPlace ? Visibility.Visible : Visibility.Collapsed;
         PictureRows.Children.Clear();
         for (int i = 0; i < own.Pictures.Count; i++)
         {
@@ -926,7 +974,7 @@ public sealed partial class OutfitsPage : Page
             shown.Click += async (_, _) => await ChangePictureAsync(at, x => x with { Enabled = shown.IsChecked == true });
             var text = new TextBlock
             {
-                Text = $"{p.Side} · {p.Mode}{(p.Mode == "Cover" ? "" : $" {p.SizeCm:0.#} cm")}{(p.Mirror ? " · mirrored" : "")}", VerticalAlignment = VerticalAlignment.Center,
+                Text = p.UvMatrix != null ? $"{p.Side} · UV29{(p.UvNormal == null ? "" : " + relief")}" : $"{p.Side} · {p.Mode}{(p.Mode == "Cover" ? "" : $" {p.SizeCm:0.#} cm")}{(p.Mirror ? " · mirrored" : "")}", VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis, Opacity = p.Enabled ? 1 : 0.5
             };
             ToolTipService.SetToolTip(text, Path.GetFileName(p.File));
@@ -1228,6 +1276,30 @@ public sealed partial class OutfitsPage : Page
     {
         switch (a[1])
         {
+            case "printplan":
+            {
+                var g = new OwnGarment { Id = Guid.NewGuid().ToString("N")[..12], Title = "Print test", Slot = "top", Replaces = a[2], InPlace = true };
+                g = g with { Pictures = await Outfits.ReadPrintsAsync(g, a[3]) };
+                if (a.Length > 4)
+                {
+                    var wearer = System.Text.Json.JsonSerializer.Deserialize<PersonChanges>(await File.ReadAllTextAsync(a[4]), Outfits.Json)!;
+                    var change = wearer.Changes.Single();
+                    if (change.Now?.Model != g.Replaces) throw new InvalidDataException("Wrong wearer model");
+                    var scratch = Path.Combine(App.Settings.WorkFolder, "print-tests", Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(scratch);
+                    var edits = new OutfitEdits();
+                    edits.Set(g);
+                    edits.Set(wearer.Name, change.Outfit, new[] { change with { Now = change.Now with { Garment = g.Id } } });
+                    await edits.SaveAsync(scratch);
+                    edits.Load(scratch);
+                    g = edits.Garments.Single();
+                    if (g.Pictures.Any(p => !File.Exists(p.File) || p.UvNormal != null && !File.Exists(p.UvNormal)))
+                        throw new InvalidDataException("Print files lost on reload");
+                }
+                FillPictures(g);
+                var made = await Outfits.MakeAsync(g, false);
+                return $"{PictureRows.Children.Count} rows, {string.Join(",", made.Prints.Select(p => p.Side))}, {made.Prints.Count(p => p.Relief != null)} relief, {made.Layout}";
+            }
             case "person": await OpenAsync(Found(a[2]).First()); break;
             case "settle": return await Settled(int.Parse(a[2]));
             case "outfit": OutfitList.SelectedIndex = int.Parse(a[2]) - 1; break;
