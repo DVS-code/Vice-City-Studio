@@ -6,6 +6,8 @@ use super::*;
 pub(super) struct Options {
     pub(super) levels: BTreeMap<String, Level>,
     pub(super) exact: bool,
+    /// A static source already placed by the artist, in the same space as its manual levels.
+    pub(super) body_space: bool,
     reference: Option<PathBuf>,
 }
 
@@ -37,6 +39,7 @@ impl Trial {
             "--lod-preview needs an accessory replacement"
         );
         let options = plan.accessory_lod.clone().unwrap_or_default();
+        ensure!(!options.body_space || plan.watch.is_none(), "watches use local space");
         for (key, layer) in &options.levels {
             if let Some(n) = layer.factor {
                 ensure!((1..=FINER).contains(&n), "{key}: experimental factor must be 1..={FINER}");
@@ -514,6 +517,16 @@ mod tests {
         assert!(!a.overlaps(&Face::new([[1.5, 1.5, 0.], [2., 1.5, 0.], [1.5, 2., 0.]])));
         assert!(a.overlaps(&Face::new([[0.5, 0.5, -1.], [0.5, 0.5, 1.], [0.5, 1., 0.]])));
         assert!(!a.overlaps(&Face::new([[0., 0., 1.], [2., 0., 1.], [0., 2., 1.]])));
+    }
+
+    #[test]
+    fn body_space_is_explicit_and_excludes_watch_space() {
+        let p: Plan = serde_json::from_value(json!({
+            "replaces":"watch_mr1_000", "watch":{"atlas":"dial.png"}, "accessoryLod":{"bodySpace":true}
+        })).unwrap();
+        assert!(p.accessory_lod.as_ref().unwrap().body_space);
+        assert!(!Options::default().body_space);
+        assert!(Trial::start(&p, Some(Path::new("."))).err().unwrap().to_string().contains("local space"));
     }
 
     #[test]

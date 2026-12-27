@@ -12,6 +12,8 @@ For local-space watches with an authored atlas, see [textured watch replacements
 
 ## Controls
 
+In the desktop app, [Accessory Editor](11-accessories.md) builds the same plan. Set `accessoryLod.bodySpace` to `true` to preserve an already positioned static main model in metres. The default fits the main source to its donor. Scale, rotation and move still apply to the main mesh. Manual levels use final coordinates in either mode. Watch plans always use watch-local space.
+
 The optional block below belongs inside the existing plan. File paths are resolved from the process working directory. Use absolute paths when launching from another folder.
 
 ```json

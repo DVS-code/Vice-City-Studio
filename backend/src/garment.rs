@@ -2071,7 +2071,12 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
             }
         }
     }
-    let source = gs::read(&plan.source)?;
+    let mut source = gs::read(&plan.source)?;
+    if plan.accessory_lod.as_ref().is_some_and(|options| options.body_space) {
+        ensure!(source.bones.is_empty() && source.parts.iter().all(|p| p.skin.is_empty()), "body-space input must be static");
+        source.placed = true;
+        source.arms.clear();
+    }
     let placed = source.placed;
     let made = make(plan, source, skel, old)?;
     // long sleeves in the place of a tank top, or trousers in that of shorts: nothing of the piece says how they follow the limb, so

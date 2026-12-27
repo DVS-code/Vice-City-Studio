@@ -1,6 +1,6 @@
 # Textured watch replacements
 
-The backend can build an opaque watch in a compatible native watch slot. This is an opt-in path for local-space models. The ordinary garment path still requires numbered vertex colours. No desktop controls, wearable item registration or installation steps are added here.
+The backend can build an opaque watch in a compatible native watch slot. This is an opt-in path for local-space models. The ordinary garment path still requires numbered vertex colours. For the desktop workflow see [Accessory Editor](11-accessories.md). Item registration and installation are separate steps.
 
 ## Discover the target
 

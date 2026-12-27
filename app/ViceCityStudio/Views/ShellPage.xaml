@@ -86,6 +86,9 @@
                         <NavigationViewItem Content="Outfit Editor" Tag="Outfits">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE7B8;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Accessory Editor" Tag="Accessories">
+                            <NavigationViewItem.Icon><FontIcon Glyph="&#xE91C;"/></NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="Animation Editor" Tag="Animations">
                             <NavigationViewItem.Icon><FontIcon Glyph="&#xE805;"/></NavigationViewItem.Icon>
                         </NavigationViewItem>

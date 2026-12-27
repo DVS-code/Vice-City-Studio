@@ -1,0 +1,142 @@
+<Page
+    x:Class="GTA6TechStudio.Views.AccessoriesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+    <Grid Padding="16,8,16,12" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <local:PageTitle Text="Accessory Editor" Topic="accessories"/>
+            <CommandBar x:Name="Tools" Grid.Column="1" DefaultLabelPosition="Right" HorizontalAlignment="Right" Background="Transparent">
+                <AppBarButton Label="Open plan" Icon="OpenFile" Click="Open_Click"/>
+                <AppBarButton Label="Save plan" Icon="Save" Click="Save_Click"/>
+                <AppBarSeparator/>
+                <AppBarButton x:Name="ShowFolder" Label="Show files" Icon="Folder" Click="Folder_Click" IsEnabled="False"/>
+            </CommandBar>
+        </Grid>
+        <Grid Grid.Row="1" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="350"/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <Grid RowSpacing="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" x:Name="Editor">
+                    <StackPanel Spacing="10" Padding="0,0,12,6">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition/>
+                                <ColumnDefinition Width="124"/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="Kind" Header="Accessory" HorizontalAlignment="Stretch"/>
+                            <ComboBox x:Name="Fit" Header="Fit" Grid.Column="1" HorizontalAlignment="Stretch"/>
+                        </Grid>
+                        <ComboBox x:Name="Slot" Header="Replace model" HorizontalAlignment="Stretch" DisplayMemberPath="Label" MaxDropDownHeight="320"/>
+                        <TextBlock x:Name="Room" FontSize="12" Opacity="0.78" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        <StackPanel x:Name="SourcePanel" Spacing="6"/>
+                        <StackPanel x:Name="MapsPanel" Spacing="6">
+                            <TextBlock Text="Watch textures" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="Use a static GLB in watch space with UV0. Only the diffuse atlas appears in the preview." FontSize="12" TextWrapping="Wrap" Opacity="0.78"/>
+                        </StackPanel>
+                        <StackPanel x:Name="Jewelry" Spacing="8">
+                            <ComboBox Header="Placement" x:Name="Placement" HorizontalAlignment="Stretch"/>
+                            <Button x:Name="Weights" Content="Use hand weights" Click="Weights_Click" HorizontalAlignment="Stretch"/>
+                            <Expander x:Name="Adjust" Header="Fit and colour" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Scale X / Y / Z" FontSize="12"/>
+                                    <Grid x:Name="Scales" ColumnSpacing="4"/>
+                                    <TextBlock Text="Move sideways / up / forward (m)" FontSize="12"/>
+                                    <Grid x:Name="Offsets" ColumnSpacing="4"/>
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <NumberBox x:Name="Turn" Header="Turn (°)" Value="0"/>
+                                        <NumberBox x:Name="Colours" Header="Colours" Grid.Column="1" Minimum="1" Maximum="8" Value="4" SpinButtonPlacementMode="Compact"/>
+                                    </Grid>
+                                    <CheckBox x:Name="KeepPicture" Content="Export source artwork as prints"/>
+                                    <TextBox x:Name="Body" Header="Extra weight donors" PlaceholderText="Optional model names, comma separated"/>
+                                </StackPanel>
+                            </Expander>
+                            <CheckBox x:Name="Exact" Content="Require exact geometry at every level"/>
+                        </StackPanel>
+                        <StackPanel x:Name="ReferencePanel" Spacing="4"/>
+                        <Expander x:Name="Advanced" Header="Level overrides" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <StackPanel x:Name="LayerFields" Spacing="8">
+                                <TextBlock FontSize="12" TextWrapping="Wrap" Text="Optional static GLBs in final coordinates. Manual levels must fit. Multipliers change both budgets and need testing in game."/>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </ScrollViewer>
+                <Grid Grid.Row="1" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <Button x:Name="Inspect" Content="Preview levels" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="Inspect_Click"/>
+                    <Button x:Name="Build" Grid.Column="1" Content="Build files" HorizontalAlignment="Stretch" Click="Build_Click"
+                            ToolTipService.ToolTip="Write native files to a new work folder. Nothing is installed."/>
+                </Grid>
+            </Grid>
+            <Grid Grid.Column="1" RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid x:Name="ViewportHost" Background="#252A31" CornerRadius="8">
+                    <Border x:Name="InputSurface" Background="Transparent"/>
+                    <StackPanel x:Name="Welcome" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="360" Padding="16" IsHitTestVisible="False">
+                        <FontIcon Glyph="&#xE91C;" FontSize="36" Foreground="#CFD5DE"/>
+                        <TextBlock Text="Inspect the packed model" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" Foreground="White"/>
+                        <TextBlock x:Name="Guide" TextAlignment="Center" TextWrapping="Wrap" Foreground="#CED4DD"/>
+                    </StackPanel>
+                    <StackPanel x:Name="CameraTools" Orientation="Horizontal" Spacing="6" Margin="10" VerticalAlignment="Top" HorizontalAlignment="Right" Visibility="Collapsed">
+                        <Button Content="Front" Click="Front_Click"/>
+                        <Button Content="Angle" Click="Frame_Click"/>
+                    </StackPanel>
+                    <ProgressBar x:Name="Progress" IsIndeterminate="True" VerticalAlignment="Top" Visibility="Collapsed"/>
+                </Grid>
+                <ListView x:Name="Levels" Grid.Row="1" SelectionMode="Single" MaxHeight="208" Visibility="Collapsed" SelectionChanged="Level_Changed">
+                    <ListView.Header>
+                        <Grid Padding="12,4" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="64"/><ColumnDefinition Width="90"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="76"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Level"/><TextBlock Grid.Column="1" Text="Geometry"/><TextBlock Grid.Column="2" Text="Faces / cap"/>
+                            <TextBlock Grid.Column="3" Text="Points / cap"/><TextBlock Grid.Column="4" Text="Contacts"/>
+                        </Grid>
+                    </ListView.Header>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="MinHeight" Value="34"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid ColumnSpacing="8" Padding="0,3">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="64"/><ColumnDefinition Width="90"/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="76"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Mode}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Faces}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Grid.Column="3" Text="{Binding Points}" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Grid.Column="4" Text="{Binding Contacts}"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock x:Name="Details" Grid.Row="2" TextWrapping="Wrap" FontSize="12" Opacity="0.85" IsTextSelectionEnabled="True"/>
+            </Grid>
+        </Grid>
+        <InfoBar Grid.Row="2" x:Name="Notice" IsOpen="False" Severity="Error"/>
+    </Grid>
+</Page>
