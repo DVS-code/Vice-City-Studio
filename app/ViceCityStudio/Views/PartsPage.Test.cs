@@ -347,6 +347,7 @@ public sealed partial class PartsPage
                 return State();
             }
             case "anim": return await ((AnimationEditorPage)ShellPage.Current.TestPage).TestAsync(a[1..]);
+            case "accessories": return await ((AccessoriesPage)ShellPage.Current.TestPage).TestAsync(a);
             case "outfits": return await ((OutfitsPage)ShellPage.Current.TestPage).TestAsync(a);
             case "install":
             {

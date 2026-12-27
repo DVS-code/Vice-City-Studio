@@ -166,7 +166,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "joined", "collision", "new-car", "original", "windows"];
+const FLAGS: &[&str] = &["no-hair", "root-motion", "match-scan", "clear", "keep-unmatched", "own-uv", "tyre", "flip", "keep-side", "cutout", "joined", "collision", "new-car", "original", "windows", "watches"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Self> {
@@ -1094,14 +1094,14 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             let names = args.opts.get("names").map(PathBuf::from);
             ctx.ensure_scanned(ovf::characters::CHARACTER_PARTS)?;
             if command == "garment-places" {
-                garment::places_for(&ctx.game, &ctx.work, names, args.opt("fit")?)?
+                garment::places_for(&ctx.game, &ctx.work, names, args.opt("fit")?, args.flag("watches"))?
             } else if command == "garment-pictures" {
                 garment::small_pictures(&ctx.game, &ctx.work, names, &args.path("plan")?)?
             } else {
                 let at = args.path("plan")?;
                 let plan = serde_json::from_slice(&std::fs::read(&at).with_context(|| format!("reading {}", at.display()))?).context("--plan")?;
                 let path = |name: &str| args.opts.get(name).map(PathBuf::from);
-                garment::build(&ctx.game, &ctx.work, names, &plan, path("preview").as_deref(), path("out").as_deref(), path("layout").as_deref(), path("prints").as_deref())?
+                garment::build(&ctx.game, &ctx.work, names, &plan, path("preview").as_deref(), path("out").as_deref(), path("layout").as_deref(), path("prints").as_deref(), path("lod-preview").as_deref())?
             }
         }
 

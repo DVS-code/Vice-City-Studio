@@ -31,6 +31,7 @@ public sealed partial class ShellPage : Page
         ["Menus"] = typeof(MenuEditorPage),
         ["Scripts"] = typeof(ScriptsPage),
         ["Outfits"] = typeof(OutfitsPage),
+        ["Accessories"] = typeof(AccessoriesPage),
         ["Animations"] = typeof(AnimationEditorPage),
         ["Map"] = typeof(MapPage),
         ["Lighting"] = typeof(LightingPage),
