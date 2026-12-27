@@ -36,6 +36,7 @@ use crate::people::{self, People};
 use crate::{kit, parts, toc, wear};
 
 mod accessory;
+mod watch;
 
 const PACKS: &str = "packs.rpf";
 /// The three files of a garment.
@@ -101,6 +102,7 @@ pub struct Plan {
     pub shown: Vec<String>,
     #[serde(default)]
     accessory_lod: Option<accessory::Options>,
+    watch: Option<watch::Options>,
 }
 
 // ---- where things are ----
@@ -187,7 +189,11 @@ impl Open {
 /// Can a garment be replaced: its files are there, it is skinned as clothes are, and its vertices give their materials.
 /// With each, the room of its top level: the triangles of the geometries there that can take a garment. A converted
 /// garment gets no more than that (see `fill`), so the more there is, the more of it is kept.
-pub fn places_for(game: &Path, work: &Path, names: Option<PathBuf>, fit: &str) -> Result<Value> {
+pub fn places_for(game: &Path, work: &Path, names: Option<PathBuf>, fit: &str, watches: bool) -> Result<Value> {
+    if watches {
+        let reader = toc::Reader::new(game, names)?;
+        return watch::slots(&reader, game, &places(&reader, game, work)?, fit);
+    }
     #[derive(Serialize, Deserialize)]
     struct Fine(Vec<(String, usize)>);
     let fine: Fine = wear::kept(game, work, &format!("garments_room2_{fit}_"), || {
@@ -496,6 +502,7 @@ fn limb(j: (Joint, Side)) -> u8 {
 }
 
 /// A garment ready to be put in: in the game's axes.
+#[derive(Default)]
 pub struct Made {
     pos: Vec<V3>,
     nrm: Vec<V3>,
@@ -1940,7 +1947,7 @@ impl Weave {
 }
 
 /// A piece of the garment (`spread`) in the form of `old`, a mesh of the game's.
-fn formed(m: &Made, weave: &Weave, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton) -> Result<Mesh> {
+fn formed(m: &Made, weave: Option<&Weave>, weights: &[Vec<(u32, f32)>], old: &Mesh, list: &[u32], skel: &PedSkeleton) -> Result<Mesh> {
     let near: Vec<usize> = m
         .pos
         .par_iter()
@@ -1961,20 +1968,27 @@ fn formed(m: &Made, weave: &Weave, weights: &[Vec<(u32, f32)>], old: &Mesh, list
         }
     }
 
-    for (slot, k) in weave.times {
-        for (v, u) in m.uv.iter().enumerate() {
-            new.set_uv(v, [(u[0] - weave.middle[0]) * k, (u[1] - weave.middle[1]) * k], slot..=slot);
+    if let Some(weave) = weave {
+        for (slot, k) in weave.times {
+            for (v, u) in m.uv.iter().enumerate() {
+                new.set_uv(v, [(u[0] - weave.middle[0]) * k, (u[1] - weave.middle[1]) * k], slot..=slot);
+            }
         }
-    }
-    if uv_set(old, STITCHES).is_some() {
-        for (v, &p) in m.pos.iter().enumerate() {
-            new.set_uv(v, unstitched(p), STITCHES..=STITCHES);
+        if uv_set(old, STITCHES).is_some() {
+            for (v, &p) in m.pos.iter().enumerate() {
+                new.set_uv(v, unstitched(p), STITCHES..=STITCHES);
+            }
         }
-    }
-    // where pictures printed on it lie
-    if uv_set(old, decor::SLOT).is_some() {
-        for (v, &p) in m.pos.iter().enumerate() {
-            new.set_uv(v, laid_out(m.lay.get(v).copied().unwrap_or(p), m.back[v]), decor::SLOT..=decor::SLOT);
+        // where pictures printed on it lie
+        if uv_set(old, decor::SLOT).is_some() {
+            for (v, &p) in m.pos.iter().enumerate() {
+                new.set_uv(v, laid_out(m.lay.get(v).copied().unwrap_or(p), m.back[v]), decor::SLOT..=decor::SLOT);
+            }
+        }
+    } else {
+        // The watch atlas is already laid out. Leave the other sets and colour bytes alone.
+        for (v, &uv) in m.uv.iter().enumerate() {
+            new.set_uv(v, uv, 28..=28);
         }
     }
     let places = if old.stream(17).is_some() && old.stream(21).is_some() { 8 } else { 4 };
@@ -1989,7 +2003,7 @@ fn formed(m: &Made, weave: &Weave, weights: &[Vec<(u32, f32)>], old: &Mesh, list
             let at = s.size * v;
             match (s.slot, s.size) {
                 // the material, in the second colour: 4 times its number and 2
-                (24, 4) => s.data[at + 1] = 4 * m.material[v] + 2,
+                (24, 4) if weave.is_some() => s.data[at + 1] = 4 * m.material[v] + 2,
                 // Stream 33 (on some levels of clothes) stays the nearest old vertex's, as copied above. Its first
                 // two bytes look like a half float that is never 0 in the game's clothes (about 1.4 to 15); writing
                 // 0 there gave huge spiky planes around the player in game (runs g1/g2, 2026-12-17).
@@ -2007,6 +2021,7 @@ fn formed(m: &Made, weave: &Weave, weights: &[Vec<(u32, f32)>], old: &Mesh, list
 }
 
 struct Ready {
+    watch: Option<watch::Atlas>,
     reader: toc::Reader,
     places: Places,
     skel: &'static PedSkeleton,
@@ -2029,6 +2044,11 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
     let mut near = Vec::new();
     gather(&Open::read(&reader, game, path)?, 0, &limbs, false, &mut near)?;
     ensure!(!near.is_empty(), "{model} isn't clothes that follow bones");
+    if let Some(options) = &plan.watch {
+        let watch = Some(options.load()?);
+        let made = watch::source(&plan.source)?;
+        return Ok(Ready { reader, places, skel, made, near, placed: true, whole: false, watch });
+    }
     let b = boxed(near.iter().map(|n| &n.pos));
     let (p, q) = (to_gltf(b.0), to_gltf(b.1));
     let old = (std::array::from_fn(|k| p[k].min(q[k])), std::array::from_fn(|k| p[k].max(q[k])));
@@ -2065,7 +2085,7 @@ fn ready(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan) -> Resul
             near.extend(other);
         }
     }
-    Ok(Ready { reader, places, skel, made, near, placed, whole: plan.whole })
+    Ok(Ready { reader, places, skel, made, near, placed, whole: plan.whole, watch: None })
 }
 
 /// A garment of the game as it is seen nearest, and the number of each vertex's material.
@@ -2120,6 +2140,8 @@ pub fn parts_of(source: &Path) -> Result<Value> {
 /// it (`preview`, a GLB with a material a colour, in the game's place and size) and, as `flat`, a PNG of it seen from
 /// the front and the back.
 pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, preview: Option<&Path>, out: Option<&Path>, flat: Option<&Path>, prints: Option<&Path>, lod_preview: Option<&Path>) -> Result<Value> {
+    watch::validate(plan, lod_preview)?;
+    ensure!(plan.watch.is_none() || (prints.is_none() && flat.is_none()), "watch uses its own atlas instead of clothing prints");
     let mut trial = accessory::Trial::start(plan, lod_preview)?;
     let sheets = |cloth: &Cloth, own: &[(&str, decor::Layer)]| match prints {
         Some(folder) => decor::sheets(cloth, own, &plan.pictures, folder),
@@ -2144,7 +2166,15 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
         layout(&cloth, |v| m.colours[m.material[v as usize] as usize], &sheets, at)?;
     }
     if let Some(at) = preview {
-        write_preview(m, at)?;
+        if let Some(atlas) = &r.watch {
+            let group = Group { name: "watch".into(), material: Some("watch".into()), rgba: [1.; 4], pos: m.pos.clone(), nrm: m.nrm.clone(), idx: m.idx.clone(), uv: Some(m.uv.clone()), picture: Some(atlas.image()), tag: None };
+            if let Some(p) = at.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            write_glb(at, &[group], "VCS watch")?;
+        } else {
+            write_preview(m, at)?;
+        }
     }
     let mut files = Vec::new();
     if out.is_some() || trial.is_some() {
@@ -2156,10 +2186,14 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
             let (bytes, levels) = fill_level(&r, game, path, &weights, end, trial.as_mut()).with_context(|| format!("{model}{end}"))?;
             pending.push((path, bytes, levels));
         }
+        ensure!(r.watch.is_none() || pending.len() == FILES.len(), "incomplete watch slot");
         if let Some(trial) = trial {
             trial.finish()?;
         }
         if let Some(out) = out {
+            if let Some(atlas) = &r.watch {
+                atlas.write(out, &mut files)?;
+            }
             for (path, bytes, levels) in pending {
                 let at = out.join(path.split('/').collect::<PathBuf>());
                 std::fs::create_dir_all(at.parent().unwrap())?;
@@ -2173,7 +2207,7 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
     let fit = model.split('_').find(|t| sixng_core::outfit::is_fit(t)).unwrap_or_default();
     Ok(json!({
         // only for the files: it looks from every point of the body
-        "hides": out.map(|_| hidden(&r, game, fit)),
+        "hides": out.filter(|_| r.watch.is_none()).map(|_| hidden(&r, game, fit)),
         "files": files, "colours": m.colours.iter().map(hex).collect::<Vec<_>>(), "posed": m.posed || r.placed, "keeps": !m.own.is_empty(), "covers": if plan.whole { covers(&m.pos, &m.idx, r.skel) } else { Vec::new() }, "triangles": m.idx.len() / 3, "vertices": m.pos.len(),
         "size": minus(b.1, b.0), "prints": sheets,
     }))
@@ -2288,7 +2322,11 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
 fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], end: &str, mut trial: Option<&mut accessory::Trial>) -> Result<(Vec<u8>, Vec<usize>)> {
     let mut o = Open::read(&r.reader, game, path)?;
     let entry = o.d.len();
-    ensure!(o.flatten() > 0, "it has none of the textures of clothes");
+    if let Some(atlas) = &r.watch {
+        watch::bind(&mut o, atlas)?;
+    } else {
+        ensure!(o.flatten() > 0, "it has none of the textures of clothes");
+    }
     let mut levels = Vec::new();
     for lod in 0..4 {
         // geometry, its shader, its model's bones
@@ -2301,7 +2339,14 @@ fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], e
             sizes.push(ms::triangles(&o.d, o.virt, o.l.buffers[g.0].g)?);
         }
         // the geometries that can take it: materials told by the vertex, and bones; the largest first
-        let mut takers: Vec<usize> = (0..all.len()).filter(|&k| o.by_vertex(all[k].1) && o.numbered(all[k].0) && o.bones(all[k].2).is_some()).collect();
+        let mut takers: Vec<usize> = (0..all.len()).filter(|&k| {
+            let (geometry, shader, model) = all[k];
+            if r.watch.is_some() {
+                watch::accepts(&o, shader)
+            } else {
+                o.by_vertex(shader) && o.numbered(geometry) && o.bones(model).is_some()
+            }
+        }).collect();
         ensure!(!takers.is_empty(), "its materials are told by a texture: choose another garment to replace");
         takers.sort_by_key(|&k| std::cmp::Reverse(sizes[k]));
         let mut olds = Vec::new();
@@ -2314,19 +2359,19 @@ fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], e
         let times = settings.factor.unwrap_or(if lod == 0 { FINER } else { 1 });
         let caps: Vec<(usize, usize)> =
             takers.iter().zip(&olds).map(|(&k, old)| ((sizes[k] * times).min(ms::MAX_TRIANGLES), (old.pos.len() * times).min(ms::MAX_VERTICES))).collect();
-        let manual = settings.source.as_deref().map(|f| accessory::manual(r, f)).transpose()?;
+        let manual = settings.source.as_deref().map(|f| if r.watch.is_some() { watch::source(Path::new(f)) } else { accessory::manual(r, f) }).transpose()?;
         let source = manual.as_ref().unwrap_or(&r.made);
         let own = manual.as_ref().map(|m| weigh(m, &r.near));
         let weights = &on_level(r, source, &o, lod, own.as_deref().unwrap_or(weights))?;
         let (pieces, stats) = if let Some(t) = trial.as_ref() {
-            accessory::fit(source, weights, &caps, manual.is_some() || t.options.exact, &key, t.reference.as_ref())?
+            accessory::fit(source, weights, &caps, r.watch.is_some() || manual.is_some() || t.options.exact, &key, t.reference.as_ref())?
         } else {
             (spread(source, weights, &caps), Value::Null)
         };
         // Clothes know no bones of the head and few of the hands, so a whole person's would not turn or bend, and a vest none of the
         // forearms a long sleeve needs. The list of a model stands by itself and each of its geometries is written anew here: it gets
         // the bones this one needs, as many.
-        {
+        if r.watch.is_none() {
             for model in takers.iter().map(|&k| all[k].2).collect::<HashSet<_>>() {
                 let (Some(old), Some(at)) = (o.bones(model), o.ptr(model + 0x28)) else { continue };
                 let mine: Vec<Vec<(u32, f32)>> = takers.iter().zip(&pieces).filter(|(k, _)| all[**k].2 == model).flat_map(|(_, p)| p.1.iter().cloned()).collect();
@@ -2341,7 +2386,7 @@ fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], e
                 }
             }
         }
-        let weave = Weave::of(source, &olds);
+        let weave = r.watch.is_none().then(|| Weave::of(source, &olds));
         let mut done = HashSet::new();
         let mut made = 0;
         for ((&k, old), (piece, piece_weights)) in takers.iter().zip(&olds).zip(&pieces) {
@@ -2349,8 +2394,14 @@ fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], e
                 continue;
             }
             let list = o.bones(all[k].2).unwrap();
-            let new = formed(piece, &weave, piece_weights, old, &list, r.skel)?;
+            if r.watch.is_some() {
+                ensure!(piece_weights.iter().flatten().all(|(b, _)| list.binary_search(b).is_ok()), "incompatible watch palette");
+            }
+            let new = formed(piece, weave.as_ref(), piece_weights, old, &list, r.skel)?;
             ms::write(&mut o.d, o.virt, o.l.buffers[all[k].0].g, &new)?;
+            if r.watch.is_some() {
+                watch::check_mesh(&ms::read(&o.d, o.virt, o.l.buffers[all[k].0].g)?, piece)?;
+            }
             done.insert(all[k].0);
             made += new.idx.len() / 3;
         }
@@ -2363,9 +2414,12 @@ fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], e
         }
         if let Some(t) = trial.as_deref_mut() {
             let buffers: Vec<_> = takers.iter().zip(&pieces).filter(|(_, p)| !p.0.idx.is_empty()).map(|(&k, _)| all[k].0).collect();
-            t.record(&o, &key, &buffers, made, times, stats, manual.is_some())?;
+            t.record(&o, &key, &buffers, made, times, stats, manual.is_some(), r.watch.as_ref())?;
         }
         levels.push(made);
+    }
+    if let Some(atlas) = &r.watch {
+        watch::verify(&o, atlas)?;
     }
     ensure!(!levels.is_empty(), "it has no mesh");
     let l = ge::layout(&o.d, o.virt)?;
@@ -2732,7 +2786,7 @@ mod tests {
         let fit = std::env::var("VCS_FIT").unwrap();
         let _people = People::open(&game, &work).unwrap();
         let skel = pedskel::get(&game, fit.starts_with('f')).unwrap();
-        let room = places_for(&game, &work, names.clone(), &fit).unwrap();
+        let room = places_for(&game, &work, names.clone(), &fit, false).unwrap();
         let reader = toc::Reader::new(&game, names).unwrap();
         let all = places(&reader, &game, &work).unwrap();
         let mut by: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();

@@ -57,6 +57,7 @@ impl Trial {
         factor: usize,
         stats: Value,
         manual: bool,
+        watch: Option<&watch::Atlas>,
     ) -> Result<()> {
         let mut groups = Vec::new();
         let mut count = 0;
@@ -71,12 +72,12 @@ impl Trial {
             groups.push(Group {
                 name: format!("{key}_{i}"),
                 material: Some("inspection".into()),
-                rgba: [0.86, 0.6, 0.25, 1.0],
+                rgba: if watch.is_some() { [1.; 4] } else { [0.86, 0.6, 0.25, 1.0] },
                 nrm: (0..mesh.pos.len()).map(|v| mesh.normal(v).unwrap_or([0., 0., 1.])).collect(),
+                uv: watch.and_then(|_| mesh.uv_set(28)),
                 pos: mesh.pos,
                 idx: mesh.idx,
-                uv: None,
-                picture: None,
+                picture: watch.map(watch::Atlas::image),
                 tag: None,
             });
         }

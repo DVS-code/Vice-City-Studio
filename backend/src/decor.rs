@@ -725,7 +725,7 @@ pub fn relief_textures(png: &[u8]) -> Result<[Option<(String, u64, Vec<u8>)>; 2]
 }
 
 /// Two channels of a picture as a DDS in BC5, with its smaller levels.
-fn two_channels(px: &image::RgbaImage, a: usize, b: usize) -> Vec<u8> {
+pub(crate) fn two_channels(px: &image::RgbaImage, a: usize, b: usize) -> Vec<u8> {
     let (w, h) = px.dimensions();
     let levels = 32 - w.max(h).leading_zeros();
     let mut head = vec![0u8; 148];

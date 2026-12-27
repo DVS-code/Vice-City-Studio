@@ -8,6 +8,8 @@ gta6ts-core garment-build --game GAME --work WORK --plan plan.json --lod-preview
 
 This builds the levels in memory. Add `--out NEW_RAW_DIRECTORY` for native files. The usual `--preview` still shows the source after fitting. The new directory contains a neutral GLB for each level read from packed mesh buffers, plus `levels.json` on success. A failed trial may leave partial previews. Discard them and use a fresh directory. Supplying neither the new flag nor the plan block keeps the ordinary simplifier.
 
+For local-space watches with an authored atlas, see [textured watch replacements](watch-replacements.md). That mode embeds the diffuse atlas in the GLBs and requires exact geometry at every level.
+
 ## Controls
 
 The optional block below belongs inside the existing plan. File paths are resolved from the process working directory. Use absolute paths when launching from another folder.
