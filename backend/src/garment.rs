@@ -1545,7 +1545,9 @@ fn weigh(m: &Made, near: &[Near]) -> Vec<Vec<(u32, f32)>> {
                     break;
                 }
             }
-            let mut sum: HashMap<u32, f32> = HashMap::new();
+            // Sum in bone ID order. A random iteration order changes the f32 total by a few
+            // ulps, enough for numbered() to round a one-byte influence down to zero.
+            let mut sum: BTreeMap<u32, f32> = BTreeMap::new();
             for (far, i) in best.iter().filter(|b| b.1 != usize::MAX) {
                 for (b, w) in &near[*i].bones {
                     *sum.entry(*b).or_default() += w / (far + 1e-5);
@@ -2683,6 +2685,32 @@ mod tests {
             for (y, z) in [(-0.3, -1.1), (0.0, 0.0), (0.3, 0.9)] {
                 let [u, v] = unstitched([x, y, z]);
                 assert!((0.26..0.37).contains(&u) && (0.0..1.0).contains(&v), "{u} {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn identical_vertices_keep_the_same_packed_bone_weights() {
+        // A one-byte influence can disappear when the f32 total is summed in a different order.
+        let n = 128;
+        let m = Made {
+            pos: vec![[0.; 3]; n], nrm: vec![[0., 0., 1.]; n], limb: vec![None; n],
+            uv: vec![], idx: vec![], material: vec![], colours: vec![], posed: false, back: vec![],
+            lay: vec![], under: vec![], below: [0.; 2], own: vec![], ends: vec![],
+        };
+        for bytes in [&[100u8, 90, 64, 1][..], &[88, 14, 14, 6, 58, 56, 8, 11]] {
+            let list: Vec<u32> = (0..bytes.len() as u32).collect();
+            let bones = list.iter().zip(bytes).rev().map(|(&b, &w)| (b, w as f32 / 255.0)).collect();
+            let near = [Near { pos: m.pos[0], nrm: m.nrm[0], bones, limb: None, body: false }];
+            let weights = weigh(&m, &near);
+            for vertex in &weights {
+                assert_eq!(vertex, &weights[0]);
+                let packed = numbered(vertex, &list, &HashMap::new(), bytes.len());
+                let mut actual = vec![0u8; bytes.len()];
+                for (i, w) in packed {
+                    actual[i as usize] = w;
+                }
+                assert_eq!(actual, bytes);
             }
         }
     }
