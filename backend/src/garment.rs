@@ -35,6 +35,8 @@ use crate::decor::{self, Cloth, Print, Sheet};
 use crate::people::{self, People};
 use crate::{kit, parts, toc, wear};
 
+mod accessory;
+
 const PACKS: &str = "packs.rpf";
 /// The three files of a garment.
 const FILES: [&str; 3] = ["", "+hi", "+lo"];
@@ -97,6 +99,8 @@ pub struct Plan {
     /// `#rrggbb` of each of its materials, for the flat picture of it
     #[serde(default)]
     pub shown: Vec<String>,
+    #[serde(default)]
+    accessory_lod: Option<accessory::Options>,
 }
 
 // ---- where things are ----
@@ -2113,7 +2117,8 @@ pub fn parts_of(source: &Path) -> Result<Value> {
 /// Puts the garment in the place of the one it replaces: its files go to their places under `out`, with a picture of
 /// it (`preview`, a GLB with a material a colour, in the game's place and size) and, as `flat`, a PNG of it seen from
 /// the front and the back.
-pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, preview: Option<&Path>, out: Option<&Path>, flat: Option<&Path>, prints: Option<&Path>) -> Result<Value> {
+pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, preview: Option<&Path>, out: Option<&Path>, flat: Option<&Path>, prints: Option<&Path>, lod_preview: Option<&Path>) -> Result<Value> {
+    let mut trial = accessory::Trial::start(plan, lod_preview)?;
     let sheets = |cloth: &Cloth, own: &[(&str, decor::Layer)]| match prints {
         Some(folder) => decor::sheets(cloth, own, &plan.pictures, folder),
         None => Ok(Vec::new()),
@@ -2140,16 +2145,25 @@ pub fn build(game: &Path, work: &Path, names: Option<PathBuf>, plan: &Plan, prev
         write_preview(m, at)?;
     }
     let mut files = Vec::new();
-    if let Some(out) = out {
+    if out.is_some() || trial.is_some() {
+        let mut pending = Vec::new();
         let weights = weigh(m, &r.near);
         let model = plan.replaces.to_lowercase();
         for end in FILES {
             let Some(path) = r.places.0.get(&format!("{model}{end}")) else { continue };
-            let (bytes, levels) = fill(&r, game, path, &weights).with_context(|| format!("{model}{end}"))?;
-            let at = out.join(path.split('/').collect::<PathBuf>());
-            std::fs::create_dir_all(at.parent().unwrap())?;
-            std::fs::write(&at, &bytes).with_context(|| format!("writing {}", at.display()))?;
-            files.push(json!({ "path": path, "bytes": bytes.len(), "triangles": levels }));
+            let (bytes, levels) = fill_level(&r, game, path, &weights, end, trial.as_mut()).with_context(|| format!("{model}{end}"))?;
+            pending.push((path, bytes, levels));
+        }
+        if let Some(trial) = trial {
+            trial.finish()?;
+        }
+        if let Some(out) = out {
+            for (path, bytes, levels) in pending {
+                let at = out.join(path.split('/').collect::<PathBuf>());
+                std::fs::create_dir_all(at.parent().unwrap())?;
+                std::fs::write(&at, &bytes).with_context(|| format!("writing {}", at.display()))?;
+                files.push(json!({ "path": path, "bytes": bytes.len(), "triangles": levels }));
+            }
         }
     }
     let b = boxed(m.pos.iter());
@@ -2249,7 +2263,7 @@ fn cut(m: &Made, weights: &[Vec<(u32, f32)>], from: &[usize], back: &[[bool; 2]]
 /// The `weights` with bones that this level of a file has. Many garments have bones of their own at the nearest level only, which the
 /// skeleton doesn't know: a vertex on one follows what this level's own cloth follows there. Else it kept the bones of a vertex of the
 /// geometry it was written into, which may have been anywhere on the garment: a jacket's were 0.30 m off, the game's are 0.17 (2026-12-25).
-fn on_level(r: &Ready, o: &Open, lod: usize, weights: &[Vec<(u32, f32)>]) -> Result<Vec<Vec<(u32, f32)>>> {
+fn on_level(r: &Ready, source: &Made, o: &Open, lod: usize, weights: &[Vec<(u32, f32)>]) -> Result<Vec<Vec<(u32, f32)>>> {
     let listed: HashSet<u32> = o.l.models.iter().filter(|m| m.0 == lod).filter_map(|m| o.bones(m.1.at)).flatten().collect();
     let known = |w: &[(u32, f32)]| w.iter().all(|w| listed.contains(&w.0) || r.skel.by_hash.contains_key(&w.0));
     if weights.iter().all(|w| known(w)) {
@@ -2257,14 +2271,19 @@ fn on_level(r: &Ready, o: &Open, lod: usize, weights: &[Vec<(u32, f32)>]) -> Res
     }
     let mut near = Vec::new();
     gather(o, lod, &limbs(r.skel), false, &mut near)?;
-    Ok(weigh(&r.made, &near).into_iter().zip(weights).map(|(own, w)| if known(w) { w.clone() } else { own }).collect())
+    Ok(weigh(source, &near).into_iter().zip(weights).map(|(own, w)| if known(w) { w.clone() } else { own }).collect())
 }
 
 /// How much finer than the garment it replaces one may be. More than the stock's were drawn as huge planes and spikes (runs g5 to g12,
 /// 2026-12-17) while the declaration kept the old count of vertices (`mesh_store::write`); with it, four times as many are fine (run n10).
 const FINER: usize = 4;
 
+#[cfg(test)]
 fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Result<(Vec<u8>, Vec<usize>)> {
+    fill_level(r, game, path, weights, "", None)
+}
+
+fn fill_level(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>], end: &str, mut trial: Option<&mut accessory::Trial>) -> Result<(Vec<u8>, Vec<usize>)> {
     let mut o = Open::read(&r.reader, game, path)?;
     let entry = o.d.len();
     ensure!(o.flatten() > 0, "it has none of the textures of clothes");
@@ -2288,11 +2307,20 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
             olds.push(ms::read(&o.d, o.virt, o.l.buffers[all[k].0].g)?);
         }
         // The garment is spread over all of them, from near by each with up to FINER times its own triangles and vertices.
-        let times = if lod == 0 { FINER } else { 1 };
+        let key = format!("{}{}", end.strip_prefix('+').unwrap_or("base"), lod);
+        let settings = trial.as_ref().and_then(|t| t.options.levels.get(&key)).cloned().unwrap_or_default();
+        let times = settings.factor.unwrap_or(if lod == 0 { FINER } else { 1 });
         let caps: Vec<(usize, usize)> =
             takers.iter().zip(&olds).map(|(&k, old)| ((sizes[k] * times).min(ms::MAX_TRIANGLES), (old.pos.len() * times).min(ms::MAX_VERTICES))).collect();
-        let weights = &on_level(r, &o, lod, weights)?;
-        let pieces = spread(&r.made, weights, &caps);
+        let manual = settings.source.as_deref().map(|f| accessory::manual(r, f)).transpose()?;
+        let source = manual.as_ref().unwrap_or(&r.made);
+        let own = manual.as_ref().map(|m| weigh(m, &r.near));
+        let weights = &on_level(r, source, &o, lod, own.as_deref().unwrap_or(weights))?;
+        let (pieces, stats) = if let Some(t) = trial.as_ref() {
+            accessory::fit(source, weights, &caps, manual.is_some() || t.options.exact, &key, t.reference.as_ref())?
+        } else {
+            (spread(source, weights, &caps), Value::Null)
+        };
         // Clothes know no bones of the head and few of the hands, so a whole person's would not turn or bend, and a vest none of the
         // forearms a long sleeve needs. The list of a model stands by itself and each of its geometries is written anew here: it gets
         // the bones this one needs, as many.
@@ -2311,7 +2339,7 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
                 }
             }
         }
-        let weave = Weave::of(&r.made, &olds);
+        let weave = Weave::of(source, &olds);
         let mut done = HashSet::new();
         let mut made = 0;
         for ((&k, old), (piece, piece_weights)) in takers.iter().zip(&olds).zip(&pieces) {
@@ -2330,6 +2358,10 @@ fn fill(r: &Ready, game: &Path, path: &str, weights: &[Vec<(u32, f32)>]) -> Resu
             if done.insert(*other) {
                 ge::clear_geometry(&mut o.d, o.virt, &mut o.l, *other).map_err(|e| anyhow::anyhow!(e))?;
             }
+        }
+        if let Some(t) = trial.as_deref_mut() {
+            let buffers: Vec<_> = takers.iter().zip(&pieces).filter(|(_, p)| !p.0.idx.is_empty()).map(|(&k, _)| all[k].0).collect();
+            t.record(&o, &key, &buffers, made, times, stats, manual.is_some())?;
         }
         levels.push(made);
     }

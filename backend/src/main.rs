@@ -1101,7 +1101,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
                 let at = args.path("plan")?;
                 let plan = serde_json::from_slice(&std::fs::read(&at).with_context(|| format!("reading {}", at.display()))?).context("--plan")?;
                 let path = |name: &str| args.opts.get(name).map(PathBuf::from);
-                garment::build(&ctx.game, &ctx.work, names, &plan, path("preview").as_deref(), path("out").as_deref(), path("layout").as_deref(), path("prints").as_deref())?
+                garment::build(&ctx.game, &ctx.work, names, &plan, path("preview").as_deref(), path("out").as_deref(), path("layout").as_deref(), path("prints").as_deref(), path("lod-preview").as_deref())?
             }
         }
 

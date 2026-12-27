@@ -50,6 +50,8 @@ A picture is as sharp as its file: use one at least 500 pixels wide. All picture
 
 The pictures are saved in the mod, with it, as new pictures of their own: no picture of the game goes, and mods that print on clothes can be used together.
 
+For offline fitting and per-level mesh previews, see [Inspect accessory levels](accessory-lod.md).
+
 ## What to know
 
 - Your own clothes replace a model of the game. Everyone who wears that model gets the new one, not only your character. Pick a piece that few people wear.
