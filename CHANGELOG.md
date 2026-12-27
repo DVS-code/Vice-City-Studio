@@ -1,4 +1,4 @@
-## 0.7.3 - not released yet
+## 0.7.3 - 2026-12-27
 
 Get plugins from vicecitymodz.com inside the app.
 

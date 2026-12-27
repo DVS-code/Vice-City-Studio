@@ -37,9 +37,9 @@
 | **3D Viewer** | Opens `.glb`, `.gltf` and zipped models |
 | **Model Swap** | Replaces one model with another, or with your own version from Blender |
 | **Mod Manager** | Installs and removes mods |
-| **Asset Library** | Mods of others on vicecitymodz.com, and a place to share yours |
+| **Asset Library** | Mods and plugins of others on vicecitymodz.com, and a place to share yours |
 | **Save Editor** | Edits saves of the PC port, PS5 and Xbox (beta) |
-| **Plugins** | Adds tools made by others, in Python, .NET or any other language |
+| **Plugins** | Adds tools made by others, from vicecitymodz.com or a file, in Python, .NET or any other language |
 
 | Part Editor | Map Editor |
 |---|---|
