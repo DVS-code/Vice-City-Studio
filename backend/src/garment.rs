@@ -1541,7 +1541,8 @@ fn weigh(m: &Made, near: &[Near]) -> Vec<Vec<(u32, f32)>> {
                     break;
                 }
             }
-            let mut sum: HashMap<u32, f32> = HashMap::new();
+            // in the order of the bones: added up in another order the sums differ a little, and each build was another file
+            let mut sum: BTreeMap<u32, f32> = BTreeMap::new();
             for (far, i) in best.iter().filter(|b| b.1 != usize::MAX) {
                 for (b, w) in &near[*i].bones {
                     *sum.entry(*b).or_default() += w / (far + 1e-5);
@@ -2660,6 +2661,23 @@ mod tests {
         let w = numbered(&[(10, 0.5), (20, 0.3), (30, 0.15), (40, 0.05), (99, 0.4)], &[10, 20, 30, 40], &HashMap::new(), 3);
         assert_eq!(w.iter().map(|w| w.1 as u32).sum::<u32>(), 255);
         assert_eq!(w.iter().map(|w| w.0).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn points_in_one_place_get_the_same_weights() {
+        let n = 200;
+        let made = Made {
+            pos: vec![[0.0; 3]; n], nrm: vec![[0.0, 1.0, 0.0]; n], uv: Vec::new(), idx: Vec::new(), material: Vec::new(), limb: vec![None; n], colours: Vec::new(),
+            posed: false, back: Vec::new(), lay: Vec::new(), under: Vec::new(), below: [0.0; 2], own: Vec::new(), ends: Vec::new(),
+        };
+        let near: Vec<Near> = (0..4)
+            .map(|i| Near {
+                pos: [0.01 * i as f32, 0.003, 0.0], nrm: [0.0, 1.0, 0.0], limb: None, body: false,
+                bones: (0..8).map(|b| (b * 7919 + i, 1.0 / (b + i + 3) as f32)).collect(),
+            })
+            .collect();
+        let all = weigh(&made, &near);
+        assert!(all[0].len() > 8 && all.iter().all(|w| *w == all[0]));
     }
 
     /// The garments with the most room of each slot, and which of the bones that matter their files list (VCS_GAME, VCS_WORK, VCS_NAMES,

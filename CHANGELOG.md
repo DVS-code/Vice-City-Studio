@@ -1,3 +1,9 @@
+## 0.7.4 - not released yet
+
+**Outfit Editor**
+
+- Fixed: your own clothes came out slightly different each time they were built, in how a few points follow the body. The same clothes now always give the same files
+
 ## 0.7.3 - 2026-12-27
 
 Get plugins from vicecitymodz.com inside the app.
