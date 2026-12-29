@@ -1264,6 +1264,8 @@ type Skin = (u64, u64, u64, u64, u64);
 /// The shader of window glass.
 pub(crate) const GLASS: u32 = 0xfa9c_c069;
 const NO_PICTURE: u64 = 0x5d7a_3a87_cc19_967d;
+/// A white picture (4 by 4), which colours nothing either: all the outside of the Thrax has it.
+const WHITE: u64 = 0xe2a9_4fec_5fcb_ceb5;
 /// The bump pictures that most body materials have: none at all, and the two sheets of small parts.
 const BUMPS: [u64; 3] = [0xc519_947b_da59_7c29, 0xfcf0_1033_b7e3_fab1, 0x85b4_80bc_7676_011e];
 
@@ -1873,7 +1875,8 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// How far `p` is from triangle `t`, and the weights of its corners at the nearest point (Ericson, Real-Time
-/// Collision Detection, 5.1.5).
+/// Collision Detection, 5.1.5). A side without length (two corners in one place, which models of all kinds have a few of) is passed
+/// over: the nearest point is on another, and 0 / 0 is no place.
 pub(crate) fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
     let (a, b, c) = (t[0], t[1], t[2]);
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
@@ -1888,7 +1891,7 @@ pub(crate) fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
             break 'w [0.0, 1.0, 0.0];
         }
         let vc = d1 * d4 - d3 * d2;
-        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 - d3 > 0.0 {
             let v = d1 / (d1 - d3);
             break 'w [1.0 - v, v, 0.0];
         }
@@ -1898,12 +1901,12 @@ pub(crate) fn closest(p: [f32; 3], t: [[f32; 3]; 3]) -> (f32, [f32; 3]) {
             break 'w [0.0, 0.0, 1.0];
         }
         let vb = d5 * d2 - d1 * d6;
-        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 - d6 > 0.0 {
             let w = d2 / (d2 - d6);
             break 'w [1.0 - w, 0.0, w];
         }
         let va = d3 * d6 - d5 * d4;
-        if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
             let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
             break 'w [0.0, 1.0 - w, w];
         }
@@ -2879,10 +2882,12 @@ impl Level<'_> {
 
     /// Whether a geometry's material has no picture of its own to colour or bump what is put into it.
     fn bare(&self, g: usize) -> bool {
-        self.skins.get(&g).is_none_or(|s| matches!(s.0, 0 | NO_PICTURE) && (s.1 == 0 || BUMPS.contains(&s.1)))
+        self.skins.get(&g).is_none_or(|s| matches!(s.0, 0 | NO_PICTURE | WHITE) && (s.1 == 0 || BUMPS.contains(&s.1)))
     }
 
-    /// The geometry with most triangles of surface `id` (the last byte of stream 24), and a vertex of it; `bare`: of those only.
+    /// The geometry with most triangles of surface `id` (the last byte of stream 24), and a vertex of it, on the side most of it is: paint is
+    /// outside wherever there is some there. What is made like a place in the cabin can be gone from 25 m away: a Corvette's doors, bonnet and
+    /// wings on the Thrax were (seen in the game, 2026-12-29). `bare`: of those only.
     fn surface(&self, id: u8, bare: bool) -> Option<Look> {
         let mut best: Option<((bool, usize), Look)> = None;
         for (b, shader) in self.geoms.iter().filter(|g| !bare || self.bare(g.0)) {
@@ -2892,7 +2897,10 @@ impl Level<'_> {
             // the same number also lies on lamps' insides, which another shader draws
             let n = (BODY.contains(shader), n);
             if n.1 > 0 && best.is_none_or(|x| n > x.0) {
-                let vertex = m.idx.chunks_exact(3).find(of).unwrap()[0] as usize;
+                let cabin = |t: &&[u32]| m.uv_at(t[0] as usize, 29).is_some_and(|uv| uv[0] < 0.0);
+                let inside = m.idx.chunks_exact(3).filter(of).filter(cabin).count();
+                let inside = if id <= 5 { inside == n.1 } else { 2 * inside > n.1 };
+                let vertex = m.idx.chunks_exact(3).filter(of).find(|t| cabin(t) == inside).unwrap()[0] as usize;
                 best = Some((n, Look { geometry: *b, vertex, surface: None }));
             }
         }
@@ -3675,6 +3683,19 @@ mod tests {
         assert!(close(got[2], [0.0, 0.0, 1.0]) && close(got[3], [0.0, 0.0, 1.0]), "{got:?}");
     }
 
+    /// The nearest point of a triangle is a place on it, also where two or all of its corners are in one place.
+    #[test]
+    fn the_nearest_point_of_a_flat_triangle_is_on_it() {
+        let (a, b) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        for t in [[a, a, b], [a, b, a], [b, a, a]] {
+            for (p, far) in [([0.5, 0.3, 0.0], 0.3), ([-0.4, 0.0, 0.0], 0.4), ([1.2, 0.0, 0.0], 0.2)] {
+                let (d, w) = closest(p, t);
+                assert!((d - far).abs() < 1e-5 && (w.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{t:?} {p:?}: {d} {w:?}");
+            }
+        }
+        assert_eq!(closest([0.0, 2.0, 0.0], [a; 3]).0, 2.0);
+    }
+
     /// A grille or a set of bolts: loose pieces that each are less than what a simplifier may take away.
     #[test]
     fn a_part_of_loose_pieces_never_vanishes() {
@@ -4132,6 +4153,37 @@ mod tests {
         }
     }
 
+    /// Which meshes of a built model (VCS_FILE, or the game's VCS_ENTRY with VCS_GAME and VCS_NAMES) are the cabin's, by their list and by UV set 29, and how much of the doors, bonnet and boot is
+    /// in each: what is outside and in a cabin's mesh isn't seen from beside the car. Only looks.
+    #[test]
+    #[ignore = "needs a built model"]
+    fn what_is_in_the_cabins_meshes() {
+        let x = if let Ok(entry) = std::env::var("VCS_ENTRY") {
+            let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+            Model::open(&Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap(), &game, &entry).unwrap()
+        } else {
+            let (d, tag) = ms::open(std::fs::read(std::env::var("VCS_FILE").unwrap()).unwrap());
+            Model::new(d, tag.unwrap()).unwrap()
+        };
+        for level in 0..4 {
+            let (geoms, sides) = (x.level(level), sides(&x, level));
+            for (g, shader) in geoms {
+                let Ok(m) = x.mesh(g) else { continue };
+                let n = m.pos.len();
+                let cabin = (0..n).filter(|&v| m.uv_at(v, 29).is_some_and(|uv| uv[0] < 0.0)).count();
+                let opens = (0..n).filter(|&v| ["door", "boot", "bonnet"].iter().any(|w| x.bone_name(m.bone(v)).contains(w))).count();
+                // each finish: its number, its triangles, those in the cabin
+                let mut finishes: BTreeMap<u8, (usize, usize)> = BTreeMap::new();
+                for t in m.idx.chunks_exact(3) {
+                    let f = finishes.entry(colours_of(&m, t[0] as usize).map_or(0xff, |c| c[3])).or_default();
+                    *f = (f.0 + 1, f.1 + m.uv_at(t[0] as usize, 29).is_some_and(|uv| uv[0] < 0.0) as usize);
+                }
+                let finishes: Vec<String> = finishes.iter().map(|(id, n)| format!("{id:02x} {}/{}", n.1, n.0)).collect();
+                println!("level {level} geometry {g:3} shader {shader:08x} inside {:?}: {n:6} points, {:6} triangles, {cabin:6} of the cabin, {opens:6} on doors and lids; skin {:?}; {}", sides.get(&g), m.idx.len() / 3, x.skins().get(&g), finishes.join(", "));
+            }
+        }
+    }
+
     /// The textures VCS_HASHES (hex, comma between) of the game's loose stores as PNGs into the folder VCS_OUT (VCS_GAME). Only looks.
     #[test]
     #[ignore = "needs the game"]
@@ -4466,7 +4518,7 @@ mod tests {
             let geoms = x.level(0);
             let meshes: HashMap<usize, Mesh> = geoms.iter().map(|g| Ok((g.0, x.mesh(g.0)?))).collect::<Result<_>>()?;
             let skins = x.skins();
-            let bare = |g: usize| skins.get(&g).is_none_or(|s| matches!(s.0, 0 | NO_PICTURE) && (s.1 == 0 || BUMPS.contains(&s.1)));
+            let bare = |g: usize| skins.get(&g).is_none_or(|s| matches!(s.0, 0 | NO_PICTURE | WHITE) && (s.1 == 0 || BUMPS.contains(&s.1)));
             let marks = |g: usize, v: usize| -> Option<[u8; 8]> { [24, 25].iter().filter_map(|&k| meshes[&g].stream(k).filter(|s| s.size == 4).map(|s| s.data[4 * v..4 * v + 4].to_vec())).collect::<Vec<_>>().concat().try_into().ok() };
             let (mut best, mut count) = (None::<((bool, usize), usize, usize)>, HashMap::<[u8; 7], usize>::new());
             for (g, shader) in geoms.iter().filter(|g| bare(g.0)) {

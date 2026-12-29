@@ -383,8 +383,8 @@ public sealed partial class PartsPage : Page
             project.Forza = converted.Told?.DeepClone();
             project.Cabin = converted.Cabin;
             var added = assigned.Select(a => a.Part).ToList();
-            // the suspension stays; the gas struts that hold the game car's hood and trunk up go with them
-            project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner") && !IsLidStrut(p.Bone),
+            // the suspension stays; the struts of what goes, the game car's hood, trunk and wing, go too
+            project.PutCar(added, p => PartNames.Group(p.Bone) == PartNames.Mechanical && !p.Bone.StartsWith("deform") && !p.Bone.Contains("liner") && !IsBodyStrut(p.Bone),
                 await LightsForAsync(added.Where(p => p.OnCar).ToList(), converted.Lights));
             FillBones();
             Sync();
@@ -1190,9 +1190,10 @@ public sealed partial class PartsPage : Page
     /// <summary>Lamp glass, which lights up with the lamp the part is attached to (parts.rs <c>lens_tint</c>).</summary>
     private const string LampFinish = "lamp:";
 
-    /// <summary>A half of a gas strut that holds a hood or trunk lid up: <c>strut_female_*</c> hangs on the lid, <c>strut_male_*</c> on the body
-    /// (zion2, 2026-12-20). The suspension's are named otherwise.</summary>
-    private static bool IsLidStrut(string bone) => bone.StartsWith("strut_female", StringComparison.OrdinalIgnoreCase) || bone.StartsWith("strut_male", StringComparison.OrdinalIgnoreCase);
+    /// <summary>A strut of the bodywork: a half of one that holds a hood or trunk lid up (<c>strut_female_*</c> on the lid, <c>strut_male_*</c> on the body)
+    /// or a wing (<c>strut_01_male</c>: comet7, emerus, furia, thrax), and the brace over the engine (<c>strut_brace</c>: dominator9, vigero3).
+    /// The suspension's are named otherwise.</summary>
+    private static bool IsBodyStrut(string bone) => System.Text.RegularExpressions.Regex.IsMatch(bone, @"^strut_((\d+_)?(fe)?male|brace)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private static readonly Finish[] LampFinishes =
     {

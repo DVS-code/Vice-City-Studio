@@ -38,7 +38,7 @@
 #include "scripts.h"
 #include "small.h"
 
-#define VCS_LOADER_VERSION L"5"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped, 4 reads without waiting, 5 serves small files (small.cpp)
+#define VCS_LOADER_VERSION L"6"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped, 4 reads without waiting, 5 serves small files (small.cpp), 6 answers their reads through duplicated handles
 
 namespace {
 
@@ -359,7 +359,9 @@ void patchSignatureCheck(uint8_t* base) {
     }
     uint8_t* at = base + sigRva;
     if (memcmp(at, kSigCheck, sizeof kSigCheck) != 0) {
-        logf(L"archive signature switch: unexpected bytes, not patched");
+        wchar_t bytes[3 * sizeof kSigCheck + 1] = L"";
+        for (size_t i = 0; i < sizeof kSigCheck; i++) swprintf_s(bytes + 3 * i, 4, L" %02X", at[i]);
+        logf(L"archive signature switch: unexpected bytes%s, not patched", bytes);
         return;
     }
     DWORD old = 0;
@@ -579,7 +581,7 @@ void vcsLogRead(int id, const wchar_t* file, unsigned long long off, unsigned lo
         if (!g_reads.insert((static_cast<unsigned long long>(id) << 48) ^ off).second) return;
         fwprintf(g_log, L"read %s 0x%llX +0x%lX\n", file, off, n);
         if (g_reads.size() >= kLoggedReads) g_readsFull = true;
-        flush = g_reads.size() % 64 == 0 || g_readsFull;
+        flush = g_reads.size() < 2000 || g_reads.size() % 64 == 0 || g_readsFull;  // every one while the game starts: the last tells where it stopped
     }
     if (flush) fflush(g_log);
 }

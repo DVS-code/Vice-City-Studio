@@ -878,7 +878,7 @@ fn bilinear(img: &image::RgbaImage, u: f32, v: f32) -> [f32; 4] {
     out
 }
 
-/// The livery the plan's layers make, laid over the car's `guide` (for the app's layout), and its own picture as
+/// The livery the plan's layers make (or its `picture`), laid over the car's `guide` (for the app's layout), and its own picture as
 /// the build prints it to `picture`.
 pub fn preview(plan: &Plan, guide: &Path, out: &Path, picture: Option<&Path>) -> Result<Value> {
     let read = |p: &Path| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
@@ -886,14 +886,18 @@ pub fn preview(plan: &Plan, guide: &Path, out: &Path, picture: Option<&Path>) ->
     let mut img = image::load_from_memory(&read(guide)?)?.to_rgba8();
     let mask = image::load_from_memory(&read(&guide.with_extension("mask.png"))?)?.to_rgba8();
     ensure!(img.dimensions() == (l.width, l.height) && mask.dimensions() == img.dimensions(), "the guide's files are not of one car");
-    let livery = compose(&l.paint(), &plan.layers, plan.size)?;
+    let livery = match &plan.picture {
+        Some(p) => image::load_from_memory(&read(p)?)?.to_rgba8(),
+        None => compose(&l.paint(), &plan.layers, plan.size)?,
+    };
+    let size = livery.width() as f32;
     let room = ROOM * l.scale / 2.0;
     for (k, v) in l.views.iter().enumerate() {
         let [x0, y0, x1, y1] = v.car;
         for y in (y0 - room).max(0.0) as u32..((y1 + room) as u32).min(l.height) {
             for x in (x0 - room).max(0.0) as u32..((x1 + room) as u32).min(l.width) {
                 let Some(uv) = l.uv(k, x as f32 + 0.5, y as f32 + 0.5) else { continue };
-                let c = bilinear(&livery, uv[0] * plan.size as f32 - 0.5, uv[1] * plan.size as f32 - 0.5);
+                let c = bilinear(&livery, uv[0] * size - 0.5, uv[1] * size - 0.5);
                 if c[3] <= 0.5 {
                     continue;
                 }
@@ -1386,6 +1390,155 @@ impl Wrap {
     }
 }
 
+/// A livery the tuning shops sell, as `vicerpf liveries` lists it: its masks, its picture and the colours of its designs. A mask's blue is
+/// which design a texel is of (8 is the first, steps of 16), green which of the design's three tones (0, 128, 255) and red over 128 how much
+/// of the picture shows. The first mask's designs are the low 16 bits of the values, the second's the high 16.
+#[derive(Deserialize)]
+pub struct Look {
+    masks: [String; 2],
+    picture: String,
+    /// the look's values, as the data has them
+    was: HashMap<String, String>,
+    /// the tones of the 32 designs, as RRGGBB
+    tones: [Vec<Option<String>>; 3],
+}
+
+/// The designs that are the car's own paint, that take the picture, and that have three tones.
+const OWN_PAINT: &str = "3B97F9DA";
+const TAKES_PICTURE: &str = "0CA3D8DD";
+const THREE_TONES: &str = "75C34D79";
+/// The mask that shows nothing of its half.
+const NO_MASK: u64 = 0x790e_7ae7_4f99_8cd9;
+/// Masks that are in none of the loose stores, on 96 liveries whose picture is made for the whole car: taken for af7fe166c575ae7a, which
+/// has the picture everywhere.
+const WHOLE_MASKS: [u64; 2] = [0x7b5f_912e_1535_d135, 0x4799_b570_ed6d_c8de];
+
+/// What a texel of a mask shows of a livery's half, with how much; none for the car's own paint.
+struct Half {
+    paint: u16,
+    pictured: u16,
+    toned: u16,
+    tones: [[Option<[f32; 3]>; 3]; 16],
+}
+
+impl Half {
+    fn of(look: &Look, second: bool) -> Self {
+        let bits = |name: &str| (look.was.get(name).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) >> if second { 16 } else { 0 }) as u16;
+        let tone = |t: usize, z: usize| -> Option<[f32; 3]> {
+            let c = u32::from_str_radix(look.tones[t].get(z + if second { 16 } else { 0 })?.as_ref()?, 16).ok()?;
+            Some([(c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32])
+        };
+        Half { paint: bits(OWN_PAINT), pictured: bits(TAKES_PICTURE), toned: bits(THREE_TONES), tones: std::array::from_fn(|z| std::array::from_fn(|t| tone(t, z))) }
+    }
+    /// The colour and how much of it covers what is under it, 0 to 1.
+    fn at(&self, mask: [u8; 4], picture: Option<[f32; 3]>) -> Option<([f32; 3], f32)> {
+        // off the panels a mask is black
+        if mask[0] < 100 {
+            return None;
+        }
+        let z = ((mask[2] as f32 - 8.0) / 16.0).round().clamp(0.0, 15.0) as usize;
+        let on = |bits: u16| bits >> z & 1 == 1;
+        let colour = if on(self.paint) {
+            None
+        } else if on(self.toned) {
+            let g = mask[1] as f32;
+            let (a, b, by) = if g < 128.0 { (0, 1, g / 128.0) } else { (1, 2, (g - 128.0) / 127.0) };
+            let [a, b] = [a, b].map(|t| self.tones[z][t]);
+            a.zip(b).map(|(a, b)| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * by)).or(a).or(b)
+        } else {
+            self.tones[z][0]
+        };
+        let shows = if on(self.pictured) { ((mask[0] as f32 - 128.0) / 127.0).clamp(0.0, 1.0) } else { 0.0 };
+        match (colour, picture.filter(|_| shows > 0.0)) {
+            (Some(c), Some(p)) => Some((std::array::from_fn(|i| c[i] + (p[i] - c[i]) * shows), 1.0)),
+            (None, Some(p)) => Some((p, shows)),
+            (c, None) => c.map(|c| (c, 1.0)),
+        }
+    }
+}
+
+/// A texture of the game's stores as a picture.
+fn stored(game: &Path, hash: u64) -> Result<Option<image::RgbaImage>> {
+    let Some((store, t)) = sixng_core::ttpf::global(game).get(hash) else { return Ok(None) };
+    let (rgba, w, h) = sixng_core::ttpf::decode_rgba(t, &store.data(t)?, 0)?;
+    Ok(image::RgbaImage::from_raw(w, h, rgba))
+}
+
+/// A shop's livery in the car's livery layout (`WRAP_UV`), clear where the car's paint shows. A design goes over a picture.
+fn laid(game: &Path, look: &Look) -> Result<image::RgbaImage> {
+    let hash = |s: &str| u64::from_str_radix(s, 16).ok().filter(|h| *h != 0);
+    let picture = hash(&look.picture).map(|h| stored(game, h)).transpose()?.flatten();
+    let mut halves = Vec::new();
+    for (k, m) in look.masks.iter().enumerate() {
+        let Some(m) = hash(m).filter(|m| *m != NO_MASK) else { continue };
+        let whole = || WHOLE_MASKS.contains(&m).then(|| image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 128, 8, 255])));
+        if let Some(img) = stored(game, m)?.or_else(whole) {
+            halves.push((img, Half::of(look, k == 1)));
+        }
+    }
+    ensure!(!halves.is_empty(), "the livery's pictures are in none of the game's texture stores");
+    // the plain masks are a few texels square, the picture is as fine as it goes
+    let w = halves.iter().map(|h| h.0.width()).chain(picture.iter().map(|p| p.width())).max().unwrap_or(4);
+    let h = halves.iter().map(|h| h.0.height()).chain(picture.iter().map(|p| p.height())).max().unwrap_or(4);
+    Ok(image::RgbaImage::from_fn(w, h, |x, y| {
+        let of = |p: &image::RgbaImage| p.get_pixel(x * p.width() / w, y * p.height() / h).0;
+        let pic = picture.as_ref().map(|p| { let c = of(p); [c[0] as f32, c[1] as f32, c[2] as f32] });
+        let (mut c, mut a) = ([0f32; 3], 0f32);
+        for (top, by) in halves.iter().filter_map(|(m, half)| half.at(of(m), pic)) {
+            let all = by + a * (1.0 - by);
+            c = std::array::from_fn(|i| (top[i] * by + c[i] * a * (1.0 - by)) / all.max(1e-6));
+            a = all;
+        }
+        image::Rgba([c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, (a * 255.0).round() as u8])
+    }))
+}
+
+/// How large the five views' picture of a shop's livery is made.
+const SHOP: usize = 4096;
+
+/// A livery the shops sell as the game has it, in the picture of the five views, for the app to show on the car (`preview`, the skin).
+pub fn shop(reader: &Reader, game: &Path, entry: &str, look: &Look, out: &Path) -> Result<Value> {
+    let img = laid(game, look)?;
+    let (x, _) = Model::open_from(reader, game, entry, None)?;
+    let (f, meshes) = (frame(&x)?, meshes_of(&x, 0)?);
+    let (cells, panels) = shop_views(&f, &painted(&x, 0, &meshes, false), &meshes, &img, SHOP);
+    ensure!(panels > 0, "this car's paint has no livery layout, so the shops' liveries are not on it");
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let shown = cells.pixels().filter(|p| p[3] > 127).count();
+    cells.save(out).with_context(|| format!("writing {}", out.display()))?;
+    Ok(json!({ "picture": out, "panels": panels, "shown": shown }))
+}
+
+/// The livery `img` (in the car's livery layout) in the five views' picture, `n` square, and how many of its pixels are on a panel.
+fn shop_views(f: &Frame, tris: &[(usize, [u32; 3])], meshes: &HashMap<usize, Mesh>, img: &image::RgbaImage, n: usize) -> (image::RgbaImage, usize) {
+    let (w, h, s) = (img.width() as f32, img.height() as f32, n as f32);
+    let mut near = vec![f32::MIN; n * n];
+    let mut cells: Vec<Option<[f32; 4]>> = vec![None; n * n];
+    for (g, t) in tris {
+        let m = &meshes[g];
+        let p = t.map(|v| m.pos[v as usize]);
+        let Some(k) = f.view_of(faces(m, *t)) else { continue };
+        let [Some(a), Some(b), Some(c)] = t.map(|v| m.uv_at(v as usize, WRAP_UV)) else { continue };
+        let z = p.map(|q| f.toward(k, q));
+        raster(p.map(|q| f.uv(k, q)).map(|c| [c[0] * s, c[1] * s]), n, n, |x, y, by| {
+            let d = z[0] * by[0] + z[1] * by[1] + z[2] * by[2];
+            if d <= near[y * n + x] {
+                return;
+            }
+            near[y * n + x] = d;
+            let uv: [f32; 2] = std::array::from_fn(|i| a[i] * by[0] + b[i] * by[1] + c[i] * by[2]);
+            cells[y * n + x] = Some(bilinear(img, uv[0] * w - 0.5, uv[1] * h - 0.5));
+        });
+    }
+    let panels = cells.iter().flatten().count();
+    // past the panels' edges: what is next to them, or the paint would come into them
+    spread(&mut cells, n, 4);
+    let img = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| image::Rgba(cells[y as usize * n + x as usize].unwrap_or([0.0; 4]).map(|v| v.round() as u8)));
+    (img, panels)
+}
+
 /// The picture and the mask of a shop's livery whose layout (`n` square) has `texels` on it.
 fn print(texels: Vec<Option<[f32; 4]>>, n: usize) -> (image::RgbaImage, image::RgbaImage) {
     let mask = image::RgbaImage::from_fn(n as u32, n as u32, |x, y| mask_of(texels[y as usize * n + x as usize].map_or(0.0, |c| c[3] / 255.0)));
@@ -1574,6 +1727,31 @@ mod tests {
     }
 
     /// The pictures go where the panels are in the shops' layout, a little past their edges, and the paint shows elsewhere.
+    /// A design's tone comes from the mask's green, the picture from its red, and a design that is the car's paint is clear.
+    #[test]
+    fn a_shops_livery_has_its_designs_colours() {
+        let values = [(OWN_PAINT, 0x0002_0000u32), (TAKES_PICTURE, 0x0004_0000), (THREE_TONES, 0x0001_0000)];
+        let mut tones: [Vec<Option<String>>; 3] = std::array::from_fn(|_| vec![None; 32]);
+        for (t, c) in ["000000", "8000ff", "ff0000"].into_iter().enumerate() {
+            tones[t][16] = Some(c.into());
+        }
+        tones[0][18] = Some("102030".into());
+        let look = Look { masks: Default::default(), picture: String::new(), was: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), tones };
+        let half = Half::of(&look, true);
+        let picture = Some([200.0, 100.0, 0.0]);
+        // the first design: its three tones
+        for (green, colour) in [(0, [0.0, 0.0, 0.0]), (128, [128.0, 0.0, 255.0]), (255, [255.0, 0.0, 0.0])] {
+            assert_eq!(half.at([128, green, 8, 255], picture), Some((colour, 1.0)));
+        }
+        // the second is the paint, whatever its green; the third takes the picture as far as the red says
+        assert_eq!(half.at([255, 128, 24, 255], picture), None);
+        assert_eq!(half.at([128, 0, 40, 255], picture), Some(([16.0, 32.0, 48.0], 1.0)));
+        assert_eq!(half.at([255, 0, 40, 255], picture), Some(([200.0, 100.0, 0.0], 1.0)));
+        // off the panels nothing, and none of these is the first mask's
+        assert_eq!(half.at([0, 0, 0, 255], picture), None);
+        assert_eq!(Half::of(&look, false).at([255, 128, 8, 255], picture), None);
+    }
+
     #[test]
     fn a_wrap_has_the_picture_on_its_panels_and_the_paint_elsewhere() {
         let (f, n) = (car(), 64);

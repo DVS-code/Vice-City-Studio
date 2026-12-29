@@ -13,7 +13,7 @@ use sixng_core::ttpf;
 use crate::blocks::{self, Block};
 
 /// What [`parts`] calls a picture inside the GLB, before its image's index (VCS change).
-const EMBEDDED: &str = "glb-image:";
+pub(crate) const EMBEDDED: &str = "glb-image:";
 
 /// Sides of the textures baked.
 pub const SIDES: [u32; 3] = [128, 256, 512];
@@ -57,7 +57,7 @@ pub fn folder(work_dir: &Path) -> PathBuf {
     work_dir.join("world").join(VERSION)
 }
 
-fn hash(bytes: &[u8]) -> u64 {
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -107,7 +107,7 @@ pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, far: bool) -> Result
 }
 
 /// `uri` resolved beside the GLB.
-fn beside(glb: &Path, uri: &str) -> PathBuf {
+pub(crate) fn beside(glb: &Path, uri: &str) -> PathBuf {
     let mut path = glb.parent().unwrap_or(Path::new("")).to_path_buf();
     for part in uri.split('/') {
         match part {
@@ -170,13 +170,13 @@ fn pack(parts: &[Part]) -> Vec<u8> {
     bytes
 }
 
-type Matrix = [f32; 16];
+pub(crate) type Matrix = [f32; 16];
 
 const IDENTITY: Matrix = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     std::array::from_fn(|at| {
         let (column, row) = (at / 4, at % 4);
         (0..4).map(|k| a[k * 4 + row] * b[column * 4 + k]).sum()
@@ -203,8 +203,8 @@ fn local(node: &Value) -> Matrix {
 }
 
 /// What a GLB holds: its JSON and its binary.
-struct Glb<'a> {
-    json: Value,
+pub(crate) struct Glb<'a> {
+    pub(crate) json: Value,
     binary: &'a [u8],
 }
 
@@ -213,7 +213,7 @@ fn four(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 impl<'a> Glb<'a> {
-    fn read(bytes: &'a [u8]) -> Result<Self> {
+    pub(crate) fn read(bytes: &'a [u8]) -> Result<Self> {
         ensure!(bytes.starts_with(b"glTF"), "not a GLB");
         let length = four(bytes, 12).context("a GLB cut short")? as usize;
         let json = bytes.get(20..20 + length).context("a GLB cut short")?;
@@ -225,14 +225,14 @@ impl<'a> Glb<'a> {
     }
 
     /// The bytes of buffer view `index` (of the GLB's own buffer).
-    fn view(&self, index: usize) -> Option<&'a [u8]> {
+    pub(crate) fn view(&self, index: usize) -> Option<&'a [u8]> {
         let view = &self.json["bufferViews"][index];
         let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
         self.binary.get(start..start + view["byteLength"].as_u64()? as usize)
     }
 
     /// The numbers of accessor `index`, `width` each, as floats (integers normalised when they say so).
-    fn floats(&self, index: &Value) -> Option<(Vec<f32>, usize)> {
+    pub(crate) fn floats(&self, index: &Value) -> Option<(Vec<f32>, usize)> {
         let accessor = &self.json["accessors"][index.as_u64()? as usize];
         let view = &self.json["bufferViews"][accessor["bufferView"].as_u64()? as usize];
         let count = accessor["count"].as_u64()? as usize;
@@ -275,7 +275,7 @@ impl<'a> Glb<'a> {
     }
 
     /// Indices, whole: a float does not hold them all.
-    fn indices(&self, index: &Value) -> Option<Vec<u32>> {
+    pub(crate) fn indices(&self, index: &Value) -> Option<Vec<u32>> {
         let accessor = &self.json["accessors"][index.as_u64()? as usize];
         let view = &self.json["bufferViews"][accessor["bufferView"].as_u64()? as usize];
         let count = accessor["count"].as_u64()? as usize;
@@ -305,7 +305,7 @@ impl<'a> Glb<'a> {
     }
 
     /// Every mesh of the scene and where it is.
-    fn meshes(&self) -> Vec<(usize, Matrix)> {
+    pub(crate) fn meshes(&self) -> Vec<(usize, Matrix)> {
         let scene = self.json["scene"].as_u64().unwrap_or(0) as usize;
         let roots = self.json["scenes"][scene]["nodes"].as_array();
         let mut stack: Vec<(usize, Matrix, usize)> = roots
@@ -438,7 +438,7 @@ fn parts(bytes: &[u8], texture: impl Fn(&str, bool) -> u64) -> Result<Vec<Part>>
     Ok(parts)
 }
 
-fn unit([x, y, z]: [f32; 3]) -> [f32; 3] {
+pub(crate) fn unit([x, y, z]: [f32; 3]) -> [f32; 3] {
     let length = (x * x + y * y + z * z).sqrt();
     if length > 1e-6 {
         [x / length, y / length, z / length]

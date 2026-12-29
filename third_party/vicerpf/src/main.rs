@@ -1405,6 +1405,7 @@ fn liveries(ctx: &Ctx, game: &Path, vehicle: &str, out: &Path) -> Result<()> {
     let read = |entry: String| data_with(ctx, game, &entry, None);
     let of = |file: &str| read(format!("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/{vehicle}/{file}.zmt"));
     let (info, looks) = (of("vehicleinfo")?, of("vehicleinfostr")?);
+    let common = read("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf/common_vehicle.zmt".into())?;
     // the names are only for show: a game without these files still has its liveries
     let mut items = Vec::new();
     for db in ["catalog_sp", "catalog_awards_sp"] {
@@ -1420,7 +1421,7 @@ fn liveries(ctx: &Ctx, game: &Path, vehicle: &str, out: &Path) -> Result<()> {
             Err(e) => eprintln!("{t}: {e:#}"),
         }
     }
-    let v = pso::liveries::dump((&info.0, info.1), (&looks.0, looks.1), &items, &texts)?;
+    let v = pso::liveries::dump((&info.0, info.1), (&looks.0, looks.1), (&common.0, common.1), &items, &texts)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }

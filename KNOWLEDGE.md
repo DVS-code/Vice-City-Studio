@@ -142,6 +142,14 @@ checked on the files or with the tools; **[assumed]** means not checked.
 - If the game's file has another length or time than the map says, or a sparse file has no map, no small file is used: the game starts without the mods.
 - larp-more-better reads most of levels.rpf through reopened handles: 41,776 reads seen with loader 5, 31 with loader 4. Five cars' models, paint, livery and
   sounds loaded from 126 MB, and the cars looked as with whole archives **[game, 2026-12-24, larp-more-better 0.8.0]**. Darner, VIctory and VODKA: not tried.
+- **A completion port belongs to the opened file, not to the handle**: set through one handle, it is the port of all its duplicates. Loader 5 kept it for each
+  handle, so with a port set through one and a read through another, a read of the game's part was never reported as done; one of the file's own part was. Loader 6
+  keeps it once for them all (`Shared` in small.cpp) **[offline, harness]**. Found from a log of larp AMD 4.7.4 that didn't start (2026-12-28): 82 sound banks'
+  first pages were read and none had the follow-up read that 27 to 29 have in five starts of larp-more-better. **Not the cause there**: loader 6 stops
+  at the same stage. Its log: no failed read, the signature switch is already `30 D2 90` (larp AMD patches it itself), and the reads that a working start makes through its
+  second handles (0x10 heads, 0x10000 blocks) never show. Guess: larp AMD opens the small file again in a way we don't know by name (file id, volume path) or reads through
+  an I/O ring made before we load, and so gets the holes' zeros.
+- Loader 6 also writes the bytes when the signature switch is not as expected (so on larp AMD, unexplained), small reads that fail, and each of the first 2,000 reads at once.
 - MinHook stops every thread for each hook it turns on; the hooks are queued and turned on together, as the game may already run.
 - exFAT and FAT32 have no sparse files: whole archives there. `mod pack` and `mod live` always write whole ones.
 
@@ -170,6 +178,20 @@ checked on the files or with the tools; **[assumed]** means not checked.
   added at the end is fine **[offline]**.
 - To look into a crash: the runner's `data/7952987A/crashes.log` has the address, registers and stack of each; the image is
   `cache/images/larp-image-<hash>.dll` (RVAs match), disassembled with capstone. Compare `+0x…` across runs first.
+- **A modded Forza car can have its engine only at the driving detail (2026-12-29).** A ZR1 mod's `engine_a__slod` (showroom) had 2,436 triangles left, its `engine_a` 303,943; the converter takes the showroom's
+  and got an empty bay. `forza::without_emptied` takes the driving one when it has 5,000 triangles or more and ten times the showroom's. The game's own ZR1: 23,637 against 3,907. A change in how cars are read needs a new
+  `Forza.Version`, or the app keeps its earlier reading. The engine is painted like the car, so the hood cut out of the body took the tops of the turbos along **[game]**: its parts are named `MOTOR` now, and
+  `cut::open` leaves them alone.
+- **Outside paint made like a place in the cabin [game, 2026-12-29].** The Thrax's outside meshes have a white 4x4 picture (`e2a94fec5fcbceb5`) where most cars have none (`5d7a3a87cc19967d`), so they didn't count as `bare`,
+  and every new part took its finish from a cabin mesh (UV set 29 below 0). Up close all looked right; with a 300,000-triangle engine beside them the doors, hood, wings and tyres' surroundings were gone at 25 m. `WHITE` counts as
+  bare now, `surface` prefers a place outside for paint, and an engine is thinned to 50,000 triangles (`ENGINE`, forza.rs). To look at a built or stock model: test `what_is_in_the_cabins_meshes`.
+- **Lamps on doors [game, 2026-12-29].** The Thrax has `indicator_lm/rm` on its door mirrors; the ZR1's front side markers were hung there and swung out with the doors. `car_convert::beside`: a lamp on a door is only for a
+  lamp of that door. Seen after: they stay on the bumper with the doors open, and aren't too bright at night.
+- **Converted cars have no reversing lamps [game, 2026-12-29].** The ZR1 on the Thrax reversed at 20 m/s at night with nothing white lit: none of the 11 converted cars looked at has a part or a point of light on a `reversinglight` bone.
+  Why (names in Forza's files, or how they are read) was not looked into. `glow::plan` lets indicators and brake lights shine through a neighbour's glass; reversing lamps would need the same.
+- **int3 at image+0x1330A44** (image `b99f876b74d4a77f`; the launcher says "Corrupted or truncated .rpf archive"): the game reads an archive in 64 KiB pieces and unpacking one failed
+  (0x13308E0 reads, 0x1330A50 unpacks). Not the signature check. So the bytes were wrong: a damaged file, or a small install read past our loader (its holes are zeros, which don't unpack).
+  From a user's screenshot of 2026-12-29, cause there not known **[offline, disassembly]**.
 - **Two caches said "unchanged" after vicerpf was fixed**: `archive_signatures` in mods.json (inputs only) and the app's
   `SameInstalledPackage`. Both know the writer now: raise `WRITER` (`mods.rs`) and `Vicerpf.Writer` together whenever the same mod would be
   written differently. The Mod Manager then offers **Build again**.
@@ -342,6 +364,42 @@ The test run (Larp, downtown near (-1026, -830)) gave these results:
 - The first bit of a map file's own `flags` (0x80 into its root `_0xD3593FA6`) is on in files the game's scripts put in and take out. In Suburbs South and lo_slv it is on in 422 of
   5,934 files, and their names tell of events (`airportheist_highwaydefault`, `druglab_burnt`, `house_party`, `sahara_delivery_3`); the rest are plain. The second bit goes with the distant levels.
 - The Map Editor says so of a selected object, and never puts a new object into such a file (it would come and go with it).
+
+### Interiors, and what the owner's Iron Man mod found out about them (2026-12-29)
+
+**[game, IM]** = seen in the game by the Iron Man mod (its notes: `references/iron man suite and penthouse mod notes/`, local only). That mod does everything with a plugin while the
+game runs; it never edited an interior's `.ztyp`. **The Map Editor's way below works in the game** (runs in1 and in2, 2026-12-29, garage 6c98fead, 293 things out): a changed `.ztyp` loads, what is 400 m
+down is gone, the cut collision is gone (15 spots) and the floors hold, an added stock stool and an own model stand there, solid. **[game]**
+
+- **Map files named after an interior hold a second copy of its larger things, for those who look in from outside**: `..._<interior>_milo_.zmap` (batches of `..._batchlod`), `..._<interior>_exterior.zmap`
+  (the same model as entities) and its `_lod`, `_slod`. Of a thing taken out of the `.ztyp` alone **the game goes on drawing that copy, inside as well** (wrapped paintings and statues in the office, run in1); it is
+  not in the game's object list. `World::beside` (map/interior.rs) finds them, same place to 0.000 m, and they change with the thing (179 of 831 in that garage); run in2: gone. **[game]**
+- **Every object outdoors has far versions in batches too**: `<name>_batchlod` (`..._lod_...zmap`) and, further out (`..._slod1_...zmap`), `<name>_batch_slod` or a plain tinted shape the size of the object
+  (`prop_box_batch_slod`, `prop_box_regiontint_...`, `prop_box_duotone_06_...`, `prop_cylinder_...`: one metre each way, standing on its foot, sized per copy). Run in3: a blue machine whose area wasn't loaded yet
+  stood there as a green box. `far.rs` finds them by the name or by the box (`copies`: 466 of 468 plain shapes, all benches and dumpsters; about 2 to 11 s); before, only the clicked one lost its `_batchlod`. With them taken out the green box is gone (run far2: camera 2 km from the player, so that only far versions are loaded) **[game]**.
+- **The game has some of an interior's groups on by itself**: 0, 3, 4 and 7 in our save (stools, planning tables, gun cases; 3 and 4 are door scanners). Clear empties all groups. **[game]**
+- Cars parked in a garage are vehicles, one of them an inflatable flamingo: not of the interior.
+
+- An interior is a definition `_0x10506455` in the list `_0x018A3B1B` of a `.ztyp`: things `_0xCCAB9307`, rooms `_0xCD20D7A8` (box `_0xD9EF8236`, `_0xE78AA618`; numbers of its things
+  `_0x8E05312C`), groups `_0x45BCB930`. 2,590 of them **[offline]**. The Map Editor takes a thing out by putting it 400 m down (its number stays, as the rooms go by numbers), and adds
+  one at the end of the list with its number in the room it stands in **[offline]**.
+- Built-in furniture (`bk04_...`) has its collision in the interior's own file, `<interior>.zbn` and `hi@<interior>.zbn` (named by the archetype, in the interior's space), and it
+  **stays when the furniture is hidden** **[game, IM]**. Loose props (`prop_am_`, `mint_`) carry their own. `Layers::leftover` (layers.rs) finds it: a surface goes when over 70 % of the points on it lie within
+  0.1 m of what is gone and under 25 % within 5 cm of what stays. On the garage 6c98fead: 710 surfaces, 0.8 s, all three known leftovers (art crate, bar, tool wall), and of 2,123 places with
+  ground in the main file none lost it **[offline]**; seen right in the game (in1, in2).
+- The disc of floor under `prop_am_ld_car_turntable_01a` in that garage (`bk04_sky1b_garage_shell`, material 5, centre 7.1, -14.6 of the model) has corners that point at violet, red and
+  yellow entries of the model's palette (`2c8d7182`, blue of COLOR0: 0 to 56). It is in the file, not a fault of the drawing; hidden until the turntable is cleared. The game shows it as well **[game]**.
+- The ray tracer asks at most 4,000 shining things, the strongest where one stands: a view over the city has 112,000 (each window is one), and the light grid took 13 s with all of them.
+- `hi@` holds furniture and small things for up close, not the floors **[offline]**. A surface taken out is overwritten by its neighbour, so the number of triangles in the file doesn't fall.
+- Things of map files the story switches lie in the same rooms (`fin_int_skyg_carexplosion_...`: wreck, rubble on the floor). Never on in free play **[game, IM]**; the layer **Story changes** shows them.
+- One home can have two archetypes, before and after the finale (`..._gfa_...` and `..._f1b_...`): both have to be changed **[game, IM]**.
+- The light of a room is in archetypes of helper models `..._lp` (extension `27922C43`, records `F54B227B` of 672 bytes); hiding them darkens the room **[game, IM]**. Models `..._blends` are the
+  dirt and shadow around a piece of furniture and go with it.
+- **A drawable tells the game how many metres a picture spans** (`+0xB0`, square metres per unit of UV²). Without it the game streams a low mip and pictures blur **[game, IM]**; `density` in map.rs
+  works it out for own models since 2026-12-29 **[offline]**. Not looked at: the same field in converted cars.
+- Glow `F119F925`: `823D5749` = -1, strength = Blender's emission strength times 480 for lamps, times 200 for screens, colour linear **[game, IM]**.
+- Collision boxes of a loose model: at most 5 were used; one geometry up to 40,000 corners and triangles **[game, IM]**.
+- The proven solid shader there is `BCF03FC1`, lent by `mint_bk04_door_wine_wall`. Our material with bumps is lent `7d49797c`: seen in the game in in1 and in2 (wood with bumps, glowing bar, glass; all sharp).
 
 ### Own models: many materials, heavy ones, whole scenes (2026-12-26)
 
@@ -1009,7 +1067,8 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
     `Silhouette.Covered` did not tell, as engine-bay covers lie within 4 cm of the hood line. Fixed: an `original` upgrade of a kind the car has
     none of goes on the car (`PartsPage.Upgrades.cs`).
   - The donor's `strut_female_*`/`strut_male_*` (under `bonnet` and `boot`) were kept with the suspension (`PartNames.Group` matches "strut").
-    Now hidden with the body (`IsLidStrut`).
+    Now hidden with the body (`IsBodyStrut`; since 2026-12-28 also `strut_01_male` and the like, which hold the wing of comet7, emerus, furia and thrax, and
+    `strut_brace` over the engine of dominator9 and vigero3: the names in all the game's `_hi` models were looked through).
   - zion2's `boot` carries `brakelight_m1/m2` (its only brake lamps), `reversinglight_l/r`, `platelight`, `plate_r`. The GT-R's tail-ring glass
     is on `brakelight_m*_glass`: it rises with the boot, and lights when braking ([game], 0.6.1). Kept so; `lamp_of` now takes a lamp of the same
     kind on the same part where the donor has one (`Model::opens`). Moving the lamp bones onto the body would need the skeleton reordered:
@@ -1386,6 +1445,13 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
   - Bits, one a zone: `3B97F9DA` the zone is the car's own paint, `0CA3D8DD` it takes the picture, `825BDF52` it blends, `75C34D79` it has three tones. The Elegy's Pixel
     Overdose took a picture only with these set.
   - **Designs without a picture stay without one**: Twin Stripe Shaded (`5985B36D` is 0) showed none with every one of these values changed, so the app doesn't list them.
+  - **The colours of the zones** (2026-12-28): the look's lists `D6E7BE1F`, `984CB76A`, `877C2010` have 32 entries each, zones 0 to 15 of the mask `4363C5D0` and then
+    those of `8AA8268C`; an entry's `328F860C` is a palette `F1379639` of common_vehicle.zmt, whose `5BDC13E3` is the colour (red the lowest byte, as on the screen). The
+    bits above are the same: low half the first mask, high half the second. With its `75C34D79` bit a zone has three tones, picked by the mask's green (0, 128, 255), one a list;
+    without it only the first list counts. Seen over 202 liveries: a tone that a list leaves at its default is one the mask's green never picks **[offline]**.
+  - Masks 7b5f912e1535d135 and 4799b570ed6dc8de (96 liveries) are in no loose store; with the picture everywhere, as af7fe166c575ae7a, those liveries look whole. Five more
+    textures are in none, for seven liveries: Paradisal Keys (yougaxl) isn't drawn, six are drawn from their other mask alone. What `825BDF52` and `C8972740` do, and the finishes, isn't known, nor drawn.
+  - The Livery Editor draws them so (`livery-shop`, livery.rs `shop`): on 166 of the 167 vehicles with sold liveries, one each. Compared with the game: not yet.
   - Pictures lie on **UV set 30**. On 52 cars of every class no two panels share a place there (at most 0.06 of it).
   - The app adds two textures of its own (`.new.png`) and points only that look at them (`.vcsadd`), so nothing of the game's is written over. A `.new.png` is sRGB: the
     mask's 128 and 8 are written as 188 and 50.

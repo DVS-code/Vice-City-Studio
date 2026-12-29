@@ -28,6 +28,10 @@ use crate::geometry_edit::Prim;
 use crate::layers::{Edits, Layers};
 use crate::toc;
 
+pub mod asset;
+mod far;
+mod interior;
+pub mod look;
 mod solid;
 pub mod scene;
 mod tile;
@@ -139,6 +143,9 @@ struct Found {
     /// Its file isn't always loaded: the game's scripts put it in and take it out (a part of the story, an event).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     switched: bool,
+    /// What the game shows from far away in its place (see `far.rs`); filled in for the model asked about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    far: Vec<far::Far>,
 }
 
 impl World {
@@ -193,6 +200,28 @@ impl World {
                 area::world_models(&self.game, &self.work, &keys, &far)
             }
             "textures" => Ok(area::world_textures(&self.work, &field::<Vec<String>>(with, "keys")?)),
+            // models with all of their materials, for the ray-traced view
+            "studio" => {
+                let keys: Vec<u64> = field(with, "keys")?;
+                area::studio_models(&self.game, &self.work, &keys, field(with, "most")?)
+            }
+            "studio-own" => {
+                let shown = own_view(&self.work, Path::new(&field::<String>(with, "glb")?))?;
+                Ok(shown.map(|glb| ovf::studio::model(&self.game, &self.work, &glb, field(with, "most")?)).transpose()?.flatten().unwrap_or_default())
+            }
+            // the map asset editor: a model of the map as a .glb of its own, and one of those with its materials changed
+            "studio-file" => Ok(ovf::studio::model(&self.game, &self.work, Path::new(&field::<String>(with, "glb")?), field(with, "most")?)?.unwrap_or_default()),
+            "asset" => {
+                let key: u64 = field(with, "key")?;
+                let glbs = area::studio_glbs(&self.game, &self.work, &[key])?;
+                Ok(serde_json::to_vec(&asset::standard(&self.game, glbs.get(&key).context("the model could not be read")?, Path::new(&field::<String>(with, "out")?))?)?)
+            }
+            "asset-materials" => Ok(serde_json::to_vec(&asset::materials(Path::new(&field::<String>(with, "glb")?))?)?),
+            "asset-change" => Ok(serde_json::to_vec(&asset::change(Path::new(&field::<String>(with, "glb")?), &with["changes"], Path::new(&field::<String>(with, "out")?))?)?),
+            "asset-picture" => Ok(serde_json::to_vec(&asset::picture(Path::new(&field::<String>(with, "glb")?), field(with, "material")?, &field::<String>(with, "what")?, Path::new(&field::<String>(with, "out")?))?)?),
+            "studio-textures" => Ok(area::studio_textures(&self.work, &field::<Vec<String>>(with, "keys")?)),
+            "interior" => self.interior(field(with, "place")?, &say),
+            "leftover" => self.leftover(with, &say),
             "shapes" => self.shapes(field(with, "kind")?, &say),
             "shape" => self.shape(field(with, "kind")?, field(with, "offset")?, with.get("edits").map(|_| field(with, "edits")).transpose()?),
             // what a ray meets of the pieces shown, as the mod changes them
@@ -202,10 +231,14 @@ impl World {
                 Ok(serde_json::to_vec(&self.layers().hit(walking, &field::<Vec<u64>>(with, "offsets")?, field(with, "from")?, field(with, "along")?, &field(with, "edits")?)?)?)
             }
             "layer-save" => {
-                self.scan(ShapeKind::Navigation.archive(), &say)?;
-                Ok(serde_json::to_vec(&self.layers().save(&field(with, "edits")?, Path::new(&field::<String>(with, "out")?), &field::<Vec<String>>(with, "known")?)?)?)
+                let edits: Edits = field(with, "edits")?;
+                if edits.walks() {
+                    self.scan(ShapeKind::Navigation.archive(), &say)?;
+                }
+                Ok(serde_json::to_vec(&self.layers().save(&edits, Path::new(&field::<String>(with, "out")?), &field::<Vec<String>>(with, "known")?)?)?)
             }
-            "who" => self.who(field(with, "position")?, with.get("archetype").and_then(Value::as_u64).map(|a| a as u32), &say),
+            "who" => self.who(field(with, "position")?, with.get("archetype").and_then(Value::as_u64).map(|a| a as u32), with.get("far").and_then(Value::as_u64).map(|a| a as u32), &say),
+            "copies" => self.copies(&field::<String>(with, "name")?, &say),
             "model-key" => self.model_key(&field::<String>(with, "name")?),
             "places" => self.places(&field::<String>(with, "words")?, with["exact"] == true, field(with, "from")?),
             "home" => self.home(&field::<String>(with, "name")?, &say),
@@ -389,7 +422,7 @@ impl World {
         Ok(out)
     }
 
-    /// The map files of levels.rpf: the path of each, by where its first stream starts. Read from the archive's own
+    /// The map and type files of levels.rpf: the path of each, by where its first stream starts. Read from the archive's own
     /// table of contents, once for each state of it.
     fn files(&self, say: &impl Fn(String)) -> Result<Arc<HashMap<u64, String>>> {
         static MEMORY: Mutex<Option<Arc<HashMap<u64, String>>>> = Mutex::new(None);
@@ -397,7 +430,7 @@ impl World {
         if let Some(known) = held.as_ref() {
             return Ok(Arc::clone(known));
         }
-        let keep = self.work.join("index").join(format!("mapfiles2.{}.txt", self.state()?));
+        let keep = self.work.join("index").join(format!("mapfiles3.{}.txt", self.state()?));
         let text = match std::fs::read_to_string(&keep) {
             Ok(text) => text,
             Err(_) => {
@@ -405,7 +438,7 @@ impl World {
                 let reader = toc::Reader::new(&self.game, self.names.clone())?;
                 let text: String = toc::list(&reader, &self.game.join(LEVELS), LEVELS)?
                     .into_iter()
-                    .filter(|(entry, _)| entry.ext.as_deref() == Some("zmap"))
+                    .filter(|(entry, _)| matches!(entry.ext.as_deref(), Some("zmap" | "ztyp")))
                     .filter_map(|(entry, stream)| Some(format!("{:x}\t{}\n", stream?, entry.path)))
                     .collect();
                 crate::write_whole(&keep, text.as_bytes())?;
@@ -430,38 +463,80 @@ impl World {
         Ok(files)
     }
 
-    /// The objects that stand at a place (within 5 cm), the nearest first: which file holds each.
-    fn who(&self, at: [f32; 3], archetype: Option<u32>, say: &impl Fn(String)) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&self.found_at(at, archetype, say)?)?)
+    /// The objects that stand at a place (within 5 cm), the nearest first: which file holds each. Those of the model `far` tell
+    /// what stands for them far away.
+    fn who(&self, at: [f32; 3], archetype: Option<u32>, far: Option<u32>, say: &impl Fn(String)) -> Result<Vec<u8>> {
+        let mut found = self.found_at(at, archetype, say)?;
+        if let Some(model) = far {
+            self.with_far(&mut found, at, model, say)?;
+        }
+        Ok(serde_json::to_vec(&found)?)
+    }
+
+    /// Fills in what stands far away for those of `model` among what was found at `at`.
+    fn with_far(&self, found: &mut [Found], at: [f32; 3], model: u32, say: &impl Fn(String)) -> Result<()> {
+        let reach = 1.0 + self.bounds_of(model).map_or(0.0, |b| b.iter().flatten().fold(0.0f32, |most, v| most.max(v.abs())) * 2.0);
+        let among = self.placed_about(at, reach, reach, say)?;
+        self.add_far(found, model, &among);
+        Ok(())
     }
 
     /// What the map files place within 5 cm of `at` (of one archetype, or any), nearest first, at most 64 (15
     /// of one model is the most that stands at one spot in the game).
     fn found_at(&self, at: [f32; 3], archetype: Option<u32>, say: &impl Fn(String)) -> Result<Vec<Found>> {
         const NEAR: f32 = 0.05;
+        let mut found = self.placed_about(at, 1.0, NEAR, say)?;
+        found.retain(|one| archetype.is_none_or(|a| one.archetype == format!("{a:08x}")));
+        found.sort_by(|a, b| a.away.total_cmp(&b.away));
+        found.truncate(64);
+        Ok(found)
+    }
+
+    /// What the map files place within `reach` of `at`; the files are those whose bounds, `more` metres wider, hold it.
+    fn placed_about(&self, at: [f32; 3], more: f32, reach: f32, say: &impl Fn(String)) -> Result<Vec<Found>> {
         let index = self.index()?;
         let files = self.files(say)?;
         let names = self.model_names()?;
         let scan = ovf::index_cache::load(&self.work.join("index"), LEVELS)?;
-        let holds = |b: &[f32; 4]| b[0] - 1.0 <= at[0] && at[0] <= b[2] + 1.0 && b[1] - 1.0 <= at[1] && at[1] <= b[3] + 1.0;
+        let holds = |b: &[f32; 4]| b[0] - more <= at[0] && at[0] <= b[2] + more && b[1] - more <= at[1] && at[1] <= b[3] + more;
         let mut offsets: BTreeMap<u64, bool> = index.regions.iter().filter(|r| holds(&r.bounds)).map(|r| (r.offset, false)).collect();
         for file in self.batch_files()?.iter().filter(|f| holds(&f.bounds)) {
             offsets.insert(file.offset, true);
         }
         let entries: Vec<(&Entry, bool)> = scan.entries.iter().filter_map(|e| offsets.get(&e.off).map(|batch| (e, *batch))).collect();
         let archive = self.game.join(LEVELS);
-        let mut found: Vec<Found> = entries
+        Ok(entries
             .par_iter()
             .flat_map_iter(|(entry, batched)| objects(&archive, entry, *batched, files.get(&entry.off), &names).unwrap_or_default())
             .filter_map(|mut one| {
                 one.away = (0..3).map(|k| (one.position[k] - at[k]).powi(2)).sum::<f32>().sqrt();
-                let wanted = archetype.is_none_or(|a| one.archetype == format!("{a:08x}"));
-                (wanted && one.away <= NEAR).then_some(one)
+                (one.away <= reach).then_some(one)
             })
-            .collect();
-        found.sort_by(|a, b| a.away.total_cmp(&b.away));
-        found.truncate(64);
-        Ok(found)
+            .collect())
+    }
+
+    /// Every object of a model whose place the index knows, as `who` tells them one by one, with what stands for each far away; each map
+    /// file is read once.
+    fn copies(&self, name: &str, say: &impl Fn(String)) -> Result<Vec<u8>> {
+        let index = self.index()?;
+        let files = self.files(say)?;
+        let names = self.model_names()?;
+        let scan = ovf::index_cache::load(&self.work.join("index"), LEVELS)?;
+        let (_, _, places) = places(&index.models, &index.entities, name, true, [0.0; 3]);
+        let holds = |b: &[f32; 4]| places.iter().any(|(at, _)| b[0] - 1.0 <= at[0] && at[0] <= b[2] + 1.0 && b[1] - 1.0 <= at[1] && at[1] <= b[3] + 1.0);
+        let mut offsets: BTreeMap<u64, bool> = index.regions.iter().filter(|r| holds(&r.bounds)).map(|r| (r.offset, false)).collect();
+        offsets.extend(self.batch_files()?.iter().filter(|f| holds(&f.bounds)).map(|f| (f.offset, true)));
+        let entries: Vec<(&Entry, bool)> = scan.entries.iter().filter_map(|e| offsets.get(&e.off).map(|batch| (e, *batch))).collect();
+        let archive = self.game.join(LEVELS);
+        let model = meta7a::joaat(name);
+        let wanted = format!("{model:08x}");
+        let (mut found, among): (Vec<Found>, Vec<Found>) = entries
+            .par_iter()
+            .flat_map_iter(|(entry, batched)| objects(&archive, entry, *batched, files.get(&entry.off), &names).unwrap_or_default())
+            .filter(|one| one.archetype == wanted || far::may_stand(one, name))
+            .partition(|one| one.archetype == wanted);
+        self.add_far(&mut found, model, &among);
+        Ok(serde_json::to_vec(&found)?)
     }
 
     /// Where the map has objects whose model's name holds all of `words` (`exact`: is that), the nearest to `from` first:
@@ -489,7 +564,7 @@ impl World {
         if let Some(model) = model {
             // a few of them, should the first not be there
             for (position, _) in index.entities.iter().filter(|(_, m)| *m as usize == model).take(4) {
-                let found = self.who(*position, Some(hash), say)?;
+                let found = self.who(*position, Some(hash), None, say)?;
                 if found.len() > 2 {
                     return Ok(found);
                 }
@@ -562,6 +637,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
             away: 0.0,
             level: e.lod["level"].as_str().map(str::to_string),
             switched,
+            far: Vec::new(),
         }));
     }
     if batched {
@@ -578,6 +654,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
                 away: 0.0,
                 level: None,
                 switched,
+                far: Vec::new(),
             }));
         }
     }
@@ -592,7 +669,7 @@ fn objects(archive: &Path, entry: &Entry, batched: bool, file: Option<&String>, 
 /// With `instead` (a prop of the carrier's archive that no map places, see [`donors`]) the model is written in that
 /// prop's place, as `<instead>.zdr`, and the game finds it as it finds the prop: an added entry was never seen loaded
 /// in game (runs r20 to r23, g1 and g2), a replaced one always was.
-pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path, instead: Option<&str>, texture: Option<&Picture>, piece: Option<&Piece>) -> Result<Value> {
+pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &str, carrier: &str, out: &Path, instead: Option<&str>, texture: Option<&Picture>, piece: Option<&Piece>, look: Option<&look::Look>) -> Result<Value> {
     anyhow::ensure!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "a model's name is small letters, digits and _");
     if let Some(donor) = instead {
         anyhow::ensure!(!donor.is_empty() && !donor.contains(['/', '\\', '.']), "--as names a prop, without folder or extension");
@@ -635,7 +712,10 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     // fills): the concrete's (512937b5) drew a piece's picture greyed and beige in the game, the sign's in its own
     // colours (runs st9, st11, 2026-12-21); and the concrete's is never drawn as a cut-out (22,424 props of levels.rpf)
     let shows = piece.is_some_and(|p| !p.collision);
-    let from = if shows { CUTOUT_CARRIER.strip_prefix("levels.rpf/").unwrap() } else { inner };
+    // bumps, glass and light take a shader of that kind
+    let look = look.filter(|_| shows);
+    let kind = look.map_or(look::Kind::Plain, |l| l.kind);
+    let from = if shows { kind.lender().strip_prefix("levels.rpf/").unwrap() } else { inner };
     let (stock, virt) = toc::read_resource(&reader, &game.join(LEVELS), from)?;
     let before = stock.len();
     let mut d = stock;
@@ -646,7 +726,7 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
         d[0xC8..0xD0].fill(0);
         Err(anyhow::anyhow!("none"))
     };
-    if shows {
+    if shows && kind == look::Kind::Plain {
         // the sign shader's other textures: the carrier's own of the same kind, which its entry streams (VCSLIKE)
         let (c, cvirt) = toc::read_resource(&reader, &game.join(LEVELS), inner)?;
         let r = Resource { sys: c[..cvirt].to_vec(), gfx: Vec::new(), gfx_base: 0 };
@@ -659,11 +739,17 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     }
     // its own look: the glb's picture (or colour) in the place of a texture no one sees, which the model then shows
     let textured = match texture.filter(|_| !piece.is_some_and(|p| p.collision)) {
-        Some(t) if write_picture(glb_path, t, piece.map(|p| (p.material, p.joined)), cutout)? => {
+        // these write their own
+        Some(_) if matches!(kind, look::Kind::Glass | look::Kind::Glow) => texture.map(|t| format!("{:016x}", t.hash)),
+        Some(t) if write_picture(glb_path, t, piece.map(|p| (p.material, p.joined)), cutout)? || look.is_some() && white(t)? => {
             set_texture(&mut d, virt, DIFFUSE, t.hash)?;
             Some(format!("{:016x}", t.hash))
         }
         _ => None,
+    };
+    let lists = match (look, piece) {
+        (Some(l), Some(p)) => look::put_on(game, glb_path, p.material, l, texture, &mut d, virt)?,
+        _ => Vec::new(),
     };
     let mut levels = Vec::new();
     for lod in 0..4 {
@@ -677,6 +763,9 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
             Err(e) => return Err(e.context("putting the model in")),
         }
     }
+    if shows || piece.is_none() {
+        set_density(&mut d, virt, &prims);
+    }
     let d = crate::mesh_store::finish(d, virt, before);
     // a new entry has to say where its virtual block ends, grown or not; before that, the carrier's name: the new
     // entry takes the carrier's columns the game finds a model by, its list of what it depends on among them
@@ -688,6 +777,10 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
     if let Some(t) = texture.filter(|_| textured.is_some()) {
         d.extend_from_slice(b"VCSDEP\0\0");
         d.extend_from_slice(&t.hash.to_le_bytes());
+    }
+    for hash in lists {
+        d.extend_from_slice(b"VCSDEP\0\0");
+        d.extend_from_slice(&hash.to_le_bytes());
     }
     if instead.is_none() {
         d.extend_from_slice(b"VCSLIKE\0");
@@ -714,6 +807,42 @@ pub fn own_model(game: &Path, names: Option<PathBuf>, glb_path: &Path, name: &st
         prims.iter().flat_map(|p| &p.positions).fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|a| lo[a].min(v[a])), std::array::from_fn(|a| hi[a].max(v[a]))))
     };
     Ok(json!({ "entry": entry, "file": at, "min": lo, "max": hi, "whole": { "min": min, "max": max }, "modelId": id, "archetype": meta7a::joaat(called), "levels": levels, "collision": collision, "texture": textured, "cutout": cutout, "shows": shows || piece.is_none() }))
+}
+
+/// How many square metres one square of the picture covers on a model: the game picks by it how sharp a copy of the picture it reads.
+fn density(prims: &[Prim]) -> Option<f32> {
+    let (mut metres, mut squares) = (0.0_f64, 0.0_f64);
+    for p in prims {
+        for t in p.indices.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+            let Some(uvs) = &p.uvs else { continue };
+            let (Some(u), Some(v), Some(w)) = (uvs.get(a), uvs.get(b), uvs.get(c)) else { continue };
+            let side = |to: usize| -> [f64; 3] { std::array::from_fn(|k| f64::from(p.positions[to][k]) - f64::from(p.positions[a][k])) };
+            let (e, f) = (side(b), side(c));
+            let area: [f64; 3] = std::array::from_fn(|k| e[(k + 1) % 3] * f[(k + 2) % 3] - e[(k + 2) % 3] * f[(k + 1) % 3]);
+            metres += area.iter().map(|v| v * v).sum::<f64>().sqrt();
+            squares += (f64::from(v[0] - u[0]) * f64::from(w[1] - u[1]) - f64::from(v[1] - u[1]) * f64::from(w[0] - u[0])).abs();
+        }
+    }
+    (squares > 1e-6).then(|| (metres / squares).clamp(0.001, 4000.0) as f32)
+}
+
+/// Writes it where a drawable has it: a list at +0xB0, four numbers (one for each set of UVs) for each of its meshes. With the carrier's
+/// own the pictures of a model were blurred in the game (seen by the owner's Iron Man mod).
+fn set_density(d: &mut [u8], virt: usize, prims: &[Prim]) {
+    let Some(to) = density(prims) else { return };
+    let at = |d: &[u8], o: usize| {
+        let v = u64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
+        (v >> 28 == 5).then_some((v & 0xFFF_FFFF) as usize).filter(|o| *o < virt)
+    };
+    let Some((list, n)) = at(d, 0xB0).and_then(|table| Some((at(d, table)?, usize::from(u16::from_le_bytes(d.get(table + 8..table + 10)?.try_into().ok()?))))) else { return };
+    for k in 0..n {
+        let Some(place) = d.get_mut(list + 4 * k..list + 4 * k + 4).filter(|_| list + 4 * k + 4 <= virt) else { return };
+        // a mesh without that set of UVs has 0 there
+        if f32::from_le_bytes((&*place).try_into().unwrap()) > 0.0 {
+            place.copy_from_slice(&to.to_le_bytes());
+        }
+    }
 }
 
 /// The prop whose drawable a cut-out piece of an own model is made from: one geometry, one shader, bcf03fc1 in the
@@ -852,6 +981,7 @@ fn on_palette(prims: &mut [Prim], of: &[Option<usize>], doc: &gltf::Document) {
 /// its collision takes.
 fn built(glb_path: &Path, solid: usize) -> Result<Built> {
     let (doc, _, images) = gltf::import(glb_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb_path.display()))?;
+    let theirs = look::json(&std::fs::read(glb_path)?)?;
     let mut by: BTreeMap<Option<usize>, Vec<Prim>> = BTreeMap::new();
     for p in crate::geometry_edit::read_glb(&std::fs::read(glb_path)?)? {
         if !p.indices.is_empty() {
@@ -877,7 +1007,9 @@ fn built(glb_path: &Path, solid: usize) -> Result<Built> {
         let name = m.as_ref().and_then(|m| m.name()).map(str::to_string);
         let picture = m.as_ref().and_then(|m| images.get(m.pbr_metallic_roughness().base_color_texture()?.texture().source().index())).and_then(rgba);
         let open = picture.as_ref().map_or(0.0, |px| px.chunks_exact(4).filter(|c| c[3] < 128).count() as f32 / (px.len() / 4).max(1) as f32);
-        let opaque = m.as_ref().is_none_or(|m| m.alpha_mode() == gltf::material::AlphaMode::Opaque);
+        // glass has a shader of its own, whatever its picture leaves out
+        let glass = !joined && material.is_some_and(|i| look::told(&theirs["materials"][i]).kind == look::Kind::Glass);
+        let opaque = glass || m.as_ref().is_none_or(|m| m.alpha_mode() == gltf::material::AlphaMode::Opaque);
         if ready.stretched {
             out.stretched.push(name.clone().unwrap_or_else(|| "the model".into()));
         }
@@ -897,12 +1029,17 @@ pub fn own_pieces(glb_path: &Path, solid: Solid) -> Result<Value> {
         _ => Vec::new(),
     };
     let built = built(glb_path, boxes.len().max(1))?;
+    let theirs = look::json(&std::fs::read(glb_path)?)?;
     let mut pieces: Vec<Value> = built
         .shown
         .iter()
         .map(|s| {
             let triangles = s.meshes.iter().map(|p| p.indices.len() / 3).sum::<usize>();
-            json!({ "material": s.material, "part": s.part, "joined": s.joined, "name": s.name, "triangles": triangles, "picture": s.picture, "cutout": s.cutout })
+            // several materials in one have colours only; what cuts holes keeps the shader that does
+            let told = s.material.filter(|_| !s.joined).map(|m| look::told(&theirs["materials"][m]));
+            let kind = told.as_ref().map_or(look::Kind::Plain, |t| if s.cutout { look::Kind::Plain } else { t.kind });
+            let (bumps, shine) = told.map_or((false, false), |t| (t.bumps && !s.cutout, t.shine));
+            json!({ "material": s.material, "part": s.part, "joined": s.joined, "name": s.name, "triangles": triangles, "picture": s.picture, "cutout": s.cutout, "kind": kind.name(), "bumps": bumps, "shine": shine })
         })
         .collect();
     // first the pieces that carry the collision and draw nothing (`own_model`)
@@ -926,7 +1063,7 @@ fn own_view(work: &Path, glb_path: &Path) -> Result<Option<PathBuf>> {
     let dir = work.join("own-models").join("view");
     // the number at the end goes up when the view is made another way
     let of = format!("{:08x}-", meta7a::joaat(&glb_path.to_string_lossy()));
-    let out = dir.join(format!("{of}{when}-2.glb"));
+    let out = dir.join(format!("{of}{when}-3.glb"));
     if out.is_file() {
         return Ok(Some(out));
     }
@@ -987,20 +1124,43 @@ fn view_glb(glb: &[u8], beside: &Path, shown: &[Shown]) -> Result<Vec<u8>> {
     let materials: Vec<Value> = every("materials")
         .enumerate()
         .map(|(i, m)| {
-            // the game draws no glass here: it leaves out what the picture does, or nothing
             let cutout = shown.iter().any(|s| s.cutout && if s.joined { s.meshes.iter().any(|p| p.material_index == Some(i)) } else { s.material == Some(i) });
             let look = &m["pbrMetallicRoughness"];
-            let colour: [f64; 4] = std::array::from_fn(|k| if k == 3 { 1.0 } else { look["baseColorFactor"][k].as_f64().unwrap_or(1.0) });
+            // as own_pieces has it
+            let joined = shown.iter().any(|s| s.joined && s.meshes.iter().any(|p| p.material_index == Some(i)));
+            let told = Some(look::told(m)).filter(|_| !joined && !cutout);
+            let glass = told.as_ref().is_some_and(|t| t.kind == look::Kind::Glass);
+            let colour: [f64; 4] = std::array::from_fn(|k| if k == 3 && !glass { 1.0 } else { look["baseColorFactor"][k].as_f64().unwrap_or(1.0) });
             let mut pbr = json!({ "baseColorFactor": colour });
             if let Some(t) = look["baseColorTexture"]["index"].as_u64() {
                 pbr["baseColorTexture"] = json!({ "index": t });
             }
-            json!({ "alphaMode": if cutout { "MASK" } else { "OPAQUE" }, "doubleSided": m["doubleSided"] == true, "pbrMetallicRoughness": pbr })
+            let mut made = json!({ "name": m["name"], "alphaMode": if cutout { "MASK" } else if glass { "BLEND" } else { "OPAQUE" }, "doubleSided": m["doubleSided"] == true });
+            if let Some(told) = told {
+                for key in ["metallicFactor", "roughnessFactor", "metallicRoughnessTexture"] {
+                    pbr[key] = look[key].clone();
+                }
+                if told.bumps {
+                    made["normalTexture"] = m["normalTexture"].clone();
+                }
+                if told.kind == look::Kind::Glow {
+                    for key in ["emissiveFactor", "emissiveTexture"] {
+                        made[key] = m[key].clone();
+                    }
+                }
+                made["extensions"] = json!({ "KHR_materials_emissive_strength": m["extensions"]["KHR_materials_emissive_strength"], "KHR_materials_transmission": if glass { json!({ "transmissionFactor": 1.0 }) } else { Value::Null } });
+            }
+            made["pbrMetallicRoughness"] = pbr;
+            asset::tidy(&mut made);
+            made
         })
         .collect();
-    let used: std::collections::HashSet<u64> = shown
+    let used: std::collections::HashSet<u64> = materials
         .iter()
-        .filter_map(|s| theirs["materials"][s.material?]["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64())
+        .enumerate()
+        .filter(|(i, _)| shown.iter().any(|s| s.material == Some(*i)))
+        .flat_map(|(_, m)| [&m["pbrMetallicRoughness"]["baseColorTexture"], &m["pbrMetallicRoughness"]["metallicRoughnessTexture"], &m["normalTexture"], &m["emissiveTexture"]])
+        .filter_map(|slot| slot["index"].as_u64())
         .filter_map(|t| theirs["textures"][t as usize]["source"].as_u64())
         .collect();
     let images: Vec<Value> = every("images")
@@ -1053,6 +1213,13 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub out: PathBuf,
+}
+
+/// Writes a plain white picture of `t`'s size.
+fn white(t: &Picture) -> Result<bool> {
+    std::fs::create_dir_all(t.out.parent().context("no folder for the picture")?)?;
+    image::RgbaImage::from_pixel(t.width, t.height, image::Rgba([255; 4])).save(&t.out).with_context(|| format!("writing {}", t.out.display()))?;
+    Ok(true)
 }
 
 fn linear(v: f32) -> f32 {
@@ -1196,7 +1363,7 @@ fn fit_collision(d: &mut [u8], virt: usize, min: [f32; 3], max: [f32; 3]) -> Res
 /// Props of `archive` (an archive in levels.rpf, `levels.rpf/...`) that an own model can take the place of: named
 /// `.zdr` entries whose model the map files place as entities, at most [`MOST_PLACED`] times and never otherwise (in
 /// an interior or a batch of copies), fewest first, each with its placements and the map-file entries that make them
-/// (what the Map Editor's "who" finds there, with the model's `_batchlod`/`_imposter` copies). The game only knows
+/// (what the Map Editor's "who" finds there, with what stands for it far away). The game only knows
 /// models that some map places (runs g14 to g16: an unplaced prop's model was unknown to it, and an entity of it was
 /// dropped), so an own model takes over a placed one and the mod removes that one's placements.
 pub fn donors(game: &Path, work: &Path, names: Option<PathBuf>, archive: &str) -> Result<Value> {
@@ -1234,15 +1401,11 @@ pub fn donors(game: &Path, work: &Path, names: Option<PathBuf>, archive: &str) -
         if list.len() == LISTED {
             break;
         }
-        let copies = [format!("{stem}_batchlod"), format!("{stem}_imposter")];
         let mut placements = Vec::new();
         for position in &placed[&hash] {
-            let found = world.found_at(*position, None, &quiet)?;
-            let targets: Vec<Value> = found
-                .iter()
-                .filter(|f| f.archetype == format!("{hash:08x}") || copies.iter().any(|c| f.name.eq_ignore_ascii_case(c)))
-                .map(|f| json!({ "file": f.file, "kind": f.kind, "archetype": u32::from_str_radix(&f.archetype, 16).unwrap_or(0), "position": f.position }))
-                .collect();
+            let mut found = world.found_at(*position, Some(hash), &quiet)?;
+            world.with_far(&mut found, *position, hash, &quiet)?;
+            let targets: Vec<Value> = found.iter().flat_map(|f| far::Far::of(f).into_iter().chain(f.far.iter().cloned())).map(|f| json!(f)).collect();
             if !targets.iter().any(|t| t["archetype"] == json!(hash)) {
                 break;
             }
@@ -1366,7 +1529,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("vcs-plane-{}", std::process::id()));
         let carrier = "levels.rpf/levels/americas/props/roadside/am_utilities.rpf/prefab_am_concrete_base_01.zdr";
         let piece = Piece { material: Some(0), part: 0, joined: false, cutout: false, collision: false, solid: None };
-        let built = own_model(&var("VCS_GAME"), None, &var("VCS_GLB"), "vcs_plane", carrier, &out, None, None, Some(&piece)).unwrap();
+        let built = own_model(&var("VCS_GAME"), None, &var("VCS_GLB"), "vcs_plane", carrier, &out, None, None, Some(&piece), None).unwrap();
         let (d, virt) = crate::mesh_store::open(std::fs::read(built["file"].as_str().unwrap()).unwrap());
         std::fs::remove_dir_all(&out).unwrap();
         let virt = virt.unwrap();

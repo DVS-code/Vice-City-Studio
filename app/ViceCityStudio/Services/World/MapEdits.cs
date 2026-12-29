@@ -10,7 +10,11 @@ namespace GTA6TechStudio.Services.World;
 
 /// <summary>Where a map file has an object. <paramref name="Position"/> is the game's own place of it, in the game's space.</summary>
 /// <param name="Kind">`entity`, or `instance` (one of a batch)</param>
-public sealed record MapTarget(string File, string Kind, uint Archetype, float[] Position);
+public sealed record MapTarget(string File, string Kind, uint Archetype, float[] Position,
+    // of what stands in an interior: the hash of its definition, which File (a type file) has, and the group of it (none: the interior's own list). Position is then the definition's.
+    uint? Interior = null, int? Set = null,
+    // of what stands for such a thing in a map file: where the interior is that it belongs to (the view's matrix, 16 numbers)
+    float[]? Copy = null);
 
 /// <summary>An object of the world that is changed, or new.</summary>
 public sealed record MapEdit
@@ -39,6 +43,20 @@ public sealed record MapEdit
     public string? Like { get; init; }
     /// <summary>Of a model of the user's own: its .glb in the mod's folder (the file's name there). See <see cref="OwnModels"/>.</summary>
     public string? Own { get; init; }
+
+    /// <summary>Of what stands in an interior: where the interior is (Y up). The places here are the world's, those of its file the interior's own.</summary>
+    public Matrix4x4? Placed { get; init; }
+
+    /// <summary>A placement of the view as the object's file has it.</summary>
+    public Matrix4x4 InFile(Matrix4x4 view)
+    {
+        var m = MapEdits.GameMatrix(view);
+        return Placed is { } p && Matrix4x4.Invert(MapEdits.GameMatrix(p), out var back) ? m * back : m;
+    }
+
+    /// <summary>A placement of the view as a target's file has it.</summary>
+    public Matrix4x4 InFile(MapTarget t, Matrix4x4 view) =>
+        t.Interior != null ? InFile(view) : t.Copy is { Length: 16 } c ? InFile(view) * MapEdits.GameMatrix(WorldInterior.Read(c)) : MapEdits.GameMatrix(view);
 
     /// <summary>All of the model at the place are meant, however they are turned.</summary>
     [JsonIgnore] public bool AnyTurn { get; init; }
@@ -90,6 +108,8 @@ public sealed class MapEdits
 
     public IReadOnlyList<MapEdit> All => _all;
     public IEnumerable<MapEdit> Changed => _all.Where(e => e.IsChanged);
+    /// <summary>How many steps can be undone, and done again.</summary>
+    public (int Undo, int Redo) Steps => (_undo.Count, _redo.Count);
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
     public bool Unsaved { get; private set; }
@@ -117,6 +137,17 @@ public sealed class MapEdits
         Touched();
     }
 
+    /// <summary>Changes and adds several as one step.</summary>
+    public void Put(IReadOnlyCollection<MapEdit> edits, IReadOnlySet<Guid> gone)
+    {
+        Step();
+        _all.RemoveAll(e => gone.Contains(e.Id));
+        foreach (var e in edits)
+            if (_all.FindIndex(x => x.Id == e.Id) is var at and >= 0) _all[at] = e;
+            else _all.Add(e);
+        Touched();
+    }
+
     /// <summary>For what is shown while it is dragged: no step to undo. Null takes it out.</summary>
     public void Swap(Guid id, MapEdit? edit)
     {
@@ -130,6 +161,27 @@ public sealed class MapEdits
         Step();
         _all.RemoveAll(e => e.Id == id);
         Touched();
+    }
+
+    /// <summary>
+    /// An interior the world has several times is changed in all of them at once: its changes are shown in the one gone to. No step to undo.
+    /// </summary>
+    public void Bring(uint interior, Matrix4x4 placed)
+    {
+        MapEdit There(MapEdit e)
+        {
+            if (e.Placed is not { } was || was == placed || e.Targets.FirstOrDefault()?.Interior != interior || !Matrix4x4.Invert(was, out var back)) return e;
+            return e with { Placed = placed, Now = e.Now * back * placed, Stock = e.Stock is { } s ? s * back * placed : null };
+        }
+        if (!_all.Concat(_undo.Concat(_redo).SelectMany(l => l)).Any(e => !ReferenceEquals(There(e), e))) return;
+        _all = _all.Select(There).ToList();
+        foreach (var stack in new[] { _undo, _redo })
+        {
+            var lists = stack.Reverse().Select(l => l.Select(There).ToList()).ToList();
+            stack.Clear();
+            lists.ForEach(stack.Push);
+        }
+        Altered?.Invoke();
     }
 
     private void Step()
@@ -206,6 +258,8 @@ public sealed class MapEdits
         var saved = Read(folder).Where(e => e.IsChanged).ToList();
         var ours = _all.Where(e => e.IsChanged).ToList();
         var (donors, freed) = await OwnModels.AssignAsync(folder, ours);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        void Took(string what) { if (clock.ElapsedMilliseconds > 300) App.Log($"map save: {what} {clock.ElapsedMilliseconds} ms"); clock.Restart(); }
         // the donors' own placements go (and a freed one's come back: it was among the edits before)
         var before = saved.Concat(OwnModels.Removals(freed.Concat(donors.Values))).ToList();
         var now = ours.Concat(OwnModels.Removals(donors.Values)).ToList();
@@ -217,21 +271,28 @@ public sealed class MapEdits
             var stock = (await GameFiles.OpenAsync(entry)).Stock;
             return likes[entry] = await Task.Run(() => new MapFile(stock));
         }
-        foreach (var path in before.Concat(now).SelectMany(e => e.Targets).Select(t => t.File).Distinct().ToList())
+        var paths = before.Concat(now).SelectMany(e => e.Targets).Select(t => t.File).Distinct().ToList();
+        // asked for together they are read out of the game together
+        await Task.WhenAll(paths.Select(GameFiles.OpenAsync));
+        Took($"reading {paths.Count} files out of the game:");
+        foreach (var path in paths)
         {
             var file = await GameFiles.OpenAsync(path);
             var mine = file.In(folder);
             var (stock, map) = await Task.Run(() => (new MapFile(file.Stock), new MapFile(File.Exists(mine) ? mine : file.Stock)));
+            Took($"reading {file.Name}");
             foreach (var e in before)
                 foreach (var t in e.Targets.Where(t => t.File == path))
                 {
-                    if (e.IsNew) map.Remove(e.Mark, stock);
-                    else
-                        foreach (int at in stock.IndicesOf(t, e.AnyTurn ? null : GameMatrix(e.Stock!.Value))) map.Restore(t, at, stock);
+                    var (its, theirs) = (map.For(t), stock.For(t));
+                    if (e.IsNew || t.Interior != null) its.Remove(e.Mark, theirs);
+                    if (!e.IsNew)
+                        foreach (int at in theirs.IndicesOf(t, e.AnyTurn ? null : e.InFile(t, e.Stock!.Value))) its.Restore(t, at, theirs);
                 }
             foreach (var e in now)
                 foreach (var t in e.Targets.Where(t => t.File == path))
-                    if (e.IsNew && e.Own != null)
+                    if (t.Interior != null) await InsideAsync(e, t, map.For(t), stock.For(t));
+                    else if (e.IsNew && e.Own != null)
                     {
                         if (donors.TryGetValue(e.Name, out var donor))
                         {
@@ -258,15 +319,16 @@ public sealed class MapEdits
                     }
                     else
                     {
-                        var all = stock.IndicesOf(t, e.AnyTurn ? null : GameMatrix(e.Stock!.Value));
+                        var all = stock.IndicesOf(t, e.AnyTurn ? null : e.InFile(t, e.Stock!.Value));
                         if (all.Count == 0) throw new ToolException($"{e.Name} isn't in {file.Name} any more: the game was updated. Undo this change to go on.");
                         foreach (int at in all)
                         {
                             var was = stock.Matrix(t, at);
-                            var to = e.Deleted ? was * Matrix4x4.CreateTranslation(0, 0, -Under) : Moved(was, GameMatrix(e.Stock!.Value), GameMatrix(e.Now));
+                            var to = e.Deleted ? was * Matrix4x4.CreateTranslation(0, 0, -Under) : Moved(was, e.InFile(t, e.Stock!.Value), e.InFile(t, e.Now));
                             map.Place(t, at, to, !e.Deleted);
                         }
                     }
+            Took($"changing {file.Name}");
             await Task.Run(() =>
             {
                 if (map.Same(stock))
@@ -279,6 +341,35 @@ public sealed class MapEdits
                     map.Save(mine);
                 }
             });
+            Took($"writing {file.Name}");
+        }
+        // a change to something in an interior's definition: the same list and marks as a map file's, and what is new belongs to a room
+        async Task InsideAsync(MapEdit e, MapTarget t, MapFile map, MapFile stock)
+        {
+            if (e.IsNew && e.Own != null)
+            {
+                if (donors.ContainsKey(e.Name)) throw new ToolException("Own models in an interior need to be add-ons: turn off taking over props in Game Setup.");
+                var pieces = await OwnModels.PieceNamesAsync(folder, e.Name, e.Own, true);
+                for (int k = 0; k < pieces.Count; k++) map.AddOwn(MapFile.PieceMark(e.Mark, k), pieces[k], e.InFile(e.Now), e.Far);
+                return;
+            }
+            if (e.IsNew)
+            {
+                map.AddCopy(e.Mark, stock.Find(t.Interior!.Value, e.Archetype), e.InFile(e.Now));
+                return;
+            }
+            var all = stock.IndicesOf(t, e.InFile(e.Stock!.Value));
+            if (all.Count == 0) throw new ToolException($"{e.Name} isn't in {Path.GetFileName(t.File)} any more: the game was updated. Undo this change to go on.");
+            for (int k = 0; k < all.Count; k++)
+            {
+                var was = stock.Matrix(t, all[k]);
+                var under = was * Matrix4x4.CreateTranslation(0, 0, -Under);
+                var to = e.Deleted ? under : Moved(was, e.InFile(e.Stock!.Value), e.InFile(e.Now));
+                // the game draws a thing with its room, and it can't be taken out of that room's list: a new one goes into the other room
+                bool leaves = !e.Deleted && t.Set == null && stock.LeavesRoom(all[k], to.Translation);
+                map.Place(t, all[k], leaves ? under : to, false);
+                if (leaves) map.AddCopy(MapFile.PieceMark(e.Mark, k), stock.Item(all[k]), to);
+            }
         }
         await OwnModels.SaveAsync(folder, saved, ours, donors, freed);
         var list = Path.Combine(folder, FileName);
@@ -324,11 +415,91 @@ public sealed class MapFile
     /// <summary>The flags most of the game's objects have.</summary>
     private const string PlainFlags = "1573008";
 
+    // of an interior's definition: the list it is in, its rooms and its groups
+    private const string Definitions = "_0x018A3B1B", Definition = "_0x10506455", Rooms = "_0xCD20D7A8", RoomMin = "_0xD9EF8236", RoomMax = "_0xE78AA618", InRoom = "_0x8E05312C", Sets = "_0x45BCB930";
+
     private readonly XDocument _xml;
+    /// <summary>What has the list of objects: the file, or an interior's definition or a group of it.</summary>
+    private XElement Root { get; }
+    private readonly Dictionary<(uint, int?), MapFile> _inside = new();
 
-    public MapFile(string path) => _xml = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+    public MapFile(string path)
+    {
+        _xml = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+        Root = _xml.Root!;
+    }
 
-    private XElement Root => _xml.Root!;
+    private MapFile(XDocument xml, XElement root) => (_xml, Root) = (xml, root);
+
+    /// <summary>What of this file has the list the target is in: the file itself, or an interior of it.</summary>
+    public MapFile For(MapTarget t)
+    {
+        if (t.Interior is not { } archetype) return this;
+        if (_inside.TryGetValue((archetype, t.Set), out var known)) return known;
+        var one = _xml.Root!.Element(Definitions)?.Elements("Item").FirstOrDefault(i => i.Attribute("type")?.Value == Definition && i.Element("name")?.Value.Trim() is { Length: > 2 } n && Convert.ToUInt32(n[2..], 16) == archetype)
+            ?? throw new ToolException("The interior isn't in its file any more: the game was updated.");
+        if (t.Set is { } set) one = one.Element(Sets)?.Elements("Item").ElementAtOrDefault(set) ?? throw new ToolException("The interior's file has changed: the game was updated.");
+        return _inside[(archetype, t.Set)] = new MapFile(_xml, one);
+    }
+
+    /// <summary>An object of a model in an interior, in its own list or a group's.</summary>
+    public XElement Find(uint interior, uint archetype)
+    {
+        var one = For(new MapTarget("", "entity", archetype, Array.Empty<float>(), interior)).Root;
+        return one.Element(Entities)?.Elements("Item").Concat(one.Element(Sets)?.Elements("Item").SelectMany(s => s.Element(Entities)?.Elements("Item") ?? []) ?? []).FirstOrDefault(i => Hash(i) == archetype)
+            ?? throw new ToolException("An interior only takes models it has already, or models of your own.");
+    }
+
+    public XElement Item(int i) => Entity(i);
+
+    private List<(XElement List, Vector3 Lo, Vector3 Hi)>? _rooms;
+    private List<(XElement List, Vector3 Lo, Vector3 Hi)> AllRooms => _rooms ??= Root.Element(Rooms)?.Elements("Item").Where(r => r.Element(InRoom) != null).Select(r =>
+    {
+        float[] a = Numbers(r.Element(RoomMin)!), b = Numbers(r.Element(RoomMax)!);
+        return (r.Element(InRoom)!, new Vector3(a[0], a[1], a[2]), new Vector3(b[0], b[1], b[2]));
+    }).ToList() ?? new();
+
+    private static bool Holds((XElement List, Vector3 Lo, Vector3 Hi) r, Vector3 at) => Vector3.Clamp(at, r.Lo, r.Hi) == at;
+
+    /// <summary>The smallest room a place is in, or the nearest one.</summary>
+    private int RoomOf(Vector3 at)
+    {
+        var real = AllRooms.Select((r, i) => (r, i, Size: (r.Hi.X - r.Lo.X) * (r.Hi.Y - r.Lo.Y) * (r.Hi.Z - r.Lo.Z))).Where(x => x.Size > 0.001f).ToList();
+        if (real.Count == 0) return AllRooms.Count - 1;
+        var inside = real.Where(x => Holds(x.r, at)).ToList();
+        return inside.Count > 0 ? inside.MinBy(x => x.Size).i : real.MinBy(x => Vector3.Distance(at, Vector3.Clamp(at, x.r.Lo, x.r.Hi))).i;
+    }
+
+    private static bool Has(XElement list, int index) => list.Elements("Item").Any(i => i.Value.Trim() == index.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Whether an object would stand in another room than the ones that have it.</summary>
+    public bool LeavesRoom(int index, Vector3 at)
+    {
+        var its = AllRooms.Where(r => Has(r.List, index)).ToList();
+        if (its.Count == 0 || its.Any(r => Holds(r, at))) return false;
+        return !its.Any(r => r.List == AllRooms[RoomOf(at)].List);
+    }
+
+    /// <summary>Puts a copy of an object of an interior at the end of the list, and into its room.</summary>
+    public void AddCopy(string mark, XElement source, Matrix4x4 m)
+    {
+        TakeOut(mark);
+        var item = new XElement(source);
+        item.Element("ID")!.Value = mark;
+        SetEntity(item, m);
+        Append(item, m.Translation);
+    }
+
+    private void Append(XElement item, Vector3 at)
+    {
+        List.Elements("Item").Last().AddAfterSelf(new XText("\n    "), item);
+        Count(List);
+        if (AllRooms.Count == 0) return;
+        var room = AllRooms[RoomOf(at)].List;
+        room.Add(new XElement("Item", (List.Elements("Item").Count() - 1).ToString(CultureInfo.InvariantCulture)), new XText("\n    "));
+        Count(room);
+    }
+
     private XElement List => Root.Element(Entities) ?? throw new ToolException("This map file holds no objects.");
 
     private static string T(float v) => v.ToString("0.#######", CultureInfo.InvariantCulture);
@@ -470,9 +641,10 @@ public sealed class MapFile
     /// <param name="stock">the file as the game has it: what it needs is that again</param>
     public void Remove(string mark, MapFile stock)
     {
-        TakeOut(mark);
-        // the further pieces of an own model
-        for (int k = 1; k < 64; k++) TakeOut(PieceMark(mark, k));
+        var marks = List.Elements("Item").Select(e => e.Element("ID")?.Value.Trim()).ToHashSet();
+        // and the further pieces of an own model
+        for (int k = 0; k < 64; k++)
+            if (PieceMark(mark, k) is var piece && marks.Contains(piece)) TakeOut(piece);
         foreach (var name in new[] { Needs, NeedIds })
             if (Root.Element(name) is { } have && stock.Root.Element(name) is { } theirs) have.ReplaceWith(new XElement(theirs));
         Shrink(stock);
@@ -482,6 +654,20 @@ public sealed class MapFile
     {
         var item = List.Elements("Item").FirstOrDefault(e => e.Element("ID")?.Value.Trim() == mark);
         if (item == null) return;
+        if (AllRooms.Count > 0)
+        {
+            // only new ones are taken out, which are at the end: those after it move up by one
+            int gone = item.ElementsBeforeSelf("Item").Count();
+            foreach (var (list, _, _) in AllRooms)
+                foreach (var one in list.Elements("Item").ToList())
+                    if (int.Parse(one.Value, CultureInfo.InvariantCulture) is var i && i > gone) one.Value = (i - 1).ToString(CultureInfo.InvariantCulture);
+                    else if (i == gone)
+                    {
+                        if (one.NextNode is XText after) after.Remove();
+                        one.Remove();
+                        Count(list);
+                    }
+        }
         if (item.PreviousNode is XText space) space.Remove();
         item.Remove();
         Count(List);
@@ -540,14 +726,13 @@ public sealed class MapFile
         // not those of the object it goes by: with bit 4 on the game leaves out the collision in the model, and nothing stands on it
         item.Element("flags")!.Value = PlainFlags;
         SetEntity(item, m);
-        all[^1].AddAfterSelf(new XText("\n    "), item);
-        Count(List);
+        Append(item, m.Translation);
     }
 
     public bool Same(MapFile other)
     {
         static string Plain(XElement e) => string.Concat(e.DescendantsAndSelf().Select(x => $"<{x.Name.LocalName}>{(x.HasElements ? "" : x.Value.Trim())}"));
-        return Plain(Root) == Plain(other.Root);
+        return Plain(_xml.Root!) == Plain(other._xml.Root!);
     }
 
     public void Save(string path)

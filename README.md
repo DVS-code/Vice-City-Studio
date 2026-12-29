@@ -23,7 +23,7 @@
 | **Character Editor** | Changes characters' parts and face pictures, with a 3D preview |
 | **Car Tuning Shop** | Runs a car on a dyno with its engine's sound; changes torque, gearing, turbo and backfire, and plays engines from your copy of Forza Horizon 6 |
 | **Animation Editor** | Plays the game's animations, poses and changes them, adds your own, or puts movement from Blender or Mixamo in their place |
-| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation, at any time of day; moves, copies, removes and adds objects; changes where people walk and what is solid |
+| **Map Editor** | Shows the whole map with its roads, lights, collision and navigation, at any time of day; moves, copies, removes and adds objects; changes how they look and are shaped; redoes the inside of buildings; changes where people walk and what is solid |
 | **Menu Editor** | Changes menus and HUD on a picture of the screen, and what the buttons do: open a website, run a script, start a program |
 | **Scripts** | Lua scripts that run in the game, from a button or by themselves |
 | **Lighting Editor** | Changes the light of every weather, and the colour, brightness and reach of car lights |

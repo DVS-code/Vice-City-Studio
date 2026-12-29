@@ -1731,6 +1731,18 @@ pub(crate) fn build_drawable(a: &ArchiveInfo, e: &Entry, r: &Resource, info: &cr
         },
         extras: {
             let mut x = serde_json::json!({"shader_name_hash": s.name_hash, "shader_name": crate::names::shader(&s.name_hash), "classification": classify_shader(s, st), "textures": st.entries, "texture_fallback": st.fallback});
+            // the values a renderer needs beside the textures: glow, bumps, what glass takes away (VCS change)
+            let values: serde_json::Map<String, serde_json::Value> = s
+                .constants
+                .iter()
+                .filter_map(|c| {
+                    let name = crate::names::param(&c.hash).unwrap_or_else(|| c.hash.clone());
+                    matches!(name.as_str(), "emissivemultiplier" | "7ab0fd74" | "823d5749" | "bumpiness" | "1c250a16" | "2054b735").then(|| Some((name, c.json()?)))?
+                })
+                .collect();
+            if !values.is_empty() {
+                x["values"] = values.into();
+            }
             if let Some(t) = &st.ped_tint {
                 x["ped_tint"] = t.clone();
             }

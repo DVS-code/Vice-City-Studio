@@ -8,7 +8,8 @@ namespace GTA6TechStudio.Services;
 /// <param name="Kind">the kind of part it is: <c>picture</c>, or <c>design</c> with colours of the buyer's choice</param>
 /// <param name="Masks">its two masks: where its picture shows, by the kind of part</param>
 /// <param name="Was">the values of its look a livery of one's own changes, as the game has them</param>
-public sealed record ShopLivery(string Part, string Look, string Kind, string? Name, bool Sold, string[] Masks, string Picture, Dictionary<string, string> Was)
+/// <param name="Tones">the colours of its 32 designs, in up to three tones (RRGGBB)</param>
+public sealed record ShopLivery(string Part, string Look, string Kind, string? Name, bool Sold, string[] Masks, string Picture, Dictionary<string, string> Was, string?[][] Tones)
 {
     /// <summary>Where a look's values are in the car's data.</summary>
     public static string At(string look) => $"B411FA7E[{look}]/";
@@ -51,8 +52,11 @@ public static class ShopLiveries
     private sealed record Listed(List<ShopLivery> Liveries);
 
     /// <summary>Those of one car that the shops sell and that take a picture.</summary>
-    public static async Task<List<ShopLivery>> OfAsync(string vehicle) =>
-        (await AllAsync(vehicle)).Where(l => l.Sold && l.Name != null && l.TakesPicture).DistinctBy(l => l.Look).OrderBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    public static async Task<List<ShopLivery>> OfAsync(string vehicle) => (await SoldAsync(vehicle)).Where(l => l.TakesPicture).ToList();
+
+    /// <summary>Those of one car that the shops sell, by name.</summary>
+    public static async Task<List<ShopLivery>> SoldAsync(string vehicle) =>
+        (await AllAsync(vehicle)).Where(l => l.Sold && l.Name != null).DistinctBy(l => l.Look).OrderBy(l => l.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
 
     /// <summary>All of one car, read again when the game or vicerpf is newer.</summary>
     public static async Task<List<ShopLivery>> AllAsync(string vehicle)

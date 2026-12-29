@@ -26,4 +26,6 @@ An item's normal map is the second texture of its colour parameter (field `d689b
 
 `hairtone::display` uses the power 0.7, fitted to the game's own picture of Lucia's hair (`crates/sixng-core/src/hairtone.rs`).
 
+A material's `extras.values` in the GLB name six constants of its shader that a renderer needs beside the textures: `emissivemultiplier`, `7ab0fd74`, `823d5749`, `bumpiness`, `1c250a16` and `2054b735` (`crates/sixng-core/src/export.rs`).
+
 Its `.git` folder is left out.

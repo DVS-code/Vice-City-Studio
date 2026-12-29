@@ -1,0 +1,149 @@
+<UserControl
+    x:Class="GTA6TechStudio.Views.AssetEditor"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:GTA6TechStudio.Views">
+
+    <Grid Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Padding="16,8,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Margin="0,0,0,8" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BackButton" Click="Back_Click" Padding="10,7" AutomationProperties.Name="Back to the map" ToolTipService.ToolTip="Back to the map">
+                <FontIcon Glyph="&#xE72B;" FontSize="14"/>
+            </Button>
+            <TextBlock x:Name="TitleText" Grid.Column="1" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <CommandBar Grid.Column="2" DefaultLabelPosition="Right" Background="Transparent">
+                <AppBarButton x:Name="PictureButton" Icon="Camera" Label="Save picture" Click="SavePicture_Click"/>
+                <AppBarButton x:Name="GlbButton" Icon="Save" Label="Save .glb" Click="SaveGlb_Click"/>
+                <AppBarSeparator/>
+                <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click" ToolTipService.ToolTip="Ctrl+Z"/>
+                <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click" ToolTipService.ToolTip="Ctrl+Y"/>
+            </CommandBar>
+        </Grid>
+
+        <InfoBar x:Name="WrongBar" Grid.Row="1" IsOpen="False" Severity="Error" Margin="0,0,0,8"/>
+
+        <Grid Grid.Row="2" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="310"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid x:Name="ViewHost" CornerRadius="8" Background="#2E3136" SizeChanged="View_SizeChanged">
+                <Image x:Name="View" Stretch="Fill" AutomationProperties.Name="The model"/>
+                <ContentControl x:Name="Surface" IsTabStop="True" UseSystemFocusVisuals="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" AutomationProperties.Name="Turn the model"
+                                PointerPressed="Surface_PointerPressed" PointerMoved="Surface_PointerMoved" PointerReleased="Surface_PointerReleased" PointerWheelChanged="Surface_PointerWheelChanged" KeyDown="Surface_KeyDown">
+                    <Border Background="Transparent"/>
+                </ContentControl>
+                <Border VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,10,10" Padding="8,4" CornerRadius="6" Background="#66000000" IsHitTestVisible="False">
+                    <TextBlock FontSize="12" Foreground="White" Text="Drag: turn · Right drag: move · Wheel: zoom · Click: pick a material"/>
+                </Border>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,10,0" Padding="8,4" CornerRadius="6" Background="#66000000" IsHitTestVisible="False">
+                    <TextBlock x:Name="StatusText" FontSize="12" Foreground="White"/>
+                </Border>
+                <ProgressRing x:Name="Busy" IsActive="False" Width="44" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+
+            <Grid Grid.Column="1" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <ScrollViewer Padding="0,0,12,0">
+                    <StackPanel Spacing="12">
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12,12,12,6">
+                            <StackPanel Spacing="4">
+                                <TextBlock x:Name="ListTitle" Text="Materials" FontWeight="SemiBold"/>
+                                <ListView x:Name="MaterialList" SelectionMode="Single" MaxHeight="260" SelectionChanged="MaterialList_SelectionChanged" AutomationProperties.Name="Materials">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:AssetMaterialRow">
+                                            <Grid ColumnSpacing="10" Padding="0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="32"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="32" Height="32" CornerRadius="4" Background="{x:Bind Colour, Mode=OneWay}">
+                                                    <Image Source="{x:Bind Picture, Mode=OneWay}" Stretch="UniformToFill"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="11" Opacity="0.6"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="LookCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="10">
+                                <TextBlock x:Name="LookTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <ComboBox x:Name="KindBox" Header="Drawn as" HorizontalAlignment="Stretch" SelectionChanged="KindBox_SelectionChanged">
+                                    <ComboBoxItem Content="Solid" Tag="opaque"/>
+                                    <ComboBoxItem Content="With holes, by its picture" Tag="cut"/>
+                                    <ComboBoxItem Content="Glass" Tag="glass"/>
+                                </ComboBox>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Colour"/>
+                                        <Button HorizontalAlignment="Stretch" Padding="4" AutomationProperties.Name="Colour">
+                                            <Border x:Name="ColourSwatch" Height="22" CornerRadius="3" HorizontalAlignment="Stretch" MinWidth="110"/>
+                                            <Button.Flyout>
+                                                <Flyout><ColorPicker x:Name="ColourPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Colour_Changed"/></Flyout>
+                                            </Button.Flyout>
+                                        </Button>
+                                    </StackPanel>
+                                    <NumberBox x:Name="RepeatBox" Grid.Column="1" Header="Repeat pictures" Value="1" Minimum="0.01" Maximum="100" SpinButtonPlacementMode="Hidden" ValueChanged="Repeat_ValueChanged"
+                                               ToolTipService.ToolTip="2 makes them half as large"/>
+                                </Grid>
+                                <StackPanel x:Name="PicturePanel" Spacing="6"/>
+                                <Slider x:Name="BumpSlider" Minimum="0" Maximum="200" StepFrequency="5" ValueChanged="Slider_ValueChanged" IsThumbToolTipEnabled="False"/>
+                                <Slider x:Name="RoughSlider" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_ValueChanged" IsThumbToolTipEnabled="False"/>
+                                <Slider x:Name="MetalSlider" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_ValueChanged" IsThumbToolTipEnabled="False"/>
+                                <Slider x:Name="GlowSlider" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="Slider_ValueChanged" IsThumbToolTipEnabled="False"/>
+                                <StackPanel x:Name="GlowPanel" Spacing="4">
+                                    <TextBlock Text="Glow colour"/>
+                                    <Button HorizontalAlignment="Stretch" Padding="4" AutomationProperties.Name="Glow colour">
+                                        <Border x:Name="GlowSwatch" Height="22" CornerRadius="3" HorizontalAlignment="Stretch" MinWidth="240"/>
+                                        <Button.Flyout>
+                                            <Flyout><ColorPicker x:Name="GlowPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="Glow_Changed"/></Flyout>
+                                        </Button.Flyout>
+                                    </Button>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Shape" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ShapeText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                <Button x:Name="BlenderButton" Content="Edit in Blender" HorizontalAlignment="Stretch" Click="Blender_Click" ToolTipService.ToolTip="Each time you save there, the model here follows."/>
+                                <Button x:Name="ReplaceButton" Content="Replace with a file…" HorizontalAlignment="Stretch" Click="Replace_Click"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+                <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,12,0">
+                    <StackPanel Spacing="8">
+                        <Button x:Name="UseButton" Content="Use in the map" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="Use_Click" ToolTipService.ToolTip="Takes the place of the object you picked"/>
+                        <Button x:Name="UseAllButton" HorizontalAlignment="Stretch" Click="UseAll_Click" Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

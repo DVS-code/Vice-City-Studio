@@ -348,6 +348,10 @@ fn any_word(ws: &[String], starts: &[&str]) -> bool {
     ws.iter().any(|w| starts.iter().any(|s| w.starts_with(s)))
 }
 
+/// The name of a Forza car's engine: it stays in its bay when a hood is cut out of the body, also where it stands out of it. (A name that says
+/// nothing of what it is made of, unlike `engine`.)
+pub(crate) const MOTOR: &str = "Motor";
+
 const WHEEL: &[&str] = &["wheel", "tire", "tyre", "rim", "caliper", "hub", "rotor", "lugnut", "brake", "disc", "disk", "spoke"];
 const NOT_WHEEL: &[&str] = &["steer", "light", "lamp", "brakelight", "spare", "pedal", "interior", "seat", "dash"];
 const GLASS: &[&str] = &["glass", "window", "windshield", "windscreen", "windo"];
@@ -883,6 +887,21 @@ fn lamp_of<'a>(finish: &str, at: [f32; 3], lamps: &'a HashMap<String, [f32; 3]>,
     })
 }
 
+/// The donor's lamps that a lamp of the model which opens with `opens` can light up with: one that swings with a door is only for a
+/// lamp of that door, and a door's lamp has no other. thrax's middle indicators are on its door mirrors: the side markers of a
+/// Corvette's front wings stuck out beside the open doors (2026-12-29).
+fn beside(lamps: &HashMap<String, [f32; 3]>, hinges: &HashMap<String, String>, opens: Option<&str>) -> HashMap<String, [f32; 3]> {
+    let door = |h: Option<&str>| h.is_some_and(|h| h.starts_with("door"));
+    lamps
+        .iter()
+        .filter(|(n, _)| {
+            let on = hinges.get(*n).map(String::as_str);
+            on == opens || !door(on) && !door(opens)
+        })
+        .map(|(n, p)| (n.clone(), *p))
+        .collect()
+}
+
 /// `found`, or the lamp the donor was lent on its lid (`parts.rs`, `LID_LAMP`; the game's own have their glass on a bone of its own) for
 /// a red lamp of the lid that would stay behind in the air as it opens. A brake light there shines with the tail lights: those on the
 /// body still brake.
@@ -1168,6 +1187,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
             // what the model's lamp opens with, named as the donor's bone it hangs on
             let opens = opens_with(p, pieces).map(|h| h.trim_end_matches("_mesh").to_owned());
             let with = |n: &str| hinges.get(n) == opens.as_ref();
+            let lamps = &beside(lamps, hinges, opens.as_deref());
             let mut put = |on: Option<&str>, look: &'static str, tris: &[usize], back: f32| {
                 let g = groups.entry((p.tag.clone(), on.map(str::to_owned), look)).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
                 let mut to: HashMap<u32, u32> = HashMap::new();
@@ -1547,6 +1567,21 @@ mod tests {
         let car = ([-1.0, -2.5, 0.0], [1.0, 2.5, 1.9]);
         let of = |y, z| lamp_by_place([0.6, y, z], &car);
         assert_eq!([of(2.3, 0.8), of(-2.3, 0.9), of(0.2, 1.2), of(-2.2, 1.7)], [Some("headlight"), Some("taillight"), None, None]);
+    }
+
+    #[test]
+    fn a_doors_lamp_is_only_for_that_door() {
+        let lamps: HashMap<String, [f32; 3]> = ["indicator_lm_glass", "headlight_l_glass", "taillight_l_glass"].map(|n| (n.to_owned(), [-0.9, 1.0, 0.0])).into();
+        let hinges: HashMap<String, String> = [("indicator_lm_glass", "door_dside_f"), ("taillight_l_glass", "boot")].map(|(n, h)| (n.to_owned(), h.to_owned())).into();
+        let of = |opens| {
+            let mut l: Vec<String> = beside(&lamps, &hinges, opens).into_keys().collect();
+            l.sort();
+            l
+        };
+        assert_eq!(of(None), ["headlight_l_glass", "taillight_l_glass"]);
+        assert_eq!(of(Some("door_dside_f")), ["indicator_lm_glass"]);
+        assert!(of(Some("door_pside_f")).is_empty());
+        assert_eq!(lamp_of("marker", [-0.9, 1.8, 0.2], &beside(&lamps, &hinges, None), 0.0, &|_| true), Some("headlight_l_glass"));
     }
 
     #[test]

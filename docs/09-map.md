@@ -9,11 +9,19 @@ The first time you look at a part of the map, its models are prepared, which tak
 ## Looking around
 
 - Drag to look. **W A S D** fly, **Q** and **E** go down and up, Shift is faster. The wheel changes the speed.
-- **Go to** takes you to coordinates (`x, y` or `x, y, z`) or into an interior by its name. It also finds objects: type a part of an object's name and pick one from the list, nearest first. Objects placed in groups, such as most trees, and those inside interiors aren't listed. A click on the small map goes there too.
+- **Go to** takes you to coordinates (`x, y` or `x, y, z`) or into an interior by its name, or the number it has when its name isn't known. It also finds objects: type a part of an object's name and pick one from the list, nearest first. Objects placed in groups, such as most trees, and those inside interiors aren't listed. A click on the small map goes there too.
 
 ## Layers
 
 **Roads**, **Lights**, **Sea**, **Collision**, **Navigation** and **Traffic nodes** are drawn over the world. Collision is what the game lets you stand on and bump into. Navigation is where people walk. Traffic nodes are what cars drive along. The last three can be changed (see below).
+
+**Interiors** shows the rooms inside buildings. **Story changes** shows what the story puts into those rooms for a while, such as wrecks and rubble; it is off, since you don't see that in free play.
+
+## Ray traced pictures
+
+**Ray traced** draws the view with real light: lamps that light the room, reflections in floors and glass, and soft shadows. Move the camera as always; once it rests, the picture is drawn over the view and gets cleaner the longer you wait. **Save picture** saves it as a PNG.
+
+It needs a graphics card with DirectX 11. The first picture of a place takes the longest, because its materials are read then. The game itself lights things its own way, so expect it to look different there.
 
 ## Time of day
 
@@ -33,6 +41,37 @@ The first time you look at a part of the map, its models are prepared, which tak
 - The game has some objects several times on one spot. They change together.
 - **Duplicate** (Ctrl+D), **Put on ground**, **Delete** (Del) and **Reset** are on the right. Ctrl+Z and Ctrl+Y undo and redo.
 - **Save**, then **Install in game**.
+
+## Changing an asset
+
+Click an object and press **Edit asset**. It opens alone on a grey stage, ray traced.
+
+- **Drag** to turn it, drag with the right button to move it, and use the wheel to zoom.
+- Click a part of it, or pick a material from the list on the right. Then change its colour, picture, bumps, roughness, metal and glow, or draw it as glass or with holes.
+- **Edit in Blender** opens it in Blender on this PC. Change the shape and save there (Ctrl+S), and the model here follows. **Replace with a file…** takes another model in its place.
+- Ctrl+Z and Ctrl+Y undo and redo.
+- **Use in the map** puts it in the place of the object you clicked. **Use for all … of them** does that for every copy on the map.
+
+Then **Save** and **Install in game**. The result is a model of your own (see [Your own models](#your-own-models)), so it needs version 1.0.2.1 of the game to be more than a stand-in for a small prop. It has one level of detail, and moving parts of the game's model no longer move. What people bump into is a box around small things and up to 16 boxes for larger ones; **Solid** changes that.
+
+## Redoing the inside of a building
+
+1. Press **Go to** and pick an interior, or fly into one. The **Interior** card on the right tells how many things and rooms it has.
+2. **Clear this room** or **Clear all rooms** takes the furniture out, that of every group too. Walls, floors, doors, windows, curtains, stairs and lamps stay. You can also click single things and delete or move them.
+3. **Clear leftover collision** takes away what still blocks the way: built-in furniture has its collision in a file of the building, and you would bump into nothing. Press it again when you have taken out more.
+4. **Add object** puts in things of the game or your own models. They become a part of the room they stand in.
+5. **Save**, then **Install in game**. **Put everything back** makes the interior the game's again.
+
+**Groups** lists things the game shows or hides together, for example before and after a mission. They are other versions of the room, and the game may show several of them. **Clear** empties all of them, whether you see them in the editor or not.
+
+What to know:
+
+- Some homes have two versions, one of them for after the end of the story. Change both if you want to see your work in both.
+- Your own models in an interior need version 1.0.2.1 of the game.
+- The light of a room comes from its lamps' models. Hiding a lamp, or a model whose name ends in `_lp`, makes the room darker.
+- What was never meant to be seen can look odd once it is bare: under the car turntable of the garage in Brickell Key the floor has yellow and violet paint. Put something over it.
+- Cars parked in a garage, and things a mission puts there, are not part of the building and stay.
+- Tested in the game so far: one building, the garage and office in Brickell Key, emptied completely, with a stool of the game and a display case of our own put in. Other buildings may hold surprises: start with one room, and please report what you see.
 
 ## Where people walk
 
@@ -76,7 +115,7 @@ Keep a node on something a car can drive on. Cars follow a moved node even onto 
 
 Under **Add object**, **Your own model (.glb or .obj)…** puts in a model you made, for example in Blender. With enough of them, and the game's own objects around them, you can build a place of your own, such as a new island.
 
-1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on. An **.obj** works too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS) where the .mtl says they are: it is made into a .glb with the pictures in it. If Blender is on this PC, **.blend**, **.fbx**, **.dae**, **.stl** and **.ply** files are taken as well: Blender makes the .glb in the background. That hasn't been tried with a real Blender yet.
+1. In Blender, export the model as **glTF Binary (.glb)**. 1 Blender unit is 1 metre, and the model's origin is the point it stands on. An **.obj** works too, with its .mtl and its pictures (PNG, JPEG, TGA, BMP or DDS) where the .mtl says they are: it is made into a .glb with the pictures in it. If Blender is on this PC, **.blend**, **.fbx**, **.dae**, **.stl** and **.ply** files are taken as well: Blender makes the .glb in the background.
 2. Press **Add object**, then **Your own model (.glb or .obj)…**, and pick the file. It is put where the middle of the view points. Move, turn, resize and duplicate it like any other object. A file with several objects asks first: **Separate objects** puts in each one in its place, to move one by one; **One model** keeps them together.
 3. **Solid**, on the right, chooses what people and cars bump into. See below.
 4. **Save** builds it into the mod, then **Install in game**.

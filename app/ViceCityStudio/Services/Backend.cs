@@ -123,7 +123,7 @@ public static class Backend
     /// </summary>
     /// <summary>Builds a .glb into a copy of <paramref name="carrier"/>, written as <paramref name="instead"/>'s drawable (a prop no map places).</summary>
     /// <param name="look">a store's texture the .glb's picture goes into (<c>--texture</c>), its size, and that picture's file</param>
-    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder, string? instead, (string Texture, uint Width, uint Height, string Picture)? look = null, OwnPiece? piece = null)
+    public static async Task<JsonNode> MapOwnAsync(string glb, string name, string carrier, string folder, string? instead, (string Texture, uint Width, uint Height, string Picture)? look = null, OwnPiece? piece = null, string? bumps = null, string? shine = null)
     {
         var args = new List<string> { "map-own", "--game", S.GameFolder, "--gltf", glb, "--name", name, "--carrier", carrier, "--out", folder };
         if (instead != null) args.AddRange(new[] { "--as", instead });
@@ -138,6 +138,10 @@ public static class Backend
             if (piece.Joined) args.Add("--joined");
             if (piece.Cutout) args.Add("--cutout");
         }
+        // how it looks beyond its colours: each a store's texture and the file it goes into, <hash>=<file>
+        if (piece is { Kind: not "plain" }) args.AddRange(new[] { "--kind", piece.Kind });
+        if (bumps != null) args.AddRange(new[] { "--bumps", bumps });
+        if (shine != null) args.AddRange(new[] { "--shine", shine });
         if (look is { } l) args.AddRange(new[] { "--texture", l.Texture, "--size", $"{l.Width}x{l.Height}", "--picture", l.Picture });
         return ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, args), $"Building {name}");
     }
@@ -158,7 +162,8 @@ public static class Backend
 
     /// <summary>One material of an own model (or a part of it, when one drawable can't hold it), built as a drawable of its own (see <c>map-own-pieces</c>).</summary>
     /// <param name="Box">what of the model the piece that carries its collision makes solid, its low corner and its high one; null: all of its box</param>
-    public sealed record OwnPiece(int? Material, int Part, bool Cutout, bool Collision, float[]? Box = null, bool Joined = false);
+    /// <param name="Kind">plain, bumpy, glass or glow: the shader of the game it is drawn with</param>
+    public sealed record OwnPiece(int? Material, int Part, bool Cutout, bool Collision, float[]? Box = null, bool Joined = false, string Kind = "plain", bool Bumps = false, bool Shine = false);
 
     /// <summary>What an own model is built in, how many of its materials there is no room for, and those whose picture is stretched.</summary>
     public sealed record OwnPieces(List<OwnPiece> Pieces, int Materials, int Left, List<string> Stretched);
@@ -168,7 +173,8 @@ public static class Backend
     public static async Task<OwnPieces> MapOwnPiecesAsync(string glb, string solid)
     {
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Exe, new[] { "map-own-pieces", "--gltf", glb, "--solid", solid }), "Reading the model's materials");
-        return new(node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["part"]!.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true, p["box"].Deserialize<float[]>(), p["joined"]?.GetValue<bool>() == true)).ToList(),
+        return new(node["pieces"]!.AsArray().Select(p => new OwnPiece(p!["material"]?.GetValue<int>(), p["part"]!.GetValue<int>(), p["cutout"]!.GetValue<bool>(), p["collision"]?.GetValue<bool>() == true, p["box"].Deserialize<float[]>(), p["joined"]?.GetValue<bool>() == true,
+                p["kind"]?.GetValue<string>() ?? "plain", p["bumps"]?.GetValue<bool>() == true, p["shine"]?.GetValue<bool>() == true)).ToList(),
             node["materials"]!.GetValue<int>(), node["left"]!.GetValue<int>(), node["stretched"]!.AsArray().Select(n => n!.GetValue<string>()).ToList());
     }
 

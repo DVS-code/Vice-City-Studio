@@ -223,9 +223,7 @@ impl Drop for Taken<'_> {
     }
 }
 
-/// The GLB of each model of these keys ([`Shelf`]), exporting the ones not exported yet in one batch
-/// (`progress` counts them). `linked`: for the bake only, the textures of the stores are linked, not written as PNGs
-/// ([`linked_options`]); otherwise every PNG a GLB names is there ([`pictures`]). VCS change.
+/// [`glbs_in`] the folder all of the map's models share.
 fn model_glbs(
     workspace: &Workspace,
     game_root: &Path,
@@ -234,12 +232,34 @@ fn model_glbs(
     linked: bool,
     progress: impl Fn(u64, u64) + Send + Sync + 'static,
 ) -> Result<HashMap<u64, PathBuf>> {
+    glbs_in(workspace, game_root, work_dir, offsets, linked, "", progress)
+}
+
+/// The GLBs of these models for the ray-traced view, whose materials name the values of their shaders too: in a folder
+/// of their own, since models exported before may lack them (VCS change).
+pub fn studio_glbs(game_root: &Path, work_dir: &Path, keys: &[u64]) -> Result<HashMap<u64, PathBuf>> {
+    glbs_in(&Workspace::new(game_root, work_dir), game_root, work_dir, keys, true, "studio", |_, _| {})
+}
+
+/// The GLB of each model of these keys ([`Shelf`]), exporting the ones not exported yet in one batch
+/// (`progress` counts them). `linked`: for the bake only, the textures of the stores are linked, not written as PNGs
+/// ([`linked_options`]); otherwise every PNG a GLB names is there ([`pictures`]). VCS change.
+fn glbs_in(
+    workspace: &Workspace,
+    game_root: &Path,
+    work_dir: &Path,
+    offsets: &[u64],
+    linked: bool,
+    within: &str,
+    progress: impl Fn(u64, u64) + Send + Sync + 'static,
+) -> Result<HashMap<u64, PathBuf>> {
     crate::model::prune_stale_exports(game_root, work_dir);
     let archive = workspace.resolve(MAP_ARCHIVE)?;
     let shelf = Shelf::load(&workspace.index_dir())?;
     let out = work_dir
         .join("models")
-        .join(format!("{}_{}", version(&archive.path), stores_version(game_root)));
+        .join(format!("{}_{}", version(&archive.path), stores_version(game_root)))
+        .join(within);
     let known_path = out.join("glbs.json");
     // Held only to look up and to note down, not while models are exported: requests used to run one after another.
     // A model another request is exporting is waited for.
@@ -600,6 +620,23 @@ pub fn world_models(game_root: &Path, work_dir: &Path, keys: &[u64], far: &[bool
                 .unwrap_or_default()
         })
         .collect();
+    Ok(framed(&shelf, keys, meshes))
+}
+
+/// The models of these keys with all of their materials ([`crate::studio::model`]), told as [`world_models`] does;
+/// `most`: the largest side of their textures (VCS change).
+pub fn studio_models(game_root: &Path, work_dir: &Path, keys: &[u64], most: u32) -> Result<Vec<u8>> {
+    let shelf = Shelf::load(&Workspace::new(game_root, work_dir).index_dir())?;
+    let glbs = studio_glbs(game_root, work_dir, keys)?;
+    let meshes = keys
+        .par_iter()
+        .map(|key| glbs.get(key).and_then(|glb| crate::studio::model(game_root, work_dir, glb, most).ok().flatten()).unwrap_or_default())
+        .collect();
+    Ok(framed(&shelf, keys, meshes))
+}
+
+/// Each key (f64) with the bytes of its model's name and of its mesh (u32), then the two, each filled up to four bytes.
+fn framed(shelf: &Shelf, keys: &[u64], meshes: Vec<Vec<u8>>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(meshes.iter().map(Vec::len).sum::<usize>() + keys.len() * 64);
     let fill = |bytes: &mut Vec<u8>| bytes.resize(bytes.len().next_multiple_of(4), 0);
     for (key, mesh) in keys.iter().zip(meshes) {
@@ -612,25 +649,34 @@ pub fn world_models(game_root: &Path, work_dir: &Path, keys: &[u64], far: &[bool
         bytes.extend_from_slice(&mesh);
         fill(&mut bytes);
     }
-    Ok(bytes)
+    bytes
 }
 
 /// Baked textures by key (16 hex digits): each its size in bytes (u32, 0 when there is none), then its bytes
 /// ([`crate::bake::texture`]), filled up to four.
 pub fn world_textures(work_dir: &Path, keys: &[String]) -> Vec<u8> {
+    textures_with(keys, |key| crate::bake::texture(work_dir, key))
+}
+
+/// As [`world_textures`], those of [`studio_models`] (VCS change).
+pub fn studio_textures(work_dir: &Path, keys: &[String]) -> Vec<u8> {
+    textures_with(keys, |key| crate::studio::texture(work_dir, key))
+}
+
+fn textures_with(keys: &[String], one: impl Fn(u64) -> Result<Vec<u8>> + Sync) -> Vec<u8> {
     let read: Vec<Vec<u8>> = keys
         .par_iter()
         .map(|key| {
             u64::from_str_radix(key, 16)
                 .ok()
-                .and_then(|key| crate::bake::texture(work_dir, key).ok())
+                .and_then(|key| one(key).ok())
                 .unwrap_or_default()
         })
         .collect();
     let mut bytes = Vec::with_capacity(read.iter().map(|one| one.len() + 8).sum());
-    for one in read {
-        bytes.extend_from_slice(&(one.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&one);
+    for it in read {
+        bytes.extend_from_slice(&(it.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&it);
         bytes.resize(bytes.len().next_multiple_of(4), 0);
     }
     bytes

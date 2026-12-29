@@ -29,6 +29,7 @@ pub mod shaders;
 pub mod shapes;
 mod shelf;
 mod source;
+pub mod studio;
 pub mod text;
 pub mod weapons;
 pub mod weather;

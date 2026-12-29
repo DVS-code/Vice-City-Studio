@@ -171,6 +171,24 @@ inline std::string check(const std::wstring& path, const Small& s) {
     }
     CloseHandle(c);
     CloseHandle(port);
+    // the port is the opened file's: set through one handle, it is that of its duplicates, also once the first is closed
+    for (int way = 0; way < 3; way++) for (auto& p : spots) {
+        HANDLE one = open(FILE_FLAG_OVERLAPPED), two = nullptr;
+        if (way == 2) port = CreateIoCompletionPort(one, nullptr, 78, 0);
+        DuplicateHandle(GetCurrentProcess(), one, GetCurrentProcess(), &two, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        if (way < 2) port = CreateIoCompletionPort(way ? one : two, nullptr, 78, 0);
+        if (way == 2) CloseHandle(one);
+        HANDLE from = way ? two : one;
+        OVERLAPPED ov{}, *back = nullptr;
+        ULONG_PTR key = 0;
+        place(ov, p.first);
+        bool ok = ReadFile(from, buf, p.second, nullptr, &ov) || GetLastError() == ERROR_IO_PENDING;
+        ok = ok && GetQueuedCompletionStatus(port, &n, &key, &back, 2000);
+        expect("a completion port and duplicated handles", ok && back == &ov && key == 78 && n == p.second && same(buf, p.first, n));
+        if (way < 2) CloseHandle(one);
+        CloseHandle(two);
+        CloseHandle(port);
+    }
     HANDLE u = open(FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING);
     std::vector<FILE_SEGMENT_ELEMENT> seg(17);
     memset(seg.data(), 0, seg.size() * sizeof seg[0]);

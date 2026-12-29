@@ -50,6 +50,31 @@ public static class Vicerpf
         }
     }
 
+    /// <summary>The room the installed mods' archives really take, in bytes: Windows shows small ones at their full size. Null: there are none.</summary>
+    public static ulong? Room
+    {
+        get
+        {
+            try
+            {
+                var folder = new DirectoryInfo(Path.Combine(S.ModsFolder, "rpf"));
+                if (S.ModsFolderError != null || !folder.Exists) return null;
+                ulong all = 0;
+                foreach (var file in folder.EnumerateFiles("*", SearchOption.AllDirectories))
+                {
+                    uint low = GetCompressedFileSizeW(file.FullName, out uint high);
+                    // all ones is an error, or a size that ends so
+                    all += low == uint.MaxValue && System.Runtime.InteropServices.Marshal.GetLastWin32Error() != 0 ? (ulong)file.Length : (ulong)high << 32 | low;
+                }
+                return all > 0 ? all : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetCompressedFileSizeW(string file, out uint high);
+
     /// <summary>A command that writes the installed archives: the loader is brought up to date first, as it decides how they are written.</summary>
     private static List<string> Changing(params string[] args)
     {

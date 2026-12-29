@@ -75,7 +75,7 @@ public sealed partial class MapPage
         else if ((row != null ? row.Interior : _info?.Interiors.FirstOrDefault(i => i.Name.Equals(text, StringComparison.OrdinalIgnoreCase))) is { } place)
         {
             GoFlyout.Hide();
-            GoTo(place.Position[0], place.Position[1], place.Position[2] + 1.5f);
+            await Try(GoInsideAsync(place));
         }
         else if (row != null || text.Length >= 2) await Try(FindPlacesAsync(row?.Name ?? text, row != null));
     }

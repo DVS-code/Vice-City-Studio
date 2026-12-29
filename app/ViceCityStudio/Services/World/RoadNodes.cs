@@ -58,6 +58,8 @@ public sealed class RoadNodes
 
     public event Action? Altered;
     public bool Unsaved { get; private set; }
+    /// <summary>How many steps can be undone, and done again.</summary>
+    public (int Undo, int Redo) Steps => (_undo.Count, _redo.Count);
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
     public IEnumerable<RoadNode> Nodes => _tiles.Values.Where(t => t != null).SelectMany(t => t!.Nodes);

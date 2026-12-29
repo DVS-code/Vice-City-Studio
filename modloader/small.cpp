@@ -71,15 +71,23 @@ std::vector<Rebuilt*> g_files;  // filled before the hooks go in
 std::atomic<bool> g_said{false};
 bool g_served = false;  // every hook small files need is in
 
-// A handle of a rebuilt file. `twin`: the game's file opened alike, for asynchronous reads of a small one.
-struct Open {
-    std::atomic<HANDLE> h{nullptr};
-    Rebuilt* f = nullptr;
+// What an opened file has, which Windows keeps once for a handle and all its duplicates: a completion port set through one of them is
+// the port of all. `twin`: the game's file opened alike, for asynchronous reads of a small one.
+struct Shared {
     HANDLE twin = nullptr, port = nullptr;
     void* key = nullptr;
     bool async = false, quiet = false;  // quiet: no completion is posted for a read done at once
+    int handles = 0;                    // with g_openLock
+    Shared* next = nullptr;             // in g_spare, once no handle is left
+};
+// A handle of a rebuilt file.
+struct Open {
+    std::atomic<HANDLE> h{nullptr};
+    Rebuilt* f = nullptr;
+    Shared* of = nullptr;
     Open* next = nullptr;
 };
+Shared* g_spare = nullptr;
 const size_t kBuckets = 4096;
 std::atomic<Open*> g_opens[kBuckets];
 std::mutex g_openLock;
@@ -121,34 +129,42 @@ HANDLE openPast(const std::wstring& path, ULONG extra) {
     return s >= 0 ? h : nullptr;
 }
 
+// Follows `h`, a handle of `f`; `like`: the one it is a duplicate of.
 void attach(HANDLE h, Rebuilt* f, const Open* like = nullptr) {
     if (!h || h == INVALID_HANDLE_VALUE || find(h)) return;
-    ULONG mode = 0;
-    Iosb io{};
-    if (g_query(h, &io, &mode, sizeof mode, 16) < 0) return;  // FileModeInformation
-    bool async = !(mode & 0x30);
-    HANDLE twin = nullptr, port = nullptr;
-    if (f->small && async) {
-        twin = openPast(f->game, mode & 0x8);  // unbuffered as `h` is
-        if (!twin && !g_said.exchange(true)) vcsLog(L"%s did not open beside %s: its reads are done one at a time", f->game.c_str(), f->file.c_str());
-        if (like && like->port) {
-            Completion c{like->port, like->key};
-            if (twin) g_setInfo(twin, &io, &c, sizeof c, 30);
-            g_dup(GetCurrentProcess(), like->port, GetCurrentProcess(), &port, 0, 0, DUPLICATE_SAME_ACCESS);
+    HANDLE twin = nullptr;
+    bool async = false;
+    if (!like) {
+        ULONG mode = 0;
+        Iosb io{};
+        if (g_query(h, &io, &mode, sizeof mode, 16) < 0) return;  // FileModeInformation
+        async = !(mode & 0x30);
+        if (f->small && async) {
+            twin = openPast(f->game, mode & 0x8);  // unbuffered as `h` is
+            if (!twin && !g_said.exchange(true)) vcsLog(L"%s did not open beside %s: its reads are done one at a time", f->game.c_str(), f->file.c_str());
         }
     }
     std::lock_guard<std::mutex> lock(g_openLock);
+    Shared* of = like ? like->of : g_spare;
+    if (like && !of->handles) return;  // closed meanwhile
+    if (!like) {
+        if (of) g_spare = of->next;
+        else of = new Shared();
+        of->twin = twin;
+        of->port = nullptr;
+        of->key = nullptr;
+        of->async = async;
+        of->quiet = false;
+        of->handles = 0;
+    }
+    of->handles++;
     auto& b = bucket(h);
     Open* o = b.load();
     while (o && o->h.load()) o = o->next;
     bool fresh = !o;
     if (fresh) o = new Open();
     o->f = f;
-    o->twin = twin;
-    o->port = port;
-    o->key = like ? like->key : nullptr;
-    o->quiet = like && like->quiet;
-    o->async = async;
+    o->of = of;
     o->h.store(h, std::memory_order_release);
     if (fresh) {
         o->next = b.load();
@@ -186,16 +202,20 @@ Status NTAPI hkOpen(PHANDLE h, ACCESS_MASK access, POBJECT_ATTRIBUTES oa, Iosb* 
     return s;
 }
 
-// Forgets `h` and gives back what was opened for it, to close once `h` is.
+// Forgets `h` and, if it was the last handle of its opened file, gives back what was opened for it, to close once `h` is.
 struct Left { HANDLE twin = nullptr, port = nullptr; };
 Left forget(HANDLE h) {
     Left l;
     if (!find(h)) return l;
     std::lock_guard<std::mutex> lock(g_openLock);
     if (Open* o = find(h)) {
-        l = {o->twin, o->port};
-        o->twin = o->port = nullptr;
         o->h.store(nullptr, std::memory_order_release);
+        if (Shared* of = o->of; !--of->handles) {
+            l = {of->twin, of->port};
+            of->twin = of->port = nullptr;
+            of->next = g_spare;
+            g_spare = of;
+        }
     }
     return l;
 }
@@ -228,16 +248,17 @@ Status NTAPI hkSetInfo(HANDLE h, Iosb* io, PVOID info, ULONG n, ULONG what) {
     if (s < 0 || (what != 30 && what != 61 && what != 41)) return s;
     Open* o = find(h);
     if (!o || !o->f->small) return s;
+    Shared* of = o->of;
     Iosb mine{};
-    if (o->twin) g_setInfo(o->twin, &mine, info, n, what);
+    if (of->twin) g_setInfo(of->twin, &mine, info, n, what);
     if (what == 41) {
-        if (n >= 4 && (*static_cast<ULONG*>(info) & 1)) o->quiet = true;
+        if (n >= 4 && (*static_cast<ULONG*>(info) & 1)) of->quiet = true;
     } else if (n >= sizeof(Completion)) {
         auto c = static_cast<Completion*>(info);
-        HANDLE port = nullptr, old = o->port;
+        HANDLE port = nullptr, old = of->port;
         if (c->port) g_dup(GetCurrentProcess(), c->port, GetCurrentProcess(), &port, 0, 0, DUPLICATE_SAME_ACCESS);
-        o->key = c->key;
-        o->port = port;
+        of->key = c->key;
+        of->port = port;
         if (old) g_close(old);
     }
     return s;
@@ -283,11 +304,11 @@ Status gather(const Rebuilt* f, HANDLE ev, unsigned long long at, char* to, ULON
 }
 
 // Says that a read of `h` is done, in every way Windows would.
-Status finish(Open* o, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, unsigned long long end, ULONG n) {
+Status finish(const Shared* of, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, unsigned long long end, ULONG n) {
     io->info = n;
     std::atomic_thread_fence(std::memory_order_release);
     io->status = 0;
-    if (!o->async) {
+    if (!of->async) {
         Iosb mine{};
         LARGE_INTEGER pos;
         pos.QuadPart = static_cast<LONGLONG>(end);
@@ -296,9 +317,9 @@ Status finish(Open* o, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, unsi
     if (ev) SetEvent(ev);
     if (apc) {
         g_queueApc(GetCurrentThread(), apc, ctx, io, nullptr);
-    } else if (o->port) {
-        if (ctx && !o->quiet) g_post(o->port, o->key, ctx, 0, n);
-    } else if (o->async && !ev) {
+    } else if (of->port) {
+        if (ctx && !of->quiet) g_post(of->port, of->key, ctx, 0, n);
+    } else if (of->async && !ev) {
         // whoever reads this way waits for the handle itself, which only a read of its own signals
         alignas(4096) static char nowhere[4096];
         Iosb mine{};
@@ -317,6 +338,12 @@ unsigned long long placeOf(HANDLE h, const LARGE_INTEGER* at) {
     return static_cast<unsigned long long>(pos.QuadPart);
 }
 
+// Says that a read of a small file failed at once; the first few only.
+void failed(const Rebuilt* f, unsigned long long at, ULONG n, Status s) {
+    static std::atomic<int> said{0};
+    if (said.fetch_add(1) < 20) vcsLog(L"read of %s 0x%llX +0x%lX FAILED: 0x%08lX", f->file.c_str(), at, n, static_cast<ULONG>(s));
+}
+
 Status NTAPI hkRead(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, PVOID buf, ULONG n, PLARGE_INTEGER at, PULONG key) {
     Open* o = find(h);
     if (!o) return g_read(h, ev, apc, ctx, io, buf, n, at, key);
@@ -327,17 +354,21 @@ Status NTAPI hkRead(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, PVOID b
     ULONG want = static_cast<ULONG>((std::min)(static_cast<unsigned long long>(n), f->len - off));
     const Range* r = rangeAt(f, off);
     if (!r || r->at >= off + want) return g_read(h, ev, apc, ctx, io, buf, n, at, key);
-    if (o->twin && (ev || apc || o->port) && r->at <= off && off + n <= r->at + r->len) {
+    const Shared* of = o->of;
+    if (of->twin && (ev || apc || of->port) && r->at <= off && off + n <= r->at + r->len) {
         LARGE_INTEGER there;
         there.QuadPart = static_cast<LONGLONG>(r->from + (off - r->at));
-        return g_read(o->twin, ev, apc, ctx, io, buf, n, &there, key);
+        Status s = g_read(of->twin, ev, apc, ctx, io, buf, n, &there, key);
+        if (s < 0) failed(f, off, n, s);
+        return s;
     }
     if (ev) ResetEvent(ev);
     HANDLE mine = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!mine) return static_cast<Status>(0xC000009A);  // insufficient resources
     Status s = gather(f, mine, off, static_cast<char*>(buf), want);
     CloseHandle(mine);
-    return s < 0 ? s : finish(o, h, ev, apc, ctx, io, off + want, want);
+    if (s < 0) failed(f, off, n, s);
+    return s < 0 ? s : finish(of, h, ev, apc, ctx, io, off + want, want);
 }
 
 // ReadFileScatter: a page to each place.
@@ -355,7 +386,8 @@ Status NTAPI hkScatter(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, Iosb* io, PVOI
     auto to = static_cast<FILE_SEGMENT_ELEMENT*>(segments);
     for (ULONG done = 0; s >= 0 && done < want; done += 4096, to++) s = gather(o->f, mine, off + done, static_cast<char*>(static_cast<void*>(to->Buffer)), (std::min)(want - done, 4096ul));
     CloseHandle(mine);
-    return s < 0 ? s : finish(o, h, ev, apc, ctx, io, off + want, want);
+    if (s < 0) failed(o->f, off, n, s);
+    return s < 0 ? s : finish(o->of, h, ev, apc, ctx, io, off + want, want);
 }
 
 // A small file can't be mapped into memory: its holes would be read as zeros. Refused, so that it shows here and not in the game.
@@ -381,16 +413,16 @@ Status NTAPI hkRing(PVOID, PVOID, PVOID, PVOID, PVOID) {
 Status NTAPI hkCancelEx(HANDLE h, Iosb* which, Iosb* io) {
     Status s = g_cancelEx(h, which, io);
     Open* o = find(h);
-    if (!o || !o->twin) return s;
+    if (!o || !o->of->twin) return s;
     Iosb mine{};
-    Status t = g_cancelEx(o->twin, which, &mine);
+    Status t = g_cancelEx(o->of->twin, which, &mine);
     return s == kNotFound ? t : s;
 }
 Status NTAPI hkCancel(HANDLE h, Iosb* io) {
     Status s = g_cancel(h, io);
     Open* o = find(h);
     Iosb mine{};
-    if (o && o->twin) g_cancel(o->twin, &mine);
+    if (o && o->of->twin) g_cancel(o->of->twin, &mine);
     return s;
 }
 

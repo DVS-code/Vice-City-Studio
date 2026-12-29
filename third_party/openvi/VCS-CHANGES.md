@@ -12,6 +12,8 @@ An outfit's texture replacements are kept apart by part (`finish_options` in `cr
 
 A model's picture inside its GLB (an image with a `bufferView`, as Blender and Vice City Studio write them) is baked too (`embedded_texture` in `crates/openvi-formats/src/bake.rs`); before, only one beside the GLB was, and a model with its pictures inside was drawn in plain colours. The number of a baked model has a version for it, so models baked before are baked again.
 
+New: `crates/openvi-formats/src/studio.rs` bakes models with all of their materials (colour, bumps, metal and roughness, glow, glass, a second layer) and a tree of boxes over the triangles, for Vice City Studio's ray-traced view. `studio_glbs`, `studio_models` and `studio_textures` in `crates/openvi-formats/src/area.rs` hand them out; for them `model_glbs` became `glbs_in` with a folder of its own, and `framed` and `textures_with` were taken out of `world_models` and `world_textures`. The parts of `crates/openvi-formats/src/bake.rs` it shares are `pub(crate)`.
+
 Vice City Studio's backend builds against this copy and against `third_party/sixng` (`[patch]` in `backend/Cargo.toml`).
 
 Its `.git` folder is left out.

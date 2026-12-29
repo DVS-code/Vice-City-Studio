@@ -1,4 +1,40 @@
-## 0.7.4 - not released yet
+## 0.7.4 - 2026-12-29
+
+Edit any object of the map, redo the inside of buildings, and see the map in ray traced light.
+
+**Map Editor**
+
+- **Edit asset**: change the colours, pictures, bumps, shine, glow and glass of any object on the map, edit its shape in Blender, and put it in the place of one copy or of all. See [Changing an asset](docs/09-map.md#changing-an-asset)
+- **Redo the inside of a building**: clear a room or a whole interior in one click, add things and models of your own, and take out the collision that removed furniture leaves behind. Tested in the game in one building so far. See [Redoing the inside of a building](docs/09-map.md#redoing-the-inside-of-a-building)
+- **Ray traced** draws the view with real light, reflections and soft shadows, and saves it as a picture. See [Ray traced pictures](docs/09-map.md#ray-traced-pictures)
+- **Your own models** keep their bumps, shine, glow and glass, and their pictures should no longer blur up close. **Save the mod again** to get this for models you added before
+- Fixed: an object you changed, moved or deleted could still be seen as it was from far away. For objects changed before, **put them back and change them again**
+- What the story puts into rooms for a while, such as wrecks, is hidden unless you tick **Story changes**
+- Undo goes back in the order things were done, also between objects, traffic nodes and collision
+- Saving a change to collision alone no longer reads where people walk first, which took minutes the first time
+
+**Livery Editor**
+
+- **See the game's own liveries on a car**: pick one under **Show on the car**, in the layout and in 3D. See [Livery Editor](docs/09-livery.md#seeing-the-games-liveries)
+- A shop livery you are about to replace is shown as the game has it until you add a picture
+- Fixed: after you looked at a car you converted, a livery for the game's own car was saved into the converted car's mod
+
+**Car Converter**
+
+- Fixed: some cars could not be saved on some game cars, with **a vertex without a place** in the message
+- Fixed: struts of the game car stayed in converted cars: a brace that stuck through the hood on the Dominator GT and one more, and the wing's struts on the Thrax and three others. **Convert the car again** to lose them
+- Fixed: some modded Forza cars came without their engine, with an empty space under the hood. **Convert the car again** to get it
+- Fixed: a lamp on the front bumper could be fixed to a door and swing out with it, as on the Corvette ZR1 in place of the Thrax. **Convert the car again** here too
+- Fixed: cars converted onto the Thrax could lose their doors, hood and fenders when seen from a distance. **Convert the car again**, or save it again in the Part Editor
+
+**Mod loader**
+
+- Fixed a fault with small installs that could keep a game version waiting forever for a mod's files at the start. **larp AMD** still doesn't start with small installs: tick **Install mods as full copies** there
+- Its log says more when a game doesn't start
+
+**Game Setup**
+
+- The mods folder's card says how much room installed mods really take. Windows shows their full size, over 100 GB, which they don't use
 
 **Outfit Editor**
 

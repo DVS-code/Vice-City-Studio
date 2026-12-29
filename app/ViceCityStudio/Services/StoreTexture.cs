@@ -30,4 +30,8 @@ public static class StoreTexture
     /// <summary>The picture's file in a mod's folder.</summary>
     public static string FileIn(string folder, string store, string texture) =>
         Path.Combine(folder, store.Replace('/', Path.DirectorySeparatorChar), texture + (IsNew(texture) ? ".new.png" : ".png"));
+
+    /// <summary>The file of a new texture that isn't colours (bumps, shine): a DDS says what format it is, a picture is taken for colours.</summary>
+    public static string DdsIn(string folder, string store, string texture) =>
+        Path.Combine(folder, store.Replace('/', Path.DirectorySeparatorChar), texture + ".new.dds");
 }

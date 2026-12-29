@@ -81,6 +81,35 @@ public static class Liveries
         return (guide, png, picture);
     }
 
+    /// <summary>A livery the shops sell as the game has it, over the car's layout, and its picture for the car in 3D; <c>Shown</c>: it is
+    /// more than the car's own paint.</summary>
+    public static async Task<(Guide Guide, string Png, string Picture, bool Shown)> ShopPreviewAsync(VehicleInfo vehicle, ShopLivery shop, bool windows)
+    {
+        var guide = await GuideAsync(vehicle, null, windows);
+        var folder = Path.Combine(WorkDir, "shop");
+        Directory.CreateDirectory(folder);
+        var picture = Path.Combine(folder, $"{vehicle.Name}@{shop.Look}.png");
+        string look = Path.ChangeExtension(picture, ".look.json"), done = Path.ChangeExtension(picture, ".done");
+        var text = JsonSerializer.Serialize(shop, Json);
+        var newest = new[] { ToolRunner.ToolPath(Core), Path.Combine(S.GameFolder, "levels.rpf"), Path.Combine(S.GameFolder, "packs.rpf") }.Max(File.GetLastWriteTimeUtc);
+        // the .done is written last
+        if (!File.Exists(picture) || !File.Exists(done) || File.GetLastWriteTimeUtc(done) < newest || !File.Exists(look) || await File.ReadAllTextAsync(look) != text)
+        {
+            if (File.Exists(done)) File.Delete(done);
+            await File.WriteAllTextAsync(look, text);
+            var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-shop", vehicle.Models[0], "--game", S.GameFolder, "--look", look, "--out", picture }), $"Drawing {shop.Name}");
+            await File.WriteAllTextAsync(done, node["shown"]!.GetValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var name = NameOf(vehicle, null);
+        var file = Path.Combine(WorkDir, $"{name}-plan.json");
+        await File.WriteAllTextAsync(file, new JsonObject { ["entries"] = new JsonArray(), ["picture"] = picture }.ToJsonString());
+        // a new file each time, as PreviewAsync's
+        foreach (var old in Directory.EnumerateFiles(WorkDir, $"{name}-preview-*.png")) { try { File.Delete(old); } catch (IOException) { } }
+        var png = Path.Combine(WorkDir, $"{name}-preview-{DateTime.Now.Ticks}.png");
+        ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, new[] { "livery-compose", "--plan", file, "--over", guide.Png, "--out", png }), $"Drawing {shop.Name}");
+        return (guide, png, picture, await File.ReadAllTextAsync(done) != "0");
+    }
+
     private static JsonObject Plan(VehicleInfo vehicle, LiveryProject project, string folder, (string Texture, string Out)? into)
     {
         var plan = new JsonObject

@@ -873,6 +873,38 @@ impl Scene {
     }
 }
 
+/// How many triangles of a model there are to see at a detail.
+fn seen(bytes: &[u8], level: u16) -> Result<usize> {
+    let meshes = bundle(bytes)?.iter().filter(|b| &b.tag == b"Mesh").map(Mesh::read).collect::<Result<Vec<_>>>()?;
+    Ok(meshes.iter().filter(|m| m.detail & level != 0 && !m.nothing()).map(|m| m.indices / 3).sum())
+}
+
+/// Whether what the showroom has of a thing is all but gone next to what drives: the game's own showroom models have more, not less.
+fn emptied(showroom: usize, driving: usize) -> bool {
+    driving >= 5_000 && driving / 10 >= showroom
+}
+
+/// A modified car can have its new engine only where it drives, with next to nothing left of the showroom's one (a ZR1 with 303,943
+/// triangles against 2,436): that one is taken off, so that `shown` takes the other.
+fn without_emptied(car: &mut Car) {
+    let models: Vec<(usize, String)> = car.scene.models.iter().enumerate().map(|(i, m)| (i, forza_parts::plain(&m.path))).collect();
+    for (i, path) in &models {
+        let Some(of) = path.strip_suffix("__slod.modelbin").map(|p| format!("{p}.modelbin")) else { continue };
+        let m = &car.scene.models[*i];
+        let driven = models.iter().any(|(k, p)| *p == of && car.scene.models[*k].part == m.part && car.scene.models[*k].detail & (SHOWROOM | DETAIL) == DETAIL);
+        let (Some(a), Some(b)) = (forza_parts::file_of(path), forza_parts::file_of(&of)) else { continue };
+        if m.detail & SHOWROOM == 0 || !driven {
+            continue;
+        }
+        let mut count = |file: &str, level: u16| car.read(file).and_then(|b| seen(&b, level)).ok();
+        if let (Some(showroom), Some(driving)) = (count(&a, SHOWROOM), count(&b, DETAIL))
+            && emptied(showroom, driving)
+        {
+            car.scene.models[*i].detail &= !SHOWROOM;
+        }
+    }
+}
+
 /// The squares a hood is looked at in from above, in metres, and how far under and over it what lies on it may be.
 const SQUARE: f32 = 0.03;
 const UNDER: f32 = 0.06;
@@ -963,6 +995,9 @@ impl Model {
 /// this in the game.
 const UPGRADE: usize = 100_000;
 const KIT: usize = 400_000;
+/// And an engine: the game's own have up to 24,000. One of 300,000 filled the meshes the doors and the hood go into, which were then in the
+/// cabin's and gone from 25 m away (seen in the game, 2026-12-29).
+const ENGINE: usize = 50_000;
 /// The most that can lie between the tyres and the arches over them.
 const UNDER_ARCH: f32 = 0.08;
 /// How high a car is at the most that has its wheels right under its arches.
@@ -977,6 +1012,7 @@ const WHOLE_CAR: f32 = 0.66;
 /// its cabin mirrored, as the game has only cars with it on the left, unless `keep_side`. Pop-up headlights come up, unless `lamps_shut`.
 pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool, lamps_shut: bool) -> Result<Value> {
     let mut car = Car::open(path)?;
+    without_emptied(&mut car);
     let ids = car.scene.stock();
     let cars_in = stock.and_then(|s| if s.is_dir() { Some(s.to_owned()) } else { s.parent().map(Path::to_owned) });
     let stock = stock.map(|s| if s.is_dir() { s.join(format!("{}.zip", car.name)) } else { s.to_owned() }).filter(|s| s.is_file() && !same_file(s, path));
@@ -1159,7 +1195,19 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool, lamps
         told["upgrades"][n]["hood"] = json!(true);
     }
 
-    // an upgrade has the detail of one part, whatever a mod brings
+    // an upgrade has the detail of one part, whatever a mod brings, and so has an engine
+    let lighter = |s: &mut Shape, most: usize, total: usize| {
+        let want = (s.idx.len() / 3 * most / total).max(60);
+        let (keep, idx) = crate::parts::lighten_shaded(&s.pos, &s.nrm, &s.idx, want, usize::MAX, usize::MAX);
+        (s.pos, s.nrm) = (keep.iter().map(|&v| s.pos[v]).collect(), crate::parts::thinned_normals(&s.pos, &s.nrm, &keep, &idx));
+        s.idx = idx;
+    };
+    for shapes in sets.iter_mut().filter(|s| worn(s.0)).map(|s| s.1) {
+        let total = shapes.iter().filter(|(k, _)| k.0 == crate::car_convert::MOTOR).map(|(_, s)| s.idx.len() / 3).sum::<usize>();
+        for (_, s) in shapes.iter_mut().filter(|(k, s)| total > ENGINE && k.0 == crate::car_convert::MOTOR && s.uv.is_empty()) {
+            lighter(s, ENGINE, total);
+        }
+    }
     let mut totals: HashMap<usize, usize> = HashMap::new();
     for (tag, shapes) in &sets {
         if let Some(Tag::Upgrade(n, _)) = tag {
@@ -1170,10 +1218,7 @@ pub fn car(path: &Path, stock: Option<&Path>, out: &Path, keep_side: bool, lamps
         let Some(Tag::Upgrade(n, _)) = tag else { continue };
         let (most, total) = (if up.list[*n].kind == "kit" { KIT } else { UPGRADE }, totals[n]);
         for s in shapes.values_mut().filter(|s| total > most && s.uv.is_empty()) {
-            let want = (s.idx.len() / 3 * most / total).max(60);
-            let (keep, idx) = crate::parts::lighten_shaded(&s.pos, &s.nrm, &s.idx, want, usize::MAX, usize::MAX);
-            (s.pos, s.nrm) = (keep.iter().map(|&v| s.pos[v]).collect(), crate::parts::thinned_normals(&s.pos, &s.nrm, &keep, &idx));
-            s.idx = idx;
+            lighter(s, most, total);
         }
     }
 
@@ -1528,7 +1573,8 @@ fn add(bytes: &[u8], model: &Model, level: u16, assembly: &str, inside: bool, li
             }
             at = usize::try_from(*parent).ok().and_then(|p| bones.get(p));
         }
-        let part = part.unwrap_or_else(|| if inside { cabin_part(&model.path) } else { "Body" }.into());
+        let engine = assembly.starts_with("engine") && thing(&forza_parts::short(&model.path)) == "engine";
+        let part = part.unwrap_or_else(|| if inside { cabin_part(&model.path) } else if engine { crate::car_convert::MOTOR } else { "Body" }.into());
         // the lamps of the whole car in one mesh: each end's are its own, and what lies between is gloss black trim
         if matches!(look, "Headlight" | "Taillight") && by_place(assembly, &model.path) {
             if assembly == "platform" && mesh.bucket != SEE_THROUGH && mid[2].abs() < 0.9 && bx.1[2] - bx.0[2] < 1.0 {
@@ -1960,6 +2006,14 @@ mod tests {
         let all: Vec<Value> = zips.par_iter().map(|p| one(p).unwrap_or_else(|e| json!({ "car": p.file_stem().map(|s| s.to_string_lossy().into_owned()), "error": format!("{e:#}") }))).collect();
         std::fs::write(std::env::var("VCS_OUT").unwrap(), serde_json::to_string(&all).unwrap()).unwrap();
         println!("{} cars", all.len());
+    }
+
+    #[test]
+    fn an_emptied_showroom_model_gives_way() {
+        assert!(emptied(2_436, 303_943), "the ZR1's new engine");
+        assert!(!emptied(23_637, 3_907), "the game's own ZR1");
+        assert!(!emptied(0, 0) && !emptied(0, 90), "both taken off, or only a rest");
+        assert!(!emptied(9_000, 60_000), "a plainer one is still one");
     }
 
     /// What each detail bit of a car holds (VCS_CAR: its zip). Only looks.

@@ -23,7 +23,7 @@ public sealed record WorldPlace(string Name, float[] Position);
 /// themselves, read by squares. What is far is read first, so that the world is whole at once and sharpens around the camera.
 /// Everything here runs on the page's thread but the reading of answers.
 /// </summary>
-public sealed class WorldScene : IDisposable
+public sealed partial class WorldScene : IDisposable
 {
     private sealed class Cell
     {
@@ -38,7 +38,7 @@ public sealed class WorldScene : IDisposable
         public Matrix4x4 Place;
         public float Near, Far, Scale;
         public int Parent;
-        public bool Hidden;
+        public bool Hidden, Passing;
     }
 
     private sealed class Piece
@@ -108,7 +108,7 @@ public sealed class WorldScene : IDisposable
     /// <summary>Something new is there to draw.</summary>
     public bool Dirty { get; set; } = true;
     public int Waiting => _wanted.Count + _asking;
-    public bool Reading => _askingCell || _pieces.Any(p => p.Asked);
+    public bool Reading => _askingCell || _askingInside || _pieces.Any(p => p.Asked);
     public string? Wrong { get; private set; }
     public IReadOnlyList<Drawn> Shown => _shown;
 
@@ -120,6 +120,7 @@ public sealed class WorldScene : IDisposable
     {
         var told = await _client.AskAsync("open");
         var info = JsonSerializer.Deserialize<WorldInfo>(told, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        _places = info.Interiors;
         var tree = await _client.AskAsync("tree");
         await Task.Run(() => ReadTree(tree));
         Dirty = true;
@@ -456,7 +457,7 @@ public sealed class WorldScene : IDisposable
     /// <summary>After an edit: what the game has there is hidden, the rest shown again.</summary>
     public void EditsChanged()
     {
-        foreach (var cell in _cells.Values) HideIn(cell);
+        foreach (var cell in _cells.Values.Concat(_insides.Values.Where(i => i != null).Select(i => i!.Cell))) HideIn(cell);
         Array.Clear(_hiddenNode);
         if (Edits != null)
             foreach (var e in Edits.Changed)
@@ -476,6 +477,7 @@ public sealed class WorldScene : IDisposable
         foreach (ref var p in cell.Parts.AsSpan())
         {
             p.Hidden = false;
+            p.Passing = IsPassing(p.Key, p.Place.Translation);
             if (hidden == null) continue;
             foreach (var (key, at) in hidden)
                 if (key == p.Key && MapEdits.Near(at, p.Place)) { p.Hidden = true; break; }
@@ -498,7 +500,8 @@ public sealed class WorldScene : IDisposable
         if (_count == 0) return;
         _wanted.Clear();
         _shown.Clear();
-        foreach (var cell in _cells.Values)
+        AskInterior(eye);
+        foreach (var cell in Everything)
         {
             if (cell.Parts == null) continue;
             bool all = true;
@@ -520,7 +523,7 @@ public sealed class WorldScene : IDisposable
             _stack.Push(root);
             while (_stack.TryPop(out int node)) Visit(node, eye);
         }
-        foreach (var cell in _cells.Values)
+        foreach (var cell in Everything)
         {
             if (cell.Parts == null || OnlyLevel > 0) continue;
             foreach (ref var p in cell.Parts.AsSpan())
@@ -528,7 +531,10 @@ public sealed class WorldScene : IDisposable
                 if (p.Hidden) continue;
                 float away = Vector3.Distance(p.Place.Translation, eye);
                 if (away > p.Far * Detail || away < p.Near * Detail || p.Parent >= 0 && !_open[p.Parent] && OnlyLevel < 0) continue;
-                if (_models.TryGetValue(p.Key, out var m) && m is { IsNothing: false }) Show(m, p.Place, -1, away, p.Scale);
+                if (!_models.TryGetValue(p.Key, out var m) || m is not { IsNothing: false }) continue;
+                // what a mission leaves in a building isn't how the building is
+                if (p.Passing && !Story && InteriorAt(Vector3.Transform(m.Centre, p.Place)) != null) continue;
+                Show(m, p.Place, -1, away, p.Scale);
             }
         }
         if (Edits != null)
@@ -584,8 +590,12 @@ public sealed class WorldScene : IDisposable
     private void ShowNode(int node, float away)
     {
         if (!_models.TryGetValue(_key[node], out var m) || m == null) WantNode(node, away);
-        else if (!m.IsNothing && !_hiddenNode[node]) Show(m, _place[node], node, away, _scale[node]);
+        else if (!m.IsNothing && !_hiddenNode[node] && !StandsInside(m, _place[node], away)) Show(m, _place[node], node, away, _scale[node]);
     }
+
+    // a far version of what a mission leaves in a building: the building's inside is drawn itself
+    private bool StandsInside(WorldModel m, in Matrix4x4 place, float away) =>
+        !Story && OnlyLevel < 0 && away < 200 && m.Radius < 40 && InteriorAt(Vector3.Transform(m.Centre, place)) != null;
 
     // the coarsest first: the whole world, then the rest
     private void WantNode(int node, float away) =>

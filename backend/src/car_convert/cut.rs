@@ -274,7 +274,7 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
     let base = |n: &str| n.trim_end_matches("_mesh").to_owned();
     let named: Vec<Option<String>> = parts.iter().map(|p| if p.kind == Kind::Wheel || matches!(p.tag, Some(super::Tag::Upgrade(..))) { None } else { opens_with(p, pieces).map(|n| base(&n)) }).collect();
     let is = |p: &Part| -> Option<Is> {
-        if p.kind == Kind::Wheel || matches!(p.tag, Some(super::Tag::Upgrade(..))) {
+        if p.kind == Kind::Wheel || matches!(p.tag, Some(super::Tag::Upgrade(..))) || p.name.split(" | ").next() == Some(super::MOTOR) {
             return None;
         }
         match opt.finish_of(p) {
@@ -920,6 +920,8 @@ mod tests {
             // neither way: on edge
             Part { nrm: vec![[1.0, 0.0, 0.0]; 4 * 2 * 2], ..sheet("clip", (0.0, 0.08), (1.2, 1.28), 0.765, 1.0) },
             Part { nrm: vec![[1.0, 0.0, 0.0]; 4 * 2 * 2], ..sheet("pipe", (0.2, 0.28), (1.2, 1.28), 0.753, 1.0) },
+            // an engine through the bonnet, as painted as that
+            Part { name: format!("{} | | | skin", crate::car_convert::MOTOR), ..sheet("skin", (-0.2, 0.2), (1.2, 1.6), 0.84, 1.0) },
         ];
         let done = open(&mut parts, &panels, &HashMap::new(), &opt);
         assert!(done[0].open, "{done:?}");

@@ -22,6 +22,12 @@ const PICTURE: u32 = 0x5985_B36D;
 /// What else decides how a look's picture shows: which designs are the car's own paint, which take the picture, which are blended or
 /// of three tones, and the finish.
 const REST: [u32; 7] = [0x3B97_F9DA, 0x0CA3_D8DD, 0x825B_DF52, 0x75C3_4D79, 0xC897_2740, 0xD23A_BE1A, 0xAF45_AAEB];
+/// Of a look: each design's colour, 32 to a list (the first mask's 16 and then the second's), the lists for the three tones; the palette an
+/// entry names, and what a palette is.
+const TONES: [u32; 3] = [0xD6E7_BE1F, 0x984C_B76A, 0x877C_2010];
+const TONE_OF: u32 = 0x328F_860C;
+const PALETTE: u32 = 0xF137_9639;
+const COLOUR: u32 = 0x5BDC_13E3;
 /// Of a part: the shop's item, and which shops have it.
 const ITEM: u32 = 0x73B5_9518;
 const SHOPS: u32 = 0x5F64_8F4F;
@@ -32,9 +38,9 @@ const TEXT: u32 = 0xC9B8_217D;
 const TEXT_KEYS: u32 = 0x3342_9E55;
 const NAME: u32 = 0x7318_6832;
 
-/// `info` and `looks`: the vehicle's vehicleinfo.zmt and vehicleinfostr.zmt; `items`: the item databases (the decoded bytes and the
+/// `info` and `looks`: the vehicle's vehicleinfo.zmt and vehicleinfostr.zmt; `common`: common_vehicle.zmt, which has the colours; `items`: the item databases (the decoded bytes and the
 /// size of the virtual block); `texts`: the texts by their keys.
-pub fn dump(info: (&[u8], u64), looks: (&[u8], u64), items: &[(Vec<u8>, u64)], texts: &HashMap<u32, String>) -> Result<Value> {
+pub fn dump(info: (&[u8], u64), looks: (&[u8], u64), common: (&[u8], u64), items: &[(Vec<u8>, u64)], texts: &HashMap<u32, String>) -> Result<Value> {
     let name = joaat("name");
     let doc = Doc::parse(info.0, info.1)?.context("vehicleinfo.zmt is not of the kind read here")?;
     let f = File::open(&doc)?;
@@ -50,6 +56,15 @@ pub fn dump(info: (&[u8], u64), looks: (&[u8], u64), items: &[(Vec<u8>, u64)], t
         }
     }
     let names = names(items, texts)?;
+    let doc = Doc::parse(common.0, common.1)?.context("common_vehicle.zmt is not of the kind read here")?;
+    let f = File::open(&doc)?;
+    // red is the lowest byte
+    let palettes: HashMap<u32, [u8; 4]> = f
+        .list(f.root, ALL)
+        .into_iter()
+        .filter(|s| s.0 == PALETTE)
+        .filter_map(|s| Some((f.hash(s, name)?, f.text(s, COLOUR).parse::<u32>().ok()?.to_le_bytes())))
+        .collect();
     let doc = Doc::parse(looks.0, looks.1)?.context("vehicleinfostr.zmt is not of the kind read here")?;
     let f = File::open(&doc)?;
     let looks: HashMap<u32, (u32, usize)> = f.list(f.root, ALL).into_iter().filter(|s| s.0 == LOOK).filter_map(|s| Some((f.hash(s, name)?, s))).collect();
@@ -60,7 +75,11 @@ pub fn dump(info: (&[u8], u64), looks: (&[u8], u64), items: &[(Vec<u8>, u64)], t
             let of = |m: u32| f.wide(looks[look], m).map(|h| format!("{h:016x}"));
             // as a mod's `.vcsadd` names the values it changes
             let was: serde_json::Map<String, Value> = MASKS.iter().chain([&PICTURE]).chain(&REST).map(|m| (format!("{m:08X}"), f.text(looks[look], *m).into())).collect();
-            Some(json!({ "part": format!("{part:08X}"), "look": format!("{look:08X}"), "kind": kind, "name": names.get(item), "sold": *shops != 0,
+            let tones = TONES.map(|t| {
+                let colours = f.list(looks[look], t).into_iter().map(|z| f.hash(z, TONE_OF).and_then(|p| palettes.get(&p)).map(|c| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])));
+                colours.collect::<Vec<_>>()
+            });
+            Some(json!({ "tones": tones, "part": format!("{part:08X}"), "look": format!("{look:08X}"), "kind": kind, "name": names.get(item), "sold": *shops != 0,
                 "masks": [of(MASKS[0])?, of(MASKS[1])?], "picture": of(PICTURE)?, "was": was }))
         })
         .collect();
@@ -105,6 +124,9 @@ mod tests {
         let (picture, design) = (of("A70837BA"), of("425EA015"));
         assert_eq!((picture["name"].as_str(), picture["kind"].as_str(), picture["sold"].as_bool()), (Some("Pixel Overdose"), Some("picture"), Some(true)));
         assert_eq!((design["name"].as_str(), design["kind"].as_str()), (Some("CSI Anime Special Edition 2"), Some("design")));
+        // a colour for each of the 32 designs, in three tones
+        assert!(all.iter().all(|l| l["tones"].as_array().unwrap().iter().all(|t| t.as_array().unwrap().len() == 32)));
+        assert_eq!(of("85DF18F6")["tones"][0][18], "252525");
         // a design of stripes has no picture; what a shop sells has a name
         assert_eq!(of("85DF18F6")["picture"], "0000000000000000");
         assert!(design["picture"] != "0000000000000000" && all.iter().all(|l| !l["sold"].as_bool().unwrap() || l["name"].is_string()));

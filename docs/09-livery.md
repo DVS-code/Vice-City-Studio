@@ -20,10 +20,20 @@ layout on its own side, nothing to place. Change the PNG later, add it again and
 
 The hood, the roof and the trunk are seen from above, with the nose on the left: turn a word there so that it reads from where people stand.
 
+## Seeing the game's liveries
+
+**Show on the car**, above the pictures, lists every livery the game's tuning shops sell for the car. Pick one to see it on the car, in the layout and in 3D.
+**Your pictures** is what you are making. Looking at a livery changes nothing in your mod.
+
+- Stripes and other designs are in the colours the game gives them first. In the game you can choose others at the shop.
+- Shine and other finishes are not shown.
+- One can't be shown, Paradisal Keys on the Youga XL, and six others may lack a part: the game keeps some of their pictures elsewhere.
+- Cars you converted have none. If you converted a car on this game car, choose **The game's own** under **Model** first.
+
 ## Replacing a shop livery
 
 **Livery for**, above the pictures, lists the car's liveries from the tuning shops by the names the shops show. Pick one, add your pictures
-and build as usual. After installing, put that livery on the car at a tuning shop, and it shows yours.
+and build as usual. Until you add one, the car shows the livery as the game has it. After installing, put that livery on the car at a tuning shop, and it shows yours.
 
 - Only cars with that livery show it. Any other livery, or none, looks as before, and so do all other cars.
 - The paint shows wherever you have no picture, so the car can still be painted any colour.

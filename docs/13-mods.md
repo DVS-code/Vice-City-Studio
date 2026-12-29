@@ -17,7 +17,8 @@ A mod can also bring [scripts](09-scripts.md) and buttons that open a website or
 Installed mods take about as much room as their own files, and installing takes less than a minute. The mods folder holds only what is new; the rest comes from the game's own archives while you play.
 
 - **Mods you installed before version 0.6.9** are full copies of the game's archives, up to 109 GB. Press **Build again** when the page offers it, or **Redeploy**, and that room is free again.
-- **Windows shows the full size** for these files, as if they were still copies. **Size on disk** in their properties is what they really take.
+- **Windows shows the full size** for these files, as if they were still copies. **Size on disk** in their properties is what they really take, and [Game Setup](02-setup.md#compatibility-layer-and-mods-folder) says it too.
+  On a drive with exFAT or FAT32 they are full copies.
 - **Don't copy, zip or move the files in `mods\rpf`** to another drive: they can become full size there, and lose what belongs in them. Install the mods again instead.
 - **After a game update**, press **Redeploy**. Until then the loader leaves the changed archives out, and the game starts without those mods.
 - If the game has trouble with your mods, you can go back to full copies in [Game Setup](02-setup.md#compatibility-layer-and-mods-folder).

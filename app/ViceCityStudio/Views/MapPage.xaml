@@ -102,6 +102,9 @@
                     </AppBarButton.Flyout>
                 </AppBarButton>
                 <AppBarButton x:Name="ExportButton" Icon="Save" Label="Export model" IsEnabled="False" Click="Export_Click"/>
+                <AppBarButton x:Name="AssetButton" Icon="Edit" Label="Edit asset" IsEnabled="False" Click="Asset_Click" ToolTipService.ToolTip="Change its materials and shape"/>
+                <AppBarToggleButton x:Name="TracedButton" Icon="Camera" Label="Ray traced" Click="Traced_Click" ToolTipService.ToolTip="Real light, mirrors and shadows once the camera rests"/>
+                <AppBarButton x:Name="TracedPictureButton" Icon="Save" Label="Save picture" Visibility="Collapsed" Click="TracedPicture_Click"/>
                 <AppBarSeparator/>
                 <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Undo" IsEnabled="False" Click="Undo_Click" ToolTipService.ToolTip="Ctrl+Z"/>
                 <AppBarButton x:Name="RedoButton" Icon="Redo" Label="Redo" IsEnabled="False" Click="Redo_Click" ToolTipService.ToolTip="Ctrl+Y"/>
@@ -119,6 +122,7 @@
             <!-- View -->
             <Grid x:Name="ViewHost" CornerRadius="8" Background="#2E3136">
                 <SwapChainPanel x:Name="Panel"/>
+                <Image x:Name="TracedImage" Stretch="Fill" Visibility="Collapsed" IsHitTestVisible="False"/>
                 <ContentControl x:Name="Surface" IsTabStop="True" UseSystemFocusVisuals="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                         PointerPressed="Surface_PointerPressed" PointerMoved="Surface_PointerMoved" PointerReleased="Surface_PointerReleased" PointerCaptureLost="Surface_PointerCaptureLost"
                         PointerWheelChanged="Surface_PointerWheelChanged" KeyDown="Surface_KeyDown" KeyUp="Surface_KeyUp" LostFocus="Surface_LostFocus" AutomationProperties.Name="The world">
@@ -179,11 +183,13 @@
                                         <CheckBox x:Name="RoadsBox" Content="Roads" Click="Layer_Click"/>
                                         <CheckBox x:Name="LightsBox" Content="Lights" Click="Layer_Click"/>
                                         <CheckBox x:Name="SeaBox" Content="Sea" IsChecked="True" Click="Layer_Click"/>
+                                        <CheckBox x:Name="InteriorsBox" Content="Interiors" IsChecked="True" Click="Layer_Click" ToolTipService.ToolTip="What stands inside the buildings near you"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
                                         <CheckBox x:Name="CollisionBox" Content="Collision" Click="Layer_Click" ToolTipService.ToolTip="What people and cars bump into. Click a surface to take it out."/>
                                         <CheckBox x:Name="NavigationBox" Content="Navigation" Click="Layer_Click" ToolTipService.ToolTip="Where people walk. Click a piece of it to block it."/>
                                         <CheckBox x:Name="TrafficBox" Content="Traffic nodes" Click="Layer_Click" ToolTipService.ToolTip="The road nodes cars drive along. Click one to move it."/>
+                                        <CheckBox x:Name="StoryBox" Content="Story changes" Click="Layer_Click" ToolTipService.ToolTip="What the story puts in buildings for a while"/>
                                     </StackPanel>
                                 </Grid>
                                 <StackPanel x:Name="FitPanel" Visibility="Collapsed" Margin="0,4,0,0">
@@ -205,6 +211,33 @@
                                         IsThumbToolTipEnabled="False" ToolTipService.ToolTip="Where the sun is, and the light of the sky with it. At night the street lights glow."/>
                                 <CheckBox x:Name="ShadowsBox" Content="Shadows" IsChecked="True" Click="ShadowsBox_Click"
                                           ToolTipService.ToolTip="Objects cast shadows in the sun, as in the game, out to about 300 metres around where you look. Turn them off for a faster view."/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border x:Name="InteriorCard" Style="{StaticResource CardBorderStyle}" Padding="12" Visibility="Collapsed">
+                            <StackPanel Spacing="10">
+                                <StackPanel>
+                                    <TextBlock x:Name="InteriorName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                    <TextBlock x:Name="InteriorDetail" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="ClearRoomButton" Content="Clear this room" HorizontalAlignment="Stretch" Click="ClearRoom_Click"
+                                            ToolTipService.ToolTip="Takes the furniture out; walls, doors, windows, stairs and lamps stay."/>
+                                    <Button x:Name="ClearAllButton" Grid.Column="1" Content="Clear all rooms" HorizontalAlignment="Stretch" Click="ClearAll_Click"
+                                            ToolTipService.ToolTip="Takes the furniture out; walls, doors, windows, stairs and lamps stay."/>
+                                </Grid>
+                                <Button x:Name="LeftoverButton" Content="Clear leftover collision" HorizontalAlignment="Stretch" Click="Leftover_Click"
+                                        ToolTipService.ToolTip="Built-in furniture still blocks the way after it is taken out; this clears that too."/>
+                                <Button x:Name="InteriorResetButton" Content="Put everything back" HorizontalAlignment="Stretch" Click="InteriorReset_Click"/>
+                                <DropDownButton x:Name="GroupsButton" Content="Groups" HorizontalAlignment="Stretch" ToolTipService.ToolTip="Things the game's story shows or hides together">
+                                    <DropDownButton.Flyout>
+                                        <Flyout><StackPanel x:Name="GroupList"/></Flyout>
+                                    </DropDownButton.Flyout>
+                                </DropDownButton>
                             </StackPanel>
                         </Border>
 
@@ -326,5 +359,7 @@
                 <local:ModBar x:Name="Mod" Grid.Row="1"/>
             </Grid>
         </Grid>
+
+        <local:AssetEditor x:Name="Asset" Grid.RowSpan="3" Margin="-16,-8,-16,-12" Visibility="Collapsed"/>
     </Grid>
 </Page>

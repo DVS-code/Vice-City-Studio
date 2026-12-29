@@ -20,7 +20,7 @@ namespace GTA6TechStudio.Views;
 public sealed partial class MapPage : Page
 {
     /// <summary>One object of a map file, as the backend's `who` tells it.</summary>
-    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float[] Turn, float[] Size, float Away, string? Level, bool Switched = false)
+    private sealed record Found(string File, string Kind, string Archetype, string Name, float[] Position, float[] Turn, float[] Size, float Away, string? Level, bool Switched = false, MapTarget[]? Far = null)
     {
         public uint Hash => Convert.ToUInt32(Archetype, 16);
         public MapTarget Target => new(File, Kind, Hash, Position);
@@ -100,6 +100,8 @@ public sealed partial class MapPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;
         _gizmo = new TransformGizmo { Paint = _gizmoPaint, Mode = GizmoMode.Move };
         _edits.Altered += EditsAltered;
+        Asset.Use = UseAssetAsync;
+        Asset.Closed += () => { _last = default; _redraw = true; };
         _roads.Altered += RoadsAltered;
         _layers.Altered += LayersAltered;
         Mod.Bind(this, SaveAsync, () => { Load(); return Task.CompletedTask; });
@@ -222,7 +224,7 @@ public sealed partial class MapPage : Page
                 else BusyText.Text = t + (t.Contains("levels.rpf") ? "\n\nOnly the first time: 10 to 20 minutes" : "");
             });
             _renderer = new WorldRenderer(Panel) { Shadows = ShadowsBox.IsChecked == true };
-            var scene = new WorldScene(client, _renderer) { Edits = _edits, LayerEdits = () => _layers.Request(_edits, EditMod.Folder) };
+            var scene = new WorldScene(client, _renderer) { Edits = _edits, LayerEdits = () => _layers.Request(_edits, EditMod.Folder), Entered = of => _edits.Bring(of.Archetype, of.Placed) };
             _info = await scene.OpenAsync();
             if (_client != client)
             {
@@ -281,6 +283,8 @@ public sealed partial class MapPage : Page
         _closes++;
         CompositionTarget.Rendering -= Tick;
         Select(null, null);
+        Asset.Close();
+        CloseTraced();
         CloseFinds();
         _client?.Dispose();
         _scene?.Dispose();
@@ -290,7 +294,7 @@ public sealed partial class MapPage : Page
         _renderer = null;
         _down.Clear();
         GoButton.IsEnabled = AddButton.IsEnabled = false;
-        ExportButton.IsEnabled = false;
+        ExportButton.IsEnabled = AssetButton.IsEnabled = false;
         MiniHost.Visibility = HintHost.Visibility = StatusHost.Visibility = Visibility.Collapsed;
         StatusText.Text = "";
         EmptyPanel.Visibility = Visibility.Visible;
@@ -327,11 +331,11 @@ public sealed partial class MapPage : Page
 
     private void Tick(object? sender, object e)
     {
-        if (!IsLoaded || _scene == null || _renderer == null) return;
+        if (!IsLoaded || _scene == null || _renderer == null || Asset.IsOpen) return;
         var now = e is RenderingEventArgs r ? r.RenderingTime : TimeSpan.Zero;
         float dt = _last == default ? 0 : Math.Clamp((float)(now - _last).TotalSeconds, 0, 0.1f);
         _last = now;
-        try { Fly(dt); Step(); }
+        try { Fly(dt); Step(); Trace(); }
         catch (SharpDX.SharpDXException ex)
         {
             // the graphics driver was reset or updated
@@ -365,6 +369,7 @@ public sealed partial class MapPage : Page
             scene.Update(_camera.Position);
             if (TrafficBox.IsChecked == true) LoadTraffic();
             Say(null);
+            ShowInterior();
             if (moved) ShowPlace();
         }
         if (!moved && !scene.Dirty && !_redraw && picture == null) return;
@@ -465,6 +470,10 @@ public sealed partial class MapPage : Page
         l.Roads = RoadsBox.IsChecked == true;
         l.Lights = LightsBox.IsChecked == true;
         l.Sea = SeaBox.IsChecked == true;
+        _scene.Interiors = InteriorsBox.IsChecked == true;
+        _scene.Story = StoryBox.IsChecked == true;
+        ShowInterior();
+        Retrace();
         _scene.ShowPieces(0, CollisionBox.IsChecked == true);
         _scene.ShowPieces(1, NavigationBox.IsChecked == true);
         FitPanel.Visibility = NavigationBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -506,13 +515,21 @@ public sealed partial class MapPage : Page
     }
 
     /// <summary>Lights the view as at <paramref name="hours"/>; at night with the street lights, read for it if they weren't.</summary>
+    /// <summary>The light of the quick view: in a building even all over, since it has no lamps and the sun doesn't come in.</summary>
+    private SkyLight LightAt(float hours)
+    {
+        var light = SkyLight.At(hours);
+        return _interior == null ? light : light with { SunLight = light.SunLight * 0.15f, SkyFill = new(0.62f, 0.60f, 0.57f), GroundFill = new(0.40f, 0.38f, 0.36f), Exposure = 1 };
+    }
+
     private void SetTime(float hours)
     {
         TimeSlider.Header = $"Time of day: {SkyLight.Clock(hours)}";
         if (_renderer == null || _scene == null) return;
-        _renderer.Light = SkyLight.At(hours);
+        _renderer.Light = LightAt(hours);
         if (_renderer.Light.Night > 0.5f && !_lightsRead) { _lightsRead = true; _ = Try(_scene.LoadLightsAsync()); }
         _redraw = true;
+        Retrace();
     }
 
     // ---------- mouse and keys ----------
@@ -659,9 +676,15 @@ public sealed partial class MapPage : Page
             return;
         }
         var d = hit.Thing;
+        var inside = scene.InteriorOf(d);
         if (_edits.Changed.FirstOrDefault(x => !x.Deleted && x.Model == d.Model.Key && x.Now == d.Place) is { } known)
         {
             Select(known, d.Model);
+            return;
+        }
+        if (inside is { } i)
+        {
+            Select(DraftOf(i.Of, i.Thing), d.Model);
             return;
         }
         var draft = new MapEdit { Name = d.Model.Name, Model = d.Model.Key, Archetype = HashOf(d.Model.Name), Stock = d.Place, Now = d.Place, Node = d.Node };
@@ -686,17 +709,18 @@ public sealed partial class MapPage : Page
         return h + (h << 15);
     }
 
-    private async Task<List<Found>> WhoAsync(Vector3 at)
+    /// <param name="far">the model whose stand-ins for far away are looked for too</param>
+    private async Task<List<Found>> WhoAsync(Vector3 at, uint? far = null)
     {
         var g = FlyCamera.ToGame(at);
-        return JsonSerializer.Deserialize<List<Found>>(await _client!.AskAsync("who", new { position = new[] { g.X, g.Y, g.Z } }), Web)!;
+        return JsonSerializer.Deserialize<List<Found>>(await _client!.AskAsync("who", new { position = new[] { g.X, g.Y, g.Z }, far }), Web)!;
     }
 
     /// <summary>Finds the files that hold the object and what stands in for it alone; then it can be edited.</summary>
     private async Task FindAsync(MapEdit draft, WorldModel model)
     {
         var at = draft.Stock!.Value.Translation;
-        var found = await WhoAsync(at);
+        var found = await WhoAsync(at, draft.Archetype);
         if (_selected?.Id != draft.Id || _scene is not { } scene) return;
         // the game has some objects several times at one place, most in a file each: all that stand as this one does look
         // like one, and change together
@@ -707,10 +731,9 @@ public sealed partial class MapPage : Page
             ThingDetail.Text = "Which map file holds this one isn't known, so it can't be edited.";
             return;
         }
-        var main = same[0];
         var targets = same.Select(f => f.Target).ToList();
         // the same at a distance, when it is drawn in groups there
-        targets.AddRange(found.Where(f => new[] { "_batchlod", "_imposter" }.Any(x => f.Name.Equals(main.Name + x, StringComparison.OrdinalIgnoreCase))).Select(f => f.Target));
+        targets.AddRange(same.SelectMany(f => f.Far ?? Array.Empty<MapTarget>()));
         int standIn = -1;
         if (draft.Node < 0 && scene.StandInOf(draft.Model, draft.Stock.Value, out bool alone) is var n and >= 0 && alone)
         {
@@ -740,7 +763,7 @@ public sealed partial class MapPage : Page
         NothingText.Visibility = edit == null ? Visibility.Visible : Visibility.Collapsed;
         ThingPanel.Visibility = edit == null ? Visibility.Collapsed : Visibility.Visible;
         ModeBar.Visibility = _editable ? Visibility.Visible : Visibility.Collapsed;
-        ExportButton.IsEnabled = edit != null && model is { IsNothing: false };
+        ExportButton.IsEnabled = AssetButton.IsEnabled = edit != null && model is { IsNothing: false };
         ShowOwnNotes(edit, model);
         if (edit == null) return;
         ThingName.Text = edit.Name;
@@ -748,8 +771,10 @@ public sealed partial class MapPage : Page
         CloserButton.Visibility = level > 0 ? Visibility.Visible : Visibility.Collapsed;
         ResetButton.IsEnabled = !edit.IsNew && edit.IsChanged;
         ThingDetail.Text = level > 0 ? $"{LevelName(level)}: it stands in for what is there up close."
-            : edit.Targets.Count == 0 ? "Looking it up…"
+            : edit.Targets.Count == 0 ? (edit.Placed != null ? "Which file holds this interior isn't known, so it can't be edited." : "Looking it up…")
             : (edit.IsNew ? "New, in " : "") + Path.GetFileName(edit.Targets[0].File)
+                + (edit.Placed != null && InteriorCopies(edit) is > 1 and var n ? $"\nThe game uses this interior {n} times: all change together." : "")
+                + (edit.Targets[0].Set != null ? "\nThe game shows it only with its group." : "")
                 + (edit.Times > 1 ? $"\nThe game has it {edit.Times} times at this spot: all change together." : "")
                 + (edit.Switched ? "\nThe game has it there only for a part of the story or an event." : "")
                 + (edit.Targets.Any(t => t.Archetype != edit.Archetype) ? "\nIts distant versions change with it." : "");
@@ -902,6 +927,8 @@ public sealed partial class MapPage : Page
         if (_quiet) return;
         ShowChanges();
         _scene?.EditsChanged();
+        ShowInterior(true);
+        Retrace();
         if (_layers.Fit) _scene?.RenewPieces(1);
         _updated = default;
         _redraw = true;
@@ -910,8 +937,9 @@ public sealed partial class MapPage : Page
     private void ShowChanges()
     {
         Mod.Unsaved = IsUnsaved;
-        UndoButton.IsEnabled = _edits.CanUndo || _roads.CanUndo || _layers.CanUndo;
-        RedoButton.IsEnabled = _edits.CanRedo || _roads.CanRedo || _layers.CanRedo;
+        if (!_stepping) LookForSteps();
+        UndoButton.IsEnabled = _done.Count > 0;
+        RedoButton.IsEnabled = _undone.Count > 0;
         var list = _edits.Changed.Select(e => new ChangeRow { Id = e.Id, Text = $"{(e.Deleted ? "Deleted" : e.IsNew ? "New" : "Changed")}: {e.Name}" })
             .Concat(_layers.Blocked.Select(b => new ChangeRow { Place = new Vector3(b[0], b[1], b[2]), Text = string.Create(CultureInfo.InvariantCulture, $"Nobody walks at {b[0]:0}, {b[1]:0}") }))
             .Concat(_layers.Holes.Select(h => new ChangeRow { Place = h.Place, Text = $"Collision taken out: {h.Name}" })).ToList();
@@ -944,18 +972,41 @@ public sealed partial class MapPage : Page
     }
 
     // with the traffic nodes shown (or nothing else to undo), undo and redo are theirs
-    private void Undo_Click(object sender, RoutedEventArgs e)
+    // the steps of objects (0), road nodes (1) and layers (2) in the order they were made: each keeps its own list
+    private readonly List<int> _done = new(), _undone = new();
+    private readonly (int Undo, int Redo)[] _steps = new (int, int)[3];
+
+    private void LookForSteps(bool made = true)
     {
-        if (_layers.CanUndo && (LayersShown || !_edits.CanUndo && !_roads.CanUndo)) _layers.Undo();
-        else if (_roads.CanUndo && (TrafficBox.IsChecked == true || !_edits.CanUndo)) { _roads.Undo(); SelectNode(_node); }
-        else { _edits.Undo(); AfterUndo(); }
+        var now = new[] { _edits.Steps, _roads.Steps, _layers.Steps };
+        for (int k = 0; k < 3; k++)
+        {
+            int more = now[k].Undo - _steps[k].Undo;
+            _steps[k] = now[k];
+            if (!made) continue;
+            if (now[k] == (0, 0)) { _done.RemoveAll(d => d == k); _undone.RemoveAll(d => d == k); }
+            else if (more > 0) { _done.AddRange(Enumerable.Repeat(k, more)); _undone.Clear(); }
+        }
     }
 
-    private void Redo_Click(object sender, RoutedEventArgs e)
+    private bool _stepping;
+
+    private void Undo_Click(object sender, RoutedEventArgs e) => StepOver(_done, _undone, () => _edits.Undo(), () => _roads.Undo(), () => _layers.Undo());
+    private void Redo_Click(object sender, RoutedEventArgs e) => StepOver(_undone, _done, () => _edits.Redo(), () => _roads.Redo(), () => _layers.Redo());
+
+    private void StepOver(List<int> from, List<int> to, params Action[] each)
     {
-        if (_layers.CanRedo && (LayersShown || !_edits.CanRedo && !_roads.CanRedo)) _layers.Redo();
-        else if (_roads.CanRedo && (TrafficBox.IsChecked == true || !_edits.CanRedo)) { _roads.Redo(); SelectNode(_node); }
-        else { _edits.Redo(); AfterUndo(); }
+        LookForSteps();
+        if (from.Count == 0) return;
+        int k = from[^1];
+        from.RemoveAt(from.Count - 1);
+        to.Add(k);
+        _stepping = true;
+        try { each[k](); }
+        finally { _stepping = false; }
+        LookForSteps(false);
+        if (k == 0) AfterUndo(); else if (k == 1) SelectNode(_node);
+        ShowChanges();
     }
 
     private void AfterUndo()
@@ -1021,7 +1072,7 @@ public sealed partial class MapPage : Page
         var (lo, hi) = m.Box;
         now.Translation += _camera.Right * MathF.Max(0.5f, MathF.Max(hi.X - lo.X, hi.Z - lo.Z) * 1.1f);
         if (s.IsInstance) now = Straight(now);
-        var into = s.IsNew || !s.IsInstance ? s.Targets[0].File : await FileNearAsync(now.Translation);
+        var into = s.IsNew || !s.IsInstance ? Into.Of(s) : new Into(await FileNearAsync(now.Translation));
         AddNew(s.Name, s.Archetype, m, now, into, s.IsNew ? s.Like : s.Targets[0].File, s.Far, s.Own);
     }
 
@@ -1033,12 +1084,11 @@ public sealed partial class MapPage : Page
         return Matrix4x4.CreateScale(size) * Matrix4x4.CreateFromQuaternion(turn) * Matrix4x4.CreateTranslation(at);
     }
 
-    private void AddNew(string name, uint archetype, WorldModel model, Matrix4x4 now, string into, string? like, float far, string? own = null)
+    private void AddNew(string name, uint archetype, WorldModel model, Matrix4x4 now, Into into, string? like, float far, string? own = null)
     {
-        var at = FlyCamera.ToGame(now.Translation);
         var edit = new MapEdit
         {
-            Name = name, Model = model.Key, Archetype = archetype, Now = now, Like = like, Far = far, Own = own, Targets = new() { new MapTarget(into, "entity", archetype, new[] { at.X, at.Y, at.Z }) }
+            Name = name, Model = model.Key, Archetype = archetype, Now = now, Like = like, Far = far, Own = own, Placed = into.Placed, Targets = new() { into.Target(archetype, now) }
         };
         _edits.Set(edit);
         Select(edit, model);
@@ -1058,9 +1108,15 @@ public sealed partial class MapPage : Page
         float away = scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, model.Radius * 2.5f);
         var at = ray.Origin + ray.Direction * away;
         at.Y -= model.Box.Min.Y;
-        var into = await FileNearAsync(at);
+        var into = await IntoAsync(at);
         if (_scene != scene) return;
-        AddNew(name, home.Hash, model, Matrix4x4.CreateTranslation(at), into, home.File, 0);
+        if (into.Interior != null && !_scene.InteriorAt(at)!.Things.Any(t => t.Archetype == home.Hash))
+        {
+            var (own, kept, made) = await AsOwnAsync(name, key.Key);
+            if (_scene != scene) return;
+            AddNew(own, Vehicles.Joaat(own), made, Matrix4x4.CreateTranslation(at), into, null, OwnModels.Far, kept);
+        }
+        else AddNew(name, home.Hash, model, Matrix4x4.CreateTranslation(at), into, home.File, 0);
         Say($"Added {name}");
     }
 
@@ -1147,17 +1203,16 @@ public sealed partial class MapPage : Page
         var ray = _camera.Ray(new Vector2((float)Panel.ActualWidth / 2, (float)Panel.ActualHeight / 2));
         var at = ray.Origin + ray.Direction * (scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, (high - low).Length() * 1.2f));
         var move = Matrix4x4.CreateTranslation(at - new Vector3((low.X + high.X) / 2, low.Y, (low.Z + high.Z) / 2));
-        var into = await FileNearAsync(at);
+        var into = await IntoAsync(at);
         if (_scene != scene) return true;
         var edits = places.Select(p =>
         {
             var (name, kept, _) = models[p.Model];
             var now = p.At * move;
-            var g = FlyCamera.ToGame(now.Translation);
             return new MapEdit
             {
-                Name = name, Model = OwnModels.Key(name), Archetype = Vehicles.Joaat(name), Now = now, Far = OwnModels.Far, Own = kept,
-                Targets = new() { new MapTarget(into, "entity", Vehicles.Joaat(name), new[] { g.X, g.Y, g.Z }) }
+                Name = name, Model = OwnModels.Key(name), Archetype = Vehicles.Joaat(name), Now = now, Far = OwnModels.Far, Own = kept, Placed = into.Placed,
+                Targets = new() { into.Target(Vehicles.Joaat(name), now) }
             };
         }).ToList();
         _edits.Add(edits);
@@ -1182,7 +1237,7 @@ public sealed partial class MapPage : Page
         float away = scene.Pick(ray, 400)?.Distance ?? MathF.Max(10, model.Radius * 2.5f);
         var at = ray.Origin + ray.Direction * away;
         at.Y -= model.Box.Min.Y;
-        var into = await FileNearAsync(at);
+        var into = await IntoAsync(at);
         if (_scene != scene) return;
         AddNew(name, Vehicles.Joaat(name), model, Matrix4x4.CreateTranslation(at), into, null, OwnModels.Far, kept);
         Say($"Added {name}. Save puts it into the mod.");
@@ -1541,6 +1596,13 @@ public sealed partial class MapPage : Page
                 }
                 return $"{(DateTime.UtcNow - begun).TotalSeconds:0.0} s; {_renderer!.Placed} drawn in {_renderer.Calls} calls, {_scene!.Shown.Count} there; {_scene.Wrong}";
             }
+            case "inside": return await TestInteriorAsync(a);
+            case "traced": return await TestTracedAsync(a, folder);
+            case "asset":
+                // the editor's own commands after its name; alone: opens it for what is picked
+                if (a.Length > 2) return await Asset.TestAsync(a[2..], folder);
+                await OpenAssetAsync();
+                return await Asset.TestAsync(new[] { "list" }, folder);
             case "picture": Step(Path.Combine(folder, a[2] + ".png")); return "ok";
             case "fps":
             {

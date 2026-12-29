@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml;
@@ -66,8 +67,8 @@ public static class OwnModels
     }
 
     /// <summary>Goes up when own models and what places them are written another way, so a save writes those of before again. Up to 0.7.0 (no number)
-    /// nothing stood on them in the game.</summary>
-    private const int Maker = 1;
+    /// nothing stood on them in the game; up to 0.7.3 (1) they had colours only.</summary>
+    private const int Maker = 2;
 
     private static bool OfThisMaker(JsonNode? built) => built?["pieces"] != null && built["maker"]?.GetValue<int>() >= Maker;
 
@@ -207,7 +208,21 @@ public static class OwnModels
     /// <summary>The props' texture stores (loose files under the game's data/ttdb).</summary>
 
     /// <summary>A store's texture an own model's picture goes into: its hash (16 hex digits), its store, its size.</summary>
-    public sealed record Look(string Texture, string Store, uint Width, uint Height);
+    public sealed record Look(string Texture, string Store, uint Width, uint Height, Sheet? Bumps = null, Sheet? Shine = null);
+
+    /// <summary>A new texture of a store for a material's bumps or its shine.</summary>
+    public sealed record Sheet(string Texture, string Store)
+    {
+        public string FileIn(string folder) => StoreTexture.DdsIn(folder, Store, Texture);
+        /// <summary>What the piece needs of it: the one it has (<paramref name="had"/>), a new one, or none.</summary>
+        public static Sheet? For(string folder, Sheet? had, bool wanted)
+        {
+            if (wanted) return had ?? NewSheet();
+            if (had != null && File.Exists(had.FileIn(folder))) File.Delete(had.FileIn(folder));
+            return null;
+        }
+        private static Sheet NewSheet() { var (texture, store) = StoreTexture.New(StoreTexture.Props); return new Sheet(texture, store); }
+    }
 
 
     private static Dictionary<string, Look> Looks(string folder) => MapEdits.Kept<Dictionary<string, Look>>(folder, LooksFile);
@@ -223,6 +238,8 @@ public static class OwnModels
     {
         var picture = StoreTexture.FileIn(folder, look.Store, look.Texture);
         if (File.Exists(picture)) File.Delete(picture);
+        Sheet.For(folder, look.Bumps, false);
+        Sheet.For(folder, look.Shine, false);
     }
 
     /// <summary>A texture for a new picture, of a size all the props' stores have.</summary>
@@ -318,6 +335,15 @@ public static class OwnModels
         var name = "vcs_" + stem;
         for (int n = 2; taken.TryGetValue(name, out var file) && !string.Equals(file, Path.GetFileName(glb), StringComparison.OrdinalIgnoreCase); n++) name = $"vcs_{stem}_{n}";
         return name;
+    }
+
+    /// <summary>What a changed copy of a model is called: a name no file of the mod has yet, since an undo goes back to the one before.</summary>
+    public static string StemFor(string model, bool own, string folder)
+    {
+        var stem = own ? Regex.Replace(Regex.Replace(model, "^vcs_", ""), @"_\d+$", "") : model + "_edit";
+        if (stem.Length > 36) stem = stem[..36].TrimEnd('_');
+        for (int n = 1; ; n++)
+            if (((n == 1 ? stem : $"{stem}_{n}") is var one) && !File.Exists(Path.Combine(folder, $"vcs_{one}.glb"))) return one;
     }
 
     /// <summary>Copies a .glb into the mod's folder (beside map.json, where nothing goes into the game) and gives its name there.</summary>
@@ -417,17 +443,39 @@ public static class OwnModels
                 for (int k = 0; k < names.Count; k++) built[names[k]] = prior[k]!;
                 continue;
             }
-            var made = new JsonArray();
+            var ways = new Look?[pieces.Count];
             for (int k = 0; k < pieces.Count; k++)
             {
                 var piece = pieces[k];
                 looks.TryGetValue(names[k], out var look);
                 // the collision piece draws nothing, so it needs no picture
                 if (piece?.Collision == true) { if (look != null) { DropLook(folder, look); looks.Remove(names[k]); look = null; } }
-                else look ??= NewLook();
-                var picture = look == null ? null : StoreTexture.FileIn(folder, look.Store, look.Texture);
-                var one = await Backend.MapOwnAsync(glb, names[k], Carrier, folder, k == 0 && donors.TryGetValue(name, out var d) ? d.Name : null,
-                    look == null ? null : (look.Texture, look.Width, look.Height, picture!), piece);
+                else
+                {
+                    look ??= NewLook();
+                    look = look with { Bumps = Sheet.For(folder, look.Bumps, piece?.Bumps == true), Shine = Sheet.For(folder, look.Shine, piece?.Shine == true) };
+                }
+                ways[k] = look;
+            }
+            // each piece writes files of its own, so a few are built at once
+            using var few = new SemaphoreSlim(4);
+            async Task<JsonNode> BuildAsync(int k)
+            {
+                await few.WaitAsync();
+                try
+                {
+                    var look = ways[k];
+                    return await Backend.MapOwnAsync(glb, names[k], Carrier, folder, k == 0 && donors.TryGetValue(name, out var d) ? d.Name : null,
+                        look == null ? null : (look.Texture, look.Width, look.Height, StoreTexture.FileIn(folder, look.Store, look.Texture)), pieces[k],
+                        look?.Bumps is { } bumps ? $"{bumps.Texture}={bumps.FileIn(folder)}" : null, look?.Shine is { } shine ? $"{shine.Texture}={shine.FileIn(folder)}" : null);
+                }
+                finally { few.Release(); }
+            }
+            var ones = await Task.WhenAll(Enumerable.Range(0, pieces.Count).Select(BuildAsync));
+            var made = new JsonArray();
+            for (int k = 0; k < pieces.Count; k++)
+            {
+                var (look, one) = (ways[k], ones[k]);
                 // a piece without a picture or colour of its own keeps the concrete, and no texture
                 if (look != null && one["texture"] == null) { DropLook(folder, look); looks.Remove(names[k]); }
                 else if (look != null) looks[names[k]] = look;

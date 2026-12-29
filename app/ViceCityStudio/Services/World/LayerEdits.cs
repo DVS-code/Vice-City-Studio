@@ -43,6 +43,8 @@ public sealed class LayerEdits
 
     public event Action? Altered;
     public bool Unsaved { get; private set; }
+    /// <summary>How many steps can be undone, and done again.</summary>
+    public (int Undo, int Redo) Steps => (_undo.Count, _redo.Count);
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
     public bool Fit => _now.Fit;
@@ -68,6 +70,13 @@ public sealed class LayerEdits
     public void Block(Vector3 place) => Set(_now with { Blocked = _now.Blocked.Append(new[] { place.X, place.Y, place.Z }).ToList() });
     public void Allow(float[] place) => Set(_now with { Blocked = _now.Blocked.Where(b => !Same(b, place)).ToList() });
     public void TakeOut(CollisionHole hole) => Set(_now with { Holes = _now.Holes.Append(hole).ToList() });
+    /// <summary>A hole that takes the place of the one of the same name, or takes it away (one step to undo).</summary>
+    public void Replace(string name, CollisionHole? hole)
+    {
+        if (hole == null && _now.Holes.All(h => h.Name != name)) return;
+        Set(_now with { Holes = _now.Holes.Where(h => h.Name != name).Concat(hole == null ? [] : new[] { hole }).ToList() });
+    }
+
     public void PutBack(CollisionHole hole) => Set(_now with { Holes = _now.Holes.Where(h => !ReferenceEquals(h, hole)).ToList() });
 
     /// <summary>The place as it is kept of one the backend gives back.</summary>
@@ -96,7 +105,7 @@ public sealed class LayerEdits
 
     // ---------- what the backend is asked with ----------
 
-    private static float[] Rows(Matrix4x4 m) => new[] { m.M11, m.M12, m.M13, m.M14, m.M21, m.M22, m.M23, m.M24, m.M31, m.M32, m.M33, m.M34, m.M41, m.M42, m.M43, m.M44 };
+    public static float[] Rows(Matrix4x4 m) => new[] { m.M11, m.M12, m.M13, m.M14, m.M21, m.M22, m.M23, m.M24, m.M31, m.M32, m.M33, m.M34, m.M41, m.M42, m.M43, m.M44 };
 
     /// <summary>The changes as the backend takes them; null when there are none.</summary>
     public object? Request(MapEdits edits, string folder)

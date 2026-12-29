@@ -143,7 +143,8 @@ public sealed partial class SetupPage : Page
 
         CustomModsRow.Visibility = s.Host == RuntimeHost.Custom ? Visibility.Visible : Visibility.Collapsed;
         VodkaFolderRow.Visibility = s.Host == RuntimeHost.Vodka ? Visibility.Visible : Visibility.Collapsed;
-        ModsFolderText.Text = $"Mods folder: {s.ModsFolder}\nRebuilt archives: {Path.Combine(s.ModsFolder, "rpf")}";
+        ModsFolderText.Text = $"Mods folder: {s.ModsFolder}\nRebuilt archives: {Path.Combine(s.ModsFolder, "rpf")}"
+            + (Vicerpf.Room is { } room ? $"\nRoom they really take: {ArchiveItem.FormatSize(room)}" : "");
         if (loaderReady)
         {
             LoaderStatus.Severity = InfoBarSeverity.Success;

@@ -50,6 +50,36 @@ public static class Blender
         return found.Where(File.Exists).MaxBy(f => Version.TryParse(FileVersionInfo.GetVersionInfo(f).ProductVersion?.Split(' ')[0], out var v) ? v : new Version(0, 0));
     }
 
+    private const string EditScript = """
+        import bpy, os, sys
+        src, blend, out = sys.argv[sys.argv.index("--") + 1:]
+        bpy.ops.object.select_all(action="SELECT")
+        bpy.ops.object.delete()
+        bpy.ops.import_scene.gltf(filepath=src)
+        def written(*_):
+            part = out + ".part.glb"
+            bpy.ops.export_scene.gltf(filepath=part, export_format="GLB", export_apply=True, export_animations=False)
+            os.replace(part, out)
+        # the handler stays when another file is opened there: only this one's saves count
+        def saved(*_):
+            if os.path.normcase(bpy.data.filepath) == os.path.normcase(blend):
+                written()
+        bpy.ops.wm.save_as_mainfile(filepath=blend)
+        bpy.app.handlers.save_post.append(bpy.app.handlers.persistent(saved))
+        """;
+
+    /// <summary>Opens a .glb in the user's Blender, in a window of its own; at each save there <paramref name="back"/> is written.</summary>
+    public static void Open(string glb, string back)
+    {
+        var exe = Find() ?? throw new ToolException("There is no Blender on this PC.");
+        Directory.CreateDirectory(Path.GetDirectoryName(back)!);
+        var script = Path.ChangeExtension(back, ".py");
+        File.WriteAllText(script, EditScript);
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+        foreach (var a in new[] { "--python", script, "--", glb, Path.ChangeExtension(back, ".blend"), back }) start.ArgumentList.Add(a);
+        using var blender = Process.Start(start) ?? throw new ToolException("Blender didn't start.");
+    }
+
     /// <summary>Has Blender write the model in <paramref name="file"/> as <paramref name="glb"/>.</summary>
     public static async Task ToGlbAsync(string file, string glb)
     {

@@ -135,6 +135,23 @@ public sealed class WorldModel : IDisposable
         return met ? best : null;
     }
 
+    /// <summary>Its triangles that reach into a box, when it stands at <paramref name="place"/>: a corner and the two sides from there.</summary>
+    public void Within(in Matrix4x4 place, Vector3 lo, Vector3 hi, List<(Vector3 A, Vector3 E1, Vector3 E2)> to)
+    {
+        if (IsNothing) return;
+        var idx = MemoryMarshal.Cast<byte, int>(_indices);
+        foreach (var part in Parts)
+            for (int i = part.IndexStart; i + 2 < part.IndexStart + part.IndexCount; i += 3)
+            {
+                Vector3 a = Vector3.Transform(Corner(idx[i] + part.VertexStart), place), b = Vector3.Transform(Corner(idx[i + 1] + part.VertexStart), place), c = Vector3.Transform(Corner(idx[i + 2] + part.VertexStart), place);
+                Vector3 min = Vector3.Min(a, Vector3.Min(b, c)), max = Vector3.Max(a, Vector3.Max(b, c)), size = max - min;
+                // a screw or a leaf stands in nobody's way
+                if (MathF.Max(size.X, MathF.Max(size.Y, size.Z)) < 0.06f) continue;
+                if (max.X < lo.X || max.Y < lo.Y || max.Z < lo.Z || min.X > hi.X || min.Y > hi.Y || min.Z > hi.Z) continue;
+                to.Add((a, b - a, c - a));
+            }
+    }
+
     /// <summary>The models of an answer to `models`, in the order asked for.</summary>
     public static List<WorldModel> ReadAll(Device device, byte[] answer, IReadOnlyList<ulong> keys, Func<ulong, WorldTexture> texture)
     {

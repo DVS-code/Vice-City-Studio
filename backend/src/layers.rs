@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use openvi_formats as ovf;
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -61,6 +61,13 @@ pub struct Edits {
     things: Vec<Thing>,
     blocked: Vec<[f64; 3]>,
     collision: Vec<Taken>,
+}
+
+impl Edits {
+    /// Whether they change where people walk.
+    pub fn walks(&self) -> bool {
+        !self.things.is_empty() || !self.blocked.is_empty()
+    }
 }
 
 pub struct Layers<'a> {
@@ -118,6 +125,93 @@ fn baked(b: &[u8]) -> Option<Vec<[f64; 3]>> {
         at = i + 4 * indices;
     }
     Some(out)
+}
+
+/// A place of the view, carried by rows.
+fn carried(m: &[f64; 16], c: &[f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|k| c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + m[12 + k])
+}
+
+/// The game's space for a place of the view.
+fn up(p: &[f64; 3]) -> [f64; 3] {
+    [p[0], -p[2], p[1]]
+}
+
+/// Points all over a triangle, at most `step` apart.
+fn spread(t: &Triangle, step: f64) -> Vec<[f64; 3]> {
+    let long = |a: usize, b: usize| (0..3).map(|k| (t[a][k] - t[b][k]).powi(2)).sum::<f64>().sqrt();
+    let n = (long(0, 1).max(long(1, 2)).max(long(2, 0)) / step).ceil().clamp(1.0, 400.0) as usize;
+    let mut out = Vec::with_capacity((n + 1) * (n + 2) / 2);
+    for i in 0..=n {
+        for j in 0..=n - i {
+            let (a, b) = (i as f64 / n as f64, j as f64 / n as f64);
+            out.push(std::array::from_fn(|k| t[0][k] * (1.0 - a - b) + t[1][k] * a + t[2][k] * b));
+        }
+    }
+    out
+}
+
+/// The triangles of some models, by the cells of a quarter of a metre they come near.
+struct Near {
+    all: Vec<Triangle>,
+    cells: HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl Near {
+    const CELL: f64 = 0.25;
+    /// The farthest that is asked for.
+    const REACH: f64 = 0.1;
+
+    fn cell(p: &[f64; 3]) -> [i32; 3] {
+        p.map(|v| (v / Self::CELL).floor() as i32)
+    }
+
+    /// `only`: the cells of those alone are filled, the rest isn't asked for.
+    fn of(models: &[Vec<Triangle>], only: Option<&Near>) -> Near {
+        let mut near = Near { all: Vec::new(), cells: HashMap::new() };
+        for t in models.iter().flatten() {
+            let (lo, hi) = around(std::slice::from_ref(t));
+            let (lo, hi) = (Self::cell(&lo.map(|v| v - Self::REACH)), Self::cell(&hi.map(|v| v + Self::REACH)));
+            let place = near.all.len() as u32;
+            let mut put = |c: [i32; 3]| near.cells.entry(c).or_default().push(place);
+            let many: i64 = (0..3).map(|k| i64::from(hi[k] - lo[k] + 1)).product();
+            match only {
+                // a wall goes through more cells than there are to fill
+                Some(o) if many > o.cells.len() as i64 => o.cells.keys().filter(|c| (0..3).all(|k| lo[k] <= c[k] && c[k] <= hi[k])).for_each(|c| put(*c)),
+                _ => (lo[0]..=hi[0]).for_each(|x| (lo[1]..=hi[1]).for_each(|y| (lo[2]..=hi[2]).filter(|z| only.is_none_or(|o| o.cells.contains_key(&[x, y, *z]))).for_each(|z| put([x, y, z])))),
+            }
+            near.all.push(*t);
+        }
+        near
+    }
+
+    /// Whether something is within `reach` of it.
+    fn has(&self, p: &[f64; 3], reach: f64) -> bool {
+        self.cells.get(&Self::cell(p)).is_some_and(|list| list.iter().any(|i| from_triangle(p, &self.all[*i as usize]) < reach * reach))
+    }
+}
+
+/// How far a point is from a triangle, squared.
+fn from_triangle(p: &[f64; 3], t: &Triangle) -> f64 {
+    let sub = |a: &[f64; 3], b: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|k| a[k] - b[k]) };
+    let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (ab, ac, ap) = (sub(&t[1], &t[0]), sub(&t[2], &t[0]), sub(p, &t[0]));
+    let (d00, d01, d11, d20, d21) = (dot(&ab, &ab), dot(&ab, &ac), dot(&ac, &ac), dot(&ap, &ab), dot(&ap, &ac));
+    let whole = d00 * d11 - d01 * d01;
+    let edge = |a: &[f64; 3], b: &[f64; 3]| {
+        let (along, to) = (sub(b, a), sub(p, a));
+        let k = (dot(&to, &along) / dot(&along, &along).max(1e-18)).clamp(0.0, 1.0);
+        let off: [f64; 3] = std::array::from_fn(|i| to[i] - along[i] * k);
+        dot(&off, &off)
+    };
+    if whole > 1e-14 {
+        let (v, w) = ((d11 * d20 - d01 * d21) / whole, (d00 * d21 - d01 * d20) / whole);
+        if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+            let off: [f64; 3] = std::array::from_fn(|i| ap[i] - ab[i] * v - ac[i] * w);
+            return dot(&off, &off);
+        }
+    }
+    edge(&t[0], &t[1]).min(edge(&t[1], &t[2])).min(edge(&t[2], &t[0]))
 }
 
 fn around(of: &[Triangle]) -> ([f64; 3], [f64; 3]) {
@@ -291,6 +385,75 @@ impl Layers<'_> {
             .collect()
     }
 
+    /// The surfaces of an interior's collision that stand for `gone` alone: they lie on it, and on nothing that `stays`. Taking a thing of a
+    /// building out leaves them, since they are in a file of their own; people run into what isn't there any more (seen in the game by
+    /// the owner's Iron Man mod). `placed`, `back`: from the interior's own space to the view's, and back (rows, Y up).
+    pub fn leftover(&self, interior: u32, gone: &[Thing], stays: &[Thing], placed: &[f64; 16], back: &[f64; 16]) -> Result<Value> {
+        // all models at once, as the view asks for them
+        let mut keys: Vec<u64> = gone.iter().chain(stays).filter_map(|t| t.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let answer = ovf::area::world_models(self.game, self.work, &keys, &vec![false; keys.len()])?;
+        let size = |at: usize| answer.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+        let mut models: HashMap<u64, Vec<[f64; 3]>> = HashMap::new();
+        let mut at = 0;
+        for key in keys {
+            let from = (at + 16 + size(at + 8)).next_multiple_of(4);
+            let end = from + size(at + 12);
+            models.insert(key, answer.get(from..end).and_then(baked).unwrap_or_default());
+            at = end;
+        }
+        let corners = |things: &[Thing]| -> Vec<Vec<Triangle>> {
+            let of = |t: &Thing| models.get(&t.key?).map(|c| c.chunks_exact(3).map(|c| [0, 1, 2].map(|k| carried(&t.matrix, &c[k]))).collect::<Vec<Triangle>>());
+            things.par_iter().filter_map(of).filter(|t| !t.is_empty()).collect()
+        };
+        let (gone, stays) = (corners(gone), corners(stays));
+        let paths = self.paths(LEVELS, "zbn")?;
+        // `<interior>.zbn`, and `hi@<interior>.zbn` for up close
+        let named = |p: &str| p.rsplit('/').next().and_then(|f| f.strip_suffix(".zbn")).is_some_and(|f| sixng_core::meta7a::joaat(f.trim_start_matches("hi@")) == interior);
+        let files: Vec<&String> = paths.values().filter(|p| named(p)).collect();
+        ensure!(!files.is_empty(), "This interior has no collision file of its own.");
+        let own = |of: &[Vec<Triangle>]| -> Vec<Vec<Triangle>> { of.par_iter().map(|one| one.iter().map(|t| t.map(|c| up(&carried(back, &c)))).collect()).collect() };
+        let (gone, stays) = (own(&gone), own(&stays));
+        let boxes: Vec<([f64; 3], [f64; 3])> = gone.iter().map(|one| around(one)).collect();
+        let touches = |lo: &[f64; 3], hi: &[f64; 3]| boxes.iter().any(|(l, h)| (0..3).all(|k| l[k] - 0.1 <= hi[k] && lo[k] <= h[k] + 0.1));
+        let stays: Vec<Vec<Triangle>> = stays
+            .into_par_iter()
+            .filter(|one| {
+                let (lo, hi) = around(one);
+                touches(&lo, &hi)
+            })
+            .collect();
+        let theirs = Near::of(&gone, None);
+        let kept = Near::of(&stays, Some(&theirs));
+        let mut cuts: Vec<Value> = Vec::new();
+        let mut surfaces = 0;
+        for path in files {
+            let c = Collision::read(self.file(path)?.to_vec()).with_context(|| path.clone())?;
+            for part in 0..c.parts() {
+                let these: BTreeSet<usize> = (0..c.surfaces(part))
+                    .into_par_iter()
+                    .filter(|i| {
+                        let all = c.triangles(part, *i);
+                        let (lo, hi) = around(&all);
+                        if all.is_empty() || !touches(&lo, &hi) {
+                            return false;
+                        }
+                        let points: Vec<[f64; 3]> = all.iter().flat_map(|t| spread(t, 0.12)).collect();
+                        let share = |near: &Near, reach: f64| points.iter().filter(|p| near.has(p, reach)).count() as f64 / points.len() as f64;
+                        share(&theirs, 0.1) > 0.7 && share(&kept, 0.05) < 0.25
+                    })
+                    .collect();
+                let Some(first) = these.first() else { continue };
+                let one = c.triangles(part, *first)[0];
+                let middle: [f64; 3] = std::array::from_fn(|k| one.iter().map(|p| p[k]).sum::<f64>() / 3.0);
+                surfaces += these.len();
+                cuts.push(json!({ "file": path, "part": part, "runs": runs(&these), "place": up(&carried(placed, &[middle[0], middle[2], -middle[1]])) }));
+            }
+        }
+        Ok(json!({ "cuts": cuts, "surfaces": surfaces }))
+    }
+
     fn taken(&self, edits: &Edits, file: &str) -> BTreeMap<usize, BTreeSet<usize>> {
         let mut out: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         for t in edits.collision.iter().filter(|t| t.file == file) {
@@ -394,7 +557,9 @@ impl Layers<'_> {
     /// Writes what the changes touch into a folder, a mod's. `known`: the files there that were written here before; any
     /// other is the user's own and stays.
     pub fn save(&self, edits: &Edits, out: &Path, known: &[String]) -> Result<Value> {
-        let tiles = self.tiles()?;
+        // a change to collision alone needs nothing of where people walk, which takes minutes to find the first time
+        let walking = edits.walks();
+        let tiles = if walking { self.tiles()? } else { Arc::default() };
         let mut notes: Vec<String> = Vec::new();
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
         for thing in &edits.things {
@@ -414,7 +579,7 @@ impl Layers<'_> {
             }
         }
         let mut changed = 0.0;
-        for (t, w) in self.walked(edits, None)? {
+        for (t, w) in if walking { self.walked(edits, None)? } else { BTreeMap::new() } {
             let mut now = w.fitted;
             for place in &w.blocked {
                 if now.block(*place).is_none() {

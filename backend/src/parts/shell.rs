@@ -467,4 +467,34 @@ mod tests {
         assert!(open.values().all(|n| *n == 0), "{} open edges", open.values().filter(|n| **n != 0).count());
         assert!((0.9..1.05).contains(&roof), "{roof} m2 of roof");
     }
+
+    /// A triangle with two corners in one place has no width. Next to one the skin once got a corner that was no number, and the mod was not
+    /// saved ("a vertex without a place", a user's wagon on stanier55, 0.7.3).
+    #[test]
+    fn a_triangle_without_width_leaves_the_skin_whole() {
+        let mut s = Soup::default();
+        let mut side = |a: [f32; 3], u: [f32; 3], v: [f32; 3]| {
+            let n = ms::unit(ms::cross(u, v));
+            let from = s.pos.len() as u32;
+            for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                s.pos.push(std::array::from_fn(|k| a[k] + x * u[k] + y * v[k]));
+                s.nrm.push(n);
+            }
+            // the ones without width come first, by each pair of corners
+            s.pos.push(a);
+            s.nrm.push(n);
+            s.idx.extend([0, 4, 2, 0, 2, 4, 2, 0, 4, 0, 1, 2, 0, 2, 3].map(|i| from + i));
+            s.label.extend([1; 5]);
+        };
+        side([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.5]);
+        side([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.5]);
+        side([1.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 0.5]);
+        side([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.5]);
+        side([0.0, 0.0, 0.5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let skins = round(&s, 200);
+        assert!(!skins.is_empty());
+        for p in skins.iter().flat_map(|s| &s.pos) {
+            assert!(p.iter().all(|v| (-0.1..1.1).contains(v)), "{p:?}");
+        }
+    }
 }
