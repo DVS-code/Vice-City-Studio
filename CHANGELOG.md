@@ -1,4 +1,6 @@
-## 0.7.5 - not released yet
+## 0.7.5 - 2026-12-30
+
+A map view and a car view that look rendered, converted cars that keep their textures, and **Clear** that leaves the building standing.
 
 **Map Editor**
 

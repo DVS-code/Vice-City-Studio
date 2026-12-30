@@ -81,7 +81,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - **Scripts and programs of others.** A mod can bring scripts, and buttons that start a program. The app tells you before it installs one. Only install what you trust.
 - **Keep copies of your saves.** The Save Editor makes a backup before each change, but editing saves is at your own risk.
 - **PS5 saves go to an online service.** Only GarlicSaves can unlock them, so your save file and PSN account ID are sent there when you use that page.
-- Textures of imported 3D models aren't carried over yet; the parts take a material of the game. Collisions keep a vehicle's old shape.
+- In the Part Editor, the textures of an imported model aren't carried over; the part takes a material of the game. The Car Converter keeps them. Collisions keep a vehicle's old shape.
 
 This is an early version. Please [report](https://github.com/DVS-code/Vice-City-Studio/issues) what doesn't work.
 
