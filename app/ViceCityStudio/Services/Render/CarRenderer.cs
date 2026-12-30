@@ -115,6 +115,7 @@ public sealed unsafe class CarRenderer : IDisposable
     private (Vector3, Vector3, float, int, int, long) _told;
     private int _same, _samples, _shadeAt;
     private bool _shadesNew = true;
+    private long _movedAt;
     private Buffer? _sparkBuffer, _lineBuffer, _cornerBuffer;
     private int _sparkRoom, _lineRoom, _cornerRoom;
 
@@ -131,7 +132,7 @@ public sealed unsafe class CarRenderer : IDisposable
     {
         ("ThingV", "car"), ("ShadeV", "car"), ("ThingP", "car"), ("FaceV", "car"), ("RougherP", "car"), ("FillP", "car"), ("SparkV", "car"), ("SparkP", "car"),
         ("LineV", "world"), ("SolidV", "world"), ("FlatP", "world"),
-        ("WholeV", "finish"), ("HalfP", "finish"), ("CornerP", "finish"), ("SoftP", "finish"), ("JoinP", "finish"), ("DownP", "finish"), ("UpP", "finish"), ("ShowP", "finish"), ("CopyP", "finish"),
+        ("WholeV", "finish"), ("HalfP", "finish"), ("CornerP", "finish"), ("SoftP", "finish"), ("JoinP", "finish"), ("DownP", "finish"), ("UpP", "finish"), ("ShowP", "finish"), ("CopyP", "finish"), ("SteadyP", "finish"),
     };
     private static readonly Lazy<Dictionary<string, byte[]>> Codes = new(() => Names.AsParallel().WithDegreeOfParallelism(4).Select(n =>
     {
@@ -346,6 +347,8 @@ public sealed unsafe class CarRenderer : IDisposable
         _stage = new Stage(_device, w, h, 4, true);
         int mw = Math.Max(1, w / 2), mh = Math.Max(1, h / 2);
         _mirror = new Stage(_device, mw, mh, 4, false);
+        for (int i = 0; i < 2; i++) _steady[i] = new Sheet(_device, w, h, Format.R16G16B16A16_Float);
+        (_hasSteady, _rested) = (false, false);
         (_below, _belowMore) = (new Sheet(_device, mw, mh, Format.R11G11B10_Float), new Sheet(_device, mw, mh, Format.R8G8B8A8_UNorm));
         (Texture2D, ShaderResourceView) Mips(Format format)
         {
@@ -360,7 +363,8 @@ public sealed unsafe class CarRenderer : IDisposable
 
     private void DropStages()
     {
-        foreach (var x in new IDisposable?[] { _stage, _mirror, _below, _belowMore, _belowMips, _belowMoreMips, _belowView, _belowMoreView }) x?.Dispose();
+        foreach (var x in new IDisposable?[] { _stage, _mirror, _below, _belowMore, _belowMips, _belowMoreMips, _belowView, _belowMoreView, _steady[0], _steady[1] }) x?.Dispose();
+        (_steady[0], _steady[1]) = (null, null);
         (_stage, _mirror, _below, _belowMore, _belowMips, _belowMoreMips, _belowView, _belowMoreView) = (null, null, null, null, null, null, null, null);
     }
 
@@ -383,7 +387,7 @@ public sealed unsafe class CarRenderer : IDisposable
         while (_read.TryDequeue(out var read)) { Take(read); _stamp++; }
         var told = (eye, ahead, lens, _width, _height, _stamp);
         if (told == _told) _same++;
-        else (_told, _same, _samples) = (told, 0, 0);
+        else (_told, _same, _samples, _movedAt) = (told, 0, 0, System.Diagnostics.Stopwatch.GetTimestamp());
         Settling = _samples < Enough;
         if (!Settling && onto == null) return;
 
@@ -391,7 +395,8 @@ public sealed unsafe class CarRenderer : IDisposable
         up = Vector3.Cross(right, ahead);
         foreach (var s in _shapes.Values) if (s != null) s.Used = false;
         foreach (var p in _pics.Values) p.Used = false;
-        bool rests = _same >= 2 && !Reading;
+        // a mouse that drags stops for a moment now and then: the finer picture coming and going with that would flicker
+        bool rests = _same >= 2 && !Reading && System.Diagnostics.Stopwatch.GetElapsedTime(_movedAt).TotalSeconds > 0.2;
         int k = rests && Settling ? ++_samples : 0;
 
         var d = new SceneData { RoomMin = _plan.Min, RoomMax = _plan.Max, From = new Vector3(0, 1.1f, 0), Keep = new Vector4(0, 0, 0, 1), KeepX = new Vector4(0, 0, 0, 1), KeepZ = new Vector4(0, 0, 0, 1), LampColour = new Vector4(LampPower, 1), Turn = k };
@@ -436,6 +441,8 @@ public sealed unsafe class CarRenderer : IDisposable
         // as the map's finishing wants it
         var f = new WorldRenderer.FrameData { View = Look(right, up, ahead, Vector3.Zero, wide, high, Near), Eye = eye, Pixel = new Vector2(2f / _width, 2f / _height), PerPixel = 2 / high / _height, Exposure = Exposure, Indoors = 1, Turn = k };
         Matrix4x4.Invert(f.View, out f.Back);
+        f.Before = Matrix4x4.CreateTranslation(eye - _eyeBefore) * _viewBefore;
+        (_eyeBefore, _viewBefore) = (eye, f.View);
         _gpu.UpdateSubresource(ref f, _frame);
         Gather(rests);
         Tools(ref f);
@@ -494,8 +501,9 @@ public sealed unsafe class CarRenderer : IDisposable
         (d.Lamp0, d.Lamp1, d.Lamp2, d.Lamp3) = (at[0], at[1], at[2], at[3]);
         (d.LampView0, d.LampView1, d.LampView2, d.LampView3) = (views[0], views[1], views[2], views[3]);
         // a car that only shakes keeps its shadow for a few frames: one of the four is drawn anew with each
-        if (k == 0 && !_shadesNew) return;
-        bool turns = k == 0 && _shadesDrawn && _same == 0 && _things.Count == _shadesOf;
+        // after a rest they are of lamps a little aside, which a moving view would show as other shadows
+        if (k == 0 && !_shadesNew && !_shadesAside) return;
+        bool turns = k == 0 && _shadesDrawn && !_shadesAside && _same == 0 && _things.Count == _shadesOf;
         _shadeAt = (_shadeAt + 1) % 4;
         _gpu.PixelShader.SetShaderResource(6, null);
         _gpu.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
@@ -529,10 +537,10 @@ public sealed unsafe class CarRenderer : IDisposable
                 }
         }
         _gpu.OutputMerger.ResetTargets();
-        (_shadesDrawn, _shadesOf) = (true, _things.Count);
+        (_shadesDrawn, _shadesAside, _shadesOf) = (true, k > 0, _things.Count);
     }
 
-    private bool _shadesDrawn;
+    private bool _shadesDrawn, _shadesAside;
     private int _shadesOf;
 
     private void Set(in SceneData d)
@@ -718,6 +726,12 @@ public sealed unsafe class CarRenderer : IDisposable
 
     private void Whole(string shader, Sheet into, StepData step, params (int, ShaderResourceView?)[] read) => Whole(shader, new[] { into.Into }, into.Width, into.Height, step, read);
 
+    /// <summary>The picture of a moving view, and the one before it.</summary>
+    private readonly Sheet?[] _steady = new Sheet?[2];
+    private bool _hasSteady, _rested;
+    private Vector3 _eyeBefore;
+    private Matrix4x4 _viewBefore = Matrix4x4.Identity;
+
     private void Gather(bool rests)
     {
         var s = _stage!;
@@ -727,6 +741,15 @@ public sealed unsafe class CarRenderer : IDisposable
         Whole("SoftP", s.Between!, new() { Texel = half with { Y = 0 } }, (3, s.Away.View), (5, s.Corners!.View));
         Whole("SoftP", s.Corners!, new() { Texel = half with { X = 0 } }, (3, s.Away.View), (5, s.Between!.View));
         Whole("JoinP", rests ? s.Still! : s.Moved, new() { Texel = half, Amount = 1 }, (0, s.Light.View), (1, s.More.View), (2, s.Deep), (3, s.Away.View), (5, s.Corners!.View));
+        if (!rests)
+        {
+            // the first after a rest goes on from the finer picture
+            var had = _rested ? s.Mean! : _steady[0]!;
+            Whole("SteadyP", _steady[1]!, new() { Texel = new(1f / s.Width, 1f / s.Height), Amount = _hasSteady ? 0.15f : 1 }, (2, s.Deep), (6, s.Moved.View), (7, had.View));
+            (_steady[0], _steady[1]) = (_steady[1], _steady[0]);
+            (_hasSteady, _rested) = (true, false);
+        }
+        else if (_samples >= Enough / 2) _rested = true;
         if (rests && _samples > 0) Whole("CopyP", new[] { s.Mean!.Into }, s.Width, s.Height, default, new[] { (6, s.Still!.View) }, 1f / _samples);
     }
 
@@ -782,13 +805,13 @@ public sealed unsafe class CarRenderer : IDisposable
         var s = _stage!;
         // the first pictures of a camera at rest are too few to show
         float t = Math.Clamp((_samples - 3) / (Enough * 0.35f), 0, 1), rested = t * t * (3 - 2 * t);
-        Whole("DownP", s.Down[0], new() { Texel = new(0.5f / s.Down[0].Width, 0.5f / s.Down[0].Height), Amount = 1, Mix = 1 - rested }, (6, s.Moved.View), (7, s.Mean!.View));
+        Whole("DownP", s.Down[0], new() { Texel = new(0.5f / s.Down[0].Width, 0.5f / s.Down[0].Height), Amount = 1, Mix = 1 - rested }, (6, _steady[0]!.View), (7, s.Mean!.View));
         for (int k = 1; k < s.Down.Length; k++) Whole("DownP", s.Down[k], new() { Texel = new(1f / s.Down[k - 1].Width, 1f / s.Down[k - 1].Height) }, (6, s.Down[k - 1].View));
         for (int k = s.Down.Length - 2; k >= 0; k--)
             Whole("UpP", new[] { s.Down[k].Into }, s.Down[k].Width, s.Down[k].Height, new() { Texel = new(1f / s.Down[k + 1].Width, 1f / s.Down[k + 1].Height) }, new[] { (6, s.Down[k + 1].View) }, 0.6f);
         using var back = _chain!.GetBackBuffer<Texture2D>(0);
         using (var into = new RenderTargetView(_device, back))
-            Whole("ShowP", new[] { into }, s.Width, s.Height, new() { Amount = 0.05f, Mix = rested }, new[] { (6, s.Moved.View), (7, s.Mean!.View), (8, s.Down[0].View), (9, _toolsUsed ? s.Over!.View : _clear), (10, _meter.View) });
+            Whole("ShowP", new[] { into }, s.Width, s.Height, new() { Amount = 0.05f, Mix = rested }, new[] { (6, _steady[0]!.View), (7, s.Mean!.View), (8, s.Down[0].View), (9, _toolsUsed ? s.Over!.View : _clear), (10, _meter.View) });
         _gpu.OutputMerger.ResetTargets();
         if (onto != null) WorldRenderer.Save(_device, _gpu, back, onto);
         _chain.Present(0, PresentFlags.None);

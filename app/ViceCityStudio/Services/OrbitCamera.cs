@@ -170,6 +170,8 @@ public sealed class OrbitCamera : IViewCamera
     private Vector3 Up => Vector3.Cross(Outward, Right);
 
 #if DEBUG
+    internal void TestTurn(float by) { _yaw += by * MathF.PI / 180; Apply(); }
+
     /// <summary>Looks at a point from a side (degrees) and a distance, for test pictures.</summary>
     public void Look(float yaw, float pitch, float distance, Vector3 at)
     {

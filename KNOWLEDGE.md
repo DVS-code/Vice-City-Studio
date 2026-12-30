@@ -28,6 +28,10 @@ checked on the files or with the tools; **[assumed]** means not checked.
   seen here]**.
 - The loader finds the title image by its contents, not its name, so it works under any port that loads DLLs
   from a mods folder **[game, for Darner, VIctory and Larp]**.
+- Darner maps the title as `darner-image-<hash>.dll` with the system's loader. It also starts `darner.exe` again for work of its own
+  (`shader-model`, `hardware-rt`, `preload`, `warm --these ...`); each copy loads our `winmm.dll` and wiped `vicerpf_mods.log`. Since 0.7.5
+  `winmm.dll` leaves the loader out of them, by their command; an unknown command still gets it **[source of two public forks, 2026-12-30;
+  tested with a stand-in, not with Darner]**.
 - **larp-more-better** (0.8.0, 2026-12-20) loads the DLLs of `<root>\mods`, `bin\mods` and `%LOCALAPPDATA%\larp\mods` only after the title
   is mapped and its imports bound, just before its first thread (`apps/larp/src/run.rs`, `deferred_mods.load()`). The loader's search thread
   was too late: the title mounted the rebuilt data.rpf with the signature check on and stopped at System Init (0x80000003, 7 s in).

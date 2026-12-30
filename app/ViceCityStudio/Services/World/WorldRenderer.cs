@@ -673,6 +673,10 @@ public sealed unsafe partial class WorldRenderer : IDisposable
         for (int y = 0; y < d.Height; y++) Marshal.Copy(box.DataPointer + y * box.RowPitch, pixels, y * d.Width * 4, d.Width * 4);
         _gpu.UnmapSubresource(copy, 0);
         for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+#if DEBUG
+        // many frames for a test: the size, then the pixels
+        if (file.EndsWith(".raw")) { File.WriteAllBytes(file, BitConverter.GetBytes(d.Width).Concat(BitConverter.GetBytes(d.Height)).Concat(pixels).ToArray()); return; }
+#endif
         using var s = new FileStream(file, FileMode.Create, FileAccess.ReadWrite);
         using var ras = s.AsRandomAccessStream();
         var encoder = Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ras).AsTask().GetAwaiter().GetResult();

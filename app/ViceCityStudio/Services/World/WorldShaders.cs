@@ -738,6 +738,34 @@ float4 JoinP(Whole i) : SV_Target
     return float4(c / weight, there / SAMPLES);
 }
 
+// ---------- a moving view kept steady: most of each picture is the one before, as it is seen from here ----------
+float4 Evened(float4 c) { return float4(c.rgb / (1 + Bright(c.rgb) * exposure), c.a); }
+float4 SteadyP(Whole i) : SV_Target
+{
+    int2 p = int2(i.at.xy);
+    float4 now = one.Load(int3(p, 0));
+    // of what is in front: an edge moves with it
+    float d = 0;
+    [unroll] for (int k = 0; k < 5; k++) d = max(d, deep.Load(p + int2(k == 1 ? 1 : k == 2 ? -1 : 0, k == 3 ? 1 : k == 4 ? -1 : 0), 0));
+    if (d <= 0) return now;
+    float4 was = mul(float4(Spot(i.uv, 0.08 / d), 1), before);
+    if (was.w <= 0) return now;
+    float2 uv = was.xy / was.w * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0) || any(uv > 1)) return now;
+    float3 c = Evened(now).rgb, sum = 0, square = 0, lo = 1e6, hi = 0;
+    [unroll] for (int y = -1; y <= 1; y++)
+        [unroll] for (int x = -1; x <= 1; x++)
+        {
+            float3 n = Evened(one.Load(int3(clamp(p + int2(x, y), 0, int2(1 / texel) - 1), 0))).rgb;
+            sum += n; square += n * n; lo = min(lo, n); hi = max(hi, n);
+        }
+    // what isn't like anything around here now has gone, and would leave a trail
+    float3 mean = sum / 9, wide = sqrt(max(square / 9 - mean * mean, 0)) * 1.5;
+    float3 had = clamp(Evened(two.SampleLevel(edge, uv, 0)).rgb, max(lo, mean - wide), min(hi, mean + wide));
+    c = lerp(had, c, amount);
+    return float4(c / max(1 - Bright(c) * exposure, 1e-3), now.a);
+}
+
 float4 CopyP(Whole i) : SV_Target { return one.SampleLevel(edge, i.uv, 0); }
 
 // ---------- bright light spills over ----------

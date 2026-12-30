@@ -6,6 +6,10 @@
 // This one loads vicerpf_mods.dll from Darner's mods folder (%DARNER_HOME%\mods, otherwise
 // %LOCALAPPDATA%\darner\mods) and forwards every winmm export to System32's winmm.dll.
 //
+// Darner also starts darner.exe again for work of its own (asking the graphics card what it can do, making
+// shaders ahead). The game never runs in those, so the loader stays out of them: each would begin its log anew,
+// over the one of the game.
+//
 // Remove it to go back to stock: delete winmm.dll beside darner.exe. Set GTS_NO_MODLOADER=1 to start Darner
 // with it in place but without the loader. Log: winmm_proxy.log in the mods folder, one line per process.
 #include <windows.h>
@@ -38,6 +42,36 @@ void note(const std::wstring& mods, const wchar_t* what, DWORD err) {
     fclose(f);
 }
 
+// Whether this darner.exe is one that never runs the game, by its command: the first word after the program's
+// name, past Darner's language option. A word not known here gets the loader, as the game may run there.
+bool helper() {
+    static const wchar_t* const kCommands[] = {
+        L"warm", L"preload", L"shaders", L"clear-shaders", L"shader-model", L"hardware-rt", L"play-defaults",
+        L"upscaler-check", L"nv-profile", L"get-dlss", L"get-fsr", L"get-d3d12", L"get-mfg", L"pads", L"config",
+        L"zip-logs", L"repack", L"inspect", L"census", L"lib-exports", L"shader-info", L"translate",
+        L"help", L"-h", L"--help", L"-V", L"--version"};
+    const wchar_t* at = GetCommandLineW();
+    auto word = [&at] {
+        std::wstring w;
+        bool quoted = false;
+        while (*at == L' ' || *at == L'\t') at++;
+        for (; *at && (quoted || (*at != L' ' && *at != L'\t')); at++) {
+            if (*at == L'"') quoted = !quoted;
+            else w += *at;
+        }
+        return w;
+    };
+    word();  // the program
+    std::wstring w = word();
+    for (;; w = word()) {
+        if (w == L"--language" || w == L"--lang") word();  // and its value
+        else if (w.rfind(L"--language=", 0) != 0 && w.rfind(L"--lang=", 0) != 0) break;
+    }
+    for (auto c : kCommands)
+        if (w == c) return true;
+    return false;
+}
+
 }  // namespace
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
@@ -46,6 +80,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     std::wstring mods = modsFolder();
     if (env(L"GTS_NO_MODLOADER") == L"1") {
         note(mods, L"GTS_NO_MODLOADER=1: loader not started", 0);
+        return TRUE;
+    }
+    if (helper()) {
+        note(mods, L"a helper of Darner's, not the game: loader not started", 0);
         return TRUE;
     }
     // The loader has to be in before the title image is mapped: it watches DLL loads for it.

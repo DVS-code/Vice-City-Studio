@@ -273,6 +273,18 @@ public sealed partial class PartsPage
                 return Files.Last is { } w ? $"{w.GetType().Name} {w.File.Form} changed {w.Changed}" : "not open";
             }
             case "texture": return await ((TextureEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "film":   // film | <folder> | <frames> | rest, stops (hardly moves, and stops, over and over), creep (turns slowly) or turn: each frame as a picture
+            {
+                var render = Services.Render.RenderSwitch.Latest;
+                var view = Services.Render.CarView.Latest ?? throw new InvalidOperationException("not rendered");
+                Directory.CreateDirectory(a[1]);
+                int had = view.Changes;
+                (view.Filmed, view.FilmLength) = (0, int.Parse(a[2]));
+                view.FilmStep = n => { if (a[3] is "turn" or "creep" || a[3] == "stops" && n % 8 < 2) render?.TestTurn(a[3] == "turn" ? 0.5f : a[3] == "creep" ? 0.04f : n % 16 < 8 ? 0.002f : -0.002f); };
+                view.Film = a[1];
+                for (int i = 0; i < 1200 && view.Film != null; i++) await Task.Delay(50);
+                return $"{view.Filmed} frames, the page's things changed {view.Changes - had} times, {view.Told}";
+            }
             case "render":   // render | on or off | <file for a picture, once it has settled>
             {
                 var render = Services.Render.RenderSwitch.Latest ?? throw new InvalidOperationException("no page with the button");

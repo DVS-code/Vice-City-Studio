@@ -23,6 +23,11 @@
 - Fixed: cars made for FiveM lost pictures that were in a `_hi.ytd` file
 - A model can have more than one livery picture
 
+**Mod loader**
+
+- With **Darner**, the loader's log could be wiped by the extra copies of `darner.exe` that Darner starts to prepare shaders. The loader now stays out of those, so the log shows the run of the game. If a mod doesn't load in Darner, please send this log
+- The `winmm.dll` beside `darner.exe` is now updated together with the loader when the app starts
+
 ## 0.7.4 - 2026-12-29
 
 Edit any object of the map, redo the inside of buildings, and see the map in ray traced light.

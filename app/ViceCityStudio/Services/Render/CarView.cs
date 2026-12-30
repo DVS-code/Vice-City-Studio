@@ -85,6 +85,14 @@ public sealed class CarView : IDisposable
 
 #if DEBUG
     internal double Cost { get; private set; }
+    /// <summary>A folder that each frame is written to, for a test that looks for flicker.</summary>
+    internal string? Film { get; set; }
+    internal int Filmed { get; set; }
+    internal int FilmLength { get; set; }
+    internal Action<int>? FilmStep { get; set; }
+    internal static CarView? Latest { get; private set; }
+    /// <summary>How often what the page has was other than before.</summary>
+    internal int Changes { get; private set; }
     internal string Told => $"{_renderer.Told}, read and drawn in {Cost:0.0} ms, floor {_plan}";
     internal bool Settled => !_renderer.Settling && !_renderer.Reading;
 #endif
@@ -96,6 +104,9 @@ public sealed class CarView : IDisposable
         _panel = new SwapChainPanel { IsHitTestVisible = false };
         _renderer = new CarRenderer(_panel);
         host.Children.Insert(0, _panel);
+#if DEBUG
+        Latest = this;
+#endif
         CompositionTarget.Rendering += Tick;
     }
 
@@ -108,6 +119,10 @@ public sealed class CarView : IDisposable
         try
         {
             Read();
+#if DEBUG
+            if (Film is { } film) { Draw(Path.Combine(film, $"{Filmed:000}.raw")); if (++Filmed >= FilmLength) Film = null; else FilmStep?.Invoke(Filmed); }
+            else
+#endif
             Draw(null);
         }
         catch (Exception ex)
@@ -152,6 +167,9 @@ public sealed class CarView : IDisposable
         for (int i = 0; i < _tools.Corners.Count; i++) { var c = _tools.Corners[i]; _tools.Corners[i] = c with { At = Vector3.Transform(c.At, _toRoom) }; }
         if (flash is { } f) flash = f with { At = Vector3.Transform(f.At, _toRoom) };
         if (_next.SequenceEqual(_shown) && _sparks.SequenceEqual(_sparksShown) && flash == _flashShown && _tools.Lines.SequenceEqual(_toolsShown.Lines) && _tools.Corners.SequenceEqual(_toolsShown.Corners)) return;
+#if DEBUG
+        Changes++;
+#endif
         (_shown, _next, _sparksShown, _sparks, _toolsShown, _tools, _flashShown) = (_next, _shown, _sparks, _sparksShown, _tools, _toolsShown, flash);
         _renderer.Show(_shown, _sparksShown, _toolsShown, flash);
         if (_looks.Count > _shown.Count * 2 + 64) _looks.Clear();
@@ -367,6 +385,7 @@ public sealed class RenderSwitch : IDisposable
 #if DEBUG
     internal CarView? View => _view;
     internal static RenderSwitch? Latest { get; private set; }
+    internal void TestTurn(float by) => _orbit.TestTurn(by);
     internal void Set(bool on) { App.Settings.RenderCars = on; _button.IsChecked = on; _ = ShowAsync(); }
 #endif
 

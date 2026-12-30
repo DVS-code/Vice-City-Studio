@@ -493,7 +493,7 @@ public static class Vicerpf
             var starter = ToolRunner.ToolPath(DarnerStarter);
             if (!File.Exists(starter)) throw new ToolException($"{DarnerStarter} is missing from {ToolRunner.ToolsFolder}.");
             // another mod's winmm.dll isn't overwritten
-            if (File.Exists(DarnerStarterPath) && File.ReadAllBytes(DarnerStarterPath).AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(LoaderDll)) < 0)
+            if (File.Exists(DarnerStarterPath) && !IsOurStarter(File.ReadAllBytes(DarnerStarterPath)))
                 throw new ToolException($"{DarnerStarterPath} belongs to another mod. Remove it, or move it away, then try again.");
             File.Copy(starter, DarnerStarterPath, overwrite: true);
             return $"{target} and {DarnerStarterPath}";
@@ -505,6 +505,8 @@ public static class Vicerpf
     public const string DarnerStarter = "winmm.dll";
 
     public static string DarnerStarterPath => Path.Combine(S.GameFolder, DarnerStarter);
+
+    private static bool IsOurStarter(byte[] dll) => dll.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes(LoaderDll)) >= 0;
 
     public static bool LoaderInstalled =>
         (S.Host != RuntimeHost.Vodka || S.VodkaFolderValid) &&
@@ -528,6 +530,15 @@ public static class Vicerpf
             {
                 File.Copy(source, target, overwrite: true);
                 App.Log($"mod loader updated: {target}");
+            }
+            if (S.Host == RuntimeHost.Darner && File.Exists(DarnerStarterPath) && ToolRunner.ToolPath(DarnerStarter) is var starter && File.Exists(starter))
+            {
+                byte[] installed = File.ReadAllBytes(DarnerStarterPath), bundled = File.ReadAllBytes(starter);
+                if (IsOurStarter(installed) && !installed.AsSpan().SequenceEqual(bundled))
+                {
+                    File.Copy(starter, DarnerStarterPath, overwrite: true);
+                    App.Log($"mod loader updated: {DarnerStarterPath}");
+                }
             }
             if (Directory.Exists(Path.Combine(S.ModsFolder, ModActions.Folder))) BringGameLink();
         }
