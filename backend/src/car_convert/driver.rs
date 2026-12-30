@@ -212,7 +212,7 @@ mod tests {
     use super::*;
 
     fn part(name: &str, kind: Kind, pos: Vec<V3>, idx: Vec<u32>) -> Part {
-        Part { name: name.into(), kind, material: "Plastic".into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        Part { name: name.into(), kind, material: "Plastic".into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, drawn: None, tag: None, opens: None }
     }
 
     /// A ring of radius `r` about `c` whose axle leans by `lean` from the car's length, with a hub behind it.

@@ -293,7 +293,7 @@ mod tests {
     use super::*;
 
     fn part(name: &str, kind: Kind, pos: Vec<[f32; 3]>, idx: Vec<u32>) -> Part {
-        Part { name: name.into(), kind, material: String::new(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        Part { name: name.into(), kind, material: String::new(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, drawn: None, tag: None, opens: None }
     }
 
     /// A disc seen from the side.

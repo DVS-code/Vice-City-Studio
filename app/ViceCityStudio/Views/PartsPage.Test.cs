@@ -273,6 +273,14 @@ public sealed partial class PartsPage
                 return Files.Last is { } w ? $"{w.GetType().Name} {w.File.Form} changed {w.Changed}" : "not open";
             }
             case "texture": return await ((TextureEditorPage)ShellPage.Current.TestPage).TestAsync(a);
+            case "render":   // render | on or off | <file for a picture, once it has settled>
+            {
+                var render = Services.Render.RenderSwitch.Latest ?? throw new InvalidOperationException("no page with the button");
+                render.Set(a[1] == "on");
+                for (int i = 0; i < 120 && a[1] == "on" && render.View?.Settled != true; i++) await Task.Delay(50);
+                if (a.Length > 2) render.View!.Save(a[2]);
+                return render.View?.Told ?? "off";
+            }
             case "livery": return await ((LiveryEditorPage)ShellPage.Current.TestPage).TestAsync(a);
             case "tuning": return await ((CarTuningPage)ShellPage.Current.TestPage).TestAsync(a);
             case "freplace": return $"{((CodeFileView)Files.Last!).ReplaceAll(a[1], a[2])} replaced, changed {Files.Last!.Changed}";

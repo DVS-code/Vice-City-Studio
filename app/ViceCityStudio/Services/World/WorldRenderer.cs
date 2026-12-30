@@ -33,10 +33,10 @@ public readonly record struct ToolCorner(Vector3 At, uint Colour);
 public sealed unsafe partial class WorldRenderer : IDisposable
 {
     [ComImport, Guid("63aad0b8-7c24-40ff-85a8-640d944cc325"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ISwapChainPanelNative { [PreserveSig] int SetSwapChain(IntPtr swapChain); }
+    internal interface ISwapChainPanelNative { [PreserveSig] int SetSwapChain(IntPtr swapChain); }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FrameData
+    internal struct FrameData
     {
         public Matrix4x4 View; public Vector3 Eye; public float Fog; public Vector2 Pixel; public float PerPixel, Time;
         public Matrix4x4 Back;
@@ -206,7 +206,7 @@ public sealed unsafe partial class WorldRenderer : IDisposable
         return new BlendState(Device, d);
     }
 
-    private static CompilationResult Compile(string source, string entry, string profile, int samples = 4)
+    internal static CompilationResult Compile(string source, string entry, string profile, int samples = 4)
     {
         var made = ShaderBytecode.Compile(source, entry, profile, ShaderFlags.OptimizationLevel3 | ShaderFlags.PackMatrixRowMajor, EffectFlags.None,
             new[] { new SharpDX.Direct3D.ShaderMacro("SAMPLES", samples) }, null, "world");
@@ -657,7 +657,9 @@ public sealed unsafe partial class WorldRenderer : IDisposable
         foreach (var p in m.Parts) _gpu.DrawIndexedInstanced(p.IndexCount, 1, p.IndexStart, 0, place);
     }
 
-    private void Save(Texture2D back, string file)
+    private void Save(Texture2D back, string file) => Save(Device, _gpu, back, file);
+
+    internal static void Save(Device Device, DeviceContext _gpu, Texture2D back, string file)
     {
         var d = back.Description;
         d.Usage = ResourceUsage.Staging;

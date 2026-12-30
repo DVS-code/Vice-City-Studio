@@ -71,6 +71,8 @@ public sealed partial class CarConverterPage : Page
         if (_workshop != null) RenderPreview();
     }
 
+    private Services.Render.RenderSwitch? _render;
+
     private void EnsurePreview()
     {
         if (_previewViewport != null) return;
@@ -79,6 +81,7 @@ public sealed partial class CarConverterPage : Page
         _previewViewport.SizeChanged += (_, _) => _orbit.Apply();
         _previewViewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_previewViewport);
+        _render = new(PreviewHost, _previewViewport, _orbit);
         PutGrid();
     }
 
@@ -94,6 +97,8 @@ public sealed partial class CarConverterPage : Page
         var viewport = _previewViewport;
         _previewViewport = null;
         _previewGrid = null;
+        _render?.Dispose();
+        _render = null;
         _orbit.Attach(null);
         PreviewHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);
@@ -208,6 +213,7 @@ public sealed partial class CarConverterPage : Page
             return $"{(_packDialog == null ? "" : $"asks: {_packDialog.Car?.Name}, {_packDialog.Car?.Liveries} liveries; ")}{(_nfsDialog == null ? "" : "asks for a Need for Speed car; ")}{ModelPath}; {StatsText.Text.Replace('\n', ' ')}; next {NextButton.IsEnabled}; "
                 + (ResultBar.IsOpen ? $"{ResultBar.Title}: {ResultBar.Message}" : "") + (ModelWarning.IsOpen ? ModelWarning.Message : "");
         }
+        if (a[1] == "textures") { TexturesBox.IsChecked = a[2] == "on"; return $"textures {TexturesBox.IsChecked}, {TexturesBox.Visibility}"; }
         if (a[1] == "tyres") { OwnTyresBox.IsChecked = a[2] == "on"; return $"tyres {OwnTyresBox.IsChecked}"; }
         if (a[1] == "donor") { Choose((await Vehicles.AllAsync()).First(v => v.Name == a[2])); _asksFor = true; return DonorText.Text; }
         if (a.Length > 1 && a[1] == "report" && a.Length > 2)
@@ -375,6 +381,7 @@ public sealed partial class CarConverterPage : Page
     private void FillMaterials()
     {
         MaterialsPanel.Children.Clear();
+        TexturesBox.Visibility = _materials?.Any(m => m.Picture) == true ? Visibility.Visible : Visibility.Collapsed;
         if (_materials == null) return;
         foreach (var m in _materials.Where(m => !m.Wheel))
         {
@@ -914,7 +921,7 @@ public sealed partial class CarConverterPage : Page
             var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
             SetBusy($"Fitting it to the {donor.Title}…");
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
-                SelectedTurns(), name, _finishes);
+                SelectedTurns(), name, _finishes, TexturesBox.IsChecked == true);
             car = rims ? car with { OwnTyre = tyres } : car with { OwnWheel = null };
             _asksFor = false;
             PartsPage.Open(donor, car, addOn != null ? $"{name}-as-{addOn}" : $"{name}-on-{donor.Name}", addOn, sound, mods);

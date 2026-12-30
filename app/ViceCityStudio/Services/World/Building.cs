@@ -28,7 +28,12 @@ public static partial class Building
     // these have such a word in their name and are not; but the shell and the light of a room called so are
     [GeneratedRegex(
         @"^(?!.*(_(lp|shl(_\d+)*)$|car_turntable)).*((spa|sauna|toilet|ensuite|bed|sofa|games|kitchen|bar)\w*_blends?|art_elevator|fridge|cabinet|cupboard|wardrobe|(?<![a-z])locker(?!_?room)|floor_?lamp|lamp_floor|speaker"
-        + @"|_art(_|\d|$)|picture|poster|doormat|door_mat|(^|_)rug|wall_?clock|animated_dancefloor|wine|room(shell_\d+)?_bed_(mess\w*|\d+)$|sofa|(?<!s)table|chair)")]
+        + @"|_art(_|\d|$)|picture|poster|doormat|door_mat|(^|_)rug|wall_?clock|animated_dancefloor|wine|room(shell_\d+)?_bed_(mess\w*|\d+)$|sofa|(?<!s)table|chair)"
+        // loose things and lamps that stand on something: clothes on display, plants, a pipe to smoke, a wall shelf
+        + @"|^(gmt|veg)_|^prop_am_((orn|decor|eggs|box|weed|tool|radio|soda|tobacco|bbq|wiper|solvent|jewel|coke|shelf|scrap|sport|super|coupe|roadcone|woodpile|rub|dvr|worklight|rob_safe)_"
+        + @"|rollingpapers|mirror_paddle|step_(platform|roller)|fan_floor|cctv_monitor|worklight$|light_(floor|globe_lamp|lantern|oil_lamp|studio|glass_candle|heatlamp|love_lamp|pineapple_lamp|workbench))"
+        + @"|^mint_(shelf_|wall_(calendar|clutter|leonida|musclecar|organizer|pocket|signs|staff|whiteboard|wire_rack|wood_plaque)|menu_wall|files_wall|towel_rail|kayak|surfboard|helmet|canvas_sport|clock_wall"
+        + @"|licenceplates|bottle_opener|mailbox_wall|decor_|mirror_(fur|long|shoe|stand)|easel|light_(floor|ring)|rt_clothes|mat_door)")]
     private static partial Regex Furniture();
 
     /// <summary>Whether a thing is part of the building (or a lamp fixed to it) and not something standing in it.</summary>

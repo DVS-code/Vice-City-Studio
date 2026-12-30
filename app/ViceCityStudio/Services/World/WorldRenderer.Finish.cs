@@ -13,7 +13,7 @@ namespace GTA6TechStudio.Services.World;
 public sealed unsafe partial class WorldRenderer
 {
     /// <summary>Something that is drawn into and read.</summary>
-    private sealed class Sheet : IDisposable
+    internal sealed class Sheet : IDisposable
     {
         public readonly Texture2D Texture;
         public readonly RenderTargetView Into;
@@ -41,7 +41,7 @@ public sealed unsafe partial class WorldRenderer
     }
 
     /// <summary>All that a view of one size is drawn into.</summary>
-    private sealed class Stage : IDisposable
+    internal sealed class Stage : IDisposable
     {
         private const Format Bright = Format.R11G11B10_Float;
 
@@ -111,7 +111,7 @@ public sealed unsafe partial class WorldRenderer
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct StepData { public Vector2 Texel; public float Amount, Mix; public Vector4 Plain; }
+    internal struct StepData { public Vector2 Texel; public float Amount, Mix; public Vector4 Plain; }
 
     private Buffer _step = null!;
     private SamplerState _edge = null!;

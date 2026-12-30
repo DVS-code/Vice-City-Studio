@@ -41,6 +41,18 @@ public sealed class WorldInterior
         return false;
     }
 
+    private ILookup<uint, Thing>? _byModel;
+
+    /// <summary>
+    /// A thing and the same one in other groups: many have it once more at the very same spot, and which of them the game shows is up to it (seen
+    /// in the game, 2026-12-30). What is in the interior's own list comes first.
+    /// </summary>
+    public IEnumerable<Thing> Same(Thing thing)
+    {
+        _byModel ??= Things.ToLookup(t => t.Archetype);
+        return _byModel[thing.Archetype].Where(t => t == thing || MapEdits.Near(t.Place, thing.Place)).DistinctBy(t => t.Set).OrderBy(t => t.Set ?? -1);
+    }
+
     /// <summary>The groups that are shown: the game's scripts switch them on.</summary>
     [JsonIgnore] public HashSet<int> Shown { get; } = new();
 

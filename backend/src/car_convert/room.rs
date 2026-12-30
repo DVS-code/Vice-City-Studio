@@ -227,12 +227,12 @@ mod tests {
                 idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
             }
         }
-        Part { name: "x".into(), kind: if material == "paint" { Kind::Paint } else { Kind::Other }, material: material.into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        Part { name: "x".into(), kind: if material == "paint" { Kind::Paint } else { Kind::Other }, material: material.into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, drawn: None, tag: None, opens: None }
     }
 
     #[test]
     fn a_layer_right_behind_the_paint_goes() {
-        let opt = Options { fit: None, yaw: None, finishes: HashMap::from([("paint".to_string(), "paint".to_string()), ("dark".to_string(), "plastic".to_string())]) };
+        let opt = Options { fit: None, yaw: None, plain: false, finishes: HashMap::from([("paint".to_string(), "paint".to_string()), ("dark".to_string(), "plastic".to_string())]) };
         let left = |z: f32, from: f32, to: f32| {
             let mut p = [sheet("paint", 1.0, 0.0, 1.0), sheet("dark", z, from, to)];
             backing(&mut p, &opt);
@@ -254,7 +254,7 @@ mod tests {
         let body = sheet("paint", 0.0, -2.0, 2.0);
         let mut parts = vec![body, down(sheet("glass", 1.2, -0.5, 0.5)), sheet("glass", 1.0, 1.0, 1.6), down(sheet("glass", 0.995, 1.0, 1.6))];
         let was = parts[1].nrm[0][2];
-        let opt = Options { fit: None, yaw: None, finishes: HashMap::from([("glass".to_string(), "glass".to_string()), ("paint".to_string(), "paint".to_string())]) };
+        let opt = Options { fit: None, yaw: None, plain: false, finishes: HashMap::from([("glass".to_string(), "glass".to_string()), ("paint".to_string(), "paint".to_string())]) };
         assert_eq!(glass_out(&mut parts, &opt), 1);
         assert_eq!((parts[1].nrm[0][2], parts[2].nrm[0][2], parts[3].nrm[0][2]), (-was, -was, was));
     }

@@ -13,13 +13,13 @@ pub(super) struct Print {
 }
 
 /// How wide and high the car's picture is.
-const SIDE: u32 = 2048;
+pub(crate) const SIDE: u32 = 2048;
 /// The most of it a badge gets, and a livery beside the first.
 const BADGE: f32 = 512.0;
 const SECOND: f32 = 1024.0;
 /// Clear pixels between two pictures, and how much further each is printed than it is used.
 const GAP: u32 = 10;
-const EDGE: u32 = 3;
+pub(crate) const EDGE: u32 = 3;
 
 /// The pictures of a badge's or a label's material; None: it has none to print (a mark only embossed in the paint), or it
 /// is small print nobody sees outside (the symbols of buttons, the stickers in the door frames).
@@ -41,15 +41,15 @@ fn sort(names: Vec<String>) -> Option<Print> {
     Some(Print { colour, mask, relief: find(&["_nrml", "_normal"]), livery: false })
 }
 
-pub(super) struct Picture {
-    w: usize,
-    h: usize,
-    rgba: Vec<u8>,
+pub(crate) struct Picture {
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) rgba: Vec<u8>,
 }
 
 impl Picture {
     /// The colour at a UV, between its pixels, and past its edge as at it.
-    fn at(&self, u: f32, v: f32) -> [f32; 4] {
+    pub(crate) fn at(&self, u: f32, v: f32) -> [f32; 4] {
         let (x, y) = ((u * self.w as f32 - 0.5).clamp(0.0, self.w as f32 - 1.0), (v * self.h as f32 - 0.5).clamp(0.0, self.h as f32 - 1.0));
         let (x0, y0) = (x as usize, y as usize);
         let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
@@ -59,7 +59,7 @@ impl Picture {
     }
 
     /// The mean of the pixels around a UV: `step` is how far apart two printed pixels are on it.
-    fn over(&self, uv: [f32; 2], step: [f32; 2]) -> [f32; 4] {
+    pub(crate) fn over(&self, uv: [f32; 2], step: [f32; 2]) -> [f32; 4] {
         let n = |k: usize, size: usize| ((step[k] * size as f32).ceil() as usize).clamp(1, 8);
         let (nx, ny) = (n(0, self.w), n(1, self.h));
         let mut sum = [0.0; 4];
@@ -122,22 +122,22 @@ impl<'a> Shelf<'a> {
 
 /// A picture's place on the car's: which UVs of it are shown, and where.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Cell {
-    low: [f32; 2],
-    high: [f32; 2],
-    at: [u32; 2],
-    size: [u32; 2],
+pub(crate) struct Cell {
+    pub(crate) low: [f32; 2],
+    pub(crate) high: [f32; 2],
+    pub(crate) at: [u32; 2],
+    pub(crate) size: [u32; 2],
 }
 
 impl Cell {
-    fn uv(&self, uv: [f32; 2]) -> [f32; 2] {
+    pub(crate) fn uv(&self, uv: [f32; 2]) -> [f32; 2] {
         std::array::from_fn(|k| (self.at[k] as f32 + (uv[k] - self.low[k]) / (self.high[k] - self.low[k]) * self.size[k] as f32) / SIDE as f32)
     }
 }
 
 /// Puts rectangles in rows, the highest first, in a strip of the car's picture from `top` to `bottom`; None: no room. The
 /// last corner stays clear, for the stock stickers (parts.rs `clear_spot`).
-fn rows(sizes: &[[u32; 2]], top: u32, bottom: u32) -> Option<Vec<[u32; 2]>> {
+pub(crate) fn rows(sizes: &[[u32; 2]], top: u32, bottom: u32) -> Option<Vec<[u32; 2]>> {
     let mut order: Vec<usize> = (0..sizes.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse((sizes[i][1], sizes[i][0])));
     let (mut x, mut y, mut high) = (GAP, top + GAP, 0);

@@ -34,8 +34,8 @@ public sealed partial class MapPage
     private static MapEdit DraftOf(WorldInterior of, WorldInterior.Thing t) => new()
     {
         Name = t.Name, Model = t.Key ?? 0, Archetype = t.Archetype, Stock = t.Place, Now = t.Place, Placed = of.Placed,
-        // what stands for it from far away goes with it: the game shows that inside too once the thing is gone
-        Targets = of.File == null ? new() : new[] { new MapTarget(of.File, "entity", t.Archetype, t.Position, of.Archetype, t.Set) }
+        // the same thing in other groups changes with it, and what stands for it from far away: the game shows that inside too once the thing is gone
+        Targets = of.File == null ? new() : of.Same(t).Select(s => new MapTarget(of.File, "entity", s.Archetype, s.Position, of.Archetype, s.Set))
             .Concat((t.Also ?? Array.Empty<WorldInterior.Beside>()).Select(b => new MapTarget(b.File, b.Kind, b.Archetype, b.Position, Copy: b.Placed))).ToList()
     };
 
@@ -169,11 +169,14 @@ public sealed partial class MapPage
             // groups too, shown here or not: the game shows some of them on its own
             if (t.Key == null || t.Hidden || Building.Is(t.Name)) continue;
             if (room is { } r && (t.Room ?? of.RoomAt(t.Place.Translation)) != r) continue;
-            var was = known.FirstOrDefault(e => e.Archetype == t.Archetype && e.Targets[0].Set == t.Set && MapEdits.Near(e.Stock!.Value, t.Place));
-            if (was is { Deleted: true }) continue;
-            // two at one spot are one change: both go
+            // two at one spot are one change, in one group or in several: both go
             if (put.Any(e => e.Archetype == t.Archetype && MapEdits.Near(e.Stock!.Value, t.Place))) continue;
-            put.Add((was ?? DraftOf(of, t)) with { Deleted = true });
+            var whole = DraftOf(of, t);
+            var was = known.FirstOrDefault(e => e.Archetype == t.Archetype && MapEdits.Near(e.Stock!.Value, t.Place));
+            // a project of 0.7.4 has only the one group
+            var missing = was == null ? new() : whole.Targets.Where(w => w.Interior != null && !was.Targets.Any(x => x.Interior == w.Interior && x.Set == w.Set)).ToList();
+            if (was is { Deleted: true } && missing.Count == 0) continue;
+            put.Add(was == null ? whole with { Deleted = true } : was with { Deleted = true, Targets = was.Targets.Concat(missing).ToList() });
         }
         if (put.Count == 0) { Say("There is no furniture here."); return; }
         Select(null, null);
@@ -251,6 +254,11 @@ public sealed partial class MapPage
             case "stays": return string.Join(" ", _interior!.Things.Where(t => Building.Is(t.Name)).Select(t => t.Name).Distinct().Order());
             case "goes": return string.Join(" ", _interior!.Things.Where(t => !Building.Is(t.Name)).Select(t => t.Name).Distinct().Order());
             case "leftover": await ClearLeftoverAsync(); return $"{_said}; {_layers.Holes.Sum(h => h.Cuts.Count)} cuts; {string.Join(" ", _layers.Holes.SelectMany(h => h.Cuts).Select(c => $"{Path.GetFileName(c.File)}#{c.Part}:{c.Runs.Sum(r => r[1])}"))}";
+            case "near":   // every interior within a house's length of the camera
+            {
+                var at = new Vector3(_camera.Position.X, -_camera.Position.Z, _camera.Position.Y);
+                return string.Join("\n", _info!.Interiors.Where(i => Vector3.Distance(new(i.Position[0], i.Position[1], i.Position[2]), at) < 25).Select(i => $"{i} {string.Join(",", i.Position)}"));
+            }
             case "reset": InteriorReset_Click(this, null!); return ChangesTitle.Text;
             case "group": _interior!.Shown.Add(int.Parse(a[3])); _scene!.Regroup(_interior); return "ok";
             // another copy of the one the camera is in

@@ -27,6 +27,7 @@ public sealed class OrbitCamera : IViewCamera
     private readonly UIElement _surface;
     private readonly DispatcherTimer _animation;
     private Viewport3DX? _viewport;
+    private bool _alone;
 
     private Vector3 _target = Vector3.Zero;
     private float _yaw = 0.69f, _pitch = 0.28f, _distance = 4f;
@@ -74,7 +75,15 @@ public sealed class OrbitCamera : IViewCamera
     {
         _animation.Stop();
         _drag = Drag.None;
-        _viewport = viewport;
+        (_viewport, _alone) = (viewport, false);
+        Apply();
+    }
+
+    /// <summary>Takes the mouse without a viewport: what draws the scene asks where the camera is.</summary>
+    public void Attach()
+    {
+        Attach(null);
+        _alone = true;
         Apply();
     }
 
@@ -171,6 +180,7 @@ public sealed class OrbitCamera : IViewCamera
 
     public void Apply()
     {
+        if (_alone) Changed?.Invoke();
         if (_viewport?.Camera is not PerspectiveCamera camera) return;
         var outward = Outward;
         camera.FieldOfView = Lens;
@@ -186,7 +196,7 @@ public sealed class OrbitCamera : IViewCamera
 
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_viewport == null || _drag != Drag.None) return;
+        if (_viewport == null && !_alone || _drag != Drag.None) return;
         var point = e.GetCurrentPoint(_surface);
         bool shift = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Shift);
         _drag = point.Properties.IsMiddleButtonPressed || shift ? Drag.Pan
@@ -299,7 +309,7 @@ public sealed class OrbitCamera : IViewCamera
     /// <summary>The outward direction of the view cube's face under a point, or null beside the cube.</summary>
     private Vector3? CubeFace(Point p)
     {
-        if (_viewport is not { ShowViewCube: true }) return null;
+        if (_viewport is not { ShowViewCube: true, Visibility: Visibility.Visible }) return null;
         var centre = CubeCentre;
         float x = (float)((p.X - centre.X) / CubeHalfSize), y = (float)((centre.Y - p.Y) / CubeHalfSize);
         var direction = -Outward;

@@ -396,6 +396,9 @@ down is gone, the cut collision is gone (15 spots) and the floors hold, an added
   blocks and leaves a part alone that would go over 1,000. With the tower's own lists of what goes: 390 at most, as stock; copies of the nearest by number, as in 0.7.4, came to 1,253 **[offline]**.
 - What of an interior is the building is told by its name alone (`Building.cs`). The bare room is `..._shl` or `..._shell`, its light `..._lp`, and `bed` in a name is mostly the bedroom (`int_hse_5_gfa_bed_1_floor_1`).
   0.7.4 didn't know `_shl` and took a bare room out of 802 of the 1,356 interiors that have a definition **[offline]**; the garage of the game test has other names. `what_stands_in_them_all` lists them all: hold a changed rule against that.
+- **Groups repeat each other's things**: 201 of the 1,356 interiors have the same model at the same spot in two groups or more (32,381 of 540,354 things) **[offline]**, and the game shows a group the editor
+  doesn't. The first Clear of the house `a3b26463` took one of each: the coffee table of group 18 was gone, its twin of group 38 stood there **[game]**. So a change to a thing has a target for each group that
+  has it there (`WorldInterior.Same`). With that the living room is bare, whole and lit, nothing that was cleared is in the game's object list, the floor holds on 49 spots, no crash **[game]** (run hse76).
 - Weapons on walls are stand-ins `w_preset_...` in the files, and the running game makes a real one of each; pool balls and cues, gym weights and lift cars are laid out by scripts and in no map file **[game, IM]**.
 - Things of map files the story switches lie in the same rooms (`fin_int_skyg_carexplosion_...`: wreck, rubble on the floor). Never on in free play **[game, IM]**; the layer **Story changes** shows them.
 - One home can have two archetypes, before and after the finale (`..._gfa_...` and `..._f1b_...`): both have to be changed **[game, IM]**.
@@ -1408,6 +1411,22 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - A shadow map's slope bias is in parts of its depth range: 0.0002 of 2,000 m let light 40 cm through walls.
 - A model that is shown must never be dropped for room, also behind the camera: the garage 6c98fead needs 1.4 GB (`ModelRoom` 1.2), and was read again forever.
 - Numbers on the owner's PC at 960 x 825 with a game running beside it: 90 to 360 frames/s moving, 2.5 to 9 ms on the card. Before: 167 to 385.
+
+### Render car and the dyno's workshop (`Services/Render`), 2026-12-30, all **[app]**
+
+- `CarView` reads a page's Helix items every frame (they are plain objects) and draws them with its own D3D11 renderer (`CarRenderer`, `CarShaders`, room in `Workshop`): the page goes on as before,
+  tools and picking included. Reading and drawing takes 0.1 to 1.7 ms of the window's thread. What a mesh is made of is kept beside its geometry (`Known`), since Helix's materials don't say it.
+- `Color4Array` of a Helix picture is empty rather than null when it is a file: compare its length with the size.
+- Paint mirrors the room from a cube of 1,024 with 8 levels. The level the card picks is far too coarse on curved panels (a hazy, matt car): 1.6 levels finer, as a view at rest is 48 pictures, each a little aside.
+- Under a coat of lacquer the paint itself must hardly mirror (f0 x 0.15), else dark paint looks dusty.
+
+### A model's own pictures on a converted car (`car_convert/textures.rs`), 2026-12-30
+
+- All go onto one 2048 picture and the triangles that have them are printed once more, as a livery's are (the stickers' shader), over the plain finish. UVs that run past the picture are moved back by
+  what hangs together, or triangle by triangle, up to two repeats.
+- Prints are written as `BLEND`: as `MASK` the default view drew their clear places over the paint, and the body was gone.
+- The paint of GTA V's old cars has a second picture (`DiffuseSampler2`, second UV set) of rust, clear on most of it (`vehicle_generic_worn_rst`). A `_hi.ytd` beside its `_hi.yft` was taken for another car's.
+- Seen in the game on one truck, the `bodhi2` on bandito (run tex75): rust, tan seats, dashboard with its gauges and stickers, by day and night, in the cabin as well as outside **[game]**.
 
 ### GTA V add-on cars (fivem.rs), 2026-12-19
 

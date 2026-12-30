@@ -75,7 +75,7 @@ public sealed partial class DynoRoom
         var lit = mouths.Select(m => m.At + Turned(m.Turn, N.UnitZ) * 0.2f).Aggregate((a, b) => a + b) / mouths.Count;
         _flash = new PointLight3D { Position = lit, Attenuation = new V(1, 0, 4), Range = 4, Color = Windows.UI.Color.FromArgb(255, 0, 0, 0) };
         Add(_flash);
-        _sparkModel = new LineGeometryModel3D { Color = Microsoft.UI.Colors.White, Thickness = 1.6, Visibility = Visibility.Collapsed };
+        _sparkModel = new LineGeometryModel3D { Color = Microsoft.UI.Colors.White, Thickness = 1.6, Visibility = Visibility.Collapsed, Tag = SceneViewport.SparkTag };
         Add(_sparkModel);
     }
 
@@ -176,8 +176,8 @@ public sealed partial class DynoRoom
         var (middle, half, high) = fire.Frame;
         var way = Turned(f.Turn, N.UnitZ);
         var centre = f.At + way * middle;
-        var to = V.UnitX;
-        if (_viewport.Camera is PerspectiveCamera camera) to = new V((float)camera.Position.X, (float)camera.Position.Y, (float)camera.Position.Z) - centre;
+        var eye = _orbit.Position;
+        var to = new V(eye.X, eye.Y, eye.Z) - centre;
         float away = Math.Max(0.1f, to.Length());
         var towards = V.Normalize(to);
         // seen from right behind, its way goes up, so its tongues lie flat as the game's do
@@ -190,7 +190,7 @@ public sealed partial class DynoRoom
         along = V.Normalize(along);
         var up = V.Cross(towards, along);
         // as many pixels as it takes up on the screen (the camera has 45 degrees from top to bottom)
-        int w = Math.Clamp((int)(2 * half / (away * 0.828f) * Math.Max(200, _viewport.ActualHeight)) / 8 * 8, 96, 288), h = Math.Max(48, (int)(w * high / half) / 8 * 8);
+        int w = Math.Clamp((int)(2 * half / (away * 0.828f) * Math.Max(200, _high())) / 8 * 8, 96, 288), h = Math.Max(48, (int)(w * high / half) / 8 * 8);
         var back = Q.Conjugate(f.Turn);
         return (N.Transform(new N(towards.X, towards.Y, towards.Z), back), N.Transform(new N(along.X, along.Y, along.Z), back), N.Transform(N.UnitY, back), w, h,
             new SDX.Matrix(along.X * half, along.Y * half, along.Z * half, 0, up.X * high, up.Y * high, up.Z * high, 0, towards.X, towards.Y, towards.Z, 0, centre.X, centre.Y, centre.Z, 1));

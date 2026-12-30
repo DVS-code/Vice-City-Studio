@@ -1182,5 +1182,6 @@ fn car_options(args: &Args) -> Result<car_convert::Options> {
         fit: args.opts.get("fit").map(|s| s.parse()).transpose()?,
         yaw: args.opts.get("yaw").map(|s| s.parse()).transpose().context("--yaw (quarter turns, 0 to 3)")?,
         finishes: args.opts.get("finishes").map(|s| serde_json::from_str(s)).transpose().context("--finishes: a JSON object, material name to finish")?.unwrap_or_default(),
+        plain: args.opts.get("textures").is_some_and(|s| s == "off"),
     })
 }

@@ -286,8 +286,9 @@ public static class Vehicles
     }
 
     /// <summary>Fits a car model onto a vehicle and sorts it into parts, kept as <paramref name="name"/> in the work folder.</summary>
+    /// <param name="textures">With the pictures the model is drawn with, printed over its finishes.</param>
     /// <param name="finishes">The user's finish per material name ("none" leaves one out), in place of the converter's.</param>
-    public static async Task<SplitCar> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name, IReadOnlyDictionary<string, string>? finishes = null)
+    public static async Task<SplitCar> SplitAsync(string model, VehicleInfo donor, string fit, int turns, string name, IReadOnlyDictionary<string, string>? finishes = null, bool textures = true)
     {
         var entry = donor.Models[0];
         var args = new List<string>
@@ -297,6 +298,7 @@ public static class Vehicles
         };
         if (turns > 0) args.AddRange(new[] { "--yaw", turns.ToString() });
         if (finishes is { Count: > 0 }) args.AddRange(new[] { "--finishes", JsonSerializer.Serialize(finishes) });
+        if (!textures) args.AddRange(new[] { "--textures", "off" });
         var node = ToolRunner.ParseJson(await ToolRunner.RunAsync(Core, args), $"Fitting {Path.GetFileName(model)}");
         return new(node["parts"].Deserialize<List<SplitPart>>(Json) ?? new(), node["lights"].Deserialize<List<SplitLight>>(Json) ?? new(), UpgradesOf(node["forza"]), node["forza"]?.DeepClone(), node["seats"]?["down"]?.GetValue<float>() ?? 0,
             node["fit"]?["stance"].Deserialize<List<WheelStance>>(Json), (string?)node["driver"]?["wheel"],
@@ -436,5 +438,5 @@ public static class Vehicles
     }
 }
 
-/// <summary>A material of a car model to convert (gta6ts-core car-materials).</summary>
-public sealed record CarMaterial(string Name, int Parts, int Triangles, string Finish, string Guess, bool Wheel, float[]? Colour);
+/// <summary>A material of a car model to convert (gta6ts-core car-materials). <paramref name="Picture"/>: it is drawn with one.</summary>
+public sealed record CarMaterial(string Name, int Parts, int Triangles, string Finish, string Guess, bool Wheel, float[]? Colour, bool Picture = false);

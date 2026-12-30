@@ -16,6 +16,8 @@ public sealed partial class WheelEditorPage
     private SDX.BoundingBox _bounds;
     private SDX.Matrix _floor = SDX.Matrix.Identity;
 
+    private Services.Render.RenderSwitch? _render;
+
     private void EnsureViewport()
     {
         if (_viewport != null) return;
@@ -29,6 +31,7 @@ public sealed partial class WheelEditorPage
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
+        _render = new(ViewportHost, _viewport, _orbit);
     }
 
     private void ReleaseViewport()
@@ -37,6 +40,8 @@ public sealed partial class WheelEditorPage
         var viewport = _viewport;
         _viewport = null;
         _ground = null;
+        _render?.Dispose();
+        _render = null;
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);

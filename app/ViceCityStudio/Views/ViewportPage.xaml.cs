@@ -141,10 +141,14 @@ public sealed partial class ViewportPage : Page
         var viewport = _viewport;
         _viewport = null;
         _grid = null;
+        _render?.Dispose();
+        _render = null;
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);
     }
+
+    private Services.Render.RenderSwitch? _render;
 
     private void EnsureViewport()
     {
@@ -163,6 +167,7 @@ public sealed partial class ViewportPage : Page
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
+        _render = new(ViewportHost, _viewport, _orbit);
         RebuildTree();
         UpdateStats();
     }

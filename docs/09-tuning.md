@@ -18,6 +18,8 @@ on the same game car. A car [added as a new car](18-add-on-vehicles.md) has numb
 The menu at the bottom left of the view shows the car **Up close**, from **A few metres off** or **Far off**: the game has a model of
 the car for each distance.
 
+The dyno stands in the same workshop as [Render car](03-viewer.md#render-car) of the other pages.
+
 **Stop** ends a run early. Drag in the view to look around the car, and double-click to go back.
 
 ## Comparing runs

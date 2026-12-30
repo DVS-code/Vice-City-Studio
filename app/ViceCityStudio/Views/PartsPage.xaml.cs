@@ -402,6 +402,8 @@ public sealed partial class PartsPage : Page
 
     // ---------- viewport ----------
 
+    private Services.Render.RenderSwitch? _render;
+
     private void EnsureViewport()
     {
         if (_viewport != null) return;
@@ -413,6 +415,7 @@ public sealed partial class PartsPage : Page
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
+        _render = new(ViewportHost, _viewport, _orbit);
         PutGrid();
         Sync();
     }
@@ -434,6 +437,8 @@ public sealed partial class PartsPage : Page
         _viewport = null;
         _grid = null;
         ForgetNight();
+        _render?.Dispose();
+        _render = null;
         _orbit.Attach(null);
         ViewportHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);

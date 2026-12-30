@@ -182,6 +182,8 @@
                         <StackPanel Grid.Column="1" Spacing="8">
                             <TextBlock Text="What each material becomes" FontWeight="SemiBold"/>
                             <TextBlock x:Name="MaterialsText" Style="{StaticResource MutedTextStyle}"/>
+                            <CheckBox x:Name="TexturesBox" Content="Keep its textures" IsChecked="True" Visibility="Collapsed"
+                                      ToolTipService.ToolTip="Prints the model's own pictures on the converted car."/>
                             <StackPanel x:Name="MaterialsPanel" Spacing="4"/>
                         </StackPanel>
                     </Grid>

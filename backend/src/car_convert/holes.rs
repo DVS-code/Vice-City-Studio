@@ -141,12 +141,12 @@ mod tests {
         let pos: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -2.0 } else { 2.0 }, if i & 4 == 0 { 0.0 } else { 1.0 }]).collect();
         let quads: [[u32; 4]; 6] = [[1, 3, 7, 5], [2, 0, 4, 6], [0, 1, 5, 4], [3, 2, 6, 7], [4, 5, 7, 6], [2, 3, 1, 0]];
         let idx = quads.iter().enumerate().filter(|(i, _)| !(open && *i == 1)).flat_map(|(_, q)| [q[0], q[1], q[2], q[0], q[2], q[3]]).collect();
-        Part { name: "body".into(), kind: Kind::Paint, material: "paint".into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, tag: None, opens: None }
+        Part { name: "body".into(), kind: Kind::Paint, material: "paint".into(), colour: None, nrm: vec![[0.0, 0.0, 1.0]; pos.len()], pos, uv: None, idx, picture: None, drawn: None, tag: None, opens: None }
     }
 
     #[test]
     fn a_missing_side_is_a_hole_and_a_closed_body_has_none() {
-        let opt = Options { fit: None, yaw: None, finishes: Default::default() };
+        let opt = Options { fit: None, yaw: None, plain: false, finishes: Default::default() };
         assert!(find(&[boxy(false)], &opt).is_empty());
         let holes = find(&[boxy(true)], &opt);
         assert!(holes.first().is_some_and(|h| h.size > 5000.0), "{holes:?}");

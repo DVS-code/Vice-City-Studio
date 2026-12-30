@@ -654,8 +654,9 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
     // the pictures, by name: the file's own, the car's dictionary, then whatever else lies beside it
     let mut ytds: Vec<PathBuf> = std::fs::read_dir(folder).map(|d| d.flatten().map(|e| e.path()).filter(|p| is_a(p, "ytd")).collect()).unwrap_or_default();
     // a big pack has every car's dictionary in one folder, and other cars' aren't wanted
-    ytds.retain(|p| stem(p) == name || !stem(p).ends_with("+hi") && !folder.join(format!("{}.yft", stem(p))).is_file());
-    ytds.sort_by_key(|p| (stem(p) != name, p.clone()));
+    let of_it = |p: &PathBuf| stem(p).trim_end_matches("+hi").trim_end_matches("_hi") == name;
+    ytds.retain(|p| of_it(p) || !stem(p).ends_with("+hi") && !folder.join(format!("{}.yft", stem(p))).is_file());
+    ytds.sort_by_key(|p| (!of_it(p), p.clone()));
     ytds.truncate(8);
     let mut books: Vec<Res> = Vec::new();
     let mut pictures: HashMap<String, (usize, u64)> = HashMap::new();
@@ -751,6 +752,8 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             look_of((w, h, rgba), 2048, true).map(|l| (n.to_owned(), l))
         }).transpose()?
     };
+    // the second layer of old paint: rust and scratches, see-through elsewhere
+    let mut wear: HashMap<&str, Option<Look>> = HashMap::new();
     let mut seen: HashMap<String, Option<Look>> = HashMap::new();
     // by part, material and texture: some materials of one name have several
     let mut groups: BTreeMap<(String, String, &str), Group> = BTreeMap::new();
@@ -821,11 +824,22 @@ pub fn car(yft: &Path, livery: Option<usize>, out: &Path) -> Result<Value> {
             // over the paint, which shows where the livery is see-through and on the models for far away
             add(g, uv, 0.001);
         }
+        if look.starts_with("Paint") && print.is_none() && own_print.is_none() && !s.second.is_empty() && !s.second.contains("_sign_") && c.uv[1].len() == c.pos.len() {
+            let layer = wear.entry(&s.second).or_insert_with(|| open(&s.second).and_then(Result::ok).filter(|p| design::is_wear(p)).and_then(|p| look_of(p, 1024, true).ok()));
+            if let Some(l) = layer {
+                let g = groups.entry((home.clone(), "Livery".into(), &s.second)).or_insert_with(|| {
+                    let mut g = Group::new(part.clone(), Some("Livery".into()), [l.colour[0], l.colour[1], l.colour[2], 1.0]);
+                    (g.uv, g.picture, g.tag) = (Some(Vec::new()), l.picture.clone(), tag.clone());
+                    g
+                });
+                add(g, &c.uv[1], 0.001);
+            }
+        }
         let drawn = if matches!(look, "Paint" | "Paint second" | "Glass" | "Siren glass" | RIM_COAT | CABIN) || s.diffuse.is_empty() {
             &None
         } else {
             seen.entry(s.diffuse.clone()).or_insert_with(|| match open(&s.diffuse) {
-                Some(p) => p.and_then(|p| look_of(p, 512, false)).map_err(|e| skipped.push(format!("{e:#}"))).ok(),
+                Some(p) => p.and_then(|p| look_of(p, 1024, false)).map_err(|e| skipped.push(format!("{e:#}"))).ok(),
                 None => {
                     missing.push(s.diffuse.clone());
                     None

@@ -21,7 +21,7 @@ use crate::car_convert::{Group, IDENTITY, Mat4, Tag, apply, bbox, mul, normal_ma
 use crate::forza_parts::{self, Car, Version};
 
 mod gauges;
-mod prints;
+pub(crate) mod prints;
 
 /// The detail the game drives the car with (bit 0 is the showroom's, bits 2 to 6 the ones further away).
 const DETAIL: u16 = 2;

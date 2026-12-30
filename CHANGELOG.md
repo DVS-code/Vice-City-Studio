@@ -8,7 +8,20 @@
 - The small pictures in **Add object** are drawn the same way. They are made once more the first time you see them
 - Fixed: in places with very many objects, some were dropped and read again over and over
 - Fixed: **Clear** took walls, floors, ceilings, windows and room lights out of most buildings, as if they were furniture. If you cleared a building with 0.7.4, press **Put everything back** there and clear it again
+- Fixed: in one of seven buildings, **Clear** left many things standing in the game, such as tables and bottles, though the editor showed them gone. Press **Clear** again there and save
+- **Clear** also takes out floor lamps, wall shelves, plants and the clothes in shops
 - Fixed: taking a lot of collision out of one building could crash the game. **Save the mod again** to get this for collision you took out before. If too much goes at once, that part stays as it was and the editor tells you
+
+**Cars**
+
+- **Render car**: a new button in the 3D Viewer, the Part Editor, the Livery Editor and the Car Converter shows the car in a workshop at night, with glossy paint, a mirroring floor and soft shadows. Press it again for the plain view. See [Render car](docs/03-viewer.md#render-car)
+- The **Car Tuning Shop**'s dyno stands in the same workshop, with the ceiling's lights mirrored in the paint
+
+**Car Converter**
+
+- **Keep its textures**: the pictures a model is drawn with now come along, such as rust, seats, dashboards and stickers. Before, a converted car had plain finishes only. **Convert the car again** to get them. See [Its textures](docs/07-cars.md#its-textures)
+- Fixed: cars made for FiveM lost pictures that were in a `_hi.ytd` file
+- A model can have more than one livery picture
 
 ## 0.7.4 - 2026-12-29
 

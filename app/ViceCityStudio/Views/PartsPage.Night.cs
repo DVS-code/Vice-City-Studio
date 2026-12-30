@@ -35,6 +35,7 @@ public sealed partial class PartsPage
     {
         if (on == _night || _viewport is not { } viewport || on && _project == null) return;
         _night = on;
+        if (_render != null) _render.Held = on;
         LightsButton.IsChecked = on;
         LightsButton.Content = on ? "Back to editing" : "Generate lights";
         NightBar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;

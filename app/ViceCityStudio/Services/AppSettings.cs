@@ -65,6 +65,8 @@ public sealed class AppSettings
         ? Path.Combine(DataFolder, "Plugins") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Vice City Studio", "Plugins");
 
     public bool ShowGrid { get; set; } = true;
+    /// <summary>Whether the 3D views of cars show them rendered in a workshop.</summary>
+    public bool RenderCars { get; set; }
 
     /// <summary>Map Editor: own models take over props the maps place, instead of being add-ons (for hosts without Vice City Studio's mod loader).</summary>
     public bool OwnModelsTakeOverProps { get; set; }

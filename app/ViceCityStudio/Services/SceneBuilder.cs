@@ -219,6 +219,7 @@ public static class SceneBuilder
 
         if (min.X > max.X) { min = Vector3.Zero; max = Vector3.One; }
         scene.Bounds = new SDX.BoundingBox(new SDX.Vector3(min.X, min.Y, min.Z), new SDX.Vector3(max.X, max.Y, max.Z));
+        Render.Known.Keep(scene);
         return scene;
     }
 

@@ -15,6 +15,9 @@ public static class SceneViewport
         catch (Exception ex) { App.Log($"viewer: the corner cube: {ex.Message}"); return null; }
     });
 
+    /// <summary>What marks the grid and a flame's sparks for the rendered view, which shows them in other ways.</summary>
+    public const string GridTag = "grid", SparkTag = "sparks";
+
     public static Viewport3DX Create(bool grid, out LineGeometryModel3D gridLines)
     {
         var viewport = new Viewport3DX
@@ -43,7 +46,7 @@ public static class SceneViewport
         viewport.Items.Add(new AmbientLight3D { Color = Color.FromArgb(255, 130, 130, 130) });
         gridLines = new LineGeometryModel3D
         {
-            Geometry = BuildGrid(10, 0.5f), Color = Color.FromArgb(255, 84, 88, 94), Thickness = 1, IsHitTestVisible = false,
+            Geometry = BuildGrid(10, 0.5f), Color = Color.FromArgb(255, 84, 88, 94), Thickness = 1, IsHitTestVisible = false, Tag = GridTag,
             Visibility = grid ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed
         };
         viewport.Items.Add(gridLines);

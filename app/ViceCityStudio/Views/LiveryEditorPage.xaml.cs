@@ -365,6 +365,8 @@ public sealed partial class LiveryEditorPage : Page
         catch (Exception ex) { Mod.Show(InfoBarSeverity.Warning, "Could not show the car", ex.Message); }
     }
 
+    private Services.Render.RenderSwitch? _render;
+
     private void EnsureViewport()
     {
         if (_viewport != null) return;
@@ -373,6 +375,7 @@ public sealed partial class LiveryEditorPage : Page
         _viewport.SizeChanged += (_, _) => _orbit.Apply();
         _viewport.Loaded += (_, _) => _orbit.Apply();
         _orbit.Attach(_viewport);
+        _render = new(PreviewHost, _viewport, _orbit);
     }
 
     private void ReleaseViewport()
@@ -380,6 +383,8 @@ public sealed partial class LiveryEditorPage : Page
         if (_viewport == null) return;
         var viewport = _viewport;
         _viewport = null;
+        _render?.Dispose();
+        _render = null;
         _orbit.Attach(null);
         PreviewHost.Children.Remove(viewport);
         SceneViewport.Release(viewport);

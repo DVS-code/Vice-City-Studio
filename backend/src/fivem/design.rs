@@ -38,6 +38,17 @@ pub fn is_one<'a>(chunks: impl Iterator<Item = &'a Chunk>, (w, h, rgba): &(u32, 
     (area, area > 0.0 && of(inside) > 0.95 && ((COLOURED..1.0 - COLOURED).contains(&of(coloured)) || of(black) > BOTH && of(white) > BOTH))
 }
 
+/// Whether the second picture of a car's paint is wear on it: clear on most of it, and brown or dark where it isn't.
+pub fn is_wear((_, _, rgba): &(u32, u32, Vec<u8>)) -> bool {
+    let (mut all, mut clear, mut solid) = (0usize, 0usize, 0usize);
+    for p in rgba.chunks_exact(4) {
+        all += 1;
+        clear += usize::from(p[3] < 32);
+        solid += usize::from(p[3] > 128);
+    }
+    clear * 2 > all && solid * 200 > all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +80,7 @@ mod tests {
         assert!(!one(&|i| [100 + 10 * i as u8; 3], 1.0), "shade");
         assert!(!one(&|_| [220, 20, 20], 1.0), "one colour");
         assert!(!one(&stripe, 6.0), "a pattern");
+        let layer = |solid: usize| (100, 1, (0..100).flat_map(|i| [90, 60, 40, if i < solid { 255 } else { 0 }]).collect::<Vec<u8>>());
+        assert!(is_wear(&layer(5)) && !is_wear(&layer(100)) && !is_wear(&layer(0)));
     }
 }

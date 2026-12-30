@@ -64,7 +64,7 @@ mod tests {
 
     fn panel(y: f32, x: [f32; 2], z: [f32; 2]) -> Part {
         let pos = vec![[x[0], y, z[0]], [x[1], y, z[0]], [x[1], y, z[1]], [x[0], y, z[1]]];
-        Part { name: "panel".into(), kind: super::super::Kind::Other, material: "Plastic".into(), colour: None, nrm: vec![[0.0, -1.0, 0.0]; 4], pos, uv: None, idx: vec![0, 1, 2, 0, 2, 3], picture: None, tag: None, opens: None }
+        Part { name: "panel".into(), kind: super::super::Kind::Other, material: "Plastic".into(), colour: None, nrm: vec![[0.0, -1.0, 0.0]; 4], pos, uv: None, idx: vec![0, 1, 2, 0, 2, 3], picture: None, drawn: None, tag: None, opens: None }
     }
 
     #[test]

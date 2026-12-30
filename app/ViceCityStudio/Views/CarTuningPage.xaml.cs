@@ -1,6 +1,7 @@
 using System.Globalization;
 using GTA6TechStudio.Models;
 using GTA6TechStudio.Services;
+using GTA6TechStudio.Services.Render;
 using HelixToolkit.WinUI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -34,7 +35,7 @@ public sealed partial class CarTuningPage : Page
     private float? _tyre;
     private readonly List<Slider> _ratios = new();
     private OrbitCamera? _orbit;
-    private Viewport3DX? _viewport;
+    private CarView? _view;
     private DynoRoom? _room;
     private DynoRun? _run;
     private EngineSource? _synth;
@@ -678,17 +679,33 @@ public sealed partial class CarTuningPage : Page
 
     private void EnsureDyno()
     {
-        if (_viewport != null) return;
-        _viewport = SceneViewport.Create(false, out _);
-        _viewport.BackgroundColor = Windows.UI.Color.FromArgb(255, 22, 24, 28);
-        _viewport.ShowCoordinateSystem = _viewport.ShowViewCube = false;
-        DynoHost.Children.Insert(0, _viewport);
+        if (_room != null) return;
         _orbit = new OrbitCamera(DynoInput);
         _orbit.FrameRequested += FrameCar;
-        _viewport.SizeChanged += (_, _) => _orbit.Apply();
-        _viewport.Loaded += (_, _) => _orbit.Apply();
-        _orbit.Attach(_viewport);
-        _room = new DynoRoom(_viewport);
+        _orbit.Attach();
+        _room = new DynoRoom(_orbit, () => DynoHost.ActualHeight);
+        _ = ShowDynoAsync(_room);
+    }
+
+    private async Task ShowDynoAsync(DynoRoom room)
+    {
+        try
+        {
+            await CarRenderer.PrepareAsync();
+            if (_room != room) return;
+            _view = new CarView(DynoHost, _orbit!, () => room.Items);
+            _view.Failed += CannotDraw;
+            if (room.Pits.Count > 0 || room.Tyre != null) _view.Place = (room.Bounds, room.Pits);
+        }
+        catch (Exception ex) { CannotDraw(ex); }
+    }
+
+    private void CannotDraw(Exception ex)
+    {
+        App.Log($"dyno: {ex}");
+        try { _view?.Dispose(); } catch (Exception e) { App.Log($"dyno: {e.Message}"); }
+        _view = null;
+        Hint("This graphics card could not draw the dyno");
     }
 
     private void FrameCar()
@@ -698,15 +715,13 @@ public sealed partial class CarTuningPage : Page
 
     private void ReleaseDyno()
     {
-        if (_viewport == null) return;
-        var viewport = _viewport;
-        _viewport = null;
-        _room?.Clear();
+        if (_room == null) return;
+        _view?.Dispose();
+        _view = null;
+        _room.Clear();
         _room = null;
         _orbit?.Attach(null);
         _orbit = null;
-        DynoHost.Children.Remove(viewport);
-        SceneViewport.Release(viewport);
     }
 
     private int _shows;
@@ -738,6 +753,8 @@ public sealed partial class CarTuningPage : Page
             EnsureDyno();
             Quiet();
             _room!.Show(view, car != null, scene.Lights);
+            if (_view != null) _view.Place = (_room.Bounds, _room.Pits);
+            _view?.Replace();
             SeenBox.Visibility = vehicle.High != null && vehicle.Medium != null && vehicle.Low != null ? Visibility.Visible : Visibility.Collapsed;
             ShowBackfire(false);
             Gauge.Show(0, 0, 0);
@@ -895,7 +912,11 @@ public sealed partial class CarTuningPage : Page
             case "slot": Compare(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;
             case "use": Use(_project!.Slots[int.Parse(a[2], CultureInfo.InvariantCulture)]); break;
             case "read": Chart.Read(new(Chart.ActualWidth * double.Parse(a[2], CultureInfo.InvariantCulture), 50)); break;
-            case "look": _orbit!.TestLook(_room!.Bounds, float.Parse(a[2], CultureInfo.InvariantCulture), float.Parse(a[3], CultureInfo.InvariantCulture)); await Task.Delay(400); break;
+            case "look": _orbit!.TestLook(_room!.Bounds, float.Parse(a[2], CultureInfo.InvariantCulture), float.Parse(a[3], CultureInfo.InvariantCulture), a.Length > 4 ? float.Parse(a[4], CultureInfo.InvariantCulture) : 0.05f); await Task.Delay(400); break;
+            case "render":   // the view alone, once its picture has settled
+                for (int i = 0; i < 80 && _view?.Settled != true; i++) await Task.Delay(50);
+                _view!.Save(a[2]);
+                return _view.Told;
             case "save": await SaveAsync(); break;
             case "backfire": return await BackfireTestAsync(a);
             case "turbo": return await TurboTestAsync(a);

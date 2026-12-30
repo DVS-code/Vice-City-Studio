@@ -17,6 +17,9 @@ public sealed record CarSurface(string Key, float Rough, float Metal, float Coat
     /// <summary>What surface <paramref name="id"/> is; null: the car's paint.</summary>
     public static CarSurface? Of(byte id) => All[id];
 
+    /// <summary>The surface that is like finish <paramref name="key"/>.</summary>
+    public static CarSurface? Named(string key) => All.FirstOrDefault(s => s?.Key == key);
+
     /// <summary>The finish's colour, linear.</summary>
     public SDX.Color4 Colour
     {
@@ -56,6 +59,7 @@ public sealed record CarSurface(string Key, float Rough, float Metal, float Coat
                 return new ViewMesh { Name = mesh.Name, Piece = mesh.Piece, Mesh = mesh.Mesh, Primitive = mesh.Primitive, MaterialName = scene.Materials[material].Name, Geometry = p.Geometry, MaterialIndex = material, Transparent = mesh.Transparent };
             }));
         }
+        Render.Known.Keep(scene);
         return scene;
     }
 

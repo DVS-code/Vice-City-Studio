@@ -6,8 +6,9 @@ using V = SharpDX.Vector3;
 namespace GTA6TechStudio.Services;
 
 /// <summary>
-/// The dyno cell in 3D: a car with its tyres between pairs of rollers let into the floor, strapped down, a fan before it. The wheels, the rollers,
-/// the fan and the car's body move with a <see cref="DynoRun"/>. The models are in the viewer's space (y up, a car's front towards -z).
+/// The dyno in 3D: a car with its tyres between pairs of rollers let into the workshop's floor, strapped down, a fan before it. The wheels, the rollers,
+/// the fan and the car's body move with a <see cref="DynoRun"/>. The models are in the viewer's space (y up, a car's front towards -z); a
+/// <see cref="Render.CarView"/> draws them in its workshop.
 /// </summary>
 public sealed partial class DynoRoom
 {
@@ -15,9 +16,10 @@ public sealed partial class DynoRoom
     private sealed record Wheel(V Centre, V Axle, float Radius, GroupModel3D Model);
     private sealed record Drum(V Centre, GroupModel3D Model);
 
-    private readonly Viewport3DX _viewport;
-    private readonly Studio.Rig _rig;
+    private readonly OrbitCamera _orbit;
+    private readonly Func<double> _high;
     private readonly List<Element3D> _own = new();
+    private readonly List<Render.Pit> _pits = new();
     private readonly List<Wheel> _wheels = new();
     private readonly List<Drum> _drums = new();
     private GroupModel3D? _body, _blades;
@@ -28,16 +30,17 @@ public sealed partial class DynoRoom
     /// <summary>The tyres' radius on the model, in metres; null when it has no wheels.</summary>
     public float? Tyre { get; private set; }
 
-    public DynoRoom(Viewport3DX viewport)
-    {
-        _viewport = viewport;
-        _rig = Studio.Light(viewport, 5);
-    }
+    /// <summary>All that is on the dyno, for the view, and the holes in the floor for the rollers.</summary>
+    public IReadOnlyList<Element3D> Items => _own;
+    public IReadOnlyList<Render.Pit> Pits => _pits;
+
+    /// <param name="high">how high the view is on the screen</param>
+    public DynoRoom(OrbitCamera orbit, Func<double> high) => (_orbit, _high) = (orbit, high);
 
     public void Clear()
     {
-        foreach (var item in _own) _viewport.Items.Remove(item);
         _own.Clear();
+        _pits.Clear();
         _wheels.Clear();
         _drums.Clear();
         _body = _blades = null;
@@ -51,7 +54,7 @@ public sealed partial class DynoRoom
 
     private static MeshGeometryModel3D Model(MeshBuilder m, Material material) => new() { Geometry = m.ToMesh(), Material = material, CullMode = SDX.Direct3D11.CullMode.Back };
 
-    private void Add(Element3D item) { _own.Add(item); _viewport.Items.Add(item); }
+    private void Add(Element3D item) => _own.Add(item);
 
     /// <summary>Pieces that aren't painted though their shader has the paint's colour: the inside, the running gear.</summary>
     private static readonly string[] Trim =
@@ -59,6 +62,9 @@ public sealed partial class DynoRoom
         "interior", "seat", "doorcard", "dial", "steering", "engine", "exhaust", "strut", "shock", "suspension", "radiator", "archliner", "wiper", "aerial", "brake", "gas",
         "handbrake", "shifter", "driveshaft", "chassis", "axle", "clutch",
     };
+
+    /// <summary>Whether a piece is one of those.</summary>
+    public static bool IsTrim(string piece) => Trim.Any(piece.Contains);
 
     /// <summary>How a car's piece shines, by what it is called and how it is drawn. On a converted car (<paramref name="converted"/>)
     /// the arch liners' bones carry painted kit.</summary>
@@ -194,32 +200,29 @@ public sealed partial class DynoRoom
         if (axles.Count > 0) floor = axles.Average(a => a.Y) - below + _drum - 0.01f;
         _floor = floor;
 
-        // ---- the floor, with a pit across under each axle ----
-        const float halfX = 4.6f;
-        float front = min.Z - 3.2f, back = max.Z + 2.6f, inner = _wheels.Count > 0 ? _wheels.Min(w => Math.Abs(w.Centre.X)) - 0.28f : 0.4f, outer = width / 2 + 0.28f;
-        var concrete = new MeshBuilder();
+        // ---- a pit under each pair of wheels ----
+        float inner = _wheels.Count > 0 ? _wheels.Min(w => Math.Abs(w.Centre.X)) - 0.28f : 0.4f, outer = width / 2 + 0.28f;
         var steel = new MeshBuilder();
         var dark = new MeshBuilder();
         var yellow = new MeshBuilder();
-        float from = front, hole = apart + _drum + 0.05f;
+        float hole = apart + _drum + 0.05f;
         void Slab(MeshBuilder to, float x0, float x1, float z0, float z1, float top, float thick)
         {
             if (x1 - x0 > 0.01f && z1 - z0 > 0.01f) to.AddBox(new V((x0 + x1) / 2, top - thick / 2, (z0 + z1) / 2), x1 - x0, thick, z1 - z0);
         }
         foreach (var a in axles)
         {
-            Slab(concrete, -halfX, halfX, from, a.Z - hole, floor, 0.1f);
-            Slab(concrete, -halfX, -outer, Math.Max(from, a.Z - hole), a.Z + hole, floor, 0.1f);
-            Slab(concrete, outer, halfX, Math.Max(from, a.Z - hole), a.Z + hole, floor, 0.1f);
             // the brake between the rollers, under a plate
             Slab(steel, -inner, inner, a.Z - hole, a.Z + hole, floor + 0.012f, 0.05f);
-            Slab(dark, -halfX, halfX, a.Z - hole, a.Z + hole, floor - 0.62f, 0.05f);
+            Slab(dark, -outer, outer, a.Z - hole, a.Z + hole, floor - 0.62f, 0.05f);
             Slab(dark, -outer, outer, a.Z - hole - 0.02f, a.Z - hole, floor - 0.02f, 0.6f);
             Slab(dark, -outer, outer, a.Z + hole, a.Z + hole + 0.02f, floor - 0.02f, 0.6f);
             foreach (int side in new[] { -1, 1 })
             {
                 // a warning edge about each pit
                 float x0 = side < 0 ? -outer : inner, x1 = side < 0 ? -inner : outer;
+                _pits.Add(new(new(x0, a.Z - hole), new(x1, a.Z + hole)));
+                foreach (float x in new[] { x0 - 0.02f, x1 }) Slab(dark, x, x + 0.02f, a.Z - hole, a.Z + hole, floor - 0.02f, 0.6f);
                 Slab(yellow, x0 - 0.05f, x1 + 0.05f, a.Z - hole - 0.06f, a.Z - hole, floor + 0.006f, 0.02f);
                 Slab(yellow, x0 - 0.05f, x1 + 0.05f, a.Z + hole, a.Z + hole + 0.06f, floor + 0.006f, 0.02f);
                 foreach (int way in new[] { -1, 1 })
@@ -228,32 +231,7 @@ public sealed partial class DynoRoom
                     _drums.Add(new(centre, Roller(centre, x1 - x0 - 0.04f, _drum)));
                 }
             }
-            from = a.Z + hole;
         }
-        Slab(concrete, -halfX, halfX, from, back, floor, 0.1f);
-
-        // ---- the walls, seen from inside only ----
-        const float high = 3.3f;
-        var wall = new MeshBuilder();
-        void Panel(V a, V b, V c, V d) => wall.AddQuad(a, b, c, d);
-        V P(float x, float y, float z) => new(x, floor + y, z);
-        Panel(P(-halfX, 0, back), P(-halfX, 0, front), P(-halfX, high, front), P(-halfX, high, back));
-        Panel(P(halfX, 0, front), P(halfX, 0, back), P(halfX, high, back), P(halfX, high, front));
-        Panel(P(-halfX, 0, front), P(halfX, 0, front), P(halfX, high, front), P(-halfX, high, front));
-        Panel(P(halfX, 0, back), P(-halfX, 0, back), P(-halfX, high, back), P(halfX, high, back));
-        void Strip(MeshBuilder to, int side, float y0, float y1, float z0, float z1, float off)
-        {
-            float x = side * (halfX - off);
-            if (side < 0) to.AddQuad(P(x, y0, z1), P(x, y0, z0), P(x, y1, z0), P(x, y1, z1));
-            else to.AddQuad(P(x, y0, z0), P(x, y0, z1), P(x, y1, z1), P(x, y1, z0));
-        }
-        var ribs = new MeshBuilder();
-        for (float z = front + 0.6f; z < back; z += 1.2f)
-            foreach (int side in new[] { -1, 1 }) Strip(ribs, side, 0, high, z - 0.03f, z + 0.03f, 0.02f);
-        // lit strips along the walls, in the app's colours; these too are seen from inside only
-        MeshBuilder pink = new(), blue = new();
-        Strip(pink, -1, 2.48f, 2.53f, front + 0.2f, back - 0.2f, 0.05f);
-        Strip(blue, 1, 2.48f, 2.53f, front + 0.2f, back - 0.2f, 0.05f);
 
         // ---- the fan ----
         float big = 0.62f;
@@ -299,36 +277,29 @@ public sealed partial class DynoRoom
                 hooks.AddBox(V.Lerp(on, to, 0.72f) + new V(0, 0.015f, 0), 0.08, 0.05, 0.12);
             }
         var desk = new MeshBuilder();
-        float deskZ = min.Z - 0.9f, deskX = -halfX + 1.0f;
+        float deskZ = min.Z - 0.9f, deskX = (min.X + max.X) / 2 - Render.Workshop.Half(Render.Workshop.Stepped(new(width, max.Y - floor, max.Z - min.Z))).X + 0.9f;
         desk.AddBox(new V(deskX, floor + 0.5f, deskZ), 0.65, 1.0, 1.1);
         desk.AddBox(new V(deskX - 0.12f, floor + 1.4f, deskZ), 0.06, 0.55, 0.95);
-        var screen = new MeshBuilder();
-        screen.AddBox(new V(deskX - 0.085f, floor + 1.4f, deskZ), 0.01, 0.48, 0.87);
+        var screen = new MeshBuilder(true, true);
+        V S(float y, float z) => new(deskX - 0.088f, floor + 1.4f + y, deskZ + z);
+        screen.AddQuad(S(-0.24f, 0.43f), S(-0.24f, -0.43f), S(0.24f, -0.43f), S(0.24f, 0.43f), new(0, 1), new(1, 1), new(1, 0), new(0, 0));
 
-        Add(Model(concrete, Studio.Material(C(0.115f, 0.118f, 0.125f), 0.42f)));
         Add(Model(steel, Studio.Material(C(0.12f, 0.125f, 0.135f), 0.5f, 0.6f)));
         Add(Model(dark, Studio.Material(C(0.02f, 0.02f, 0.022f), 0.9f)));
         Add(Model(yellow, Studio.Material(C(0.80f, 0.45f, 0.02f), 0.55f)));
-        var walls = Model(wall, Studio.Material(C(0.055f, 0.06f, 0.07f), 0.7f));
-        walls.IsThrowingShadow = false;
-        Add(walls);
-        Add(Model(ribs, Studio.Material(C(0.04f, 0.043f, 0.05f), 0.5f, 0.4f)));
-        Add(Model(pink, Studio.Glow(C(1.0f, 0.16f, 0.42f))));
-        Add(Model(blue, Studio.Glow(C(0.10f, 0.55f, 1.0f))));
         Add(Model(cage, Studio.Material(C(0.75f, 0.33f, 0.02f), 0.4f, 0.1f)));
         Add(_blades);
         Add(Model(straps, Studio.Material(C(0.85f, 0.20f, 0.03f), 0.7f)));
         Add(Model(hooks, Studio.Material(C(0.4f, 0.41f, 0.43f), 0.35f, 0.9f)));
         Add(Model(desk, Studio.Material(C(0.10f, 0.012f, 0.014f), 0.35f, 0.2f, 0.6f)));
-        Add(Model(screen, Studio.Glow(C(0.10f, 0.30f, 0.42f))));
-        Props(floor, halfX, front, back, high, min, max);
+        Add(new MeshGeometryModel3D { Geometry = screen.ToMesh(), Material = new DiffuseMaterial { EnableUnLit = true, DiffuseMap = Render.Workshop.Curves } });
+        Bounds = new SDX.BoundingBox(new V(min.X, floor, min.Z), max);
+        Hang((min.Z + max.Z) / 2 - Render.Workshop.Half(Render.Workshop.Stepped(new(max.X - min.X, max.Y - floor, max.Z - min.Z))).Z);
         foreach (var d in _drums) Add(d.Model);
         foreach (var w in _wheels) Add(w.Model);
         MakeFlames(car, places);
         Add(_body);
 
-        Bounds = new SDX.BoundingBox(new V(min.X, floor, min.Z), max);
-        Studio.Aim(_rig, (Bounds.Minimum + Bounds.Maximum) / 2, Math.Max(max.Z - min.Z, 4) * 0.8f);
         Move(0, 0, 0, 0, 0, 1);
     }
 

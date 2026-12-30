@@ -65,7 +65,7 @@ Then **Save** and **Install in game**. The result is a model of your own (see [Y
 ## Redoing the inside of a building
 
 1. Press **Go to** and pick an interior, or fly into one. The **Interior** card on the right tells how many things and rooms it has.
-2. **Clear this room** or **Clear all rooms** takes the furniture out, that of every group too. Walls, floors, doors, windows, curtains, stairs and lamps stay. The editor goes by the names of things, so look around after it: click what is left over and delete it, or undo with Ctrl+Z.
+2. **Clear this room** or **Clear all rooms** takes the furniture out, that of every group too. Walls, floors, doors, windows, curtains, stairs and lamps on walls and ceilings stay. The editor goes by the names of things, so look around after it: click what is left over and delete it, or undo with Ctrl+Z.
 3. **Clear leftover collision** takes away what still blocks the way: built-in furniture has its collision in a file of the building, and you would bump into nothing. Press it again when you have taken out more.
 4. **Add object** puts in things of the game or your own models. They become a part of the room they stand in.
 5. **Save**, then **Install in game**. **Put everything back** makes the interior the game's again.

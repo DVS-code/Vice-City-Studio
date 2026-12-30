@@ -72,6 +72,7 @@ Choose the pack as you downloaded it (`.zip`, `.rar` or `.7z`) in the Import ste
 
 - You get the body with its interior, glass and lights. Doors, hood and trunk open.
 - **Livery**: the car's own liveries can be printed on its paint. A design drawn on the body itself comes along the same way.
+- **Textures**: put all the car's `.ytd` files beside the `.yft`. Rust and scratches on its paint come along too. See [Its textures](#its-textures).
 - **Badges and lettering** come along where they are small enough, in chrome or black. Number plates are the game's.
 - **Paint**: the pack's first colour is shown. What it paints in its second colour is a part of its own, **Paint second**, that you can give another finish. The leather of the cabin and the rims have the pack's colours too.
 - **Extras**: roof racks, bars, spoilers and other parts the car can have in GTA V are kept beside it. Choose one on the Part Editor's [Upgrades](06-parts.md#upgrades) tab and press **Put into a tuning option**.
@@ -151,7 +152,17 @@ A converted car comes out with **Clean paint** on (beside the mod's name in the 
 Known problems:
 - On the '85 Futo the converted car's door skins and trunk lid are not drawn in the game, though the Part Editor shows them. Choose another donor for now.
 
-The textures of the model aren't carried over. Its paint, glass and the rest are plain, in the donor's finishes. The one exception is a livery: a material whose name has "livery" in it and that has UVs and a picture (the base colour texture of a .glb) gets the finish **livery** and is printed with that picture. A car has one livery picture.
+## Its textures
+
+**Keep its textures**, in the **Materials** step, brings the model's pictures along: rust, seats, dashboards, stickers. It is there when the model has any (the base colour textures of a `.glb`, or the `.ytd` files beside a car for FiveM), and it is on until you turn it off.
+
+- They are printed over the finishes you see in the list, all on one picture of 2048 x 2048. The more pictures a model has, the smaller each gets.
+- **Paint** keeps its own colour where a picture only shades it. Where the picture has colours, it is printed. For plain paint in one colour, turn **Keep its textures** off.
+- A material whose name has "livery" in it gets the finish **Livery**, and its picture goes on the same way.
+- Glass, lamps and wheels stay the game car's kind, and a picture that repeats many times over a part is left out.
+- From far away the car shows its plain finishes.
+- A livery you make in the [Livery Editor](09-livery.md) takes the place of these pictures.
+- Pictures that belong to GTA V itself aren't in a car's files. Those parts stay plain.
 
 ## Its UVs
 
