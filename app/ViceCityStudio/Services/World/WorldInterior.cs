@@ -1,11 +1,10 @@
 using System.Numerics;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 
 namespace GTA6TechStudio.Services.World;
 
 /// <summary>An interior of the world, as the backend's `interior` tells it. Matrices are the view's (Y up), the boxes of the rooms the definition's own (Z up).</summary>
-public sealed partial class WorldInterior
+public sealed class WorldInterior
 {
     public sealed record Thing(int At, int? Set, string Name, uint Archetype, ulong? Key, int? Room, float[] Matrix, float[] Position, bool Hidden, Beside[]? Also = null)
     {
@@ -56,6 +55,24 @@ public sealed partial class WorldInterior
         return FlyCamera.ToGame(Vector3.Transform(at, _back.Value));
     }
 
+    /// <summary>Places over the floors of its rooms, some six metres apart: where lamps would hang.</summary>
+    public IEnumerable<Vector3> Middles()
+    {
+        for (int k = 0; k < Rooms.Length; k++)
+        {
+            var r = Rooms[k];
+            float wide = r.Max[0] - r.Min[0], deep = r.Max[1] - r.Min[1], high = r.Max[2] - r.Min[2];
+            if (high < 1 || wide > 200 || deep > 200) continue;
+            int across = Math.Max(1, (int)MathF.Round(wide / 6)), along = Math.Max(1, (int)MathF.Round(deep / 6));
+            for (int x = 0; x < across; x++)
+                for (int y = 0; y < along; y++)
+                {
+                    var at = Vector3.Transform(FlyCamera.FromGame(new(r.Min[0] + wide * (x + 0.5f) / across, r.Min[1] + deep * (y + 0.5f) / along, r.Min[2] + MathF.Min(high * 0.75f, 2.2f))), Placed);
+                    if (RoomAt(at) == k) yield return at;
+                }
+        }
+    }
+
     private static float Away(Room r, Vector3 own)
     {
         Vector3 lo = new(r.Min[0], r.Min[1], r.Min[2]), hi = new(r.Max[0], r.Max[1], r.Max[2]);
@@ -84,22 +101,11 @@ public sealed partial class WorldInterior
         var room = Rooms.Where(r => Size(r) > 0.001f).MaxBy(r => r.Things * MathF.Min(Size(r), 2000));
         if (room == null) return (Placed.Translation + new Vector3(0, 1.7f, 0), Placed.Translation + new Vector3(1, 1.6f, 0));
         // where most of its things are: the box can reach far out of the building
-        var things = Things.Where(t => t.Set == null && t.Room is { } at && Rooms[at] == room && !IsBuilding(t.Name) && Vector3.Distance(t.Place.Translation, Placed.Translation) > 0.5f).Select(t => t.Place.Translation).ToList();
+        var things = Things.Where(t => t.Set == null && t.Room is { } at && Rooms[at] == room && !Building.Is(t.Name) && Vector3.Distance(t.Place.Translation, Placed.Translation) > 0.5f).Select(t => t.Place.Translation).ToList();
         float Middle(Func<Vector3, float> of) => things.Select(of).Order().ElementAt(things.Count / 2);
         var middle = things.Count == 0 ? Placed.Translation : new Vector3(Middle(v => v.X), 0, Middle(v => v.Z));
         middle.Y = things.Count == 0 ? Placed.Translation.Y + 1.5f : things.Select(v => v.Y).Order().ElementAt(things.Count / 5) + 1.3f;
         float reach = MathF.Min(MathF.Min(room.Max[0] - room.Min[0], room.Max[1] - room.Min[1]) * 0.3f, 6);
         return (middle + new Vector3(reach * 0.7f, 0.5f, reach * 0.7f), middle);
     }
-
-    // What of an interior is the building, by its name: its own models are named by hand and nothing in the files says so. After the
-    // rules the owner's Iron Man mod found for the tower's apartment (its tower/inside/clear.py), made general.
-    [GeneratedRegex("shell|(^|_)rooms?(_|\\d|$)|_lp$|ceiling|column|pillar|structure|stair|(^|_)steps?(_|$)|balustrade|railing|handrail|window|glazing|blinds|curtain|hvac|skylight|elevator|tile_joint|blends?(_|\\d|$)|gi_pxy|_panels|door|glassfloor|glass_floor|_glass(_\\d+)?$|concrete|_seams?(_|\\d|$)|turntable|vehicle_(route|spot)|wayfinder|_control_\\d|vent_|_vent|(^|_)lights?(_|\\d|$)|light(ing|_)|partition|platform|gapfill|grout|(^|_)floors?(_|\\d|$)|^(?!prop_)\\w*_walls?(_|\\d|$)|slab|beams?(_|\\d|$)|sprinkler|alarm|smoke|cctv|fob_scanner|card_?reader|keypad|socket|switch|hatch|fuse_?box|mirror|shutter|skirting|(^|_)trims?(_|\\d|$)|moulding|(^|_)roof|(^|_)pipes?(_|\\d|$)|duct|detail(_|\\d|$)|(^|_)proxy|_col$|collision|reflection|occl")]
-    private static partial Regex Building();
-    // these have such a word in their name and are not
-    [GeneratedRegex("(spa|sauna|toilet|ensuite|bed|sofa|games|kitchen|bar)\\w*_blends?|art_elevator|fridge|cabinet|cupboard|wardrobe|locker|floor_?lamp|lamp_floor|speaker|_art(_|\\d|$)|picture|poster|doormat|door_mat|(^|_)rug|wall_?clock|dancefloor|wine|bed_|sofa|table|chair")]
-    private static partial Regex Furniture();
-
-    /// <summary>Whether a thing is part of the building (or a lamp fixed to it) and not something standing in it.</summary>
-    public static bool IsBuilding(string name) => name.Length == 8 && uint.TryParse(name, System.Globalization.NumberStyles.HexNumber, null, out _) || Building().IsMatch(name) && !Furniture().IsMatch(name);
 }

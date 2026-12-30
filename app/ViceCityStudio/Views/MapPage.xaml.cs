@@ -370,9 +370,10 @@ public sealed partial class MapPage : Page
             if (TrafficBox.IsChecked == true) LoadTraffic();
             Say(null);
             ShowInterior();
+            Lighten(scene);
             if (moved) ShowPlace();
         }
-        if (!moved && !scene.Dirty && !_redraw && picture == null) return;
+        if (!moved && !scene.Dirty && !_redraw && (!_renderer!.Settling || scene.Loading) && picture == null) return;
         scene.Dirty = _redraw = false;
         _drawnFrom = _camera.Position;
         _drawnTo = (_camera.Yaw, _camera.Pitch);
@@ -393,7 +394,7 @@ public sealed partial class MapPage : Page
         else _gizmo.Update(null, _camera);
         if (TrafficBox.IsChecked == true) PaintTraffic();
         PaintLayer();
-        _renderer!.Draw(_camera, scene.InSight(_camera), _picked, scene.Layers, _paint, picture);
+        _renderer!.Draw(_camera, scene, _picked, _paint, picture);
     }
 
     private string _said = "";
@@ -515,18 +516,11 @@ public sealed partial class MapPage : Page
     }
 
     /// <summary>Lights the view as at <paramref name="hours"/>; at night with the street lights, read for it if they weren't.</summary>
-    /// <summary>The light of the quick view: in a building even all over, since it has no lamps and the sun doesn't come in.</summary>
-    private SkyLight LightAt(float hours)
-    {
-        var light = SkyLight.At(hours);
-        return _interior == null ? light : light with { SunLight = light.SunLight * 0.15f, SkyFill = new(0.62f, 0.60f, 0.57f), GroundFill = new(0.40f, 0.38f, 0.36f), Exposure = 1 };
-    }
-
     private void SetTime(float hours)
     {
         TimeSlider.Header = $"Time of day: {SkyLight.Clock(hours)}";
         if (_renderer == null || _scene == null) return;
-        _renderer.Light = LightAt(hours);
+        _renderer.Light = SkyLight.At(hours);
         if (_renderer.Light.Night > 0.5f && !_lightsRead) { _lightsRead = true; _ = Try(_scene.LoadLightsAsync()); }
         _redraw = true;
         Retrace();
@@ -1592,9 +1586,9 @@ public sealed partial class MapPage : Page
                 while (calm < 8 && (DateTime.UtcNow - begun).TotalSeconds < int.Parse(a[2]))
                 {
                     await Task.Delay(250);
-                    calm = _scene!.Waiting == 0 && !_scene.Reading ? calm + 1 : 0;
+                    calm = !_scene!.Loading && !_scene.Reading ? calm + 1 : 0;
                 }
-                return $"{(DateTime.UtcNow - begun).TotalSeconds:0.0} s; {_renderer!.Placed} drawn in {_renderer.Calls} calls, {_scene!.Shown.Count} there; {_scene.Wrong}";
+                return $"{(DateTime.UtcNow - begun).TotalSeconds:0.0} s; {_renderer!.Placed} drawn in {_renderer.Calls} calls, {_scene!.Shown.Count} there; {_scene.Room}; {_scene.Wrong}";
             }
             case "inside": return await TestInteriorAsync(a);
             case "traced": return await TestTracedAsync(a, folder);
@@ -1606,10 +1600,13 @@ public sealed partial class MapPage : Page
             case "picture": Step(Path.Combine(folder, a[2] + ".png")); return "ok";
             case "fps":
             {
+                Array.Clear(_renderer!.Laps);
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                for (int i = 0; i < 60; i++) { _redraw = true; Step(); }
-                return $"{60000.0 / w.ElapsedMilliseconds:0} frames/s";
+                // each from a hair farther on, as it is while the camera flies
+                for (int i = 0; i < 60; i++) { _camera.Position += new Vector3(i % 2 == 0 ? 0.002f : -0.002f, 0, 0); Step(); }
+                return $"{60000.0 / w.ElapsedMilliseconds:0} frames/s; {_renderer!.Took:0.0} ms on the card, {_renderer.TookResting:0.0} at rest, level {_renderer.Level}; {_renderer.LampsTold}; {string.Join(" ", _renderer.Laps.Select(l => (l / 60).ToString("0.0")))}";
             }
+            case "slow": _renderer!.Keep(a[2] == "on" ? 1 : 0); return "ok";
             case "layer":
                 foreach (var b in new[] { RoadsBox, LightsBox, SeaBox, CollisionBox, NavigationBox, TrafficBox }) if ((string)b.Content == a[2]) b.IsChecked = a[3] == "on";
                 ApplyLayers();

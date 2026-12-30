@@ -291,13 +291,16 @@ public sealed unsafe partial class WorldTracer : IDisposable
     private static MaterialData Written(in TraceModel.Material m, Dictionary<ulong, uint> refs, float glow)
     {
         var d = new MaterialData { Base = m.Base, Glow = m.Glow * glow, Rough = m.Roughness, Metal = m.Metal, Bumps = m.Bumps, Kind = m.Kind, Flags = m.Flags };
+        // a layer of the ground: how it is tinted stands where another's glow does
+        bool layer = (m.Flags & TraceModel.Layer) != 0;
+        if (layer) d.Glow = m.Glow;
         for (int i = 0; i < 7; i++)
         {
             uint to = m.Textures[i] != 0 && refs.TryGetValue(m.Textures[i], out var known) ? known : 0;
             if (i < 4) d.T0[i] = to; else d.T1[i - 4] = to;
         }
         // metal and roughness of a texture that isn't there: as most things are
-        if (m.Textures[2] != 0 && d.T0[2] == 0) (d.Metal, d.Rough) = (0, 0.6f);
+        if (!layer && m.Textures[2] != 0 && d.T0[2] == 0) (d.Metal, d.Rough) = (0, 0.6f);
         return d;
     }
 
@@ -430,7 +433,7 @@ public sealed unsafe partial class WorldTracer : IDisposable
         var glowing = new Dictionary<TraceModel, List<(int Material, List<(int Triangle, Vector3 Middle, Vector3 Double)> Triangles)>>();
         foreach (var model in number.Keys)
         {
-            var bright = Enumerable.Range(0, model.Materials.Length).Where(i => Light(model.Materials[i].Glow) > 0).ToHashSet();
+            var bright = Enumerable.Range(0, model.Materials.Length).Where(i => (model.Materials[i].Flags & TraceModel.Layer) == 0 && Light(model.Materials[i].Glow) > 0).ToHashSet();
             if (bright.Count == 0) continue;
             var found = bright.ToDictionary(i => i, _ => new List<(int, Vector3, Vector3)>());
             var all = model.Triangles;

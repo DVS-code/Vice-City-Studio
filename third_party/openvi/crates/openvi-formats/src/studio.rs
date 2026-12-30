@@ -13,12 +13,17 @@ use sixng_core::ttpf;
 
 use crate::bake::{EMBEDDED, Glb, beside, hash, unit};
 use crate::blocks::{self, Block};
+use crate::live;
 
 /// Sides of the textures: each has its own shelf on the graphics card.
 pub const SIDES: [u32; 6] = [16, 128, 256, 512, 1024, 2048];
 
 /// Version of what is baked: a change here bakes everything anew.
 const VERSION: &str = "studio1";
+
+/// The folder of the models in it; those before had one picture for the ground.
+const MODELS: &str = "models2";
+const OLD_MODELS: &str = "models";
 
 /// What a file starts with.
 const MAGIC: u32 = 0x3153_4356; // "VCS1"
@@ -42,7 +47,7 @@ pub enum Kind {
 }
 
 /// Bits of a material's flags.
-mod flag {
+pub(crate) mod flag {
     /// Seen from both sides.
     pub const BOTH: u32 = 1;
     /// Metal and roughness as glTF has them (roughness green, metal blue); without it as the game does (red, green).
@@ -55,23 +60,26 @@ mod flag {
     pub const TURNED: u32 = 16;
     /// What glows is the colour texture.
     pub const GLOW_BASE: u32 = 32;
+    /// One layer of the ground, not a material of its own: colour, bumps, data (roughness green, tint mask alpha); its base is how often it
+    /// repeats and the like, glow and roughness how it is tinted (`live::Look`).
+    pub const LAYER: u32 = 1 << 11;
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Material {
+pub(crate) struct Material {
     /// Colour, bumps, metal and roughness, glow; then colour, bumps, metal and roughness of the second layer.
-    textures: [u64; 7],
-    base: [f32; 4],
-    glow: [f32; 3],
-    roughness: f32,
-    metal: f32,
-    bumps: f32,
-    kind: Kind,
-    flags: u32,
+    pub(crate) textures: [u64; 7],
+    pub(crate) base: [f32; 4],
+    pub(crate) glow: [f32; 3],
+    pub(crate) roughness: f32,
+    pub(crate) metal: f32,
+    pub(crate) bumps: f32,
+    pub(crate) kind: Kind,
+    pub(crate) flags: u32,
     /// Hash of the shader's name.
-    shader: u32,
+    pub(crate) shader: u32,
     /// The material's place in the GLB.
-    place: u32,
+    pub(crate) place: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,13 +88,15 @@ struct Vertex {
     normal: [f32; 3],
     uv: [f32; 2],
     uv2: [f32; 2],
-    /// Colour as sRGB, and how much of the second layer.
+    /// Colour as sRGB, and how much of the second layer (of the ground: of the vertices' tint).
     colour: [u8; 4],
+    /// Of the ground's layers.
+    weights: [u8; 4],
 }
 
 /// What a texture is for: where it isn't a colour, its blocks may be the same but not its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Role {
+pub(crate) enum Role {
     Colour,
     /// Colour whose alpha counts.
     Alpha,
@@ -95,6 +105,11 @@ enum Role {
 
 pub fn folder(work_dir: &Path) -> PathBuf {
     work_dir.join("world").join(VERSION)
+}
+
+/// Takes away the models baked by earlier versions; the textures are the same.
+pub(crate) fn prune(work_dir: &Path) {
+    let _ = std::fs::remove_dir_all(folder(work_dir).join(OLD_MODELS));
 }
 
 fn texture_file(work_dir: &Path, key: u64) -> PathBuf {
@@ -111,15 +126,16 @@ pub fn texture(work_dir: &Path, key: u64) -> Result<Vec<u8>> {
 /// `VCS1`, the box (min, max: 6 f32), the numbers of materials, corners, triangles and boxes (u32 each), then those:
 /// - a material, 128 bytes: 7 texture keys (u64; colour, bumps, metal and roughness, glow, and the second layer's colour,
 ///   bumps, metal and roughness), colour (4 f32, linear), glow (3 f32), roughness, metal, bumps, kind, flags, shader,
-///   place in the GLB, 4 spare
+///   place in the GLB, 4 spare. Of the ground ([`live::GROUND`]): the pictures of its weights and tint at the second layer's colour and
+///   bumps, and in the upper half of its flags the number of the first of its four layers ([`flag::LAYER`])
 /// - a corner, 40 bytes: position (3 f32), normal (i16 × 2, octahedral), texture coordinates (2 f32, twice), colour
-///   (4 u8), 4 spare
+///   (4 u8), weights of the ground's layers (4 u8)
 /// - a triangle, 16 bytes: its corners and its material
 /// - a box of the tree, 32 bytes: min (3 f32), first (u32), max (3 f32), count (u32; 0: the boxes at `first` and after)
 pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, most: u32) -> Result<Option<Vec<u8>>> {
     let modified = std::fs::metadata(glb)?.modified()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let key = hash(format!("{}|{modified}|{most}", glb.display()).as_bytes());
-    let file = folder(work_dir).join("models").join(format!("{key:016x}.mesh"));
+    let file = folder(work_dir).join(MODELS).join(format!("{key:016x}.mesh"));
     if let Ok(bytes) = std::fs::read(&file) {
         return Ok((!bytes.is_empty()).then_some(bytes));
     }
@@ -131,7 +147,7 @@ pub fn model(game_root: &Path, work_dir: &Path, glb: &Path, most: u32) -> Result
         }
         bake(game_root, work_dir, &beside(glb, image), role, most).unwrap_or_default()
     };
-    let (materials, vertices, triangles) = gather(&open, glb, place)?;
+    let (materials, vertices, triangles) = gather(&open, glb, true, place)?;
     let baked = if triangles.is_empty() { Vec::new() } else { pack(&materials, &vertices, triangles) };
     keep(&file, &baked)?;
     Ok((!baked.is_empty()).then_some(baked))
@@ -197,7 +213,7 @@ pub fn take(glb: &Path) -> Result<Taken> {
         });
         at as u64 + 1
     };
-    let (materials, vertices, triangles) = gather(&open, glb, place)?;
+    let (materials, vertices, triangles) = gather(&open, glb, false, place)?;
     let names = names.into_inner().unwrap();
     let picture = |key: u64| {
         let name = names.get((key as usize).checked_sub(1)?)?;
@@ -248,7 +264,7 @@ pub fn take(glb: &Path) -> Result<Taken> {
 }
 
 /// Writes a file whole: aside first, since another thread may write the same one, and one cut short would stay.
-fn keep(file: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn keep(file: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(file.parent().context("no folder")?)?;
     let aside = file.with_extension(format!("{}.{:?}.tmp", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
     std::fs::write(&aside, bytes)?;
@@ -259,9 +275,9 @@ fn keep(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The materials, corners and triangles of a GLB.
+/// The materials, corners and triangles of a GLB; `layered`: the ground with its four layers, not as a plain material.
 #[allow(clippy::type_complexity)]
-fn gather(glb: &Glb, path: &Path, place: impl Fn(&str, Role) -> u64 + Sync) -> Result<(Vec<Material>, Vec<Vertex>, Vec<[u32; 4]>)> {
+fn gather(glb: &Glb, path: &Path, layered: bool, place: impl Fn(&str, Role) -> u64 + Sync) -> Result<(Vec<Material>, Vec<Vertex>, Vec<[u32; 4]>)> {
     let list = glb.json["materials"].as_array().cloned().unwrap_or_default();
     let used: Vec<usize> = {
         let mut used: Vec<usize> = glb
@@ -275,14 +291,56 @@ fn gather(glb: &Glb, path: &Path, place: impl Fn(&str, Role) -> u64 + Sync) -> R
         used
     };
     // reading and squeezing pictures is most of the work
-    let made: Vec<(usize, Option<Material>)> = used.par_iter().map(|at| (*at, material(glb, path, list.get(*at).unwrap_or(&Value::Null), *at, &place))).collect();
+    let made: Vec<(usize, Option<Material>, Option<live::Look>)> = used
+        .par_iter()
+        .map(|at| {
+            let told = list.get(*at).unwrap_or(&Value::Null);
+            // the mask in the alpha of the data has to stay
+            let of_ground = |image: &str, slot: usize| {
+                place(image, if slot == 13 || slot < 12 && slot % 3 == 0 { Role::Colour } else if slot < 12 && slot % 3 == 2 { Role::Alpha } else { Role::Data })
+            };
+            (*at, material(glb, path, told, *at, &place), if layered { live::ground(glb, told, of_ground) } else { None })
+        })
+        .collect();
     let mut materials = Vec::new();
     let mut numbers: HashMap<usize, u32> = HashMap::new();
-    for (at, material) in made {
+    let mut grounds = Vec::new();
+    for (at, material, ground) in made {
         if let Some(material) = material {
             numbers.insert(at, materials.len() as u32);
+            if let Some(ground) = ground {
+                grounds.push((materials.len(), ground));
+            }
             materials.push(material);
         }
+    }
+    // the layers after all else: no triangle has them
+    for (at, ground) in grounds {
+        let first = materials.len() as u32;
+        if first > 0xFFFF {
+            break;
+        }
+        let one = &mut materials[at];
+        one.textures = [one.textures[0], 0, 0, 0, ground.pictures[12], ground.pictures[13], 0];
+        one.flags = one.flags & flag::BOTH | ground.flags | first << 16;
+        (one.kind, one.metal, one.roughness, one.glow) = (Kind::Opaque, 0.0, 1.0, [0.0; 3]);
+        let shader = one.shader;
+        materials.extend((0..4).map(|layer| {
+            let [mask, much, corners, picture] = ground.tint[layer];
+            let [colour, bumps, data] = [0, 1, 2].map(|of| ground.pictures[layer * 3 + of]);
+            Material {
+                textures: [colour, bumps, data, 0, 0, 0, 0],
+                base: ground.repeat[layer],
+                glow: [mask, much, corners],
+                roughness: picture,
+                metal: 0.0,
+                bumps: 1.0,
+                kind: Kind::Opaque,
+                flags: flag::LAYER,
+                shader,
+                place: u32::MAX,
+            }
+        }));
     }
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut triangles: Vec<[u32; 4]> = Vec::new();
@@ -303,6 +361,12 @@ fn gather(glb: &Glb, path: &Path, place: impl Fn(&str, Role) -> u64 + Sync) -> R
             let wide = |name: &str, least: usize| glb.floats(&attributes[name]).filter(|(_, width)| *width >= least);
             let (normals, uvs, uvs2) = (wide("NORMAL", 3), wide("TEXCOORD_0", 2), wide("TEXCOORD_1", 2));
             let (colours, raw) = (wide("COLOR_0", 3), wide("_COLOR0", 4));
+            let ground = materials[number as usize].flags & live::GROUND != 0;
+            let weights = wide("_COLOR1", 4).filter(|_| ground);
+            // the raw colours of a model are bytes, written as such
+            let whole = |values: &Option<(Vec<f32>, usize)>| ground && values.as_ref().is_some_and(|(values, _)| values.iter().any(|value| *value > 1.0));
+            let (raw_bytes, weight_bytes) = (whole(&raw), whole(&weights));
+            let byte = |value: f32, bytes: bool| (if bytes { value } else { value * 255.0 }).clamp(0.0, 255.0).round() as u8;
             let get = |values: &Option<(Vec<f32>, usize)>, at: usize, part: usize, rest: f32| {
                 values.as_ref().filter(|(_, width)| part < *width).and_then(|(values, width)| values.get(at * width + part).copied()).unwrap_or(rest)
             };
@@ -316,7 +380,6 @@ fn gather(glb: &Glb, path: &Path, place: impl Fn(&str, Role) -> u64 + Sync) -> R
                 }
                 let shade = |value: f32| (value.max(0.0).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8;
                 let uv = [get(&uvs, at, 0, 0.0), get(&uvs, at, 1, 0.0)];
-                // the raw colours of a model are bytes, written as such
                 let layer = get(&raw, at, 3, 0.0);
                 let layer = if layer > 1.0 { layer / 255.0 } else { layer };
                 vertices.push(Vertex {
@@ -324,7 +387,12 @@ fn gather(glb: &Glb, path: &Path, place: impl Fn(&str, Role) -> u64 + Sync) -> R
                     normal: unit([0, 1, 2].map(|row| matrix[row] * nx + matrix[4 + row] * ny + matrix[8 + row] * nz)),
                     uv,
                     uv2: [get(&uvs2, at, 0, uv[0]), get(&uvs2, at, 1, uv[1])],
-                    colour: [shade(get(&colours, at, 0, 1.0)), shade(get(&colours, at, 1, 1.0)), shade(get(&colours, at, 2, 1.0)), (layer.clamp(0.0, 1.0) * 255.0).round() as u8],
+                    colour: if ground {
+                        std::array::from_fn(|channel| if raw.is_some() { byte(get(&raw, at, channel, 0.0), raw_bytes) } else { [255, 255, 255, 0][channel] })
+                    } else {
+                        [shade(get(&colours, at, 0, 1.0)), shade(get(&colours, at, 1, 1.0)), shade(get(&colours, at, 2, 1.0)), (layer.clamp(0.0, 1.0) * 255.0).round() as u8]
+                    },
+                    weights: std::array::from_fn(|channel| byte(get(&weights, at, channel, 0.0), weight_bytes)),
                 });
             }
             let whole: Vec<[u32; 3]> = indices.as_chunks::<3>().0.iter().map(|three| three.map(|index| first + index)).collect();
@@ -361,7 +429,7 @@ fn numbers<const N: usize>(value: &Value, rest: [f32; N]) -> [f32; N] {
 
 /// One material of a GLB: the game's own from what its export tells of its shader (`extras`), another by glTF's rules.
 /// `None` when nothing is seen of it.
-fn material(glb: &Glb, _path: &Path, material: &Value, at: usize, place: &(impl Fn(&str, Role) -> u64 + Sync)) -> Option<Material> {
+pub(crate) fn material(glb: &Glb, _path: &Path, material: &Value, at: usize, place: &(impl Fn(&str, Role) -> u64 + Sync)) -> Option<Material> {
     let extras = &material["extras"];
     let class = extras["classification"]["class"].as_str().unwrap_or("");
     let look = &material["pbrMetallicRoughness"];
@@ -475,7 +543,7 @@ fn material(glb: &Glb, _path: &Path, material: &Value, at: usize, place: &(impl 
 }
 
 /// A texture an export names (`textures/ttpf/….png`, from the export's root) as the GLB's own links do.
-fn sibling(glb: &Glb, png: &str) -> String {
+pub(crate) fn sibling(glb: &Glb, png: &str) -> String {
     static NONE: &str = "";
     let up = glb.json["images"]
         .as_array()
@@ -715,7 +783,7 @@ fn tree(vertices: &[Vertex], triangles: &mut Vec<[u32; 4]>) -> Vec<Node> {
 }
 
 /// A direction as two i16: the sphere unfolded onto a square.
-fn octahedral([x, y, z]: [f32; 3]) -> [i16; 2] {
+pub(crate) fn octahedral([x, y, z]: [f32; 3]) -> [i16; 2] {
     let sum = (x.abs() + y.abs() + z.abs()).max(1e-9);
     let (mut u, mut v) = (x / sum, y / sum);
     if z < 0.0 {
@@ -749,7 +817,7 @@ fn pack(materials: &[Material], vertices: &[Vertex], mut triangles: Vec<[u32; 4]
         octahedral(one.normal).iter().for_each(|value| out.extend_from_slice(&value.to_le_bytes()));
         one.uv.iter().chain(&one.uv2).for_each(|value| real(&mut out, *value));
         out.extend_from_slice(&one.colour);
-        word(&mut out, 0);
+        out.extend_from_slice(&one.weights);
     }
     for triangle in &triangles {
         triangle.iter().for_each(|value| word(&mut out, *value));
@@ -768,7 +836,7 @@ mod tests {
     use super::*;
 
     fn corner(x: f32, y: f32, z: f32) -> Vertex {
-        Vertex { position: [x, y, z], normal: [0.0, 1.0, 0.0], uv: [0.0; 2], uv2: [0.0; 2], colour: [255, 255, 255, 0] }
+        Vertex { position: [x, y, z], normal: [0.0, 1.0, 0.0], uv: [0.0; 2], uv2: [0.0; 2], colour: [255, 255, 255, 0], weights: [0; 4] }
     }
 
     #[test]
@@ -848,5 +916,24 @@ mod tests {
         assert_eq!((game.metal, game.roughness, game.bumps, game.glow, game.shader), (1.0, 1.0, 0.25, [150.0, 75.0, 0.0], 0x4035_d47e));
         assert_eq!(game.flags, flag::GLOW_BASE);
         assert!(read(serde_json::json!({ "alphaMode": "MASK", "extras": { "classification": { "stand_in": "hidden" } } })).is_none());
+    }
+
+    #[test]
+    fn the_ground_is_traced_with_its_layers_but_exported_plain() {
+        let glb = live::tests::triangle(&live::tests::ground());
+        let open = Glb::read(&glb).unwrap();
+        let place = |image: &str, role: Role| image.len() as u64 * 10 + role as u64;
+        let (materials, vertices, triangles) = gather(&open, Path::new("a.glb"), true, place).unwrap();
+        assert_eq!((materials.len(), triangles.as_slice()), (5, [[0, 1, 2, 0]].as_slice()));
+        let name = |name: &str| (name.len() + "../textures/".len()) as u64 * 10;
+        assert_eq!((materials[0].flags, materials[0].textures[4..6].to_vec()), (live::GROUND | live::LOOKUP | 1 << 16, vec![name("lookup") + Role::Data as u64, 0]));
+        assert_eq!([1, 2, 3, 4].map(|at| materials[at].textures[0]), ["a", "bb", "ccc", "dddd"].map(name));
+        assert_eq!((materials[1].flags, materials[1].base, materials[1].glow, materials[1].roughness), (flag::LAYER, [128.0, 128.0, 0.0, 1.3], [0.5, 0.9, 1.5], -2.0));
+        assert_eq!((vertices[0].colour, vertices[0].weights), ([200, 100, 50, 10], [255, 0, 0, 255]));
+        let bytes = pack(&materials, &vertices, triangles);
+        assert_eq!(bytes[44 + 5 * MATERIAL_BYTES + 32..44 + 5 * MATERIAL_BYTES + 40], [200, 100, 50, 10, 255, 0, 0, 255]);
+        // for one who writes the model another way it is one material
+        let (plain, corners, _) = gather(&open, Path::new("a.glb"), false, place).unwrap();
+        assert_eq!((plain.len(), plain[0].flags & live::GROUND, corners[0].weights), (1, 0, [0; 4]));
     }
 }

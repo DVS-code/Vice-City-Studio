@@ -17,9 +17,17 @@ The first time you look at a part of the map, its models are prepared, which tak
 
 **Interiors** shows the rooms inside buildings. **Story changes** shows what the story puts into those rooms for a while, such as wrecks and rubble; it is off, since you don't see that in free play.
 
+## How the view is drawn
+
+Objects show their bumps, shine, metal, glass and glow, and the ground its grass, sand and asphalt. Rooms are lit by their own lamps, floors mirror what is in the picture, and at night the street lights nearest to you light what is below them.
+
+Keep the camera still for a moment and the picture gets finer: softer shadows, smooth edges, and darker corners where little of the sky is seen. When it is done nothing is drawn until something changes. While you fly, a slow graphics card leaves out the darker corners, the glow around bright lights and most reflections by itself.
+
+The game lights things its own way, so expect it to look a little different there.
+
 ## Ray traced pictures
 
-**Ray traced** draws the view with real light: lamps that light the room, reflections in floors and glass, and soft shadows. Move the camera as always; once it rests, the picture is drawn over the view and gets cleaner the longer you wait. **Save picture** saves it as a PNG.
+**Ray traced** draws the view with real light: lamps that light the room, reflections in floors and glass, and soft shadows. Move the camera as always; once it rests, the picture is drawn over the view and gets cleaner the longer you wait. After a long way it may begin again once, when everything near has been read. **Save picture** saves it as a PNG.
 
 It needs a graphics card with DirectX 11. The first picture of a place takes the longest, because its materials are read then. The game itself lights things its own way, so expect it to look different there.
 
@@ -27,7 +35,7 @@ It needs a graphics card with DirectX 11. The first picture of a place takes the
 
 **Time of day** below the layers moves the sun, and the sky, haze and light change with it: a low sun from the east in the morning, a golden one at about 19:30, and from about 20:00 to 6:00 the night, with the street lights on. The clock is that of a summer day in Vice City: the sun is highest at 13:00.
 
-**Shadows** below it: objects cast shadows in the sun, and see-through parts such as leaves and fences let it through. They reach about 300 metres around where you look, farther objects are lit without them. Turn them off for a faster view on a slow graphics card.
+**Shadows** below it: objects cast shadows in the sun, and see-through parts such as leaves and fences let it through. They reach about 600 metres around you, farther objects are lit without them. The box also switches the shadows of lamps and the darker corners. Turn it off for a faster view on a slow graphics card.
 
 ## Level of detail
 
@@ -57,7 +65,7 @@ Then **Save** and **Install in game**. The result is a model of your own (see [Y
 ## Redoing the inside of a building
 
 1. Press **Go to** and pick an interior, or fly into one. The **Interior** card on the right tells how many things and rooms it has.
-2. **Clear this room** or **Clear all rooms** takes the furniture out, that of every group too. Walls, floors, doors, windows, curtains, stairs and lamps stay. You can also click single things and delete or move them.
+2. **Clear this room** or **Clear all rooms** takes the furniture out, that of every group too. Walls, floors, doors, windows, curtains, stairs and lamps stay. The editor goes by the names of things, so look around after it: click what is left over and delete it, or undo with Ctrl+Z.
 3. **Clear leftover collision** takes away what still blocks the way: built-in furniture has its collision in a file of the building, and you would bump into nothing. Press it again when you have taken out more.
 4. **Add object** puts in things of the game or your own models. They become a part of the room they stand in.
 5. **Save**, then **Install in game**. **Put everything back** makes the interior the game's again.
@@ -68,6 +76,7 @@ What to know:
 
 - Some homes have two versions, one of them for after the end of the story. Change both if you want to see your work in both.
 - Your own models in an interior need version 1.0.2.1 of the game.
+- The game puts some things there itself while it runs, on top of what you build: the weapons on a wall, pool balls and cues, weights in a gym, lift cars. The editor can't take those out.
 - The light of a room comes from its lamps' models. Hiding a lamp, or a model whose name ends in `_lp`, makes the room darker.
 - What was never meant to be seen can look odd once it is bare: under the car turntable of the garage in Brickell Key the floor has yellow and violet paint. Put something over it.
 - Cars parked in a garage, and things a mission puts there, are not part of the building and stay.

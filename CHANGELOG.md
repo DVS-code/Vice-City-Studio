@@ -1,3 +1,15 @@
+## 0.7.5 - not released yet
+
+**Map Editor**
+
+- **The map looks much better**: bumps, shine, metal, glass and glow on every object, sharp ground instead of a blur, softer shadows, darker corners, reflections in floors, rooms lit by their own lamps, and street lights that light the street. It gets finer still when you stop moving. See [How the view is drawn](docs/09-map.md#how-the-view-is-drawn)
+- **Ray traced** draws the ground sharp too: real asphalt, grass and sand instead of a blur
+- Fixed: after flying somewhere with **Ray traced** on, the picture could stay blurry, since it was begun before everything near had been read
+- The small pictures in **Add object** are drawn the same way. They are made once more the first time you see them
+- Fixed: in places with very many objects, some were dropped and read again over and over
+- Fixed: **Clear** took walls, floors, ceilings, windows and room lights out of most buildings, as if they were furniture. If you cleared a building with 0.7.4, press **Put everything back** there and clear it again
+- Fixed: taking a lot of collision out of one building could crash the game. **Save the mod again** to get this for collision you took out before. If too much goes at once, that part stays as it was and the editor tells you
+
 ## 0.7.4 - 2026-12-29
 
 Edit any object of the map, redo the inside of buildings, and see the map in ray traced light.

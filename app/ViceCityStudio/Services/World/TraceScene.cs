@@ -7,6 +7,8 @@ namespace GTA6TechStudio.Services.World;
 public sealed class TraceModel
 {
     public const int MaterialBytes = 128, CornerBytes = 40, TriangleBytes = 16, NodeBytes = 32;
+    /// <summary>In a material's flags: it is a layer of the ground, which no triangle has (studio.rs).</summary>
+    public const uint Layer = 1 << 11;
 
     [StructLayout(LayoutKind.Sequential, Size = MaterialBytes)]
     public unsafe struct Material

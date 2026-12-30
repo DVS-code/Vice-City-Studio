@@ -25,6 +25,9 @@ public sealed partial class MapPage
     private readonly Dictionary<ulong, byte[]> _tracedTextures = new();
     private Vector3 _tracedFrom;
     private bool _tracedStale, _tracing;
+    // which models the picture was begun with, and since when those shown are the same: it may begin before all that is near has been read
+    private int _tracedSet, _calmSet;
+    private DateTime _calmSince;
     private DateTime _restedSince;
     private Vector3 _restedAt;
     private (float, float) _restedTo;
@@ -68,10 +71,13 @@ public sealed partial class MapPage
             _tracedSamples = 0;
             return;
         }
+        bool still = scene.Waiting > 0 || scene.Reading;
+        if (still || scene.Set != _calmSet) (_calmSet, _calmSince) = (scene.Set, now);
+        if (_traced != null && !_tracing && _camera.Position == _tracedFrom && _calmSet != _tracedSet && (now - _calmSince).TotalMilliseconds > 500 && _restedSince == default) Retrace();
         if (_restedSince == default) return;
         if ((now - _restedSince).TotalMilliseconds < 200 || _tracing) return;
         // what is there is known once the quick view has it
-        if (scene.Waiting > 0 && (now - _restedSince).TotalSeconds < 6) return;
+        if (still && (now - _restedSince).TotalSeconds < 6) return;
         _restedSince = default;
         _ = Try(TraceAsync());
     }
@@ -136,6 +142,7 @@ public sealed partial class MapPage
     {
         if (_scene is not { } scene || _client is not { } client) return;
         var eye = _tracedFrom = _camera.Position;
+        _tracedSet = scene.Set;
         static float Size(Drawn d) => d.Model.Radius * MathF.Cbrt(MathF.Abs(d.Place.GetDeterminant())) / MathF.Max(d.Away - d.Model.Radius, 0.5f);
         // in a room what is in it comes first
         var room = scene.InteriorAt(eye);
@@ -216,6 +223,13 @@ public sealed partial class MapPage
         // the sky of the quick view is brighter at night than it is, to see by
         float dim = 1 - 0.85f * sky.Night;
         (made.Sun, made.SunLight, made.Zenith, made.Horizon, made.Ground) = (sky.Sun, sky.SunLight * dim, sky.Zenith * dim, sky.Horizon * dim, sky.GroundFill * dim);
+        made.Lamps.AddRange(LampsOf(scene, eye, sky.Night));
+    }
+
+    /// <summary>The lamps of the interiors shown, as they are after the changes to them.</summary>
+    private List<TraceLamp> LampsOf(WorldScene scene, Vector3 eye, float night)
+    {
+        var lamps = new List<TraceLamp>();
         static float Linear(uint v) => MathF.Pow((v & 255) / 255f, 2.2f);
         foreach (var of in scene.InteriorsShown)
         {
@@ -223,7 +237,7 @@ public sealed partial class MapPage
             foreach (var l in of.Lamps)
             {
                 var thing = of.Things[l.Thing];
-                if (thing.Set is { } s && !of.Shown.Contains(s) || l.Night && sky.Night < 0.3f) continue;
+                if (thing.Set is { } s && !of.Shown.Contains(s) || l.Night && night < 0.3f) continue;
                 Vector3 at = new(l.At[0], l.At[1], l.At[2]), along = new(l.Along[0], l.Along[1], l.Along[2]);
                 // a lamp goes with what carries it
                 if (gone.FirstOrDefault(e => e.Archetype == thing.Archetype && MapEdits.Near(e.Stock!.Value, thing.Place)) is { } moved)
@@ -231,7 +245,7 @@ public sealed partial class MapPage
                     if (moved.Deleted || !Matrix4x4.Invert(moved.Stock!.Value, out var back)) continue;
                     (at, along) = (Vector3.Transform(at, back * moved.Now), Vector3.TransformNormal(along, back * moved.Now));
                 }
-                made.Lamps.Add(new()
+                lamps.Add(new()
                 {
                     // 32: shines like a cone, through what it lights up
                     Kind = l.Kind switch { 2 or 32 => TraceLamp.Shape.Cone, 4 => TraceLamp.Shape.Tube, _ => TraceLamp.Shape.Point }, At = at,
@@ -241,14 +255,20 @@ public sealed partial class MapPage
             }
         }
         // a room whose lamps are taken out, or come from the game's scripts, would be black
-        if (scene.InteriorAt(eye) is { } room && !made.Lamps.Any(l => Vector3.Distance(l.At, eye) < 15))
-        {
-            for (int i = 0; i < 9; i++)
-            {
-                var at = eye + new Vector3((i % 3 - 1) * 5.5f, 0.6f, (i / 3 - 1) * 5.5f);
-                if (room.RoomAt(at) >= 0) made.Lamps.Add(new() { At = at, Colour = new Vector3(1, 0.86f, 0.7f) * 1.5f, Range = 14 });
-            }
-        }
+        if (scene.InteriorAt(eye) is { } here && !lamps.Any(l => Vector3.Distance(l.At, eye) < 15))
+            lamps.AddRange(here.Middles().Where(at => Vector3.Distance(at, eye) < 16).OrderBy(at => Vector3.Distance(at, eye)).Take(9)
+                .Select(at => new TraceLamp { At = at, Colour = new Vector3(1, 0.92f, 0.82f) * 1.5f, Range = 14 }));
+        return lamps;
+    }
+
+    /// <summary>The lamps for the quick view, and whether the camera is in a building.</summary>
+    private void Lighten(WorldScene scene)
+    {
+        bool inside = scene.InteriorAt(_camera.Position) != null;
+        var lamps = LampsOf(scene, _camera.Position, _renderer!.Light.Night)
+            .Select(l => new RoomLamp(l.At, l.Along, l.Colour, l.Range, l.Kind == TraceLamp.Shape.Cone, l.Inner, l.Outer)).ToList();
+        if (inside == _renderer.Indoors && lamps.SequenceEqual(_renderer.Lamps)) return;
+        (_renderer.Indoors, _renderer.Lamps, _redraw) = (inside, lamps, true);
     }
 
     private async void TracedPicture_Click(object sender, RoutedEventArgs e)

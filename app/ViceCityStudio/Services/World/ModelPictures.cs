@@ -31,7 +31,7 @@ public sealed class ModelPictures : IDisposable
         // another version of the game has other models; the number at the end goes up when they are drawn another way
         var levels = new FileInfo(Path.Combine(App.Settings.GameFolder, "levels.rpf"));
         var all = Path.Combine(App.Settings.WorkFolder, "model-pictures");
-        _folder = Path.Combine(all, $"{levels.Length}_{new DateTimeOffset(levels.LastWriteTimeUtc).ToUnixTimeSeconds()}_1");
+        _folder = Path.Combine(all, $"{levels.Length}_{new DateTimeOffset(levels.LastWriteTimeUtc).ToUnixTimeSeconds()}_2");
         if (Directory.Exists(_folder)) return;
         Directory.CreateDirectory(_folder);
         foreach (var old in Directory.EnumerateDirectories(all).Where(d => d != _folder).ToList())
@@ -92,10 +92,9 @@ public sealed class ModelPictures : IDisposable
     {
         var told = JsonSerializer.Deserialize<JsonElement>(await _client.AskAsync("model-key", new { name }));
         ulong key = told.GetProperty("key").GetUInt64();
-        // the smaller textures of what is far do for this
-        var answer = await _client.AskAsync("models", new { keys = new[] { key }, far = new[] { true } });
-        var textures = new Dictionary<ulong, WorldTexture>();
-        WorldTexture TextureOf(ulong k) => textures.TryGetValue(k, out var t) ? t : textures[k] = new WorldTexture { Key = k };
+        var answer = await _client.AskAsync("models", new { keys = new[] { key }, far = new[] { false } });
+        var textures = new Dictionary<(ulong, bool), WorldTexture>();
+        WorldTexture TextureOf(ulong k, bool colour) => textures.TryGetValue((k, colour), out var t) ? t : textures[(k, colour)] = new WorldTexture { Key = k, Colour = colour };
         if (_gone) throw new OperationCanceledException();
         var model = (await Task.Run(() => WorldModel.ReadAll(_renderer.Device, answer, new[] { key }, TextureOf)))[0];
         try
@@ -104,7 +103,7 @@ public sealed class ModelPictures : IDisposable
             var list = textures.Values.ToList();
             if (list.Count > 0)
             {
-                var pictures = await _client.AskAsync("textures", new { keys = list.Select(t => t.Key.ToString("x16")).ToArray() });
+                var pictures = await _client.AskAsync("textures", new { keys = list.Select(t => t.Key.ToString("x16")).ToArray(), sides = list.Select(_ => 256).ToArray() });
                 if (_gone) throw new OperationCanceledException();
                 await Task.Run(() =>
                 {
@@ -112,7 +111,7 @@ public sealed class ModelPictures : IDisposable
                     foreach (var t in list)
                     {
                         int size = at + 4 <= pictures.Length ? BitConverter.ToInt32(pictures, at) : 0;
-                        if (size > 0) t.View = _renderer.Texture(pictures.AsSpan(at + 4, size));
+                        if (size > 0) t.View = _renderer.Texture(pictures.AsSpan(at + 4, size), t.Colour);
                         at = (at + 4 + size + 3) & ~3;
                     }
                 });

@@ -13,9 +13,8 @@ public sealed unsafe partial class WorldRenderer
     /// <summary>A picture's side in pixels.</summary>
     public const int PictureSide = 224;
 
-    private Texture2D? _pictureColour, _pictureDepth, _pictureWhole;
-    private RenderTargetView? _pictureTarget;
-    private DepthStencilView? _pictureDepthView;
+    private Stage? _pictureStage;
+    private Sheet? _pictureWhole;
 
     /// <summary>
     /// Draws a model by itself, from a little above, as large as it fits. The picture comes when the graphics card is done
@@ -23,7 +22,8 @@ public sealed unsafe partial class WorldRenderer
     /// </summary>
     public Texture2D Picture(WorldModel model)
     {
-        if (_pictureColour == null) MakePictureTargets();
+        _pictureStage ??= new Stage(Device, PictureSide, PictureSide, 4, false);
+        _pictureWhole ??= new Sheet(Device, PictureSide, PictureSide, Format.B8G8R8A8_UNorm);
         var (lo, hi) = model.Box;
         var middle = (lo + hi) / 2;
         // made one size, so that a napkin isn't nearer than the camera draws
@@ -47,22 +47,11 @@ public sealed unsafe partial class WorldRenderer
         {
             View = view, Eye = camera.Position, Pixel = new Vector2(2f / PictureSide), PerPixel = 2 * FlyCamera.TanHalf / PictureSide, Back = toEye,
             Sun = Vector3.Normalize(new Vector3(0.1f, 0.8f, 0.6f)), SunLight = light.SunLight, Exposure = light.Exposure, Zenith = light.Zenith, Lamps = 1,
-            Horizon = light.Horizon, SkyFill = light.SkyFill, GroundFill = light.GroundFill, Shadow = Matrix4x4.Identity
+            Horizon = light.Horizon, SkyFill = light.SkyFill, GroundFill = light.GroundFill
         };
         _gpu.UpdateSubresource(ref f, _frame);
-        _gpu.PixelShader.SetShaderResource(1, null);
-        _gpu.OutputMerger.SetTargets(_pictureDepthView, _pictureTarget);
-        _gpu.Rasterizer.SetViewport(0, 0, PictureSide, PictureSide);
-        _gpu.ClearRenderTargetView(_pictureTarget, new RawColor4(0.055f, 0.065f, 0.08f, 1));
-        _gpu.ClearDepthStencilView(_pictureDepthView, DepthStencilClearFlags.Depth, 0, 0);
-        foreach (int slot in new[] { 0, 1 })
-        {
-            _gpu.VertexShader.SetConstantBuffer(slot, slot == 0 ? _frame : _draw);
-            _gpu.PixelShader.SetConstantBuffer(slot, slot == 0 ? _frame : _draw);
-        }
-        _gpu.PixelShader.SetSampler(0, _sampler);
-        _gpu.PixelShader.SetSampler(1, _compare);
-        _gpu.InputAssembler.PrimitiveTopology = PrimitiveTopology.TriangleList;
+        _pictureStage.Start(_gpu);
+        Set();
 
         Room(ref _places, ref _placesRoom, 1, 64);
         var box = _gpu.MapSubresource(_places, 0, MapMode.WriteDiscard, SharpDX.Direct3D11.MapFlags.None);
@@ -73,22 +62,25 @@ public sealed unsafe partial class WorldRenderer
         model.Places.Add(place);
         var one = new[] { model };
         int calls = Calls;
-        Use("ModelV", "ModelP");
+        Use("ModelV", Pixel(WorldShaders.Source, "ModelP", 4));
         States(_off, _writes, _solid);
-        Tint(Vector4.One);
         Models(one, PartKind.Opaque);
-        Tint(Vector4.One, 0.4f);
+        States(_leaves, _writes, _solid);
         Models(one, PartKind.Cut);
-        States(_over, _reads, _solid);
-        Tint(Vector4.One, -1);
+        States(_laid, _reads, _pushed);
+        Models(one, PartKind.Laid);
+        States(_glass, _reads, _solid);
         Models(one, PartKind.Glass);
         Calls = calls;
+        model.Places.Clear();
 
-        _gpu.ResolveSubresource(_pictureColour, 0, _pictureWhole, 0, Format.B8G8R8A8_UNorm);
-        var d = _pictureWhole!.Description;
+        Whole(Pixel(WorldShaders.Finish, "JoinP", 4), new[] { _pictureStage.Moved.Into }, PictureSide, PictureSide, default,
+            new[] { (0, _pictureStage.Light.View), (1, _pictureStage.More.View), (2, (ShaderResourceView?)_pictureStage.Deep) });
+        Whole("ShowP", _pictureWhole, new() { Plain = new Vector4(0.155f, 0.17f, 0.195f, 1) }, (6, _pictureStage.Moved.View), (7, _pictureStage.Moved.View), (9, _plain[4]), (10, _plain[4]));
+        var d = _pictureWhole.Texture.Description;
         (d.Usage, d.BindFlags, d.CpuAccessFlags) = (ResourceUsage.Staging, BindFlags.None, CpuAccessFlags.Read);
         var copy = new Texture2D(Device, d);
-        _gpu.CopyResource(_pictureWhole, copy);
+        _gpu.CopyResource(_pictureWhole.Texture, copy);
         _gpu.OutputMerger.ResetTargets();
         _gpu.Flush();
         return copy;
@@ -103,27 +95,5 @@ public sealed unsafe partial class WorldRenderer
         for (int y = 0; y < PictureSide; y++) Marshal.Copy(box.DataPointer + y * box.RowPitch, pixels, y * PictureSide * 4, PictureSide * 4);
         _gpu.UnmapSubresource(copy, 0);
         return pixels;
-    }
-
-    private void MakePictureTargets()
-    {
-        Texture2D Make(Format format, int samples, BindFlags bind) => new(Device, new Texture2DDescription
-        {
-            Width = PictureSide, Height = PictureSide, MipLevels = 1, ArraySize = 1, Format = format, SampleDescription = new(samples, 0), Usage = ResourceUsage.Default, BindFlags = bind
-        });
-        _pictureColour = Make(Format.B8G8R8A8_Typeless, Samples, BindFlags.RenderTarget);
-        _pictureTarget = new RenderTargetView(Device, _pictureColour, new RenderTargetViewDescription { Format = Format.B8G8R8A8_UNorm_SRgb, Dimension = RenderTargetViewDimension.Texture2DMultisampled });
-        _pictureDepth = Make(Format.D32_Float, Samples, BindFlags.DepthStencil);
-        _pictureDepthView = new DepthStencilView(Device, _pictureDepth);
-        _pictureWhole = Make(Format.B8G8R8A8_UNorm, 1, BindFlags.RenderTarget);
-    }
-
-    private void DropPictureTargets()
-    {
-        Release(ref _pictureTarget);
-        Release(ref _pictureColour);
-        Release(ref _pictureDepthView);
-        Release(ref _pictureDepth);
-        Release(ref _pictureWhole);
     }
 }

@@ -20,6 +20,7 @@ pub mod fixtures;
 pub mod ground;
 pub mod hair;
 pub mod index_cache;
+pub mod live;
 pub mod map;
 pub mod model;
 pub mod movies;

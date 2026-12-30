@@ -390,7 +390,13 @@ down is gone, the cut collision is gone (15 spots) and the floors hold, an added
 - The disc of floor under `prop_am_ld_car_turntable_01a` in that garage (`bk04_sky1b_garage_shell`, material 5, centre 7.1, -14.6 of the model) has corners that point at violet, red and
   yellow entries of the model's palette (`2c8d7182`, blue of COLOR0: 0 to 56). It is in the file, not a fault of the drawing; hidden until the turntable is cleared. The game shows it as well **[game]**.
 - The ray tracer asks at most 4,000 shining things, the strongest where one stands: a view over the city has 112,000 (each window is one), and the light grid took 13 s with all of them.
-- `hi@` holds furniture and small things for up close, not the floors **[offline]**. A surface taken out is overwritten by its neighbour, so the number of triangles in the file doesn't fall.
+- `hi@` holds furniture and small things for up close, not the floors **[offline]**. A surface taken out is overwritten by one that stays, so the number of triangles in the file doesn't fall.
+- **At most 1,365 triangles of a part may lie in one block of 256 corners** (block: the high byte of the corner's number; triangles across blocks count together until 254 corners are reached). The game (1.0.2.1,
+  image + 0x5508380) writes 6 numbers for each into a list of 8,192 it never checks, and crashes with more **[game, IM]**. The fullest of 240 stock files of interiors has 464 **[offline]**. So `Collision::remove` spreads the copies over the
+  blocks and leaves a part alone that would go over 1,000. With the tower's own lists of what goes: 390 at most, as stock; copies of the nearest by number, as in 0.7.4, came to 1,253 **[offline]**.
+- What of an interior is the building is told by its name alone (`Building.cs`). The bare room is `..._shl` or `..._shell`, its light `..._lp`, and `bed` in a name is mostly the bedroom (`int_hse_5_gfa_bed_1_floor_1`).
+  0.7.4 didn't know `_shl` and took a bare room out of 802 of the 1,356 interiors that have a definition **[offline]**; the garage of the game test has other names. `what_stands_in_them_all` lists them all: hold a changed rule against that.
+- Weapons on walls are stand-ins `w_preset_...` in the files, and the running game makes a real one of each; pool balls and cues, gym weights and lift cars are laid out by scripts and in no map file **[game, IM]**.
 - Things of map files the story switches lie in the same rooms (`fin_int_skyg_carexplosion_...`: wreck, rubble on the floor). Never on in free play **[game, IM]**; the layer **Story changes** shows them.
 - One home can have two archetypes, before and after the finale (`..._gfa_...` and `..._f1b_...`): both have to be changed **[game, IM]**.
 - The light of a room is in archetypes of helper models `..._lp` (extension `27922C43`, records `F54B227B` of 672 bytes); hiding them darkens the room **[game, IM]**. Models `..._blends` are the
@@ -1380,9 +1386,28 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - Hair is drawn far thinner than the game's, so the skin under it gets a cap in its colour (`scalp`). The green of a
   head's `SpecularTex` is its roughness.
 - Map Editor time of day (`SkyLight.cs`, `WorldShaders.cs`, 2026-12-20): sun at 25.8 N, declination 18, noon at 13:00 (summer
-  time); key colours by the sun's height, ACES (Narkowicz) after exposure, a sky pass from the inverse view, haze towards the
+  time); key colours by the sun's height, ACES (Narkowicz) after exposure (AgX since 0.7.5, see Map view below), a sky pass from the inverse view, haze towards the
   horizon colour. Night (sun below -2 degrees, ~19:50 to ~6:10) draws the street lights layer, read on first need. Tuned by eye
-  on downtown pictures (13:00, 8:00, 19:30, 23:00), not against game pictures. No shadows.
+  on downtown pictures (13:00, 8:00, 19:30, 23:00), not against game pictures.
+
+### Map view, how it is drawn (0.7.5), 2026-12-30, all **[app]**
+
+- Models come from openvi's `live.rs` (`world/live1` in the work folder; `world/bake1` of before is removed): all materials, each part up to 16 pictures and a constant buffer.
+  The backend's `textures` takes a side per key: 1,024 within 24 m, 512 within 80 m, else 256; one seen from nearer is asked for again.
+- **The game's ground** (`extras.multilayer`, family `four_layer`): four layers of colour, bumps and data (g roughness, a tint mask), weights in `_COLOR1` rgb (its a: how much they stand in
+  for the weight picture), the rest goes to layer 3. Drawn with one picture it was a blur.
+- **The same ground in the ray tracer**: `studio.rs` puts the four layers behind a model's materials (`flag::LAYER`, no triangle has them; the ground's flags name the first in their upper half) and
+  the weights in a corner's spare four bytes, so the files are laid out as before; the models are in `studio1/models2`. The data picture is baked with its alpha: that is the tint mask. The export
+  (`take`) keeps one plain material. 300 samples take as long as before (6.0 and 6.2 s).
+- The ray tracer takes the models shown when the camera rests: some were still the coarse ones. It begins again once the set shown (`WorldScene.Set`) has been another one for half a second.
+- Light is drawn into 11-11-10 floats at 4 samples (2 above 5 million pixels), corners (half size), bloom and AgX after it (`WorldRenderer.Finish.cs`); tools in a picture of their own over it, since
+  they must keep their colours. Four sun maps of 2,048 (14, 48, 170, 640 m) are kept until the eye leaves their middle by 12 %, the scene changes or the sun moves.
+- At rest 48 pictures are gathered: another place in the pixel and in the sun, one way of the sky each with a shadow map of its own (that is the soft light in corners), then nothing is drawn.
+  It must not start while pictures still arrive: each arrival starts it over, and it stays grainy.
+- Lamps: the 20 that matter most, each with a cube of 256; what is nearer than 0.2 m (street 0.8 m) casts no shadow, else a lamp's own fitting keeps its light in. Two cubes a frame.
+- A shadow map's slope bias is in parts of its depth range: 0.0002 of 2,000 m let light 40 cm through walls.
+- A model that is shown must never be dropped for room, also behind the camera: the garage 6c98fead needs 1.4 GB (`ModelRoom` 1.2), and was read again forever.
+- Numbers on the owner's PC at 960 x 825 with a game running beside it: 90 to 360 frames/s moving, 2.5 to 9 ms on the card. Before: 167 to 385.
 
 ### GTA V add-on cars (fivem.rs), 2026-12-19
 

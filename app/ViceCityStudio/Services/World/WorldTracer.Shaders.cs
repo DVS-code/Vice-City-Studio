@@ -107,6 +107,7 @@ float4 Texel(uint which, float2 uv)
 float3 Place(uint corner) { return asfloat(Corners.Load3(corner * 40)); }
 float4 Uvs(uint corner) { return asfloat(Corners.Load4(corner * 40 + 16)); }
 float4 Tint(uint corner) { uint c = Corners.Load(corner * 40 + 32); return float4(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24) / 255.0; }
+float4 Weights(uint corner) { uint c = Corners.Load(corner * 40 + 36); return float4(c & 255, (c >> 8) & 255, (c >> 16) & 255, c >> 24) / 255.0; }
 float3 Normal(uint corner)
 {
     int c = asint(Corners.Load(corner * 40 + 12));
@@ -245,6 +246,17 @@ float3 Sky(float3 d, bool sun)
     return c;
 }
 
+// The tints of the ground, as the quick view has them (Tints in WorldShaders.cs).
+float3 Tints(float3 layer, float mask, float4 how, float4 corner, float3 picture, bool pictured)
+{
+    float left = how.x < 0 ? 1 - mask : mask;
+    float3 one = layer;
+    if (how.z != 0) one = lerp(layer, saturate(corner.rgb * abs(how.z) * (how.z > 0 ? layer : Light(layer))), saturate(left * abs(how.x)));
+    float3 two = one;
+    if (how.w != 0 && pictured) two = lerp(one, saturate(picture * abs(how.w) * (how.w > 0 ? one : Light(one))), saturate(how.y > 0 ? how.y * left : -how.y));
+    return lerp(two, one, corner.a);
+}
+
 struct Surface { float3 at, face, normal; float3 colour, glow, through; float rough, metal, cover; uint kind; };
 
 Surface Look(Hit h, float3 along)
@@ -266,8 +278,42 @@ Surface Look(Hit h, float3 along)
     if (dot(s.face, n) < 0) s.face = -s.face;
     if (dot(s.face, along) > 0) { s.face = -s.face; n = -n; }
 
+    // the ground: up to four layers of it, each with colours, bumps and roughness of its own
+    bool ground = (m.flags & 256) != 0;
+    float3 earth = 0; float2 slope = 0; float rough = 0;
+    [branch] if (ground)
+    {
+        float4 w = Weights(c.x) * weigh.x + Weights(c.y) * weigh.y + Weights(c.z) * weigh.z;
+        if (m.flags & 512) w.rgb = lerp(m.t1.x ? Texel(m.t1.x, uv.xy).rgb : 0, w.rgb, w.a);
+        w.a = saturate(1 - w.r - w.g - w.b);
+        w /= max(dot(w, 1), 1e-3);
+        bool pictured = (m.flags & 1024) && m.t1.y;
+        float3 picture = pictured ? Linear(Texel(m.t1.y, uv.xy).rgb) : 1;
+        float4 corner = float4(pow(abs(tint.rgb), 2.2), tint.a);
+        float most = 0; float4 along_ = float4(1, 1, 0, 1);
+        [loop] for (uint k = 0; k < 4; k++)
+        {
+            float much = w[k];
+            [branch] if (much > 0.004)
+            {
+                Material l = Materials[i.materials + (m.flags >> 16) + k];
+                float2 at = (l.base.z > 0 ? uv.zw : uv.xy) * l.base.xy;
+                float4 d = l.t0.z ? Texel(l.t0.z, at) : 1;
+                float3 one = l.t0.x ? Linear(Texel(l.t0.x, at).rgb) : 1;
+                earth += much * Tints(one, d.a, float4(l.glow, l.rough), corner, picture, pictured);
+                float2 b = l.t0.y ? Texel(l.t0.y, at).xy * 2 - 1 : 0;
+                b = abs(b) < 0.012 ? 0 : b;
+                slope += much * b * l.base.w / max(sqrt(saturate(1 - dot(b, b))), 0.25);
+                rough += much * d.g;
+                if (much > most) { most = much; along_ = l.base; }
+            }
+        }
+        if (along_.z > 0) { q0.xy = q0.zw; q1.xy = q1.zw; q2.xy = q2.zw; }
+        q0.xy *= along_.xy; q1.xy *= along_.xy; q2.xy *= along_.xy;
+    }
+
     float layer = (m.flags & 8) ? ((m.flags & 16) ? 1 - tint.a : tint.a) : 0;
-    float4 base = m.t0.x ? Texel(m.t0.x, uv.xy) : 1;
+    float4 base = m.t0.x && !ground ? Texel(m.t0.x, uv.xy) : 1;
     float4 data = m.t0.z ? Texel(m.t0.z, uv.xy) : float4(1, 1, 1, 1);
     float3 bump = m.t0.y ? Texel(m.t0.y, uv.xy).xyz : float3(0.5, 0.5, 1);
     float2 where = uv.xy;
@@ -286,8 +332,16 @@ Surface Look(Hit h, float3 along)
     if (any(m.glow > 0)) s.glow = m.glow * (m.t0.w ? Linear(Texel(m.t0.w, uv.xy).rgb) : (m.flags & 32) ? s.colour : 1);
     s.through = m.base.rgb * lerp(1, Linear(base.rgb) * Linear(tint.rgb), saturate(base.a));
 
+    float2 b = (bump.xy * 2 - 1) * m.bumps;
+    if (length(b) < 0.02) b = 0;
+    if (m.flags & 4) b.y = -b.y;
+    if (ground)
+    {
+        s.colour = earth; s.cover = 1; s.metal = 0; s.rough = saturate(rough);
+        b = slope / sqrt(1 + dot(slope, slope));
+    }
     // the bumps lie along the picture's own directions
-    if ((m.t0.y || m.t1.y) && m.bumps > 0)
+    if (any(b != 0))
     {
         float2 d1 = q1.xy - q0.xy, d2 = q2.xy - q0.xy;
         float det = d1.x * d2.y - d1.y * d2.x;
@@ -295,9 +349,6 @@ Surface Look(Hit h, float3 along)
         {
             float3 tu = ToWorld(i, (e1 * d2.y - e2 * d1.y) / det, 0), tv = ToWorld(i, (e2 * d1.x - e1 * d2.x) / det, 0);
             tu = normalize(tu - n * dot(n, tu) + 1e-9); tv = normalize(tv - n * dot(n, tv) + 1e-9);
-            float2 b = (bump.xy * 2 - 1) * m.bumps;
-            if (length(b) < 0.02) b = 0;
-            if (m.flags & 4) b.y = -b.y;
             float z = sqrt(saturate(1 - dot(b, b)));
             float3 turned = normalize(tu * b.x + tv * b.y + n * max(z, 0.1));
             n = turned;

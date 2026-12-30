@@ -623,6 +623,22 @@ pub fn world_models(game_root: &Path, work_dir: &Path, keys: &[u64], far: &[bool
     Ok(framed(&shelf, keys, meshes))
 }
 
+/// The models of these keys for the live view ([`crate::live::model`]), told as [`world_models`] does (VCS change).
+pub fn live_models(game_root: &Path, work_dir: &Path, keys: &[u64], far: &[bool]) -> Result<Vec<u8>> {
+    let workspace = Workspace::new(game_root, work_dir);
+    let shelf = Shelf::load(&workspace.index_dir())?;
+    let glbs = model_glbs(&workspace, game_root, work_dir, keys, true, |_, _| {})?;
+    let meshes = keys
+        .par_iter()
+        .enumerate()
+        .map(|(at, key)| {
+            let far = far.get(at).copied().unwrap_or(false);
+            glbs.get(key).and_then(|glb| crate::live::model(game_root, work_dir, glb, far).ok().flatten()).unwrap_or_default()
+        })
+        .collect();
+    Ok(framed(&shelf, keys, meshes))
+}
+
 /// The models of these keys with all of their materials ([`crate::studio::model`]), told as [`world_models`] does;
 /// `most`: the largest side of their textures (VCS change).
 pub fn studio_models(game_root: &Path, work_dir: &Path, keys: &[u64], most: u32) -> Result<Vec<u8>> {
@@ -661,6 +677,12 @@ pub fn world_textures(work_dir: &Path, keys: &[String]) -> Vec<u8> {
 /// As [`world_textures`], those of [`studio_models`] (VCS change).
 pub fn studio_textures(work_dir: &Path, keys: &[String]) -> Vec<u8> {
     textures_with(keys, |key| crate::studio::texture(work_dir, key))
+}
+
+/// As [`world_textures`], those of [`live_models`], each at most as large as `sides` says (VCS change).
+pub fn live_textures(game_root: &Path, work_dir: &Path, keys: &[String], sides: &[u32]) -> Vec<u8> {
+    let sides: HashMap<&str, u32> = keys.iter().map(String::as_str).zip(sides.iter().copied()).collect();
+    textures_with(keys, |key| crate::live::texture(game_root, work_dir, key, sides.get(format!("{key:016x}").as_str()).copied().unwrap_or(crate::live::MOST)))
 }
 
 fn textures_with(keys: &[String], one: impl Fn(u64) -> Result<Vec<u8>> + Sync) -> Vec<u8> {

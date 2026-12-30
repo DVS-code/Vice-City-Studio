@@ -5,6 +5,10 @@
 //! surface that is taken out becomes a copy of one that stays. So nothing changes its size or place, the tree included:
 //! where the surface was the game finds one that lies elsewhere, and meets nothing.
 //!
+//! The copies must be spread. The game (1.0.2.1, at 0x5508380) sorts a part's triangles by the block of 256 corners they
+//! lie in, and writes 6 numbers for each into a list of 8,192 that it never checks: with more than 1,365 in one block it
+//! crashes (seen by the owner's Iron Man mod, with 3,000 copies of one). The game's own files have less than 500.
+//!
 //! The +10 of a triangle, 3 u16, are the triangles across its edges v0 v1, v1 v2, v2 v0 (0xFFFF none); checked on
 //! 1.3 million edges of stock files, all there both ways.
 
@@ -16,6 +20,40 @@ use crate::navmesh::Triangle;
 
 type P3 = [f64; 3];
 const NONE: u16 = 0xFFFF;
+/// The most triangles of one block a change may lead to: well under the 1,365 the game can take.
+const FULL: usize = 1000;
+/// The block of triangles whose corners lie in several.
+const MIXED: usize = 256;
+
+/// The block of 256 corners a surface is sorted into; none for what isn't a triangle.
+fn block(record: &[u8]) -> Option<usize> {
+    let of = |at: usize| record[at + 1] as usize;
+    (record[3] & 7 == 0).then(|| if of(4) == of(6) && of(4) == of(8) { of(4) } else { MIXED })
+}
+
+/// How many triangles the fullest block of these surfaces has, as the game counts them.
+fn fullest(records: &[u8]) -> usize {
+    let mut each = [0; 256];
+    let (mut mixed, mut most) = (0, 0);
+    let mut corners = BTreeSet::new();
+    for r in records.chunks_exact(16) {
+        match block(r) {
+            Some(MIXED) => {
+                mixed += 1;
+                most = most.max(mixed);
+                corners.extend([4, 6, 8].map(|at| [r[at], r[at + 1]]));
+                // the game empties this one when it has as many corners as a block
+                if corners.len() >= 254 {
+                    corners.clear();
+                    mixed = 0;
+                }
+            }
+            Some(k) => each[k] += 1,
+            None => {}
+        }
+    }
+    each.into_iter().max().unwrap_or(0).max(most)
+}
 
 /// A part of a file: where its header is, and its surfaces.
 struct Part {
@@ -196,12 +234,12 @@ impl Collision {
         all
     }
 
-    /// Takes surfaces out of a part.
-    pub fn remove(&mut self, part: usize, these: &BTreeSet<usize>) -> Result<()> {
+    /// Takes surfaces out of a part. False when that is more than the game can take: then the part stays as it was.
+    pub fn remove(&mut self, part: usize, these: &BTreeSet<usize>) -> Result<bool> {
         let p = self.parts.get(part).and_then(Option::as_ref).context("there is no such part in the collision file")?;
         ensure!(these.iter().all(|i| *i < p.count), "there is no such surface in the collision file");
         if these.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let (surfaces, count, materials) = (p.surfaces, p.count, p.materials);
         let stays: Vec<usize> = (0..count).filter(|i| !these.contains(i)).collect();
@@ -209,7 +247,16 @@ impl Collision {
             // nothing stays: the part stops nothing any more
             let at = self.flags.context("the only part of a collision file can't be taken out whole")? + 16 * part;
             self.raw[at..at + 16].fill(0);
-            return Ok(());
+            return Ok(true);
+        }
+        let stock = &self.raw[surfaces..surfaces + 16 * count];
+        let copies = copies(stock, these, &stays);
+        let mut now = stock.to_vec();
+        copies.iter().for_each(|(i, like)| now[16 * i..16 * i + 16].copy_from_slice(&stock[16 * like..16 * like + 16]));
+        // whether the game takes any number of boxes and the like isn't known: no more than that either
+        let others = |records: &[u8]| records.chunks_exact(16).filter(|r| block(r).is_none()).count();
+        if fullest(&now) > fullest(stock).max(FULL) || others(&now) > others(stock).max(FULL) {
+            return Ok(false);
         }
         for &i in &stays {
             let at = surfaces + 16 * i;
@@ -223,21 +270,40 @@ impl Collision {
                 }
             }
         }
-        for &i in these {
-            // the nearest by number: not far off, so that little is looked at in vain
-            let k = stays.partition_point(|s| *s < i);
-            let like = [k.checked_sub(1), Some(k)].into_iter().flatten().filter_map(|k| stays.get(k)).min_by_key(|s| s.abs_diff(i)).unwrap();
+        for (i, like) in copies {
             self.raw.copy_within(surfaces + 16 * like..surfaces + 16 * like + 16, surfaces + 16 * i);
             if let Some(at) = materials {
                 self.raw[at + i] = self.raw[at + like];
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn write(self) -> Vec<u8> {
         self.raw
     }
+}
+
+/// Which surface that stays each one that goes becomes a copy of, so that no block gets fuller than need be: one of its own
+/// block, up to as many as that had, or else one of the block that has the fewest. Those of a block take turns.
+fn copies(records: &[u8], go: &BTreeSet<usize>, stays: &[usize]) -> Vec<(usize, usize)> {
+    let of = |i: usize| block(&records[16 * i..16 * i + 16]);
+    let mut left: [Vec<usize>; 257] = std::array::from_fn(|_| Vec::new());
+    let mut had = [0; 257];
+    (0..records.len() / 16).filter_map(of).for_each(|k| had[k] += 1);
+    stays.iter().for_each(|i| if let Some(k) = of(*i) { left[k].push(*i) });
+    let mut now: [usize; 257] = std::array::from_fn(|k| left[k].len());
+    // how full the mixed one gets isn't only its number: it is for want of others alone
+    let whole: Vec<usize> = (0..MIXED).filter(|k| !left[*k].is_empty()).collect();
+    let one = |i: usize| {
+        let own = of(i).filter(|k| *k != MIXED && !left[*k].is_empty() && now[*k] < had[*k]);
+        let k = own.or_else(|| whole.iter().copied().min_by_key(|k| now[*k])).or((!left[MIXED].is_empty()).then_some(MIXED));
+        // no triangle stays: any of the others does
+        let Some(k) = k else { return (i, stays[i % stays.len()]) };
+        now[k] += 1;
+        (i, left[k][now[k] % left[k].len()])
+    };
+    go.iter().copied().map(one).collect()
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -378,6 +444,69 @@ mod tests {
         assert_eq!(c.material(0, 3), 0x1234);
     }
 
+    /// Triangles of three corners each, `each` of them in every one of `blocks` blocks, and as many again across two.
+    fn records(blocks: usize, each: usize) -> Vec<u8> {
+        let one = |c: [usize; 3]| {
+            let mut r = [0u8; 16];
+            (0..3).for_each(|k| r[4 + 2 * k..6 + 2 * k].copy_from_slice(&(c[k] as u16).to_le_bytes()));
+            r
+        };
+        let inside = (0..blocks * each).map(|i| (i / each * 256, i % 250)).map(|(b, i)| one([b + i, b + i + 1, b + i + 2]));
+        let across = (0..each).map(|i| one([i % 250, 256 + i % 250, 512 + i % 7]));
+        inside.chain(across).flatten().collect()
+    }
+
+    /// Ours, as they come out.
+    fn without(records: &[u8], go: &BTreeSet<usize>) -> Vec<u8> {
+        let stays: Vec<usize> = (0..records.len() / 16).filter(|i| !go.contains(i)).collect();
+        let mut now = records.to_vec();
+        for (i, like) in copies(records, go, &stays) {
+            assert!(go.contains(&i) && !go.contains(&like));
+            now[16 * i..16 * i + 16].copy_from_slice(&records[16 * like..16 * like + 16]);
+        }
+        now
+    }
+
+    #[test]
+    fn copies_are_spread() {
+        // 20 blocks of 300, and 300 across
+        let stock = records(20, 300);
+        assert_eq!(fullest(&stock), 300);
+        // one long run, most of 12 blocks: 3,000 copies of its neighbour would be too many for the game
+        let run: BTreeSet<usize> = (1000..4000).collect();
+        let mut one = stock.clone();
+        run.iter().for_each(|i| one[16 * i..16 * i + 16].copy_from_slice(&stock[16 * 999..16 * 1000]));
+        assert!(fullest(&one) > 1365);
+        assert!(fullest(&without(&stock, &run)) <= 600);
+        // what goes from everywhere fills nothing
+        assert!(fullest(&without(&stock, &(0..6300).filter(|i| i % 3 != 0).collect())) <= 330);
+        // a box among them becomes something as well
+        let mut boxed = stock.clone();
+        boxed[16 * 5 + 3] = 3;
+        assert_eq!(without(&boxed, &BTreeSet::from([5]))[16 * 5 + 3], 0);
+    }
+
+    #[test]
+    fn too_much_is_not_taken_out() {
+        let small = file();
+        let mut b = small.clone();
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let rows = records(20, 300);
+        put(&mut b, 0x200 + 0x88, 0x5000_0600);
+        put(&mut b, 0x200 + 0xD4, (rows.len() / 16) as u32);
+        put(&mut b, 0x200 + 0x118, 0);
+        b.extend(rows);
+        let mut c = Collision::read(b.clone()).unwrap();
+        assert_eq!(c.surfaces(0), 6300);
+        // but three of them
+        assert!(!c.remove(0, &(3..6300).collect()).unwrap() && c.raw == b);
+        assert!(c.remove(0, &(1000..4000).collect()).unwrap());
+        // nor all but a box: thousands of those are nothing the game was seen to take
+        b[0x603] = 3;
+        assert!(!Collision::read(b).unwrap().remove(0, &(1..6300).collect()).unwrap());
+        assert!(fullest(&c.raw[0x600..]) <= 600);
+    }
+
     #[test]
     fn a_whole_part_stops_nothing() {
         let mut c = Collision::read(file()).unwrap();
@@ -394,6 +523,7 @@ mod tests {
         let Ok(folder) = std::env::var("VCS_BOUNDS") else { return };
         let mut open = vec![std::path::PathBuf::from(folder)];
         let (mut files, mut parts, mut taken, mut unread) = (0, 0, 0, 0);
+        let (mut fullest_stock, mut fullest_now, mut left) = (0, 0, 0);
         while let Some(dir) = open.pop() {
             for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()) {
                 if f.is_dir() {
@@ -425,9 +555,22 @@ mod tests {
                     assert!(these.iter().all(|i| { let t = now.triangles(part, *i); stays.iter().any(|s| c.triangles(part, *s) == t) }) || gone.is_empty());
                     let out = now.write();
                     assert_eq!(out.len(), raw.len());
+                    // most of a part at once, all but a tenth in the middle: spread, or left alone
+                    let most: BTreeSet<usize> = (0..n).filter(|i| i * 10 / n != 4).collect();
+                    let mut now = Collision::read(raw.clone()).unwrap();
+                    let at = now.parts[part].as_ref().unwrap().surfaces;
+                    let before = fullest(&raw[at..at + 16 * n]);
+                    fullest_stock = fullest_stock.max(before);
+                    if most.len() < n && now.remove(part, &most).unwrap() {
+                        let after = fullest(&now.write()[at..at + 16 * n]);
+                        assert!(after <= before.max(FULL), "{}", f.display());
+                        fullest_now = fullest_now.max(after);
+                    } else {
+                        left += 1;
+                    }
                 }
             }
         }
-        println!("{files} files, {parts} parts of every 25th, {unread} not read, {taken} surfaces taken out");
+        println!("{files} files, {parts} parts of every 25th, {unread} not read, {taken} surfaces taken out; the fullest block has {fullest_stock}, with nine tenths of a part gone {fullest_now}; {left} parts left alone");
     }
 }

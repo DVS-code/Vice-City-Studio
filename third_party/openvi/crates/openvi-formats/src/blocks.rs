@@ -127,15 +127,20 @@ fn alphas(block: &[Pixel; 16]) -> [u8; 8] {
 
 /// A square RGBA picture of `side` pixels as blocks (BC1 or BC3: BC7 is never made here).
 pub fn compress(rgba: &[u8], side: u32, form: Block) -> Vec<u8> {
-    let side = side as usize;
-    let blocks = side.div_ceil(4).max(1);
-    let mut bytes = Vec::with_capacity(form.bytes(side as u32));
-    for row in 0..blocks {
-        for column in 0..blocks {
+    compress_oblong(rgba, side, side, form)
+}
+
+/// [`compress`] for a picture that need not be square (VCS change).
+pub fn compress_oblong(rgba: &[u8], width: u32, height: u32, form: Block) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    let (across, down) = (width.div_ceil(4).max(1), height.div_ceil(4).max(1));
+    let mut bytes = Vec::with_capacity(across * down * if form == Block::Bc1 { 8 } else { 16 });
+    for row in 0..down {
+        for column in 0..across {
             let block: [Pixel; 16] = std::array::from_fn(|at| {
-                let x = (column * 4 + at % 4).min(side - 1);
-                let y = (row * 4 + at / 4).min(side - 1);
-                let start = (y * side + x) * 4;
+                let x = (column * 4 + at % 4).min(width - 1);
+                let y = (row * 4 + at / 4).min(height - 1);
+                let start = (y * width + x) * 4;
                 std::array::from_fn(|channel| rgba[start + channel])
             });
             if form != Block::Bc1 {

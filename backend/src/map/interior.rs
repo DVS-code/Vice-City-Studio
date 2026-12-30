@@ -387,4 +387,29 @@ mod tests {
         assert_eq!(offset_of("levels.rpf@1a2b#chair"), Some((0x1a2b, Some("chair"))));
         assert_eq!(offset_of("packs.rpf@1a2b"), None);
     }
+
+    /// What stands in every interior of the game, for a look at the names the Map Editor's Clear goes by: VCS_GAME, VCS_WORK (a work folder in
+    /// which the map was opened before), VCS_OUT (a `.json`).
+    #[test]
+    #[ignore]
+    fn what_stands_in_them_all() {
+        let folder = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name}")));
+        let (game, work) = (folder("VCS_GAME"), folder("VCS_WORK"));
+        let index = ovf::map::map_index(&game, &work, |_, _, _| {}, |_, _| {}).unwrap();
+        let scan = ovf::index_cache::load(&work.join("index"), LEVELS).unwrap();
+        let models = sixng_core::export::model_names(&sixng_core::export::Workspace::new(&game, &work));
+        let wanted: std::collections::BTreeMap<u32, (String, u64)> = index.interiors.iter().filter_map(|i| Some((i.archetype, (i.name.clone(), i.definition?)))).collect();
+        let entries: HashMap<u64, _> = scan.entries.iter().map(|e| (e.off, e)).collect();
+        let read = |of: u32, at: u64| -> Option<Value> {
+            let resource = Resource::load_sys(&game.join(LEVELS), entries.get(&at)?).ok()?;
+            let meta = Meta::parse(&resource)?;
+            let mlo = meta7a::mlos(&meta).into_iter().find(|m| m.name == of)?;
+            let file = meta7a::map_file(&resource, &models)?;
+            let of = |list: &[usize]| list.iter().filter_map(|e| file.entities.get(*e)).map(|e| json!([e.name.clone().unwrap_or_else(|| format!("{:08x}", e.archetype)), e.position])).collect::<Vec<_>>();
+            Some(json!({ "rooms": mlo.rooms.len(), "things": of(&mlo.entities), "sets": mlo.sets.iter().map(|(_, list)| of(list)).collect::<Vec<_>>() }))
+        };
+        let all: std::collections::BTreeMap<String, Value> = wanted.into_par_iter().filter_map(|(of, (name, at))| Some((format!("{of:08x} {name}"), read(of, at)?))).collect();
+        println!("{} interiors", all.len());
+        std::fs::write(folder("VCS_OUT"), serde_json::to_vec(&all).unwrap()).unwrap();
+    }
 }

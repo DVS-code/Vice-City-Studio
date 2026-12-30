@@ -109,24 +109,6 @@ fn inner(path: &str) -> Result<(&str, &str)> {
     path.split_once('/').context("a path without its archive")
 }
 
-/// The corners of a baked model (openvi-formats, bake.rs), three to a triangle, in its own space.
-fn baked(b: &[u8]) -> Option<Vec<[f64; 3]>> {
-    let u32_at = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
-    let mut out = Vec::new();
-    let mut at = 20;
-    for _ in 0..u32_at(16)? {
-        let (vertices, indices) = (u32_at(at + 12)? as usize, u32_at(at + 16)? as usize);
-        let (v, i) = (at + 20, at + 20 + 28 * vertices);
-        for k in 0..indices {
-            let n = u32_at(i + 4 * k)? as usize;
-            let p: Option<Vec<f64>> = (0..3).map(|k| Some(f32::from_bits(u32_at(v + 28 * n + 4 * k)?) as f64)).collect();
-            out.push(p?.try_into().ok()?);
-        }
-        at = i + 4 * indices;
-    }
-    Some(out)
-}
-
 /// A place of the view, carried by rows.
 fn carried(m: &[f64; 16], c: &[f64; 3]) -> [f64; 3] {
     std::array::from_fn(|k| c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + m[12 + k])
@@ -295,17 +277,17 @@ impl Layers<'_> {
         }
         let made = if let Some(glb) = &thing.glb {
             // an own model's collision in the game is the box around it
-            let corners = baked(&ovf::bake::model(self.game, self.work, Path::new(glb), false)?.unwrap_or_default()).unwrap_or_default();
+            let corners = ovf::live::corners(&ovf::live::model(self.game, self.work, Path::new(glb), false)?.unwrap_or_default()).unwrap_or_default();
             let (lo, hi) = corners.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(l, h), c| (std::array::from_fn(|k| l[k].min(c[k])), std::array::from_fn(|k| h[k].max(c[k]))));
             let at = |i: usize| -> [f64; 3] { std::array::from_fn(|k| if i >> k & 1 > 0 { hi[k] } else { lo[k] }) };
             const SIDES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
             (true, if corners.is_empty() { corners } else { SIDES.iter().flat_map(|s| [s[0], s[1], s[2], s[0], s[2], s[3]]).map(at).collect() })
         } else {
             let key = thing.key.unwrap();
-            let answer = ovf::area::world_models(self.game, self.work, &[key], &[false])?;
+            let answer = ovf::area::live_models(self.game, self.work, &[key], &[false])?;
             let size = |at: usize| answer.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
             let from = (16 + size(8)).next_multiple_of(4);
-            (self.solid(key)?, answer.get(from..from + size(12)).and_then(baked).unwrap_or_default())
+            (self.solid(key)?, answer.get(from..from + size(12)).and_then(ovf::live::corners).unwrap_or_default())
         };
         let made = Arc::new(made);
         held().get_or_insert_default().insert(name, Arc::clone(&made));
@@ -393,14 +375,14 @@ impl Layers<'_> {
         let mut keys: Vec<u64> = gone.iter().chain(stays).filter_map(|t| t.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        let answer = ovf::area::world_models(self.game, self.work, &keys, &vec![false; keys.len()])?;
+        let answer = ovf::area::live_models(self.game, self.work, &keys, &vec![false; keys.len()])?;
         let size = |at: usize| answer.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
         let mut models: HashMap<u64, Vec<[f64; 3]>> = HashMap::new();
         let mut at = 0;
         for key in keys {
             let from = (at + 16 + size(at + 8)).next_multiple_of(4);
             let end = from + size(at + 12);
-            models.insert(key, answer.get(from..end).and_then(baked).unwrap_or_default());
+            models.insert(key, answer.get(from..end).and_then(ovf::live::corners).unwrap_or_default());
             at = end;
         }
         let corners = |things: &[Thing]| -> Vec<Vec<Triangle>> {
@@ -597,7 +579,10 @@ impl Layers<'_> {
         for path in paths {
             let mut c = Collision::read(self.file(path).with_context(|| path.clone())?.to_vec()).with_context(|| path.clone())?;
             for (part, these) in self.taken(edits, path) {
-                c.remove(part, &these).with_context(|| path.clone())?;
+                if !c.remove(part, &these).with_context(|| path.clone())? {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    notes.push(format!("{name}: so much collision is taken out there that the game would crash. A part of it stays as it was: take out less."));
+                }
             }
             files.push((path.clone(), c.write()));
         }

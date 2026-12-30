@@ -9,7 +9,14 @@ using Buffer = SharpDX.Direct3D11.Buffer;
 namespace GTA6TechStudio.Services.World;
 
 /// <summary>Something drawn: the model, where it stands (Y up), and what it is in the world's tree (-1: an object up close).</summary>
-public readonly record struct Drawn(WorldModel Model, Matrix4x4 Place, int Node, float Away);
+public readonly record struct Drawn(WorldModel Model, Matrix4x4 Place, int Node, float Away)
+{
+    /// <summary>The ball about it, in the world.</summary>
+    public readonly Vector3 Centre = Vector3.Transform(Model.Centre, Place);
+    public readonly float Radius = Model.Radius * WorldScene.ScaleOf(Place);
+    /// <summary>It is a thing of a building's inside: the light of the room is on it, not the sky's.</summary>
+    public bool Inside { get; init; }
+}
 
 /// <summary>The rest of what `open` tells.</summary>
 public sealed record WorldInfo(int Entities, int Nodes, int Roads, int Lights, string[] Models, WorldPlace[] Interiors);
@@ -64,12 +71,13 @@ public sealed partial class WorldScene : IDisposable
     private const float Seen = 0.0035f;             // smaller than this from here, it is left out
     private const float PiecesWithin = 130, PiecesDrop = 280;
     private const int AtOnce = 3, InOne = 40;
-    private const long ModelRoom = 1_200_000_000, TextureRoom = 2_200_000_000;
+    private const long ModelRoom = 1_200_000_000;
+    private long TextureRoom => _renderer.TextureRoom;
 
     private readonly WorldClient _client;
     private readonly WorldRenderer _renderer;
     private readonly Dictionary<ulong, WorldModel?> _models = new();   // null: on its way
-    private readonly Dictionary<ulong, WorldTexture> _textures = new();
+    private readonly Dictionary<(ulong, bool), WorldTexture> _textures = new();
     private readonly Dictionary<ulong, (float First, bool Far)> _wanted = new();
     private readonly Dictionary<(int Kind, int Column, int Row), Cell> _cells = new();
     private readonly Dictionary<(int Kind, int Column, int Row), DateTime> _retry = new();
@@ -108,9 +116,20 @@ public sealed partial class WorldScene : IDisposable
     /// <summary>Something new is there to draw.</summary>
     public bool Dirty { get; set; } = true;
     public int Waiting => _wanted.Count + _asking;
+    /// <summary>Models or pictures of what is seen are on their way.</summary>
+    public bool Loading => Waiting > 0 || _askingTextures > 0;
+    /// <summary>For tests.</summary>
+    public string Room => $"{_modelBytes >> 20} MB of models, {_textureBytes >> 20} of {TextureRoom >> 20} MB of pictures";
     public bool Reading => _askingCell || _askingInside || _pieces.Any(p => p.Asked);
     public string? Wrong { get; private set; }
     public IReadOnlyList<Drawn> Shown => _shown;
+    private int _stamp, _news;
+    /// <summary>The interior the eye is in.</summary>
+    private WorldInterior? _here;
+    /// <summary>Another number when what is there, or a picture on it, isn't what it was.</summary>
+    public long Stamp => (long)_stamp << 32 | (uint)_news;
+    /// <summary>As <see cref="Stamp"/>, of the models alone: which they are and where.</summary>
+    public int Set => _stamp;
 
     public WorldScene(WorldClient client, WorldRenderer renderer) => (_client, _renderer) = (client, renderer);
 
@@ -198,11 +217,11 @@ public sealed partial class WorldScene : IDisposable
     /// <summary>Whether two stand-ins are the same model, placed alike.</summary>
     private bool Same(int a, int b) => _key[a] == _key[b] && MapEdits.Near(_place[a], _place[b]);
 
-    private WorldTexture TextureOf(ulong key)
+    private WorldTexture TextureOf(ulong key, bool colour)
     {
         lock (_textures)
         {
-            if (!_textures.TryGetValue(key, out var t)) _textures[key] = t = new WorldTexture { Key = key };
+            if (!_textures.TryGetValue((key, colour), out var t)) _textures[(key, colour)] = t = new WorldTexture { Key = key, Colour = colour };
             return t;
         }
     }
@@ -278,7 +297,8 @@ public sealed partial class WorldScene : IDisposable
         while (_askingTextures < 2)
         {
             List<WorldTexture> next;
-            lock (_textures) next = _textures.Values.Where(t => t.View == null && !t.Asked && !t.Failed && t.Seen >= _round - 8).Take(64).ToList();
+            // what isn't there yet first, then what is seen from nearer than it was read for
+            lock (_textures) next = _textures.Values.Where(t => !t.Asked && !t.Failed && t.Seen >= _round - 8 && (t.View == null || t.Want > t.Side)).OrderBy(t => t.View == null ? 0 : 1).ThenByDescending(t => t.Want).Take(64).ToList();
             if (next.Count == 0) break;
             foreach (var t in next) t.Asked = true;
             _ = ReadTexturesAsync(next);
@@ -334,18 +354,19 @@ public sealed partial class WorldScene : IDisposable
     private async Task ReadTexturesAsync(List<WorldTexture> list)
     {
         _askingTextures++;
+        var sides = list.Select(t => Math.Max(t.Want, 256)).ToArray();
         try
         {
-            var answer = await _client.AskAsync("textures", new { keys = list.Select(t => t.Key.ToString("x16")).ToArray() });
+            var answer = await _client.AskAsync("textures", new { keys = list.Select(t => t.Key.ToString("x16")).ToArray(), sides });
             if (_gone) return;
             var views = await Task.Run(() =>
             {
                 var made = new List<(ShaderResourceView?, long)>();
                 int at = 0;
-                foreach (var _ in list)
+                foreach (var t in list)
                 {
                     int size = at + 4 <= answer.Length ? BitConverter.ToInt32(answer, at) : 0;
-                    made.Add((size == 0 ? null : _renderer.Texture(answer.AsSpan(at + 4, size)), size));
+                    made.Add((size == 0 ? null : _renderer.Texture(answer.AsSpan(at + 4, size), t.Colour), size));
                     at = (at + 4 + size + 3) & ~3;
                 }
                 return made;
@@ -353,16 +374,19 @@ public sealed partial class WorldScene : IDisposable
             for (int i = 0; i < list.Count; i++)
             {
                 if (_gone) { views[i].Item1?.Dispose(); continue; }
-                list[i].View = views[i].Item1;
-                list[i].Bytes = views[i].Item2;
-                list[i].Failed = views[i].Item1 == null;
-                _textureBytes += list[i].Bytes;
+                var t = list[i];
+                t.Side = sides[i];
+                if (views[i].Item1 == null) { t.Failed = t.View == null; continue; }
+                t.View?.Dispose();
+                _textureBytes += views[i].Item2 - t.Bytes;
+                (t.View, t.Bytes) = views[i];
             }
+            _news++;
         }
         catch (Exception ex) when (ex is ToolException or SharpDX.SharpDXException)
         {
             App.Log($"map textures: {ex.Message}");
-            foreach (var t in list) t.Failed = true;
+            foreach (var t in list) (t.Failed, t.Side) = (t.View == null, int.MaxValue);
         }
         finally
         {
@@ -452,7 +476,7 @@ public sealed partial class WorldScene : IDisposable
         }
     }
 
-    private static float ScaleOf(in Matrix4x4 m) => MathF.Sqrt(MathF.Max(m.M11 * m.M11 + m.M12 * m.M12 + m.M13 * m.M13, MathF.Max(m.M21 * m.M21 + m.M22 * m.M22 + m.M23 * m.M23, m.M31 * m.M31 + m.M32 * m.M32 + m.M33 * m.M33)));
+    internal static float ScaleOf(in Matrix4x4 m) => MathF.Sqrt(MathF.Max(m.M11 * m.M11 + m.M12 * m.M12 + m.M13 * m.M13, MathF.Max(m.M21 * m.M21 + m.M22 * m.M22 + m.M23 * m.M23, m.M31 * m.M31 + m.M32 * m.M32 + m.M33 * m.M33)));
 
     /// <summary>After an edit: what the game has there is hidden, the rest shown again.</summary>
     public void EditsChanged()
@@ -496,6 +520,11 @@ public sealed partial class WorldScene : IDisposable
     public void Update(Vector3 eye)
     {
         _round++;
+        // what is on the screen is in use, also while nothing is drawn anew
+        foreach (var m in _active)
+        {
+            foreach (var p in m.Parts) foreach (var t in p.Textures) if (t != null) t.Seen = _round - 1;
+        }
         _eye = eye;
         if (_count == 0) return;
         _wanted.Clear();
@@ -523,9 +552,12 @@ public sealed partial class WorldScene : IDisposable
             _stack.Push(root);
             while (_stack.TryPop(out int node)) Visit(node, eye);
         }
+        _here = InteriorAt(eye);
+        var insides = !Interiors ? new() : _insides.Values.Where(i => i is { Near: true }).Select(i => i!.Cell).ToHashSet();
         foreach (var cell in Everything)
         {
             if (cell.Parts == null || OnlyLevel > 0) continue;
+            bool inside = insides.Contains(cell);
             foreach (ref var p in cell.Parts.AsSpan())
             {
                 if (p.Hidden) continue;
@@ -534,7 +566,7 @@ public sealed partial class WorldScene : IDisposable
                 if (!_models.TryGetValue(p.Key, out var m) || m is not { IsNothing: false }) continue;
                 // what a mission leaves in a building isn't how the building is
                 if (p.Passing && !Story && InteriorAt(Vector3.Transform(m.Centre, p.Place)) != null) continue;
-                Show(m, p.Place, -1, away, p.Scale);
+                Show(m, p.Place, -1, away, p.Scale, inside);
             }
         }
         if (Edits != null)
@@ -543,9 +575,16 @@ public sealed partial class WorldScene : IDisposable
                 if (e.Deleted) continue;
                 float away = Vector3.Distance(e.Now.Translation, eye);
                 if (away > MathF.Max(600, e.Far)) continue;
-                if (_models.TryGetValue(e.Model, out var m) && m is { IsNothing: false }) _shown.Add(new(m, e.Now, e.Node, away));
+                if (_models.TryGetValue(e.Model, out var m) && m is { IsNothing: false }) _shown.Add(new(m, e.Now, e.Node, away) { Inside = InteriorAt(e.Now.Translation) != null });
                 else Want(e.Model, 0, false);
             }
+        // also what is behind the camera: dropped, it would be read again at once
+        foreach (ref readonly var d in CollectionsMarshal.AsSpan(_shown)) d.Model.Seen = _round;
+        // whether anything is different from the last time, for what the renderer keeps
+        var told = new HashCode();
+        foreach (ref readonly var d in CollectionsMarshal.AsSpan(_shown)) { told.Add(d.Model.Key); told.Add(d.Place.Translation); told.Add(d.Radius); }
+        foreach (var e in Edits?.Changed ?? Enumerable.Empty<MapEdit>()) told.Add(e.Now);
+        _stamp = told.ToHashCode();
         Pump();
         AskCell(eye);
         for (int k = 0; k < 2; k++) StreamPieces(k, eye);
@@ -601,11 +640,14 @@ public sealed partial class WorldScene : IDisposable
     private void WantNode(int node, float away) =>
         Want(_key[node], (_level[node] >= 4 ? -100 : 0) + away / MathF.Max(MathF.Max(_near[node], _far[node]), 100), _level[node] >= 2);
 
-    private void Show(WorldModel m, in Matrix4x4 place, int node, float away, float scale)
+    private void Show(WorldModel m, in Matrix4x4 place, int node, float away, float scale, bool inside = false)
     {
         float radius = m.Radius * scale;
         if (radius / MathF.Max(away - radius, 0.01f) < Seen) return;
-        _shown.Add(new(m, place, node, away));
+        var d = new Drawn(m, place, node, away) { Inside = inside };
+        // doors and the like stand in a building but aren't its interior's own
+        if (!inside && _here != null && away < 60 && radius < 5 && _here.Away(d.Centre) < 0.7f) d = d with { Inside = true };
+        _shown.Add(d);
     }
 
     /// <summary>What the camera sees of it, sorted by model, for the renderer.</summary>
@@ -615,15 +657,26 @@ public sealed partial class WorldScene : IDisposable
         _active.Clear();
         foreach (ref readonly var d in CollectionsMarshal.AsSpan(_shown))
         {
-            var centre = Vector3.Transform(d.Model.Centre, d.Place);
-            if (!camera.Sees(centre, d.Model.Radius * ScaleOf(d.Place))) continue;
+            if (!camera.Sees(d.Centre, d.Radius)) continue;
             if (d.Model.Places.Count == 0)
             {
                 _active.Add(d.Model);
                 d.Model.Seen = _round;
-                foreach (var p in d.Model.Parts) if (p.Texture != null) p.Texture.Seen = _round;
+                d.Model.Nearest = float.MaxValue;
             }
-            d.Model.Places.Add(d.Place);
+            d.Model.Nearest = MathF.Min(d.Model.Nearest, Vector3.Distance(d.Centre, camera.Position) - d.Radius);
+            var place = d.Place;
+            // a number of the matrix that is always 0 tells the shader
+            if (d.Inside) place.M14 = 1;
+            d.Model.Places.Add(place);
+        }
+        // each picture as large as its nearest surface shows it
+        foreach (var m in _active)
+        {
+            int side = m.Nearest < 24 ? 1024 : m.Nearest < 80 ? 512 : 256;
+            foreach (var p in m.Parts)
+                foreach (var t in p.Textures)
+                    if (t != null) (t.Want, t.Seen) = (t.Seen == _round ? Math.Max(t.Want, side) : side, _round);
         }
         Layers.Pieces.Clear();
         for (int k = 0; k < 2; k++)
@@ -641,8 +694,8 @@ public sealed partial class WorldScene : IDisposable
         float limit = within;
         foreach (var d in _shown)
         {
-            var centre = Vector3.Transform(d.Model.Centre, d.Place);
-            float radius = d.Model.Radius * ScaleOf(d.Place) + 0.01f, along = Vector3.Dot(centre - ray.Origin, ray.Direction);
+            var centre = d.Centre;
+            float radius = d.Radius + 0.01f, along = Vector3.Dot(centre - ray.Origin, ray.Direction);
             if (along < -radius || along - radius > limit || Vector3.DistanceSquared(ray.Origin + ray.Direction * along, centre) > radius * radius) continue;
             if (not?.Invoke(d) == true) continue;
             if (d.Model.Hit(ray, d.Place, limit) is { } t) { limit = t; best = (d, t); }
@@ -674,6 +727,7 @@ public sealed partial class WorldScene : IDisposable
                     t.View!.Dispose();
                     t.View = null;
                     _textureBytes -= t.Bytes;
+                    (t.Bytes, t.Side) = (0, 0);
                 }
     }
 

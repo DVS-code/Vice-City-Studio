@@ -197,9 +197,9 @@ impl World {
             "models" => {
                 let keys: Vec<u64> = field(with, "keys")?;
                 let far: Vec<bool> = field(with, "far")?;
-                area::world_models(&self.game, &self.work, &keys, &far)
+                area::live_models(&self.game, &self.work, &keys, &far)
             }
-            "textures" => Ok(area::world_textures(&self.work, &field::<Vec<String>>(with, "keys")?)),
+            "textures" => Ok(area::live_textures(&self.game, &self.work, &field::<Vec<String>>(with, "keys")?, &field::<Vec<u32>>(with, "sides")?)),
             // models with all of their materials, for the ray-traced view
             "studio" => {
                 let keys: Vec<u64> = field(with, "keys")?;
@@ -245,7 +245,7 @@ impl World {
             // a .glb of the user's own, baked as the world's models are (empty: nothing to draw)
             "own-model" => {
                 let shown = own_view(&self.work, Path::new(&field::<String>(with, "glb")?))?;
-                Ok(shown.map(|glb| ovf::bake::model(&self.game, &self.work, &glb, false)).transpose()?.flatten().unwrap_or_default())
+                Ok(shown.map(|glb| ovf::live::model(&self.game, &self.work, &glb, false)).transpose()?.flatten().unwrap_or_default())
             }
             other => bail!("there is no {other} here"),
         }
@@ -253,6 +253,9 @@ impl World {
 
     /// Makes everything ready (minutes, the first time after an update of the game), and tells what there is.
     fn open(&self, say: &(impl Fn(String) + Send + Sync + Clone + 'static)) -> Result<Vec<u8>> {
+        // what an earlier version kept for the view, on the side: it can be gigabytes
+        let work = self.work.clone();
+        std::thread::spawn(move || ovf::live::prune(&work));
         self.scan(LEVELS, say)?;
         let told = say.clone();
         let index = ovf::map::map_index(

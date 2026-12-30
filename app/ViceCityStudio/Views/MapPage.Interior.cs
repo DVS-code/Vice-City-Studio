@@ -142,9 +142,7 @@ public sealed partial class MapPage
             }
             GroupsButton.Visibility = GroupList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        bool other = of == null != (_interior == null);
         (_interior, _room) = (of, room);
-        if (other && _renderer != null) (_renderer.Light, _redraw) = (LightAt((float)TimeSlider.Value), true);
         InteriorCard.Visibility = of == null ? Visibility.Collapsed : Visibility.Visible;
         if (of == null) return;
         // most have no name in the game's files, only the hash of one
@@ -169,7 +167,7 @@ public sealed partial class MapPage
         foreach (var t in of.Things)
         {
             // groups too, shown here or not: the game shows some of them on its own
-            if (t.Key == null || t.Hidden || WorldInterior.IsBuilding(t.Name)) continue;
+            if (t.Key == null || t.Hidden || Building.Is(t.Name)) continue;
             if (room is { } r && (t.Room ?? of.RoomAt(t.Place.Translation)) != r) continue;
             var was = known.FirstOrDefault(e => e.Archetype == t.Archetype && e.Targets[0].Set == t.Set && MapEdits.Near(e.Stock!.Value, t.Place));
             if (was is { Deleted: true }) continue;
@@ -250,8 +248,8 @@ public sealed partial class MapPage
                 await Task.Delay(400);
                 goto default;
             case "clear": ClearInterior(a.Length > 3 && a[3] == "room" ? _room : null); return $"{_said}; {ChangesTitle.Text}";
-            case "stays": return string.Join(" ", _interior!.Things.Where(t => WorldInterior.IsBuilding(t.Name)).Select(t => t.Name).Distinct().Order());
-            case "goes": return string.Join(" ", _interior!.Things.Where(t => !WorldInterior.IsBuilding(t.Name)).Select(t => t.Name).Distinct().Order());
+            case "stays": return string.Join(" ", _interior!.Things.Where(t => Building.Is(t.Name)).Select(t => t.Name).Distinct().Order());
+            case "goes": return string.Join(" ", _interior!.Things.Where(t => !Building.Is(t.Name)).Select(t => t.Name).Distinct().Order());
             case "leftover": await ClearLeftoverAsync(); return $"{_said}; {_layers.Holes.Sum(h => h.Cuts.Count)} cuts; {string.Join(" ", _layers.Holes.SelectMany(h => h.Cuts).Select(c => $"{Path.GetFileName(c.File)}#{c.Part}:{c.Runs.Sum(r => r[1])}"))}";
             case "reset": InteriorReset_Click(this, null!); return ChangesTitle.Text;
             case "group": _interior!.Shown.Add(int.Parse(a[3])); _scene!.Regroup(_interior); return "ok";
