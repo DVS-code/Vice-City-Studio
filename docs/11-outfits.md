@@ -46,7 +46,15 @@ Each picture has a row: the box shows or hides it, the arrows move it over or un
 
 On a piece of the game, only the outfit you changed gets the pictures. They take the place of any print the game had on that piece. **Reset** brings back the piece as the game has it. A few clothes have no room for prints, and the app says so.
 
-A picture is as sharp as its file: use one at least 500 pixels wide. All pictures of one side share 1024 by 1024 pixels, so a small logo beside a large picture is less sharp.
+### Calibrated sleeves and nape
+
+Choose **Print pictures on it → Picture layers → Import print plan** on the exact same in-game model. Import replaces the picture list after confirmation. It keeps the garment colours you selected. Use a local JSON file with `inPlace: true`, the exact `replaces` model name and a `pictures` array. Each file name must refer to a PNG beside the JSON. Include any ordinary Front and Back layers that you want to keep.
+
+For each of `LeftSleeve`, `RightSleeve` and `Nape` use at most one prepared square sheet (128, 256, 512, 1024 or 2048 pixels) with a clear outer edge. Supply `file`, `side`, and `uvMatrix` with six numbers [a, b, c, d, e, f]. The second UV set (slot 29) maps to the sheet at (aU + cV + e, bU + dV + f) from the top left. Optionally add `uvNormal`, a matching PNG with the horizontal and downward slope in red and green. The matrix sets size, position and orientation. Use the pencil to edit it. Composite multiple details for one sleeve before import.
+
+The centre check catches missed and wrong-facing islands. Check the entire design on each mesh level for other overlaps. Left and right refer to the wearer. A different fit, sleeve length or tucked state can need a new matrix. The flat view and the character preview show colour. Relief goes into the outfit build. For command-line use, run `garment-build` from the folder containing the plan with `--prints`, then pass the resulting sheets to `outfit-build`. These commands build offline files.
+
+A picture is as sharp as its file: use one at least 500 pixels wide. Ordinary front or back pictures on one side share 1024 by 1024 pixels, so a small logo beside a large picture is less sharp.
 
 The pictures are saved in the mod, with it, as new pictures of their own: no picture of the game goes, and mods that print on clothes can be used together.
 
