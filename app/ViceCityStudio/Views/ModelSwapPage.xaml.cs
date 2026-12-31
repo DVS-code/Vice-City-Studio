@@ -289,6 +289,7 @@ public sealed partial class ModelSwapPage : Page
             return true;
         }
         Log($"  The mesh was rebuilt: {r["replaced"]} pieces, {r["vertices"]} points, {r["triangles"]} triangles");
+        LogMeshQuality(r);
         if (r["cleared"]?.GetValue<int>() is > 0 and var gone) Log($"  Pieces that aren't in the .glb any more, taken off: {gone}");
         if (r["unnamed"]?.GetValue<int>() is > 0 and var unnamed) Log($"  Pieces with a new material, given the one of the piece nearest to them: {unnamed}");
         if (r["lowerLods"]?.GetValue<int>() is > 0 and var lower) Log($"  Pieces for farther away, which keep their old shape: {lower}");
@@ -316,6 +317,44 @@ public sealed partial class ModelSwapPage : Page
             File.Copy(edited, output, overwrite: true);
             TryDelete(temp);
         }
+    }
+
+    private void LogMeshQuality(JsonNode report)
+    {
+        foreach (var row in report["meshQuality"]?.AsArray() ?? new JsonArray())
+        {
+            if (row is null) continue;
+            var material = string.Join(", ", row["materials"]!.AsArray().Select(x => x.S()));
+            var piece = $"level {row["lod"]}, geometry {row["geometry"]} ({material})";
+            if (row["before"] is not { } oldMesh || row["after"] is not { } newMesh)
+            {
+                Log($"  {piece}: could not read both meshes for a topology comparison");
+                continue;
+            }
+            string Count(string name) => $"{oldMesh[name]} → {newMesh[name]}";
+            Log($"  {piece}: points {Count("vertices")}, triangles {Count("triangles")}, open edges {Count("boundaryEdges")}, non-manifold edges {Count("nonManifoldEdges")}, winding conflicts {Count("windingConflicts")}");
+            if (new[] { "invalidTriangles", "degenerateTriangles", "repeatedTriangles", "oppositeTriangles" }.Any(name => oldMesh[name]?.GetValue<int>() > 0 || newMesh[name]?.GetValue<int>() > 0))
+                Log($"    Invalid {Count("invalidTriangles")}, degenerate {Count("degenerateTriangles")}, repeated {Count("repeatedTriangles")}, opposite-facing pairs {Count("oppositeTriangles")}");
+        }
+
+        var unmatched = report["unmatchedPrimitives"]?.AsArray();
+        if (unmatched is null) return;
+        const int shown = 20;
+        foreach (var row in unmatched.Take(shown))
+        {
+            if (row is null) continue;
+            var where = $"level {row["lod"]}, glTF mesh {row["mesh"]}, primitive {row["primitive"]}";
+            var material = row["material"]?.GetValue<string>() ?? "no material";
+            var route = row["action"]?.GetValue<string>() switch
+            {
+                "otherDrawable" => "belongs to another entry and was skipped",
+                "missingMaterialAtLevel" => $"material is absent at this level; assigned to geometry {row["targetGeometry"]}",
+                _ => $"no original material name; assigned to geometry {row["targetGeometry"]}"
+            };
+            Log($"  {where} ({material}, {row["triangles"]} triangles): {route}");
+        }
+        if (unmatched.Count > shown)
+            Log($"  {unmatched.Count - shown} more unmatched primitives in the backend report");
     }
 
     private async void ExportGltf_Click(object sender, RoutedEventArgs e)

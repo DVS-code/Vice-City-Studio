@@ -33,6 +33,8 @@ use serde::Serialize;
 
 use crate::mesh_store;
 
+mod quality;
+
 struct R<'a> {
     d: &'a [u8],
     virt: usize,
@@ -1258,6 +1260,31 @@ pub struct ReplaceReport {
     pub far: usize,
     /// why a geometry could not take its mesh
     pub refused: Vec<String>,
+    /// native readback for each geometry that took a new mesh
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mesh_quality: Vec<quality::GeometryQuality>,
+    /// input primitives that had no matching material on the selected level
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unmatched_primitives: Vec<quality::UnmatchedPrimitive>,
+}
+
+impl ReplaceReport {
+    fn unmatched(&mut self, lod: usize, p: &Prim, action: quality::UnmatchedAction, target_geometry: Option<usize>) {
+        self.unmatched_primitives.push(quality::UnmatchedPrimitive {
+            lod, mesh: p.from.0, primitive: p.from.1, material: p.material.clone(),
+            triangles: p.indices.len() / 3, target_geometry, action,
+        });
+    }
+}
+
+fn mesh_quality(d: &[u8], virt: usize, offset: usize) -> Option<quality::MeshQuality> {
+    let mesh = mesh_store::read(d, virt, offset).ok()?;
+    Some(quality::measure(&mesh.pos, &mesh.idx))
+}
+
+fn quality_row(l: &Layout, lod: usize, geometry: usize, materials: &[(usize, usize)], before: Option<quality::MeshQuality>, d: &[u8], virt: usize) -> quality::GeometryQuality {
+    let materials = materials.iter().map(|(d, s)| format!("drawable{d}_shader{s}")).collect();
+    quality::GeometryQuality { lod, geometry, materials, before, after: mesh_quality(d, virt, l.buffers[geometry].g) }
 }
 
 /// One geometry's new mesh: positions in the game's axes, a normal and UV a vertex where known, triangles.
@@ -1582,7 +1609,7 @@ pub(crate) fn drawable_box(d: &[u8], l: &Layout, di: usize) -> ([f32; 3], [f32; 
 /// primitive with another material goes to the geometry nearest to it. A geometry takes all it is given, however much
 /// (`write_mesh`). With `clear`, the geometries of that level nothing went to draw nothing. The bounds grow to fit.
 pub fn replace(d: &mut Vec<u8>, virt: usize, glb: &[u8], lod: usize, clear: bool) -> Result<ReplaceReport> {
-    replace_prims(d, virt, &read_glb(glb)?, lod, clear)
+    replace_prims_inner(d, virt, &read_glb(glb)?, lod, clear, true)
 }
 
 /// [`replace`] in the high detail; clothes and other parts of a person get the mesh in every level of detail, each as light as it has room
@@ -1595,12 +1622,18 @@ pub fn replace_all(d: &mut Vec<u8>, virt: usize, glb: &[u8]) -> Result<ReplaceRe
         let far = replace(d, virt, glb, lod, clear)?;
         report.lower_lods -= (far.replaced + far.cleared).min(report.lower_lods);
         report.refused.extend(far.refused.into_iter().map(|why| format!("detail level {lod}: {why}")));
+        report.mesh_quality.extend(far.mesh_quality);
+        report.unmatched_primitives.extend(far.unmatched_primitives);
     }
     Ok(report)
 }
 
 /// [`replace`] with primitives already read (and chosen) from a glb.
 pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: usize, clear: bool) -> Result<ReplaceReport> {
+    replace_prims_inner(d, virt, prims, lod, clear, false)
+}
+
+fn replace_prims_inner(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: usize, clear: bool, diagnostics: bool) -> Result<ReplaceReport> {
     let mut l = layout(d, virt)?;
     let mut report = ReplaceReport { primitives: prims.len(), ..Default::default() };
     ensure!(prims.iter().any(|p| l.holds(p.piece)), "the glTF has nothing of this entry's mesh");
@@ -1650,13 +1683,21 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
     for (pi, p) in prims.iter().enumerate() {
         if !l.holds(p.piece) {
             report.elsewhere += 1;
+            if diagnostics {
+                report.unmatched(lod, p, quality::UnmatchedAction::OtherDrawable, None);
+            }
             continue;
         }
         let own: Vec<usize> = p.piece.map_or(Vec::new(), |piece| (0..level.len()).filter(|&k| names[k].1.contains(&piece)).collect());
         if own.is_empty() {
             report.unnamed += 1;
             let near = any.get_or_insert_with(|| Near::new((0..level.len()).collect(), &olds));
-            given[near.most(p.positions.iter())].push((pi, (0..p.indices.len() / 3).collect()));
+            let k = near.most(p.positions.iter());
+            given[k].push((pi, (0..p.indices.len() / 3).collect()));
+            if diagnostics {
+                let action = if p.piece.is_some() { quality::UnmatchedAction::MissingMaterialAtLevel } else { quality::UnmatchedAction::UnnamedMaterial };
+                report.unmatched(lod, p, action, Some(level[k]));
+            }
             continue;
         }
         let near = by_piece.entry(p.piece.unwrap()).or_insert_with(|| Near::new(own, &olds));
@@ -1740,6 +1781,10 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
                     report.triangles += piece.idx.len() / 3;
                     report.meshlets += meshlets;
                     report.far += piece.pos.iter().filter(|q| !near_any(q)).count();
+                    if diagnostics {
+                        let before = Some(quality::measure(&olds[own].pos, &olds[own].idx));
+                        report.mesh_quality.push(quality_row(&l, lod, level[k], &names[k].1, before, d, virt));
+                    }
                 }
                 Err(why) => report.refused.push(format!("shader{shader}: {why}")),
             }
@@ -1759,12 +1804,16 @@ pub(crate) fn replace_prims(d: &mut Vec<u8>, virt: usize, prims: &[Prim], lod: u
             continue;
         }
         let m = gathered(prims, &given[k]);
+        let before = diagnostics.then(|| mesh_quality(d, virt, l.buffers[bi].g)).flatten();
         match write_mesh(d, virt, &mut l, bi, &m) {
             Ok(meshlets) => {
                 report.replaced += 1;
                 report.vertices += m.pos.len();
                 report.triangles += m.idx.len() / 3;
                 report.meshlets += meshlets;
+                if diagnostics {
+                    report.mesh_quality.push(quality_row(&l, lod, bi, &names[k].1, before, d, virt));
+                }
             }
             Err(why) => report.refused.push(match names[k].1.first() {
                 Some((drawable, shader)) => format!("drawable{drawable}_shader{shader}: {why}"),
@@ -1883,6 +1932,69 @@ pub fn names_pieces(glb: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_reports_native_topology_and_unmatched_primitives() {
+        let (virt, geometry, vb, object, meshlets, decl) = (0x800, 0x120, 0x1a0, 0x210, 0x240, 0x300);
+        let mut stock = vec![0u8; virt + 0x600];
+        let write = |d: &mut [u8], at, bytes: &[u8]| d[at..at + bytes.len()].copy_from_slice(bytes);
+        // One drawable with one model, one geometry, and one writable normal stream.
+        for (at, offset) in [(0x50, 0x90), (0x90, 0xa0), (0xa0, 0xb0), (0xb8, 0xf0), (0xf0, geometry), (geometry + 8, vb),
+            (geometry + 0x40, object), (object, meshlets), (vb + 0x40, decl)] {
+            write(&mut stock, at, &(0x5000_0000 + offset as u64).to_le_bytes());
+        }
+        for at in [0x98, 0xe6] {
+            write(&mut stock, at, &1u16.to_le_bytes());
+        }
+        for at in [vb + 0xc, meshlets + 0xc] {
+            write(&mut stock, at, &4u16.to_le_bytes());
+        }
+        for (at, offset) in [(vb + 0x18, 0), (meshlets + 0x18, 0x300)] {
+            write(&mut stock, at, &(0x6000_0000u64 + offset).to_le_bytes());
+        }
+        for at in [vb + 8, meshlets + 8] {
+            write(&mut stock, at, &192u32.to_le_bytes());
+        }
+        write(&mut stock, decl, &128u32.to_le_bytes());
+        write(&mut stock, decl + 16, &152u32.to_le_bytes());
+        stock[decl + 0xd0] = 8;
+        stock[decl + 0xd4] = 4;
+        stock[decl + 0x104] = 0x10;
+        stock[decl + 0x108] = 0x29;
+        write(&mut stock, virt + 0x6c, &2u32.to_le_bytes());
+        let a = [[0.,0.,0.], [1.,0.,0.], [0.,1.,0.]];
+        let b = [[1.,0.,0.], [1.,1.,0.], [0.,1.,0.]];
+        let c = [[2.,0.,0.], [3.,0.,0.], [2.,1.,0.]];
+        let seed = mesh_store::Mesh { pos: a.to_vec(), idx: vec![0,1,2], follows: None,
+            streams: vec![mesh_store::Stream { slot: 4, size: 4, format: 0x29, data: vec![0; 12] }] };
+        mesh_store::write(&mut stock, virt, geometry, &seed).unwrap();
+        assert_eq!(mesh_store::read(&stock, virt, geometry).unwrap().idx.len(), 3);
+
+        let prim = |number, material: &str, points: [[f32; 3]; 3]| Prim {
+            from: (0, number), material: Some(material.into()), piece: piece_named(material), mesh: None, material_index: None,
+            colour: None, positions: points.to_vec(), normals: None, uvs: None, indices: vec![0,1,2], uvs_at: None,
+        };
+        let input = [prim(0, "drawable0_shader0", a), prim(1, "drawable0_shader2", b),
+            prim(2, "drawable1_shader0", a), prim(3, "paint", c)];
+        let mut plain = stock.clone();
+        replace_prims(&mut plain, virt, &input, 0, false).unwrap();
+        let result = replace_prims_inner(&mut stock, virt, &input, 0, false, true).unwrap();
+        assert_eq!(stock, plain, "the report must not affect native writeout");
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(json["replaced"], 1, "{json}");
+        let row = &json["meshQuality"][0];
+        assert_eq!(row["geometry"], 0);
+        assert_eq!(row["before"]["triangles"], 1);
+        assert_eq!(row["before"]["boundaryEdges"], 3);
+        assert_eq!(row["after"]["triangles"], 3);
+        assert_eq!(row["after"]["boundaryEdges"], 7);
+        assert_eq!(json["unmatchedPrimitives"][0]["action"], "missingMaterialAtLevel");
+        assert_eq!(json["unmatchedPrimitives"][0]["targetGeometry"], 0);
+        assert_eq!(json["unmatchedPrimitives"][1]["action"], "otherDrawable");
+        assert!(json["unmatchedPrimitives"][1]["targetGeometry"].is_null());
+        assert_eq!(json["unmatchedPrimitives"][2]["action"], "unnamedMaterial");
+        assert_eq!(json["unmatchedPrimitives"][2]["primitive"], 3);
+    }
 
     #[test]
     fn a_picture_is_put_on_as_its_material_says() {
