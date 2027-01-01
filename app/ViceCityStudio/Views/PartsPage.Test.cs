@@ -169,6 +169,7 @@ public sealed partial class PartsPage
                 {
                     case "on": SetPieces(true); break;
                     case "finer": FinerCheck.IsChecked = FinerCheck.IsChecked != true; Finer_Click(this, null!); break;
+                    case "faces": FacesCheck.IsChecked = FacesCheck.IsChecked != true; Finer_Click(this, null!); break;
                     case "own": await CutAsync(keep: true); break;
                     case "remove": await CutAsync(keep: false); break;
                     case "inside": Inside_Click(this, null!); break;
@@ -192,6 +193,7 @@ public sealed partial class PartsPage
                 return $"{PieceTitle.Text} | {PieceDetail.Text.Replace("\n", " ")} | {PiecePanel.Visibility} | mode {_pieces} | selected {string.Join(", ", Selected.Select(p => p.Label))} | {_project!.Parts.Count(p => !p.IsStock)} own parts, "
                     + $"{_project.Parts.Where(p => !p.IsStock).Sum(p => ShapeOf(p)?.Triangles ?? 0)} triangles";
             }
+            case "glow": return await TestGlowAsync(a);
             case "undo": Undo_Click(this, null!); return State();
             case "redo": Redo_Click(this, null!); return State();
             case "box":
@@ -247,6 +249,9 @@ public sealed partial class PartsPage
                 await Task.Delay(1500);
                 if (ShellPage.Current.TestPage.GetType().Name != a[1]) throw new InvalidOperationException("Navigation did not complete.");
                 break;
+            case "neon":   // neon | <what> | <with what>: NeonPanel.TestAsync
+                if (NeonPanel.Current == null) { ShellPage.Current.ShowNeon(true); await Task.Delay(800); }
+                return await NeonPanel.Current!.TestAsync(a);
             case "nav": return await ShellPage.Current.TestNavigateAsync(a[1]);
             // the busy texts shown since the last time: `said`, or `said|TEXT` for only those holding TEXT
             case "said":

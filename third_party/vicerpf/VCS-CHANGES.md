@@ -58,7 +58,7 @@ An archive that is a file of its own is rebuilt with 1 MiB of room after its TOC
 
 `mod addon` gives the new vehicle's skeletons numbers of their own (`own_skeletons` in `src/model.rs`), and refuses a name of which a record's hash is in the game's list of all vehicles already (`same_records` in `src/pso/items.rs`).
 
-An install, uninstall or redeploy stops before it builds anything when a running game has one of the archives open. See `in_the_way` in `src/mods.rs`.
+An install, uninstall or redeploy stops before it builds anything when a running game has one of the archives open, or Vice City Studio's loader in it its log: the loader shares the archives for deleting. An archive is built again when the game's own file it is of has another length or time (`game_archives` in mods.json). See `in_the_way` and `archive_inputs` in `src/mods.rs`.
 
 An install puts the true count of vertices into a mod's models (`recount` in `src/model.rs`): files Vice City Studio wrote up to 0.7.0 have the old mesh's, and the game's light went black around them.
 

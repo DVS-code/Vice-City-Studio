@@ -4,6 +4,7 @@ using GTA6TechStudio.Models;
 using GTA6TechStudio.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.Storage.Pickers;
@@ -382,11 +383,35 @@ public sealed partial class SetupPage : Page
         Save();
     }
 
-    private void ProjectsFolderBox_TextChanged(object sender, TextChangedEventArgs e)
+    private async void ProjectsFolderBox_LostFocus(object sender, RoutedEventArgs e) => await ProjectsFolderAsync();
+
+    private async void ProjectsFolderBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_loading || string.IsNullOrWhiteSpace(ProjectsFolderBox.Text)) return;
-        App.Settings.ProjectsFolder = ProjectsFolderBox.Text.Trim().Trim('"');
-        Save();
+        if (e.Key == Windows.System.VirtualKey.Enter) await ProjectsFolderAsync();
+    }
+
+    /// <summary>Goes over to another folder of mods, once its name is whole: what is open is saved into the old one, and read from the new one.</summary>
+    private async Task ProjectsFolderAsync()
+    {
+        var to = ProjectsFolderBox.Text.Trim().Trim('"');
+        if (_loading || to == App.Settings.ProjectsFolder) return;
+        var was = App.Settings.ProjectsFolder;
+        try
+        {
+            if (!Path.IsPathFullyQualified(to)) throw new ToolException("Choose a whole path, such as D:\\Mods.");
+            if (EditMod.EditorsOpen) await EditMod.SaveAllAsync();
+            App.Settings.ProjectsFolder = to;
+            await EditMod.ReloadAsync();
+            Save();
+            EditMod.Raise();
+        }
+        catch (Exception ex)
+        {
+            App.Settings.ProjectsFolder = was;
+            ProjectsFolderBox.Text = was;
+            App.Log($"projects folder {to}: {ex.Message}");
+            await App.ShowMessageAsync("The folder was not changed", ex.Message);
+        }
     }
 
     private async void BrowseWork_Click(object sender, RoutedEventArgs e)
@@ -398,7 +423,9 @@ public sealed partial class SetupPage : Page
     private async void BrowseProjects_Click(object sender, RoutedEventArgs e)
     {
         var folder = await PickFolderAsync();
-        if (folder != null) ProjectsFolderBox.Text = folder;
+        if (folder == null) return;
+        ProjectsFolderBox.Text = folder;
+        await ProjectsFolderAsync();
     }
 
     public static async Task<string?> PickFolderAsync()
@@ -406,7 +433,7 @@ public sealed partial class SetupPage : Page
         var picker = new FolderPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        var folder = await picker.PickSingleFolderAsync();
+        var folder = await picker.AskFolderAsync();
         return folder?.Path;
     }
 }

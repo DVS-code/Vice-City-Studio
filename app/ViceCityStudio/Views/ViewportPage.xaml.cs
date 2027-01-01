@@ -341,7 +341,7 @@ public sealed partial class ViewportPage : Page
         picker.FileTypeFilter.Add(".glb");
         picker.FileTypeFilter.Add(".gltf");
         picker.FileTypeFilter.Add(".zip");
-        var file = await picker.PickSingleFileAsync();
+        var file = await picker.AskFileAsync();
         if (file != null) await LoadAsync(file.Path, file.Name);
     }
 
@@ -352,7 +352,7 @@ public sealed partial class ViewportPage : Page
         var picker = new FileSavePicker { SuggestedFileName = Sanitize(model.Title) };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
-        var file = await picker.PickSaveFileAsync();
+        var file = await picker.AskFileAsync();
         if (file == null) return;
         try
         {

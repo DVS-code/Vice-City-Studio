@@ -153,7 +153,11 @@ public sealed partial class ModManagerPage : Page
         // installing checks the mod too, and changes nothing when it doesn't pass
         SetBusy(true, "Installing (rebuilding archives)…");
         string? error;
-        try { error = await ModInstaller.InstallAsync(folder, Log); }
+        try
+        {
+            error = CarWheels.SameFolder(folder, EditMod.Folder) ? await EditMod.SaveAllAsync() : null;
+            error ??= await ModInstaller.InstallAsync(folder, Log);
+        }
         catch (Exception ex) { App.Log($"install {folder}: {ex}"); error = ex.Message; }
         if (error != null) Log(error);
         await RefreshAsync();

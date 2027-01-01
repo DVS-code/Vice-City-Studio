@@ -172,7 +172,7 @@ public sealed class ShareDialog : ContentDialog
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var type in new[] { ".png", ".jpg", ".jpeg", ".webp" }) picker.FileTypeFilter.Add(type);
-        if (await picker.PickSingleFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         if (new FileInfo(file.Path).Length > 12 << 20) { _pictureName.Text = "Up to 12 MB."; _picture = null; return; }
         _picture = file.Path;
         _pictureName.Text = file.Name;

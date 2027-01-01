@@ -380,6 +380,10 @@ public static class Vicerpf
             var package = Path.Combine(S.ModsFolder, "vicerpf", "packages", name);
             if (!Directory.Exists(package)) return false;
             if (!DeployedFilesPresent(state)) return false;
+            // the game's own archives were repaired or changed since: what was built on them doesn't fit any more
+            foreach (var (rel, stamp) in state["game_archives"]?.AsObject() ?? new JsonObject())
+                if (new FileInfo(Path.Combine(S.GameFolder, rel.Replace('/', Path.DirectorySeparatorChar))) is var own
+                    && (!own.Exists || stamp?.GetValue<string>() != $"{own.Length}:{(own.LastWriteTimeUtc - DateTime.UnixEpoch).Ticks * 100}")) return false;
             foreach (var file in manifest!["files"]?.AsArray().Select(x => x?.GetValue<string>()).Where(x => x != null) ?? Enumerable.Empty<string>())
             {
                 var from = Path.Combine(source, file!);

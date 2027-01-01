@@ -208,7 +208,7 @@ public sealed class StickerProject
         try { return File.Exists(file) ? JsonSerializer.Deserialize<StickerProject>(File.ReadAllText(file), Json) ?? new() : new(); }
         catch (JsonException ex)
         {
-            App.Log($"stickers: {file}: {ex.Message}");
+            ProjectFile.Damaged(file, ex);
             return new();
         }
     }
@@ -276,7 +276,7 @@ public sealed class StickerProject
         var file = FileIn(folder);
         if (Stickers.Count == 0 && Offered.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Json));
+        await ProjectFile.WriteAsync(file, JsonSerializer.Serialize(this, Json));
     }
 
     /// <summary>The stickers in the place of those <paramref name="common"/> had; what other editors changed in it stays.</summary>

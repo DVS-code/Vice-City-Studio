@@ -374,6 +374,7 @@ fn read_gltf(path: &Path) -> Result<Source> {
     // a picture that is gone, or in a form nobody here reads, leaves only the plain colour of what it was on
     let all = || -> gltf::Result<_> {
         let gltf::Gltf { document, blob } = gltf::Gltf::from_reader(BufReader::new(std::fs::File::open(path).map_err(gltf::Error::Io)?))?;
+        crate::gltf_files::check(&document).map_err(|e| gltf::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())))?;
         let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
         let images: Vec<Option<gltf::image::Data>> = document.images().map(|i| gltf::image::Data::from_source(i.source(), path.parent(), &buffers).ok()).collect();
         Ok((document, buffers, images))

@@ -7,7 +7,7 @@ Then pick a tool on the left. The round **?** beside a page's title opens its do
 
 ## How a mod is made
 
-Every editor works the same way: change something, give the mod a name, press **Save**, then **Install in game**. Start the game to see it.
+Every editor works the same way: change something, give the mod a name, press **Save**, then **Install in game**. Start the game to see it. **Install in game** also saves what you have open in the other editors, a car in the Part Editor included.
 
 - A mod is a folder in your **Mod projects folder**, which you choose in Game Setup. It holds only what you changed.
 - The game's own files are never changed. Removing a mod in the **Mod Manager** puts everything back.

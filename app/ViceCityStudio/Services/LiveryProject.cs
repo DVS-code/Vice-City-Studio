@@ -90,7 +90,7 @@ public sealed class LiveryProject
         }
         catch (JsonException ex)
         {
-            App.Log($"livery: {file}: {ex.Message}");
+            ProjectFile.Damaged(file, ex);
             return new() { Vehicle = vehicle, Look = look };
         }
     }
@@ -120,7 +120,7 @@ public sealed class LiveryProject
         var kept = layers.Select(l => Path.GetFileNameWithoutExtension(l.File)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var old in Directory.EnumerateFiles(assets))
             if (!kept.Contains(Path.GetFileNameWithoutExtension(old)) && !InUseByOther(folder, old)) File.Delete(old);
-        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Options));
+        await ProjectFile.WriteAsync(file, JsonSerializer.Serialize(this, Options));
     }
 
     /// <summary>Whether another livery in the mod uses this picture.</summary>

@@ -1119,7 +1119,7 @@ public sealed partial class MapPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in Blender.Files.Prepend(".obj").Prepend(".glb")) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         AddFlyout.Hide();
         Say($"Adding {file.Name}…");
         await Try(AddFileAsync(file.Path));

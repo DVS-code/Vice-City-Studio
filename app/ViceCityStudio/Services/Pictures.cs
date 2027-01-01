@@ -90,6 +90,6 @@ public static class Pictures
         var picker = new Windows.Storage.Pickers.FileOpenPicker { ViewMode = Windows.Storage.Pickers.PickerViewMode.Thumbnail };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in Types) picker.FileTypeFilter.Add(t);
-        return (await picker.PickSingleFileAsync())?.Path;
+        return (await picker.AskFileAsync())?.Path;
     }
 }

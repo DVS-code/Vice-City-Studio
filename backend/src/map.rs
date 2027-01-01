@@ -983,7 +983,7 @@ fn on_palette(prims: &mut [Prim], of: &[Option<usize>], doc: &gltf::Document) {
 /// as a cut-out (that cuts away at least 0.5% of it, and the material isn't opaque), and its meshes. `solid`: how many pieces
 /// its collision takes.
 fn built(glb_path: &Path, solid: usize) -> Result<Built> {
-    let (doc, _, images) = gltf::import(glb_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb_path.display()))?;
+    let (doc, _, images) = crate::gltf_files::import(glb_path).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb_path.display()))?;
     let theirs = look::json(&std::fs::read(glb_path)?)?;
     let mut by: BTreeMap<Option<usize>, Vec<Prim>> = BTreeMap::new();
     for p in crate::geometry_edit::read_glb(&std::fs::read(glb_path)?)? {
@@ -1026,6 +1026,21 @@ fn built(glb_path: &Path, solid: usize) -> Result<Built> {
 /// The pieces of an own model: first the one that carries its collision and draws nothing, then those that show (see
 /// [`built`]), each with how many triangles it has. Also what doesn't come along: `left` of its `materials`, for want of
 /// room, and the names of those whose picture is `stretched`.
+/// The boxes an own model is solid in, as the view has them (Y up); None: all of its box is.
+pub fn solid_boxes(glb: &Path, solid: Solid) -> Result<Option<Vec<solid::Box3>>> {
+    Ok(match solid {
+        Solid::None => Some(Vec::new()),
+        Solid::Box => None,
+        Solid::Boxes => Some(solid::boxes(&crate::geometry_edit::read_glb(&std::fs::read(glb)?)?, MOST_BOXES).iter().map(turned).collect()),
+    })
+}
+
+/// A box of the game's axes in the view's.
+fn turned((lo, hi): &solid::Box3) -> solid::Box3 {
+    let (a, b) = (crate::car_convert::to_gltf(*lo), crate::car_convert::to_gltf(*hi));
+    (std::array::from_fn(|k| a[k].min(b[k])), std::array::from_fn(|k| a[k].max(b[k])))
+}
+
 pub fn own_pieces(glb_path: &Path, solid: Solid) -> Result<Value> {
     let boxes = match solid {
         Solid::Boxes => solid::boxes(&crate::geometry_edit::read_glb(&std::fs::read(glb_path)?)?, MOST_BOXES),
@@ -1174,7 +1189,7 @@ fn view_glb(glb: &[u8], beside: &Path, shown: &[Shown]) -> Result<Vec<u8>> {
                 blob.get(from..from + v["byteLength"].as_u64()? as usize).map(<[u8]>::to_vec)
             });
             // one that isn't there is drawn in its plain colour
-            let bytes = if used.contains(&(i as u64)) { inside.or_else(|| std::fs::read(beside.join(image["uri"].as_str()?)).ok()) } else { None };
+            let bytes = if used.contains(&(i as u64)) { inside.or_else(|| std::fs::read(crate::gltf_files::beside(beside, image["uri"].as_str()?)?).ok()) } else { None };
             bytes.map_or(json!({}), |b| json!({ "bufferView": put(&b) }))
         })
         .collect();
@@ -1238,7 +1253,7 @@ fn srgb(v: f32) -> u8 {
 /// plain white): the model then keeps the carrier's look. Its alpha is kept for a cut-out, else made solid.
 /// With `joined` (see [`alike`]) of a material without a picture: the palette of all those.
 fn write_picture(glb: &Path, t: &Picture, piece: Option<(Option<usize>, bool)>, alpha: bool) -> Result<bool> {
-    let (doc, _, images) = gltf::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
+    let (doc, _, images) = crate::gltf_files::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
     let material = piece.map(|p| p.0);
     if let Some((m, true)) = piece {
         let of = alike(&doc, m);

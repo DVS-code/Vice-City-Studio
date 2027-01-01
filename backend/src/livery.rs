@@ -375,7 +375,7 @@ fn surfaces(g: &gltf::Gltf, prim: &gltf::Primitive, buffers: &[gltf::buffer::Dat
 
 fn solids(glb: &Path) -> Result<Vec<Solid>> {
     use crate::car_convert::to_game;
-    let g = gltf::Gltf::open(glb).with_context(|| format!("reading {}", glb.display()))?;
+    let g = crate::gltf_files::open(glb).with_context(|| format!("reading {}", glb.display()))?;
     let buffers = gltf::import_buffers(&g.document, glb.parent(), g.blob.clone()).context("the car's buffers")?;
     let mut pictures: HashMap<usize, Option<std::sync::Arc<image::RgbaImage>>> = HashMap::new();
     let mut out = Vec::new();

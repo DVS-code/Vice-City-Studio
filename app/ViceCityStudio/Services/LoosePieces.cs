@@ -18,7 +18,8 @@ public sealed class LoosePieces
     public int Count => Boxes.Count;
 
     /// <param name="finer">only what shares its points hangs together: pieces end at sharp edges too</param>
-    public LoosePieces(IReadOnlyList<ViewMesh> meshes, bool finer)
+    /// <param name="single">each triangle is a piece</param>
+    public LoosePieces(IReadOnlyList<ViewMesh> meshes, bool finer, bool single = false)
     {
         _of = new int[meshes.Count][];
         var boxes = new List<(Vector3 Min, Vector3 Max)>();
@@ -45,7 +46,7 @@ public sealed class LoosePieces
             var of = _of[m] = new int[idx.Count / 3];
             for (int t = 0; t < of.Length; t++)
             {
-                int top = Top(idx[3 * t]);
+                int top = single ? t : Top(idx[3 * t]);
                 if (!number.TryGetValue(top, out var n))
                 {
                     number[top] = n = boxes.Count;

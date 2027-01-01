@@ -139,9 +139,13 @@ public static class Library
 
     public static void Note(string list, long id, Here here)
     {
-        var all = Read(list);
-        all[id] = here;
         Directory.CreateDirectory(Path.GetDirectoryName(list)!);
-        File.WriteAllText(list, JsonSerializer.Serialize(all));
+        Dictionary<long, Here> all = new();
+        // one that is held by another program is an error here, not an empty list to write over it
+        if (File.Exists(list))
+            try { all = JsonSerializer.Deserialize<Dictionary<long, Here>>(File.ReadAllText(list)) ?? new(); }
+            catch (JsonException ex) { ProjectFile.Damaged(list, ex); }
+        all[id] = here;
+        ProjectFile.Write(list, JsonSerializer.Serialize(all));
     }
 }

@@ -531,7 +531,7 @@ public sealed partial class SaveEditorPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add(".zip");
-        return (await picker.PickSingleFileAsync())?.Path;
+        return (await picker.AskFileAsync())?.Path;
     }
 
     private static async Task<string?> PickFolderAsync()
@@ -539,6 +539,6 @@ public sealed partial class SaveEditorPage : Page
         var picker = new FolderPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        return (await picker.PickSingleFolderAsync())?.Path;
+        return (await picker.AskFolderAsync())?.Path;
     }
 }

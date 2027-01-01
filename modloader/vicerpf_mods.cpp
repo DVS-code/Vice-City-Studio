@@ -38,7 +38,7 @@
 #include "scripts.h"
 #include "small.h"
 
-#define VCS_LOADER_VERSION L"6"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped, 4 reads without waiting, 5 serves small files (small.cpp), 6 answers their reads through duplicated handles
+#define VCS_LOADER_VERSION L"7"  // of this loader, for its log: 2 finds the title by its contents and runs scripts, 3 installs at once when it is mapped, 4 reads without waiting, 5 serves small files (small.cpp), 6 answers their reads through duplicated handles, 7 also through one that took the place of its source
 
 namespace {
 

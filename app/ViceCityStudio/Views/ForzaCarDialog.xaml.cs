@@ -70,7 +70,7 @@ public sealed partial class ForzaCarDialog : ContentDialog
         var picker = new FolderPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        if (await picker.PickSingleFolderAsync() is not { } picked) return;
+        if (await picker.AskFolderAsync() is not { } picked) return;
         if (Forza.CarsFolder(picked.Path) is not { } cars)
         {
             Hint.Text = _cars.Count == 0 ? "There are no cars in that folder." : "";

@@ -111,10 +111,11 @@ public static partial class BlowOff
 
     internal static async Task<string> WhistleAsync(string name)
     {
-        var file = Path.Combine(Folder, "whistles", (Forza.HasModdedSounds ? "m-" : "v-") + name + ".wav");
+        // versions before 0.7.6 kept stock whistles as modded ones: theirs had other names
+        bool vanilla = name.StartsWith(Vanilla) || !Forza.HasModdedSounds;
+        var file = Path.Combine(Folder, "whistles", (vanilla ? "stock-" : "modded-") + (name.StartsWith(Vanilla) ? name[Vanilla.Length..] : name) + ".wav");
         if (File.Exists(file)) return file;
         if (Forza.FindCars() is not { } cars) throw new ToolException("The turbo has a whistle from Forza Horizon 6, which isn't on this PC. Choose the game's.");
-        bool vanilla = name.StartsWith(Vanilla) || !Forza.HasModdedSounds;
         var args = new[] { "turbo-forza", "--cars", cars, "--kind", name.StartsWith(Vanilla) ? name[Vanilla.Length..] : name, "--out", file }.Concat(EngineSounds.From(vanilla, false));
         ToolRunner.ParseJson(await ToolRunner.RunAsync(Vehicles.Core, args), "Reading Forza's turbo");
         return file;

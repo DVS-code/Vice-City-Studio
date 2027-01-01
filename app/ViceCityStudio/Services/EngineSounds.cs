@@ -228,7 +228,7 @@ public static class EngineSounds
         try { return JsonSerializer.Deserialize<Kept>(File.ReadAllText(FileOf(folder)), Outfits.Json); }
         catch (JsonException ex)
         {
-            App.Log($"{FileOf(folder)}: {ex.Message}");
+            ProjectFile.Damaged(FileOf(folder), ex);
             return null;
         }
     }

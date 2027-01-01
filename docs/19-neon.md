@@ -1,0 +1,75 @@
+# Neon, your AI helper
+
+Neon is a chat beside the tabs. Tell it what you want in your own words, and it does it in the app while you watch: it opens tabs, presses buttons and fills in values, with a frame around what it uses. It can also answer questions, look after files and find out what went wrong.
+
+Open it with **Neon, your AI helper** at the bottom of the menu.
+
+## Your key
+
+Neon runs on Claude, by Anthropic, and needs an API key of your own. Anthropic bills its use to you; it is not part of a Claude subscription's chat.
+
+1. Press **Get a key**, log in to Anthropic's console, add some credit and make a key. You can set a spending limit there.
+2. Paste it into Neon and press **Save key**.
+
+Your key is not shared. It is stored only on this PC, by Windows' Credential Manager, and sent only to Anthropic, with each message. It is never written into a log, a chat or a report. The key button at the bottom changes or forgets it.
+
+## What it costs
+
+The bottom of the chat shows about how much it has cost so far. You choose which Claude a new chat uses:
+
+- **Opus 5.6**: the best. In our tests about $0.05 for a question, and $0.20 to $0.25 for a job such as making a tuning mod or a livery.
+- **Sonnet 5.6**: half the price of Opus.
+- **Haiku 5.5**: the cheapest. Taking a bumper off a car and saving it cost half a cent in our test. Good for simple jobs.
+
+A chat keeps its model. Long chats cost more for each message, so start a new one for a new job.
+
+## Talking to it
+
+- "Make a new mod called FastComet and give the Comet S2 20 percent more top speed."
+- "Take the front bumper off this car and install it."
+- "Put the picture logo.png from my mods folder on both doors."
+- "Why does my mod not show up in the game?"
+- "Pack my three car mods into one .zip."
+
+**Enter** sends, **Shift + Enter** starts a new line, and **Stop** ends what it is doing. You can use the app yourself meanwhile, but better leave the tab it works in alone.
+
+Each chat is saved by itself. The clock button lists them; **+** starts a new one.
+
+Neon reads the [guides](https://vicecitymodz.com/guides) to learn how a tab works. It can't see the game, so look at the result there yourself.
+
+## What it asks you first
+
+A question appears in the corner, and nothing happens until you press **Allow**:
+
+- installing, uninstalling or deleting a mod, sharing one, and anything in **Game Setup**, **Plugins** or a save
+- downloading a file: you see its name, where it is from, its size and its whole address
+- removing a file, or writing over one
+- writing or moving anything outside your mod folders, and reading folders that aren't the app's or the game's
+
+It never writes into the game's own folder or Windows, never runs a program, and never fills in passwords. Downloads go into **Neon downloads**, beside your **Mod projects folder**.
+
+Neon can make mistakes. Read the question before you allow it, above all for downloads: only take files from people you trust.
+
+## Undo
+
+The arrow at the top puts the mods Neon's last job changed back to how they were **saved** before it. Two things to know:
+
+- What you hadn't saved yourself is lost.
+- A mod it installed stays installed as it was. Install the mod again, or uninstall it.
+
+Files it removed or wrote over are kept in `%LOCALAPPDATA%\Vice City Studio\neon\kept`. Delete that folder now and then if it gets big.
+
+## Report a problem
+
+Say "Open a report about this". Neon looks at the logs and writes down what happened. The app makes a .zip of that text, the app's log, the mod loader's log and the chat.
+
+1. Press **Show the .zip** and look inside.
+2. Press **Open the support channel** and drop the .zip into it on [Discord](https://discord.com/channels/1582252925399343116/1582268260613623828).
+
+Your key, your Windows user name, your PC's name, mail addresses and the folders of your user account are taken out first. Names you wrote yourself in the chat, and the names of your mods, stay in.
+
+## What is sent to Anthropic
+
+What you write, and what Neon looks at for it: the texts and controls of the open tab, pictures of it, and the files, folder names and logs it reads, which can hold your Windows user name. Nothing is sent while you don't ask it anything. The makers of Vice City Studio get none of it. For Opus 5.6, Anthropic keeps requests for 30 days. The chats themselves are saved on your PC only.
+
+Searching the web is done by Anthropic, and costs about a cent for each search.

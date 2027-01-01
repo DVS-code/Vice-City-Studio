@@ -66,7 +66,7 @@ public sealed class TuneProject
         }
         catch (JsonException ex)
         {
-            App.Log($"tuning: {file}: {ex.Message}");
+            ProjectFile.Damaged(file, ex);
             return new() { Vehicle = vehicle };
         }
     }
@@ -75,7 +75,7 @@ public sealed class TuneProject
     {
         var file = Path.Combine(folder, "tuning", $"{Vehicle}.json");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(this, Json));
+        await ProjectFile.WriteAsync(file, JsonSerializer.Serialize(this, Json));
     }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };

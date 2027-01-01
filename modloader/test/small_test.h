@@ -147,6 +147,13 @@ inline std::string check(const std::wstring& path, const Small& s) {
     DuplicateHandle(GetCurrentProcess(), ro, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
     CloseHandle(ro);
     events(dup, "reads of a duplicated handle");
+    // the source closed with it: the new handle may have the same number
+    for (int i = 0; i < 3; i++) {
+        HANDLE moved = nullptr;
+        expect("DUPLICATE_CLOSE_SOURCE", DuplicateHandle(GetCurrentProcess(), dup, GetCurrentProcess(), &moved, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE));
+        dup = moved;
+        events(dup, "reads of a handle that took its source's place");
+    }
     CloseHandle(dup);
     for (auto& p : spots) {
         Done d{};

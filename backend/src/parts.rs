@@ -1118,7 +1118,7 @@ fn vents<'a>(reader: &Reader, game: &Path, main: &ModelPlan, options: impl Itera
 }
 
 /// The edits of one model, made in each of its detail models.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPlan {
     /// its entries, the most detailed first (`.../vitello_hi.zft`, `..._mid.zft`, `....zft`)
@@ -1130,6 +1130,9 @@ pub struct ModelPlan {
     /// lamps whose light goes elsewhere (the parts stay)
     #[serde(default)]
     pub lights: Vec<LightMove>,
+    /// the share of a lamp's colour its own glass shines in, by its bone; none: all of it
+    #[serde(default)]
+    pub tints: HashMap<String, [u8; 3]>,
 }
 
 /// Moves the place a lamp's light shines from: its bone.
@@ -1165,9 +1168,31 @@ pub struct Edit {
     pub add: Vec<Add>,
 }
 
+/// Faces of a part that shine with one of the car's lamps, in place of the finish they had.
+#[derive(Deserialize, Clone)]
+pub struct FaceEmission {
+    /// of this mesh of the part only, and these of its triangles; none: all
+    #[serde(default)]
+    mesh: Option<usize>,
+    #[serde(default)]
+    faces: Option<Vec<usize>>,
+    /// the bone of the lamp they go on and off with
+    circuit: String,
+    /// their share of the lamp's colour, 255 for all of it
+    tint: [u8; 3],
+}
+
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Add {
+    /// what of it shines, and with which lamps
+    #[serde(default)]
+    pub face_lights: Vec<FaceEmission>,
+    #[serde(skip)]
+    face_tint: Option<[u8; 3]>,
+    /// what was made to light up by hand: all of it or none
+    #[serde(skip)]
+    by_hand: bool,
     /// a model file or a game entry, and the pieces of that entry
     pub from: String,
     #[serde(default)]
@@ -1184,6 +1209,12 @@ pub struct Add {
     /// (none: the piece it replaces)
     #[serde(default)]
     pub look: Option<String>,
+    /// the lamp its glass lights up with, when that is not the one it hangs on
+    #[serde(default)]
+    pub emitter_bone: Option<String>,
+    /// glass that shines all over, with no points of light
+    #[serde(default)]
+    pub full_lens: bool,
     /// keeps the finish it has on its own vehicle (parts of game vehicles)
     #[serde(default)]
     pub own_look: bool,
@@ -1195,6 +1226,9 @@ pub struct Add {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct EntryDone {
+    /// how much of each lamp that shines all over found room
+    #[serde(skip)]
+    lens_triangles: BTreeMap<String, usize>,
     entry: String,
     out: PathBuf,
     moved: usize,
@@ -2005,7 +2039,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
         // eleven cars have their front plate on a small mount of its own (elegy_bumpf_00_platemount, comet7_platemount_f): it would stay
         // in the air where the game car's bumper was
         let plate = LightMove { bone: "plate_f".into(), matrix: None, off: true, size: None };
-        empty.push(ModelPlan { entries: there, details: false, edits: vec![Edit { remove: true, ..Default::default() }], lights: vec![plate] });
+        empty.push(ModelPlan { entries: there, details: false, edits: vec![Edit { remove: true, ..Default::default() }], lights: vec![plate], ..Default::default() });
     }
     let vents = plan.models.first().map_or_else(|| Ok(HashMap::new()), |main| vents(reader, game, main, plan.models[1..].iter().chain(&empty)))?;
     // the models don't share anything: all at once
@@ -2018,6 +2052,9 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
         if on_lid {
             first.lend_lid_lamp()?;
         }
+        // the farthest model has the damage cage, and its lamps go by it: all of the models the same
+        let held = m.entries.iter().map(|e| Model::open(reader, game, e)).find(|x| !matches!(x, Ok(x) if !held::has_list(x))).transpose()?;
+        let lamps = held.map_or_else(|| Ok(m.lights.clone()), |x| held::within(&x, &m.lights))?;
         let (near, glow) = (Near::of(&first, &m.edits)?, glow::plan(m, &sources, &first)?);
         drop(first);
         let done: Vec<Option<EntryDone>> = all.par_iter().enumerate().map(|(ei, entry)| -> Result<Option<EntryDone>> {
@@ -2025,7 +2062,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             if on_lid {
                 x.lend_lid_lamp()?;
             }
-            let mut lights: Vec<LightMove> = m.lights.iter().chain(vents.get(entry).into_iter().flatten()).cloned().collect();
+            let mut lights: Vec<LightMove> = lamps.iter().chain(vents.get(entry).into_iter().flatten()).cloned().collect();
             if (plan.seats > 0.0 || plan.ahead != 0.0) && plan.models.first().is_some_and(|f| std::ptr::eq(f, m)) {
                 // the game sits people on these, and gives them these to hold and step on
                 let by = |down: f32, ahead: f32| vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -down, -ahead, 1.0];
@@ -2039,6 +2076,8 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
             let mut r = EntryDone { entry: entry.clone(), points: glow.as_ref().map(|g| g.points.clone()).unwrap_or_default(), ..Default::default() };
             let emitter = if glow.is_some() { Some(glow::material(&mut x, reader, game).with_context(|| entry.to_owned())?) } else { None };
             let mut emitters: Vec<(usize, usize)> = Vec::new();
+            // what shines on each bone, before
+            let mut shone: HashMap<u16, f32> = HashMap::new();
             let mut meshes: HashMap<usize, Mesh> = HashMap::new();
             let mut changed: HashSet<usize> = HashSet::new();
             let mut stickers: HashMap<usize, (usize, usize)> = HashMap::new();
@@ -2055,6 +2094,7 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                         e.insert(x.mesh(b)?);
                     }
                 }
+                geoms.iter().filter(|g| [glow::BULB, glow::EMITTER].contains(&g.1)).for_each(|g| glow::area_of(&meshes[&g.0], &mut shone));
                 let all: usize = geoms.iter().map(|g| meshes[&g.0].idx.len() / 3).sum();
                 // without the wheels
                 let body: usize = geoms.iter().map(|g| &meshes[&g.0]).filter(|m| m.follows.is_none()).map(|m| m.idx.len() / 3).sum();
@@ -2072,7 +2112,13 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 work.wanted = known.iter().flat_map(|k| &k.looks).filter_map(|l| l.0.map(|l| l.geometry)).collect();
                 // an empty mesh for what shines in the new lamps; without one they are glass all through
                 let bulbs = glow.as_ref().map(|w| &w.bulbs);
-                let glow = glow.as_ref().and_then(|w| Some((w, glow::spare(&work, &known)?)));
+                let require_sheet = work.nearest && glow.as_ref().is_some_and(|g| g.lit.iter().any(|(a, _)| a.full_lens));
+                let wanted = glow.as_ref();
+                let glow = wanted.and_then(|w| Some((w, glow::spare(&work, &known, &glow::lit_bones(&x, w))?)));
+                if glow.is_none() && !geoms.is_empty() && glow::measured(&x) && wanted.is_some_and(|w| !w.lit.is_empty()) {
+                    r.notes.push(format!("level {level}: no free mesh for what lights up, so its lamps stay dark there"));
+                }
+                ensure!(!require_sheet || glow.is_some(), "{entry} has no free mesh for what lights up. Take the lights off the parts or choose another game car.");
                 let lit: Vec<(usize, u32)> = geoms.iter().map(|&g| if glow.as_ref().is_some_and(|w| w.1 == g.0) { (g.0, glow::EMITTER) } else { g }).collect();
                 if let Some((_, spare)) = glow {
                     emitters.push((level, spare));
@@ -2114,8 +2160,17 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                     }
                     work.ready = false;
                     for (w, spare) in glow.iter() {
+                        r.lens_triangles.clear();
                         for (a, parts) in &w.lit {
+                            let start = work.meshes[spare].idx.len();
                             work.add(&Edit::default(), a, Some(Look { geometry: *spare, vertex: 0, surface: None }), (None, 0), parts, None, 0, &mut r).with_context(|| entry.to_owned())?;
+                            if work.nearest && a.by_hand {
+                                ensure!(work.meshes[spare].idx.len() - start == parts.iter().map(|p| p.idx.len()).sum::<usize>(), "There is no room for all that lights up with {} in {entry}.", a.bone.as_deref().unwrap_or_default());
+                            }
+                            if work.nearest && a.full_lens {
+                                let added = work.meshes[spare].idx.len().saturating_sub(start) / 3;
+                                *r.lens_triangles.entry(a.bone.clone().unwrap_or_default()).or_default() += added;
+                            }
                         }
                     }
                     // where the game's model has no bulbs, far away, the new one has none either
@@ -2132,10 +2187,15 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                     (work.ease, work.asked, work.short) = (work.ease * (0.95 * held).clamp(0.3, 0.9), 0, 0);
                 }
                 dressed.extend(work.dressed.iter().map(|(&g, &of)| (level, g, of)));
+                if require_sheet {
+                    ensure!(r.lens_triangles.values().any(|&n| n > 0), "There is no room for what lights up in {entry}.");
+                    r.notes.extend(r.lens_triangles.iter().filter(|l| *l.1 == 0).map(|l| format!("no room for what lights up with {}", l.0)));
+                }
                 if work.ease < 1.0 {
                     r.notes.push(format!("level {level}: made lighter to fit, {:.0} %", work.ease * 100.0));
                 }
             }
+            let shining: HashSet<usize> = (0..4).flat_map(|l| x.level(l)).filter(|g| [glow::BULB, glow::EMITTER].contains(&g.1)).map(|g| g.0).chain(emitters.iter().map(|e| e.1)).collect();
             for (level, b) in emitters {
                 glow::repoint(&mut x, level, b, emitter.as_ref().unwrap().0).with_context(|| entry.to_owned())?;
             }
@@ -2211,6 +2271,9 @@ pub fn build(reader: &Reader, game: &Path, plan: &Plan, out: &Path) -> Result<Va
                 }
             }
             r.held = held::follow(&mut x, &moved).with_context(|| entry.to_owned())?;
+            let mut shines: HashMap<u16, f32> = HashMap::new();
+            shining.iter().filter_map(|g| meshes.get(g)).for_each(|g| glow::area_of(g, &mut shines));
+            r.notes.extend(glow::set_areas(&mut x, &shone, &shines).into_iter().map(|b| format!("the game car has no measure of {b}")));
             x.place(&moved, &lights)?;
             x.dark(&lights).with_context(|| entry.to_owned())?;
             let l = ge::layout(&x.d, x.virt)?;
@@ -2343,7 +2406,10 @@ impl Level<'_> {
                 None => is_mine(b),
             };
             let glass = a.look.as_ref().is_some_and(|n| n.starts_with("wind"));
-            self.look(is).map(|l| if glass { self.pane(l, is) } else { l }).or_else(|| self.look(|_| true))
+            if glass {
+                return self.window(is).map(|l| self.pane(l, is)).or_else(|| self.look(|_| true));
+            }
+            self.look(is).or_else(|| self.look(|_| true))
         };
         let lens = |a: &Add| match (a.look.as_deref().and_then(lens_tint), a.bone.as_ref().or(e.bones.first())) {
             (Some(_), Some(n)) => self.lens_of(&x.numbers(std::slice::from_ref(n))),
@@ -2613,7 +2679,7 @@ impl Level<'_> {
                 .map(|g| Look { geometry: g.0, vertex: 0, surface: None });
             let look = own.unwrap_or(look);
             // as light as its share of the budget asks for, then into as many meshes as it takes
-            let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
+            let want = if self.nearest && a.by_hand { p.idx.len() / 3 } else { (budget * (p.idx.len() / 3) / total.max(1)).max(12) };
             let (pos, mut left) = lighten(p, want, usize::MAX, usize::MAX);
             // what was thinned keeps a shading that fits what is left of it
             let nrm = kept_normals(p, &pos, &left);
@@ -2752,7 +2818,8 @@ impl Level<'_> {
                     }
                     if shines {
                         m.set_uv(at, p.uv.as_ref().map_or_else(|| glow::spot(name.map_or("", |n| n)), |uv| uv[v]), 28..=28);
-                        for (slot, bytes) in [(24, [0xff; 4]), (25, [0xff, 0, 15, 15])] {
+                        let [red, green, blue] = a.face_tint.unwrap_or([255; 3]);
+                        for (slot, bytes) in [(24, [red, green, blue, 255]), (25, [0xff, 0, 15, 15])] {
                             if let Some(s) = m.streams.iter_mut().find(|s| s.slot == slot && s.size == 4) {
                                 s.data[4 * at..4 * at + 4].copy_from_slice(&bytes);
                             }
@@ -2842,7 +2909,7 @@ impl Level<'_> {
             let level = self.level;
             let m = self.meshes.get_mut(&g).unwrap();
             self.stickers.entry(g).or_insert((level, m.pos.len()));
-            let want = (budget * (p.idx.len() / 3) / total.max(1)).max(12);
+            let want = if self.nearest && a.by_hand { p.idx.len() / 3 } else { (budget * (p.idx.len() / 3) / total.max(1)).max(12) };
             self.asked += need;
             let room = free(m).min(60_000);
             let (pos, idx) = lighten(p, want, room, ms::MAX_TRIANGLES.saturating_sub(m.idx.len() / 3));
@@ -2915,8 +2982,18 @@ impl Level<'_> {
 
     /// The geometry with most triangles of the bones `is`, and a vertex there with the finish most of them have.
     fn look(&self, is: impl Fn(Option<u16>) -> bool) -> Option<Look> {
+        self.look_in(is, |_| true)
+    }
+
+    /// The finish of a window: its glass, not the seal or the trim around it, which can be more triangles (the '72 Tulip's windscreen:
+    /// a CT5-V on it had none, 2027-01-01).
+    fn window(&self, is: impl Fn(Option<u16>) -> bool) -> Option<Look> {
+        self.look_in(&is, |s| s == GLASS).or_else(|| self.look_in(|_| true, |s| s == GLASS)).or_else(|| self.look(&is))
+    }
+
+    fn look_in(&self, is: impl Fn(Option<u16>) -> bool, shader: impl Fn(u32) -> bool) -> Option<Look> {
         let mut best: Option<(usize, Look)> = None;
-        for (b, _) in self.geoms {
+        for (b, _) in self.geoms.iter().filter(|g| shader(g.1)) {
             let m = &self.meshes[b];
             let mut finishes: HashMap<[u8; 4], (usize, usize)> = HashMap::new();
             let mut n = 0;
@@ -4196,6 +4273,34 @@ mod tests {
                 None => println!("{h}: in none of the stores"),
             }
         }
+    }
+
+    /// The vehicles whose windows are more triangles of something else than of glass, in one of their levels: a new window there took
+    /// that for its finish. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn windows_that_are_mostly_trim() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let all = vehicle::list(&reader, &game).unwrap();
+        let mut found: Vec<String> = all.par_iter().filter_map(|v| {
+            let m = Model::open(&reader, &game, v.high.as_ref()?).ok()?;
+            let mut of: BTreeMap<String, BTreeMap<u32, usize>> = BTreeMap::new();
+            for (g, s) in m.level(0) {
+                let Ok(x) = m.mesh(g) else { continue };
+                for t in x.idx.chunks_exact(3) {
+                    let name = m.bone_name(x.triangle_bone(t));
+                    if name.starts_with("wind") {
+                        *of.entry(name.to_string()).or_default().entry(s).or_default() += 1;
+                    }
+                }
+            }
+            let bad: Vec<String> = of.iter().filter(|(_, n)| n.contains_key(&GLASS)).filter_map(|(b, n)| n.iter().max_by_key(|n| n.1).filter(|t| *t.0 != GLASS).map(|t| format!("{b} {:08x}", t.0))).collect();
+            (!bad.is_empty()).then(|| format!("{}: {}", v.name, bad.join(", ")))
+        }).collect();
+        found.sort();
+        found.iter().for_each(|f| println!("{f}"));
+        println!("{} of {}", found.len(), all.len());
     }
 
     /// The triangles on each bone of every vehicle's near model, as JSON into the file VCS_OUT (VCS_GAME, VCS_NAMES). Only looks.

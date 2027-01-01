@@ -148,7 +148,7 @@ pub fn decode(s: &Sample, setup: &[u8]) -> Result<Vec<f32>> {
     extra.extend_from_slice(setup);
     params.with_extra_data(extra.into_boxed_slice());
     let mut decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default()).context("no Vorbis decoder")?;
-    let mut out = Vec::with_capacity(s.length * s.channels);
+    let mut out = Vec::with_capacity(s.length.saturating_mul(s.channels).min(s.data.len().saturating_mul(64)));
     let mut p = 0;
     let mut ts = 0;
     while p + 2 <= s.data.len() {

@@ -153,6 +153,10 @@ checked on the files or with the tools; **[assumed]** means not checked.
   at the same stage. Its log: no failed read, the signature switch is already `30 D2 90` (larp AMD patches it itself), and the reads that a working start makes through its
   second handles (0x10 heads, 0x10000 blocks) never show. Guess: larp AMD opens the small file again in a way we don't know by name (file id, volume path) or reads through
   an I/O ring made before we load, and so gets the holes' zeros.
+- **A handle duplicated with `DUPLICATE_CLOSE_SOURCE` may get its source's number.** Loaders up to 6 then dropped the record of it, and reads gave the holes' zeros
+  **[offline, reproduced outside the game]**. Loader 7 moves the record over (harness). Not known whether a port does this.
+- The loader shares rebuilt archives for deleting, so an open archive doesn't show that the game runs. Its log does (`vicerpf_mods.log`, not shared for deleting, in every
+  version): `in_the_way` in mods.rs tries that. mods.json's `game_archives` has the length and time of the game's file under each archive **[offline, tests]**.
 - Loader 6 also writes the bytes when the signature switch is not as expected (so on larp AMD, unexplained), small reads that fail, and each of the first 2,000 reads at once.
 - MinHook stops every thread for each hook it turns on; the hooks are queued and turned on together, as the game may already run.
 - exFAT and FAT32 have no sparse files: whole archives there. `mod pack` and `mod live` always write whole ones.
@@ -191,6 +195,12 @@ checked on the files or with the tools; **[assumed]** means not checked.
   bare now, `surface` prefers a place outside for paint, and an engine is thinned to 50,000 triangles (`ENGINE`, forza.rs). To look at a built or stock model: test `what_is_in_the_cabins_meshes`.
 - **Lamps on doors [game, 2026-12-29].** The Thrax has `indicator_lm/rm` on its door mirrors; the ZR1's front side markers were hung there and swung out with the doors. `car_convert::beside`: a lamp on a door is only for a
   lamp of that door. Seen after: they stay on the bumper with the doors open, and aren't too bright at night.
+- **A model lists how much of each lamp shines (2027-01-01, [offline]).** `head = ptr(ptr(ptr(24)+24)+80)`; keys 0xdb82b1cc at +120 and 0xfae1878f at +152, counts at +136 and +168,
+  bones (u32) at +144+u32(+144), areas (f32, m²) at +176+u32(+176). In a `_hi` model it is the area of bulbs and emitters by bone (90% of 315 vehicles' lamps within 3%); in a `_mid` model about
+  twice that, the near model's counted in; the farthest has no list. Said to be what the game divides a lamp's light by, not checked in the game. `glow::set_areas` keeps the stock ratio.
+  Indicators also have the dim spot (`DIM`), a workaround from before: they may now be too dark.
+- Eight cars have one reversing lamp only (drafter, elegy, furia, mambagt, mesa, sandkingxt, transgressor, willard): a left lens sent there stayed dark (`PartProject.CircuitOf`).
+- `tulip_mid` has an empty mesh with 1-byte bones only; `glow::spare` takes one when every lit bone is below 256.
 - **Converted cars have no reversing lamps [game, 2026-12-29].** The ZR1 on the Thrax reversed at 20 m/s at night with nothing white lit: none of the 11 converted cars looked at has a part or a point of light on a `reversinglight` bone.
   Why (names in Forza's files, or how they are read) was not looked into. `glow::plan` lets indicators and brake lights shine through a neighbour's glass; reversing lamps would need the same.
 - **int3 at image+0x1330A44** (image `b99f876b74d4a77f`; the launcher says "Corrupted or truncated .rpf archive"): the game reads an archive in 64 KiB pieces and unpacking one failed
@@ -772,7 +782,7 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
   parents +0x40, count +0x6C. `<lamp>_glass` is a child of `<lamp>` at 0,0,0.
 - Lamp glass is shader 389206d1. Vertex stream 24's third byte is the kind of lamp (headlight/fog 04,
   tail/brake/reverse 05, front indicator 06, rear indicator 07, marker 08, else ff), stream 25's first byte the tint
-  (clear 02, amber 0a, red 0e); its last byte is unknown. UV (0.315, 0.425) of picture 70fdc96dc6b44b63 is a smooth spot.
+  (clear 02, amber 0a, red 0e), its last byte how strong that is (see Lamp glass, plates and paint kinds). UV (0.315, 0.425) of picture 70fdc96dc6b44b63 is a smooth spot.
   Some cars also have an emitter shader, 29648098.
 - The converter's finishes `lamp:red|amber|clear` put such glass on the donor's `*_glass` bones; `part-build`'s `lights`
   move the bones; `part-scene` lists them. Lights go to the median of their glass, so one high brake light doesn't
@@ -941,6 +951,14 @@ Compared with Jason (outfit 3ba7edf3) and Lucia (d67acc2d) in the game at 13:00,
 - **The game climbs to the first that rides and takes its cell without a look.** A bone outside the cage was written as 0x202 under one that doesn't ride: cell 0xFFFF,
   a read at image+0xC17787 (once +0xC17790) about 2 s after the car appears, in 4 of 6 starts **[game]**. Read in the image: 0x3D4F945 the climb, 0x47F2E90 the cell of a record, 0xC17450
   the reader. Now such a bone is 0x201/0x203 with the nearest cell, held by its wall, and what is on it rides: 6 of 6 starts clean, 72 cars, and plates still in place after the drop and three hits **[game]**.
+- **That holds only for bones a few cm outside.** Once the cage is in use the bone jumps to the wall. A CT5-V on the Tulip had its lamps 23 to 31 cm out (they are on `bumper_r`, whose piece of the cage ends further back),
+  and the owner's pictures show the strips that far off the car **[game]**. So since 0.7.6 what doesn't open may use the cells of the body's piece (`held::spot`), and a lamp still outside has its bone moved
+  to the wall while its glass stays (`held::within`): all lamps of that car are 0.000 off **[offline]**. Lamps in place after a drop in one run, but that run's hits left no dent and the old build wasn't run beside it. Exhausts
+  are still 4.5 cm out. Phantom-Supra and ReVIved-GTR were saved before this.
+- **Wheels have no left and right in the recipes**: field `A12D16C3` of a wheel size is 0 front, 1 middle, 2 rear, 3 all, in every `_common` table **[offline]**. Forza's NIS_FairladyZ_03 has its left
+  rear wheel 10.6 cm further in than the right one; the converter took the middle of the four wheels, so the body stood 2.7 cm to the left. Of 428 Forza cars read, 30 have an axle or both over 1.3 cm off the middle (RS7 both 6 cm). `wheels::even` evens them about the body's middle since 0.7.6.
+- **A window's finish comes from its glass** (`Level::window`): in 28 of 327 vehicles the windscreen's bone has more triangles of shader bd71bdbf (seal, trim) than of window glass fa9cc069 (test
+  `windows_that_are_mostly_trim`), and the new pane got that shader: not seen in the near model **[game]**. With the fix it is in fa9cc069 **[offline]**.
 - **The damage cage**: three lists of (address, u16 count, u16 room, u32): corners (12 bytes), one a cell, cells (32 bytes, eight u16 corners first, the first axis the slowest).
 - **The parts' matrices**: 64 bytes a part of the physics (groups at +0x20, 0x70 each; children at +0x28, 0x50 each), each its bone's place in the vehicle.
 - **Stream 33 of a vehicle's vertices** says what each follows when the car is dented: a bone (0x8000 | bone, its place there in 1/8192 m) or a cell. Moved or new vertices
@@ -1022,6 +1040,10 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - **The bulb of a headlight [game, 2026-12-27].** The emitter is plain white while the lamp is off, so a round of it behind clear glass was a white dot by day (converted cars up to 0.7.1).
   The game's cars have a third material there, 03b27476 (`BULB`, parts/glow.rs): on 251 of 252 cars (not `neon`), in the most detailed level of `_hi` and `_mid` only. `glow.rs` takes the
   donor's own, scaled to the room behind the glass, with all its streams (24, 25, 26, 28 to 31: `Piece.more`). The emitter is the way out only when no stock bulb is found.
+- **Lights by hand (0.7.6) [offline].** A plan's part can have `faceLights` (its faces become emitter on the lamp's bone), lamp glass `emitterBone` and
+  `fullLens`. Stream 24 of the emitter tints each vertex. A lamp has one colour and power for all on its bone, so the app gives it the peak of each channel of
+  its parts (`PartProject.Tunes`) and each part its share as the tint (`Share`; `tints` of the plan for the lamp's own glass). Ported from Lights-VCS 0.6.4, which reports
+  purple rear lights it couldn't explain in the game. UNVERIFIED in the game: the tint, and how bright it gets.
 - **An emitter that is off is black at night and hides what is behind it [game, 2026-12-27].** The brake light's copy of the tail light lay 1.5 mm in front of it: the
   GT3 RS had no tail lights until it braked. A round rear indicator was a black ball in the tail lights of the RX-7 and the SVJ. Lamps that share a glass now
   each have every second 4 mm line of it: brake and tail in level lines, the indicator in upright ones 12 cm wide (`bands`, parts/glow.rs).
@@ -1671,6 +1693,18 @@ All of this is **[offline]**: read from the files, no game run (no-launch rule f
   - `mod pack`, then `convert` back: identical to stock except the edited numbers (bogan torque, final drive and first
     gear, akane final drive; tu3).
   - Whether the game drives differently with them is **UNVERIFIED**. Game proof waits for the owner's run.
+
+### Neon, the AI helper (`Services/Neon`, `Views/NeonPanel`), 2027-01-01, all **[app]**
+
+- Claude's Messages API over plain HTTP (`NeonClient`, server-sent events), no SDK: one more package would have had to be downloaded. The key is in Windows' Credential Manager (`NeonKey`).
+- **A chat's history may only grow.** The API ties thinking blocks to all that was sent before them, so a chat file (`%LOCALAPPDATA%\Vice City Studio\neon\chats`) holds the system prompt and the tools it began with too: changing either in code only reaches new chats. Every `tool_use` needs its `tool_result`, also after Stop or a crash (`AnswerOpenCalls`).
+- The API shortens long chats itself (compaction, 150,000 tokens; 85,000 for Haiku, whose price goes up fivefold past 100,000). Haiku takes neither `fallbacks` nor `display: updates`.
+- Web search and fetch have `allowed_callers: direct`; without it they run code in a container whose id would have to be sent back each time.
+- `NeonScreen` walks the visual tree of the open tab and the popups over it; controls get numbers that stay. `AutoSuggestBox` is an `ItemsControl`: look for it first. Entries of a list that aren't drawn are only their row objects, so they are found by their short string properties.
+- What needs the user's yes is decided in code (`NeonScreen.MustAsk` by page and by words on the button, `NeonFiles`), not by Claude. A new button that does something grave has to have one of the words in `Grave`, or be added there. The question is a popup opened after any dialog, so it lies above it.
+- Going through `FileSavePicker.FileTypeChoices` hangs the app. Windows' file windows go through `FileWindows` (`AskFileAsync`, `AskFolderAsync`): use these in new pages instead of `Pick...Async`, or Neon is stuck in front of a window it can't see.
+- Debug builds: `VCS_NEON_KEYFILE` names a file with a key, `VCS_NEON_URL` another server; the test command is `neon | tool | <name> | <json>` (no cost) or `neon | say | <text>`.
+- Tried for real: a question, a tuning mod, a part removed and installed, a livery with a picture, a download, a report, Stop, reopening a chat, a file with planted orders (ignored and told). About $0.90 in all.
 
 ## Menus, scripts and buttons
 

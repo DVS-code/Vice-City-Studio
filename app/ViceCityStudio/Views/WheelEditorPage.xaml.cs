@@ -436,7 +436,7 @@ public sealed partial class WheelEditorPage : Page
         var picker = new Windows.Storage.Pickers.FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in new[] { ".glb", ".zip" }) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) await ImportAsync(file.Path);
+        if (await picker.AskFileAsync() is { } file) await ImportAsync(file.Path);
     }
 
     /// <summary>

@@ -786,7 +786,11 @@ impl Kit {
         let path = self.path_to(&all, id, was, &mut Vec::new()).with_context(|| format!("outfit {id:08x} doesn't wear {was:08x}"))?;
         let mut holder = id;
         for set in path {
-            let copy = own_id(id, set);
+            // the set's copy, unless that number is another set's: a copy still has links of what it was made of
+            let links = &all[&set].links;
+            let of_it = |c: &u32| all.get(c).is_none_or(|o| links.is_empty() || o.links.iter().any(|l| links.iter().any(|m| m.0 == l.0)));
+            let first = own_id(id, set);
+            let copy = if first == set { set } else { (0..256).map(|n| next_id(first, n)).find(of_it).context("the outfit has no number left for a copy")? };
             if set != copy && !all.contains_key(&copy) {
                 let from = self.clone();
                 let mut bytes = self.bring(&from, OUTFIT, all[&set].at, 1, 0)?;
@@ -890,6 +894,11 @@ impl Kit {
         v.extend_from_slice(&self.d[self.virt..]);
         Ok((v, size))
     }
+}
+
+/// The `n`th number after an own copy's, still the outfit's.
+fn next_id(id: u32, n: u32) -> u32 {
+    id & 0xFFF0_0FFF | ((id >> 12 & 0xFF) + n & 0xFF) << 12
 }
 
 /// The id of outfit `outfit`'s own copy of `what`.

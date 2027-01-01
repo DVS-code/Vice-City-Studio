@@ -93,7 +93,7 @@ fn grid(mut times: Vec<f32>, seconds: f32) -> Vec<f32> {
 fn read_gltf(file: &Path, animation: Option<&str>) -> Result<Motion> {
     use gltf::animation::util::ReadOutputs;
     // the buffers only: pictures the file names aren't needed (and needn't be beside it)
-    let g = gltf::Gltf::open(file).with_context(|| format!("reading {}", file.display()))?;
+    let g = crate::gltf_files::open(file).with_context(|| format!("reading {}", file.display()))?;
     let buffers = gltf::import_buffers(&g.document, file.parent(), g.blob.clone()).with_context(|| format!("reading the data of {}", file.display()))?;
     let doc = g.document;
     let anims: Vec<gltf::Animation> = doc.animations().collect();

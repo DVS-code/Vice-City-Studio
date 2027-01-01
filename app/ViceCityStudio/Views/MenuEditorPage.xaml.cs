@@ -668,7 +668,7 @@ public sealed partial class MenuEditorPage : Page
         picker.FileTypeFilter.Add(".bat");
         picker.FileTypeFilter.Add("*");
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-        if (await picker.PickSingleFileAsync() is { } file) SetAct(new("run", file.Path, CloseBox.IsChecked == true));
+        if (await picker.AskFileAsync() is { } file) SetAct(new("run", file.Path, CloseBox.IsChecked == true));
     }
 
     private void CloseBox_Click(object sender, RoutedEventArgs e)

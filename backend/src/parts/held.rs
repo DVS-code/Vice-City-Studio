@@ -119,6 +119,66 @@ impl Cage {
     }
 }
 
+/// Where the cage holds a bone.
+struct Spot {
+    cell: usize,
+    at: [f32; 3],
+    off: f32,
+    /// in the body's cells, no longer in those of the part it is on
+    body: bool,
+}
+
+/// The place in the cage nearest `p` for a bone that was in `cell`. In the cells of the same part of the vehicle: what is on the trunk goes
+/// with the trunk's. One on a part that doesn't open may go to the body's (`main`, a cell of it) where its own part's don't reach.
+fn spot(cage: &Cage, cell: usize, main: Option<usize>, kind: u16, p: [f32; 3]) -> Spot {
+    let in_piece = |of: usize, body: bool| {
+        let (cell, (at, off)) = (0..cage.cells.len()).filter(|&c| cage.piece[c] == cage.piece[of]).map(|c| (c, cage.nearest(c, p))).min_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap();
+        Spot { cell, at, off, body }
+    };
+    let own = in_piece(cell, false);
+    match main.filter(|&m| own.off > OUTSIDE && kind & (OPENS | OWN) == 0 && cage.piece[m] != cage.piece[cell]).map(|m| in_piece(m, true)) {
+        Some(body) if body.off < own.off => body,
+        _ => own,
+    }
+}
+
+/// Whether it is a vehicle's farthest model, which has the list.
+pub(super) fn has_list(x: &Model) -> bool {
+    list(&x.d, x.virt, x.bones.len()).is_some()
+}
+
+/// The body's record in the held list at `at`: its part of the vehicle and its cell.
+fn body(x: &Model, at: usize, cage: &Cage) -> Option<(usize, usize)> {
+    let r = Res(&x.d, x.virt);
+    ["bodyshell", "chassis"].iter().filter_map(|n| x.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n)).filter(|&i| i > 0)).map(|i| at + RECORD * (i - 1)).find_map(|o| Some((o, r.u16(o + 8).filter(|&c| c < cage.cells.len())?)))
+}
+
+/// `moves` with the lamps that would be out of the damage cage of `x` at its wall. What is out of the cage is at its wall once the car has
+/// hit something, and a lamp's glass with it, 25 cm beside the lamp where the new car is that much shorter (a CT5-V on the Tulip, 2027-01-01). The
+/// glass doesn't go by where its bone is as long as the bone doesn't jump, so only the light comes from a little further in.
+pub(super) fn within(x: &Model, moves: &[LightMove]) -> Result<Vec<LightMove>> {
+    let mut out = moves.to_vec();
+    let Some(at) = list(&x.d, x.virt, x.bones.len()) else { return Ok(out) };
+    let Some(cage) = Cage::find(&x.d, x.virt) else { return Ok(out) };
+    let main = body(x, at, &cage).map(|b| b.1);
+    let moved = x.moved(moves)?;
+    let r = Res(&x.d, x.virt);
+    for m in out.iter_mut().filter(|m| !m.off && is_light(&m.bone)) {
+        let Some((i, to)) = x.bones.iter().position(|b| b.name.eq_ignore_ascii_case(&m.bone)).filter(|&i| i > 0).and_then(|i| Some((i, moved[i]?))) else { continue };
+        let o = at + RECORD * (i - 1);
+        let (Some(kind), Some(cell)) = (r.u16(o), r.u16(o + 8).filter(|&c| c < cage.cells.len())) else { continue };
+        let p = [to[3][0], to[3][1], to[3][2]];
+        let s = spot(&cage, cell, main, kind as u16, p);
+        if s.off > OUTSIDE {
+            let wall = cage.place(s.cell, s.at);
+            let mut t = to_model(&matrix(&m.matrix)?);
+            (0..3).for_each(|a| t[3][a] += wall[a] - p[a]);
+            m.matrix = Some(flat(&to_app(&t)));
+        }
+    }
+    Ok(out)
+}
+
 /// Where the held list of a model with `bones` bones starts; None for a model that has none (all but a vehicle's farthest).
 fn list(d: &[u8], virt: usize, bones: usize) -> Option<usize> {
     let is = |o: usize| o + 4 <= virt && d[o..o + 4] == TAG.to_le_bytes();
@@ -156,6 +216,7 @@ pub(super) fn follow(x: &mut Model, moved: &[Option<Mat4>]) -> Result<usize> {
     let Some(at) = list(&x.d, x.virt, x.bones.len()) else { return Ok(0) };
     let cage = Cage::find(&x.d, x.virt);
     let matrices = parts(&x.d, x.virt, &x.bones);
+    let main = cage.as_ref().and_then(|c| body(x, at, c));
     let u16_at = |d: &[u8], o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
     let mut done = 0;
     for (i, to) in moved.iter().enumerate().skip(1).filter_map(|(i, m)| m.map(|m| (i, m))) {
@@ -185,14 +246,16 @@ pub(super) fn follow(x: &mut Model, moved: &[Option<Mat4>]) -> Result<usize> {
             continue;
         }
         let cage = cage.as_ref().filter(|c| cell < c.cells.len()).context("the vehicle's damage cage")?;
-        // a cell of the same part of the vehicle: what is on the trunk goes with the trunk's
-        let best = (0..cage.cells.len()).filter(|&c| cage.piece[c] == cage.piece[cell]).map(|c| (c, cage.nearest(c, p))).min_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap();
-        let t = best.1.0.map(|v| (v * 65535.0).round() as u16);
-        for (k, v) in [best.0 as u16, t[0], t[1], t[2]].iter().enumerate() {
+        let best = spot(cage, cell, main.map(|m| m.1), kind, p);
+        if let Some((from, _)) = main.filter(|_| best.body) {
+            x.d.copy_within(from + 4..from + 8, o + 4);
+        }
+        let t = best.at.map(|v| (v * 65535.0).round() as u16);
+        for (k, v) in [best.cell as u16, t[0], t[1], t[2]].iter().enumerate() {
             x.d[o + 8 + 2 * k..o + 10 + 2 * k].copy_from_slice(&v.to_le_bytes());
         }
         // out of the cage: held by its wall there, and as one piece with its parent
-        if best.1.1 > OUTSIDE && kind & OWN == 0 {
+        if best.off > OUTSIDE && kind & OWN == 0 {
             x.d[o..o + 2].copy_from_slice(&(kind | RIDES).to_le_bytes());
         }
     }
@@ -235,6 +298,20 @@ mod tests {
         }
         let (t, off) = c.nearest(0, [0.5, 0.5, 1.2]);
         assert!((off - 0.2).abs() < 1e-4 && t[2] == 1.0, "{t:?} {off}");
+    }
+
+    #[test]
+    fn what_its_own_part_does_not_reach_goes_to_the_body() {
+        let c = cage();
+        let p = [9.5, 0.5, 0.5];
+        // on a bumper (cell 0) with the body at cell 2
+        let s = spot(&c, 0, Some(2), CELL, p);
+        assert!(s.body && s.cell == 2 && s.off < 1e-4);
+        // what opens stays with its part, at its wall
+        let s = spot(&c, 0, Some(2), CELL | OPENS, p);
+        assert!(!s.body && s.cell == 1 && s.off > 7.0);
+        // and so does what its own part reaches
+        assert!(!spot(&c, 0, Some(2), CELL, [0.5; 3]).body);
     }
 
     /// Every bone's record says where the skeleton has it, stock and after a move, and its cell says the same.
@@ -308,6 +385,48 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 5);
+    }
+
+    /// Which vehicles have a list and matrices that are found; or, of a built farthest model (VCS_FILE of VCS_ENTRY), which bones they have elsewhere than its skeleton.
+    #[test]
+    #[ignore = "needs the game"]
+    fn every_vehicle_has_a_held_list() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let look = |name: &str, x: &Model| {
+            let r = Res(&x.d, x.virt);
+            let f = |o: usize| f32::from_bits(r.u32(o).unwrap());
+            let (at, cage, m) = (list(&x.d, x.virt, x.bones.len()), Cage::find(&x.d, x.virt), parts(&x.d, x.virt, &x.bones));
+            let mut off = Vec::new();
+            if let (Some(at), Some(cage)) = (at, &cage) {
+                for (i, b) in x.bones.iter().enumerate().skip(1) {
+                    let o = at + RECORD * (i - 1);
+                    let far = |p: [f32; 3]| (0..3).map(|a| (p[a] - b.world[3][a]).abs()).fold(0.0, f32::max);
+                    let held = far(std::array::from_fn(|a| f(o + 16 + 4 * a)));
+                    let c = r.u16(o + 8).unwrap();
+                    let cell = if c < cage.cells.len() { far(cage.place(c, std::array::from_fn(|a| r.u16(o + 10 + 2 * a).unwrap() as f32 / 65535.0))) } else { 0.0 };
+                    if held > 3e-3 || cell > 0.01 || std::env::var("VCS_BONES").is_ok_and(|v| v.split(',').any(|v| b.name.contains(v))) {
+                        off.push(format!("{} on {}: kind {:x}, list {held:.3}, cell {c} {cell:.3}", b.name, b.parent.map_or("-", |p| x.bones[p].name.as_str()), r.u16(o).unwrap()));
+                    }
+                }
+            }
+            println!("{name}: {} bones, list {}, cage {}, matrices {}, {} elsewhere", x.bones.len(), at.is_some(), cage.as_ref().map_or(0, |c| c.cells.len()), m.is_some(), off.len());
+            (at.is_some() && m.is_some(), off)
+        };
+        if let Ok(file) = std::env::var("VCS_FILE") {
+            let x = Model::open_from(&reader, &game, &std::env::var("VCS_ENTRY").unwrap(), Some(Path::new(&file))).unwrap().0;
+            look(&file, &x).1.iter().for_each(|l| println!("  {l}"));
+            return;
+        }
+        let (mut all, mut without) = (0, Vec::new());
+        for v in vehicle::list(&reader, &game).unwrap() {
+            let Some(x) = v.low.as_ref().and_then(|l| Model::open(&reader, &game, l).ok()) else { continue };
+            all += 1;
+            if !look(&v.name, &x).0 {
+                without.push(v.name);
+            }
+        }
+        println!("{all} vehicles, {} without: {}", without.len(), without.join(" "));
     }
 
     /// The records' kinds on the game's vehicles, with what is in them; and with VCS_BUILT (`<stock entry>=<file>`, `;` between) what a build changed.

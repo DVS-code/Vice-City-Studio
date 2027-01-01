@@ -310,7 +310,7 @@ public sealed partial class UvEditorPage : Page
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = $"{Path.GetFileNameWithoutExtension(_model!.Name)} {_piece.Name} layout" };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("PNG", new List<string> { ".png" });
-        if (await picker.PickSaveFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         try { await SaveLayoutAsync(file.Path); }
         catch (Exception ex) { Mod.Show(InfoBarSeverity.Error, "Not saved", ex.Message); }
     }

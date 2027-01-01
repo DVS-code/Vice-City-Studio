@@ -38,6 +38,9 @@ pub struct Thing {
     key: Option<u64>,
     /// ...or the user's own model
     glb: Option<String>,
+    /// what of that is solid (`map::Solid`): none, box or boxes
+    #[serde(default)]
+    solid: Option<String>,
     /// where it stands, as the view has it: rows, Y up
     matrix: [f64; 16],
     /// it isn't there any more
@@ -268,7 +271,7 @@ impl Layers<'_> {
         static MEMORY: Mutex<Option<Known>> = Mutex::new(None);
         let held = || MEMORY.lock().unwrap_or_else(|p| p.into_inner());
         let name = match (&thing.glb, thing.key) {
-            (Some(glb), _) => format!("{glb}|{:?}", std::fs::metadata(glb).and_then(|m| m.modified()).ok()),
+            (Some(glb), _) => format!("{glb}|{}|{:?}", thing.solid.as_deref().unwrap_or("box"), std::fs::metadata(glb).and_then(|m| m.modified()).ok()),
             (None, Some(key)) => key.to_string(),
             _ => bail!("a thing without a model"),
         };
@@ -276,12 +279,16 @@ impl Layers<'_> {
             return Ok(Arc::clone(known));
         }
         let made = if let Some(glb) = &thing.glb {
-            // an own model's collision in the game is the box around it
-            let corners = ovf::live::corners(&ovf::live::model(self.game, self.work, Path::new(glb), false)?.unwrap_or_default()).unwrap_or_default();
-            let (lo, hi) = corners.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(l, h), c| (std::array::from_fn(|k| l[k].min(c[k])), std::array::from_fn(|k| h[k].max(c[k]))));
-            let at = |i: usize| -> [f64; 3] { std::array::from_fn(|k| if i >> k & 1 > 0 { hi[k] } else { lo[k] }) };
-            const SIDES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
-            (true, if corners.is_empty() { corners } else { SIDES.iter().flat_map(|s| [s[0], s[1], s[2], s[0], s[2], s[3]]).map(at).collect() })
+            let solid = crate::map::Solid::named(thing.solid.as_deref())?;
+            let boxes: Vec<([f64; 3], [f64; 3])> = match crate::map::solid_boxes(Path::new(glb), solid)? {
+                Some(some) => some.iter().map(|(lo, hi)| (lo.map(f64::from), hi.map(f64::from))).collect(),
+                None => {
+                    let corners = ovf::live::corners(&ovf::live::model(self.game, self.work, Path::new(glb), false)?.unwrap_or_default()).unwrap_or_default();
+                    let around = corners.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(l, h), c| (std::array::from_fn(|k| l[k].min(c[k])), std::array::from_fn(|k| h[k].max(c[k]))));
+                    if corners.is_empty() { Vec::new() } else { vec![around] }
+                }
+            };
+            (solid != crate::map::Solid::None, boxes.iter().flat_map(|b| box_sides(*b)).collect())
         } else {
             let key = thing.key.unwrap();
             let answer = ovf::area::live_models(self.game, self.work, &[key], &[false])?;
@@ -601,6 +608,12 @@ impl Layers<'_> {
         notes.dedup();
         Ok(json!({ "files": written, "notes": notes, "walkable": changed }))
     }
+}
+
+/// The sides of a box, three corners to a triangle.
+fn box_sides((lo, hi): ([f64; 3], [f64; 3])) -> impl Iterator<Item = [f64; 3]> {
+    const SIDES: [[usize; 4]; 6] = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
+    SIDES.into_iter().flat_map(|s| [s[0], s[1], s[2], s[0], s[2], s[3]]).map(move |i| std::array::from_fn(|k| if i >> k & 1 > 0 { hi[k] } else { lo[k] }))
 }
 
 #[cfg(test)]

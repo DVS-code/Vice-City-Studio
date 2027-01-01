@@ -52,7 +52,7 @@ public static class Backfire
         try { return JsonSerializer.Deserialize<BackfireLook>(File.ReadAllText(file), Outfits.Json) ?? BackfireLook.Stock; }
         catch (JsonException ex)
         {
-            App.Log($"{file}: {ex.Message}");
+            ProjectFile.Damaged(file, ex);
             return BackfireLook.Stock;
         }
     }
@@ -101,7 +101,7 @@ public static class Backfire
         var look = Read(folder);
         if (look.Loud != null) return false;
         edits.Pops = BackfireLook.Usual;
-        await File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(look with { Loud = BackfireLook.Usual }, Outfits.Json));
+        await ProjectFile.WriteAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(look with { Loud = BackfireLook.Usual }, Outfits.Json));
         return true;
     }
 
@@ -156,7 +156,7 @@ public static class Backfire
         else
         {
             Directory.CreateDirectory(folder);
-            await File.WriteAllTextAsync(file2, JsonSerializer.Serialize(look with { Keys = keys }, Outfits.Json));
+            await ProjectFile.WriteAsync(file2, JsonSerializer.Serialize(look with { Keys = keys }, Outfits.Json));
         }
     }
 }

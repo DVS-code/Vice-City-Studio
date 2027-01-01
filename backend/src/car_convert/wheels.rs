@@ -23,13 +23,46 @@ pub enum By {
 pub fn find(parts: &mut Vec<Part>) -> Option<(Wheels, By)> {
     let all = bbox(parts.iter().flat_map(|p| p.pos.iter()))?;
     if let Some(w) = named(parts, all) {
-        return Some((w, By::Names));
+        return Some((even(w, all, middle_of(parts)), By::Names));
     }
     if let Some(w) = shaped(parts, all) {
         take_off(parts, &w);
-        return Some((w, By::Shape));
+        return Some((even(w, all, middle_of(parts)), By::Shape));
     }
     arches(parts, all).map(|w| (w, By::Arches))
+}
+
+/// Where the middle of the body is, across: what most of its wide parts have theirs at. None where they don't agree.
+fn middle_of(parts: &[Part]) -> Option<f32> {
+    let boxes: Vec<Box3> = parts.iter().filter(|p| p.kind != Kind::Wheel).filter_map(|p| bbox(p.pos.iter())).collect();
+    let wide = boxes.iter().map(|b| b.1[0] - b.0[0]).fold(0.0, f32::max);
+    let mut mids: Vec<f32> = boxes.iter().filter(|b| b.1[0] - b.0[0] > 0.7 * wide).map(|b| mid(b)[0]).collect();
+    mids.sort_by(f32::total_cmp);
+    let m = *mids.get(mids.len() / 2)?;
+    let agree = mids.iter().filter(|x| (*x - m).abs() < 0.003 * wide).count();
+    (agree >= 3 && 5 * agree >= 3 * mids.len()).then_some(m)
+}
+
+/// Puts the wheels of an axle as far out on the left as on the right, about the body's `middle`. Forza's cars often have them uneven (its
+/// 350Z the left rear 10.6 cm further in than the right, its RS7 all four 6 cm to one side), and a car fitted by the middle of its four
+/// wheels then had its body to one side (2027-01-01).
+fn even(mut w: Wheels, all: Box3, middle: Option<f32>) -> Wheels {
+    let Some(middle) = middle else { return w };
+    let far = 0.001 * (all.1[1] - all.0[1]);
+    let off = |w: &Wheels, l: usize| ((w[l].centre[0] + w[l + 1].centre[0]) / 2.0 - middle).abs();
+    let was = w;
+    for (l, other) in [(0, 2), (2, 0)] {
+        if off(&was, l) <= far {
+            continue;
+        }
+        let out = |k: usize| (was[k].centre[0] - middle).abs();
+        // beside a good axle the one that stands out as those do is right; else half of what is between them
+        let half = (was[l + 1].centre[0] - was[l].centre[0]) / 2.0;
+        let like = (was[other + 1].centre[0] - was[other].centre[0]) / 2.0;
+        let half = if off(&was, other) > far { half } else if (out(l) - like).abs() <= (out(l + 1) - like).abs() { out(l) } else { out(l + 1) };
+        (w[l].centre[0], w[l + 1].centre[0]) = (middle - half, middle + half);
+    }
+    w
 }
 
 /// Whether the wheels were found with their tyres, and not the rims alone: no car's tyres are this small beside it.
@@ -311,6 +344,21 @@ mod tests {
     const AT: [[f32; 3]; 4] = [[-0.86, 1.47, 0.4], [0.86, 1.47, 0.4], [-0.86, -1.47, 0.4], [0.86, -1.47, 0.4]];
 
     #[test]
+    fn a_wheel_further_in_than_the_other_does_not_move_the_car() {
+        let w = |x: f32, y: f32| Wheel { centre: [x, y, 0.3], radius: 0.33 };
+        let all = ([-0.95, -2.1, 0.0], [0.95, 2.1, 1.3]);
+        // Forza's 350Z
+        let e = even([w(-0.759, 1.35), w(0.759, 1.35), w(-0.657, -1.3), w(0.763, -1.3)], all, Some(0.0));
+        assert!((e[2].centre[0] + 0.763).abs() < 1e-5 && (e[3].centre[0] - 0.763).abs() < 1e-5);
+        // its RS7: both axles to one side
+        let side = [w(-0.86, 1.35), w(0.74, 1.35), w(-0.86, -1.3), w(0.74, -1.3)];
+        let e = even(side, all, Some(0.0));
+        assert!(e.iter().all(|w| (w.centre[0].abs() - 0.8).abs() < 1e-5));
+        // where the body doesn't say where its middle is they stay
+        assert!(even(side, all, None)[0].centre[0] == -0.86);
+    }
+
+    #[test]
     fn named_wheels_are_taken() {
         let mut car: Vec<Part> = AT.iter().map(|c| disc("wheel", Kind::Wheel, *c, 0.4)).collect();
         car.push(slab("body", Kind::Paint, [-1.0, -2.5, 0.3], [1.0, 2.6, 1.9]));
@@ -393,6 +441,18 @@ mod research {
             let mut without = read();
             without.retain(|p| p.kind != Kind::Wheel);
             println!("{name}: r {:.3} | {} | {}", true_[0].radius, say(find(&mut hidden)), say(find(&mut without)));
+        }
+    }
+
+    /// The wheels of the models VCS_FILES (.glb, `;` between) and the middle of their bodies. Only looks.
+    #[test]
+    #[ignore = "needs models"]
+    fn wheels_of_models() {
+        for f in std::env::var("VCS_FILES").unwrap().split(';') {
+            let mut parts = super::super::read_gltf(std::path::Path::new(f), &mut Vec::new()).unwrap();
+            super::super::orient(&mut parts, None);
+            let found = find(&mut parts);
+            println!("{f}: middle {:?}, {:?}", middle_of(&parts), found.map(|(w, by)| (by, w.map(|w| (w.centre[0] * 1000.0).round() / 1000.0))));
         }
     }
 }

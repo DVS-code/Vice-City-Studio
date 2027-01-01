@@ -47,11 +47,15 @@ public static class Installer
         if (!Path.IsPathRooted(folder) || folder.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return "Choose a folder.";
         if (Path.GetPathRoot(folder)!.TrimEnd('\\').Equals(folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "Choose a folder, not a whole drive.";
         if (File.Exists(Path.Combine(folder, "game_scarlett_master.exe"))) return "That is the game's folder. Choose another one.";
-        if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any() && !File.Exists(Path.Combine(folder, ListName)))
+        if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any() && !Ours(folder))
             return "That folder already holds other files. Choose an empty or a new one.";
         if (Running(folder)) return AppName + " is running. Close it, then try again.";
         return null;
     }
+
+    /// <summary>Whether a folder is one this program was put into: others have a files.txt too, and everything it lists is deleted.</summary>
+    private static bool Ours(string folder) => File.Exists(Path.Combine(folder, ListName))
+        && ListOf(folder) is var list && (list.Contains(AppExe) || list.Contains("Uninstall.exe"));
 
     /// <summary>Waits until the program in a folder is closed, for half a minute at most.</summary>
     public static void WaitForExit(string folder)
@@ -59,16 +63,22 @@ public static class Installer
         for (int i = 0; i < 60 && Running(folder); i++) System.Threading.Thread.Sleep(500);
     }
 
-    private static bool Running(string folder) => Process.GetProcessesByName(AppName).Any(p =>
+    /// <summary>Whether the program or one of its tools runs from a folder; not its uninstaller, which starts a copy of itself and may not have ended yet.</summary>
+    private static bool Running(string folder)
     {
-        try { return Path.GetDirectoryName(p.MainModule!.FileName)!.Equals(folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase); }
-        catch (Exception) { return false; }
-    });
+        var tools = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*.exe", SearchOption.AllDirectories).Select(Path.GetFileNameWithoutExtension).Where(n => n != "Uninstall").Distinct().ToList() : new List<string?>();
+        int self = Process.GetCurrentProcess().Id;
+        return tools.SelectMany(t => Process.GetProcessesByName(t)).Any(p =>
+        {
+            try { return p.Id != self && p.MainModule!.FileName.StartsWith(Path.GetFullPath(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
+            catch (Exception) { return false; }
+        });
+    }
 
     private static HashSet<string> ListOf(string folder)
     {
         var list = Path.Combine(folder, ListName);
-        return new HashSet<string>(File.Exists(list) ? File.ReadAllLines(list).Where(l => l.Length > 0) : Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        return new HashSet<string>(File.Exists(list) ? File.ReadAllLines(list).Where(l => l.Length > 0 && l.IndexOfAny(Path.GetInvalidPathChars()) < 0 && l.IndexOf(':') < 0) : Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>The full path of a listed file; null when it would lie outside the folder.</summary>
@@ -103,11 +113,14 @@ public static class Installer
                 var to = Inside(folder, name) ?? throw new InvalidDataException(name);
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
                 using (var from = e.Open())
-                using (var file = File.Create(to))
+                using (var file = File.Create(to + ".new"))
                 {
                     from.CopyTo(file);
                 }
-                File.SetLastWriteTime(to, e.LastWriteTime.DateTime);
+                File.SetLastWriteTime(to + ".new", e.LastWriteTime.DateTime);
+                // whole before the old one goes: a stop leaves no half file
+                if (File.Exists(to)) File.Delete(to);
+                File.Move(to + ".new", to);
                 now.Add(name);
                 done += e.Length;
                 say(0.95 * done / size, e.Name);
@@ -141,7 +154,7 @@ public static class Installer
     /// <summary>Takes away what Install put into the folder. Mods, settings and saves lie elsewhere and stay.</summary>
     public static void Uninstall(string folder, Action<double, string> say)
     {
-        if (!File.Exists(Path.Combine(folder, ListName))) throw new InvalidOperationException(AppName + " isn't installed in " + folder + ".");
+        if (!Ours(folder)) throw new InvalidOperationException(AppName + " isn't installed in " + folder + ".");
         if (Running(folder)) throw new InvalidOperationException(AppName + " is running. Close it, then try again.");
         var files = ListOf(folder).ToList();
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

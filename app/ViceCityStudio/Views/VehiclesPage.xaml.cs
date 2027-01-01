@@ -257,7 +257,7 @@ public sealed partial class VehiclesPage : Page
         var picker = new FileSavePicker { SuggestedFileName = ModelBox.Car?.Name ?? vehicle.Name };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
-        var file = await picker.PickSaveFileAsync();
+        var file = await picker.AskFileAsync();
         if (file == null || await AssembleAsync(vehicle, entry) is not { } glb) return;
         try
         {

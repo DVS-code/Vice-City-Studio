@@ -84,6 +84,8 @@ public sealed partial class SoundsPage : Page
         base.OnNavigatedTo(e);
         // from the Car Tuning Shop, with its car
         if (e.Parameter is string asked && e.NavigationMode == NavigationMode.New) _asked = asked;
+        // the other pages change a mod's sounds too
+        _edits.Refresh(EditMod.Folder);
         if (_opened) ShowAsked();
         if (_opened || !App.Settings.GameFolderValid) return;
         _opened = true;
@@ -541,7 +543,7 @@ public sealed partial class SoundsPage : Page
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var x in new[] { ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".aiff", ".aif" }) picker.FileTypeFilter.Add(x);
-        if (await picker.PickSingleFileAsync() is { } file) await ReplaceAsync(sound, file.Path);
+        if (await picker.AskFileAsync() is { } file) await ReplaceAsync(sound, file.Path);
     }
 
     private async Task ReplaceAsync(Recording sound, string path)
@@ -572,7 +574,7 @@ public sealed partial class SoundsPage : Page
         var picker = new FileSavePicker { SuggestedFileName = string.Concat(title.Split(Path.GetInvalidFileNameChars())) };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("Sound", new List<string> { ".wav" });
-        if (await picker.PickSaveFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         try
         {
             File.Copy((_now ?? await Sounds.OwnAsync(sound)).File, file.Path, true);

@@ -584,7 +584,7 @@ public sealed partial class AssetEditor : UserControl
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in new[] { ".png", ".jpg", ".jpeg", ".tga", ".bmp" }) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) await WriteAsync(field, JsonValue.Create(file.Path));
+        if (await picker.AskFileAsync() is { } file) await WriteAsync(field, JsonValue.Create(file.Path));
     }
 
     private async Task SaveMaterialPictureAsync(string what)
@@ -593,7 +593,7 @@ public sealed partial class AssetEditor : UserControl
         var picker = new FileSavePicker { SuggestedFileName = $"{Clean(_name)}-{at + 1}-{what}" };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("Picture", new List<string> { ".png" });
-        if (await picker.PickSaveFileAsync() is { } file) await client.AskAsync("asset-picture", new { glb = state.Glb, material = at, what, @out = file.Path });
+        if (await picker.AskFileAsync() is { } file) await client.AskAsync("asset-picture", new { glb = state.Glb, material = at, what, @out = file.Path });
     }
 
     private async void Undo_Click(object sender, RoutedEventArgs e) => await TryAsync(BackAsync(_undo, _redo));
@@ -618,7 +618,7 @@ public sealed partial class AssetEditor : UserControl
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in Blender.Files.Prepend(".obj").Prepend(".glb")) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) await TryAsync(ReplaceAsync(file.Path));
+        if (await picker.AskFileAsync() is { } file) await TryAsync(ReplaceAsync(file.Path));
     }
 
     /// <summary>Takes another file's model in the place of this one.</summary>
@@ -688,7 +688,7 @@ public sealed partial class AssetEditor : UserControl
         var picker = new FileSavePicker { SuggestedFileName = Clean(_name) };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("Model", new List<string> { ".glb" });
-        if (await picker.PickSaveFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         await TryAsync(Save());
         async Task Save() { File.Copy(await WrittenAsync(state), file.Path, true); Busy.IsActive = false; }
     }
@@ -699,7 +699,7 @@ public sealed partial class AssetEditor : UserControl
         var picker = new FileSavePicker { SuggestedFileName = Clean(_name) };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("Picture", new List<string> { ".png" });
-        if (await picker.PickSaveFileAsync() is { } file) await TryAsync(SavePictureAsync(file.Path));
+        if (await picker.AskFileAsync() is { } file) await TryAsync(SavePictureAsync(file.Path));
     }
 
     private async Task SavePictureAsync(string path)

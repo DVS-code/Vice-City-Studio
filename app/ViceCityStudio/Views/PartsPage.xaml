@@ -212,6 +212,7 @@
                         <ToggleButton x:Name="NightBrake" Content="Brakes" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
                         <ToggleButton x:Name="NightTurn" Content="Indicators" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
                         <ToggleButton x:Name="NightReverse" Content="Reversing" Style="{StaticResource ModeStyle}" Click="Night_Click"/>
+                        <ToggleButton x:Name="NightSolo" Content="Only the selected" Style="{StaticResource ModeStyle}" Click="Night_Click" ToolTipService.ToolTip="To tell which lamp lights what"/>
                     </StackPanel>
                 </Border>
                 <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">
@@ -304,7 +305,7 @@
                     </StackPanel>
                     <StackPanel x:Name="PieceButtons" Spacing="8">
                         <Button Content="Remove" HorizontalAlignment="Stretch" Click="RemovePieces_Click" ToolTipService.ToolTip="Delete"/>
-                        <Button Content="Make it a part of its own" HorizontalAlignment="Stretch" Click="OwnPart_Click" ToolTipService.ToolTip="To move, size or replace it, or to give it another finish"/>
+                        <Button Content="Make it a part of its own" HorizontalAlignment="Stretch" Click="OwnPart_Click" ToolTipService.ToolTip="To move, size or replace it, to give it another finish, or to light it up"/>
                         <Button Content="Pick what is inside it too" HorizontalAlignment="Stretch" Click="Inside_Click" ToolTipService.ToolTip="Bolts, bulbs and the like, of every material"/>
                     </StackPanel>
                     <Grid x:Name="OpenBar" ColumnSpacing="6">
@@ -318,6 +319,7 @@
                         <ToggleButton x:Name="OpenDoors" Grid.Column="2" Content="Doors" Tag="door_" Padding="4,5,4,6" HorizontalAlignment="Stretch" Click="OpenBar_Click"/>
                     </Grid>
                     <CheckBox x:Name="FinerCheck" Content="Smaller pieces" Click="Finer_Click" ToolTipService.ToolTip="For things that hang together: splits them at sharp edges too"/>
+                    <CheckBox x:Name="FacesCheck" Content="Single faces" Click="Finer_Click" ToolTipService.ToolTip="For a strip within a lens: each triangle is a piece"/>
                 </StackPanel>
                 <ScrollViewer x:Name="PartPanel" Visibility="Collapsed" Padding="0,0,12,0">
                     <StackPanel Spacing="12">
@@ -436,6 +438,26 @@
                             <Button x:Name="PickPiecesButton" Content="Pick single pieces of it" HorizontalAlignment="Stretch" Click="PickPieces_Click"/>
                             <ComboBox x:Name="FinishBox" Header="Finish" HorizontalAlignment="Stretch" SelectionChanged="FinishBox_SelectionChanged"/>
                             <ComboBox x:Name="BoneBox" Header="Attached to" HorizontalAlignment="Stretch" SelectionChanged="BoneBox_SelectionChanged"/>
+                            <StackPanel x:Name="GlowPanel" Spacing="8">
+                                <ComboBox x:Name="GlowBox" Header="Lights up with" HorizontalAlignment="Stretch" SelectionChanged="GlowBox_SelectionChanged"
+                                          ToolTipService.ToolTip="The lamp it goes on and off with"/>
+                                <CheckBox x:Name="LensCheck" Content="The whole lens shines" Click="Lens_Click" ToolTipService.ToolTip="Not only where its bulbs are"/>
+                                <StackPanel x:Name="GlowLook" Spacing="4">
+                                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Border x:Name="GlowSwatch" Width="20" Height="20" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"/>
+                                            <TextBlock Text="Its light's colour"/>
+                                        </StackPanel>
+                                        <Button.Flyout>
+                                            <Flyout>
+                                                <ColorPicker x:Name="GlowPicker" IsAlphaEnabled="False" IsMoreButtonVisible="False" ColorChanged="GlowPicker_Changed"/>
+                                            </Flyout>
+                                        </Button.Flyout>
+                                    </Button>
+                                    <Slider x:Name="GlowPower" Header="Brightness" Minimum="0" Maximum="8" StepFrequency="0.1" ValueChanged="GlowPower_Changed" ToolTipService.ToolTip="Times what the game's lamp has"/>
+                                </StackPanel>
+                                <Button x:Name="GlowNight" Content="See it at night" HorizontalAlignment="Stretch" Click="GlowNight_Click"/>
+                            </StackPanel>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

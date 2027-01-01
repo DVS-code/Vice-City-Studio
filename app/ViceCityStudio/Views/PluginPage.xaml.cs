@@ -141,7 +141,7 @@ public sealed partial class PluginPage : Page
                 WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
                 foreach (var t in input.Extensions) picker.FileTypeFilter.Add("." + t);
                 if (input.Extensions.Count == 0) picker.FileTypeFilter.Add("*");
-                return (await picker.PickSingleFileAsync())?.Path;
+                return (await picker.AskFileAsync())?.Path;
             case "folder":
                 return await SetupPage.PickFolderAsync();
             case "entry":

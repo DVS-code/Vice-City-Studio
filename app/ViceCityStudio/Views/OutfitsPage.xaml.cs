@@ -690,7 +690,7 @@ public sealed partial class OutfitsPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var x in new[] { ".glb", ".gltf", ".obj", ".ydd", ".zip" }) picker.FileTypeFilter.Add(x);
-        if (await picker.PickSingleFileAsync() is { } file) await AddOwnAsync(file.Path, Path.GetFileNameWithoutExtension(file.Path), (string)((FrameworkElement)sender).Tag);
+        if (await picker.AskFileAsync() is { } file) await AddOwnAsync(file.Path, Path.GetFileNameWithoutExtension(file.Path), (string)((FrameworkElement)sender).Tag);
     }
 
     private void KeepPicture_Click(object sender, RoutedEventArgs e) => _ = OwnChangedAsync();
@@ -1192,7 +1192,7 @@ public sealed partial class OutfitsPage : Page
         var picker = new FileSavePicker { SuggestedFileName = $"{_person.Title}-outfit-{Current?.Number}" };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
-        if (await picker.PickSaveFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         try
         {
             await Task.Run(() => GltfDocument.Load(glb).SaveGlb(file.Path));

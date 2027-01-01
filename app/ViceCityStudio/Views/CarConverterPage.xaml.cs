@@ -474,7 +474,7 @@ public sealed partial class CarConverterPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in new[] { ".glb", ".gltf", ".obj", ".zip", ".rar", ".7z", ".yft", ".fbx" }) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) ModelBox.Text = file.Path;
+        if (await picker.AskFileAsync() is { } file) ModelBox.Text = file.Path;
     }
 
     private async void Forza_Click(object sender, RoutedEventArgs e)
@@ -898,7 +898,7 @@ public sealed partial class CarConverterPage : Page
         var picker = new FolderPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        if (await picker.PickSingleFolderAsync() is not { } picked) return;
+        if (await picker.AskFolderAsync() is not { } picked) return;
         App.Settings.ForzaSounds = picked.Path;
         App.Settings.Save();
         await LoadEngineAsync();
@@ -918,7 +918,7 @@ public sealed partial class CarConverterPage : Page
             var (addOn, sound, mods) = (AddOnName, ChosenEngine(), ModsBox.Visibility == Visibility.Visible ? ModsBox.SelectedIndex == 1 : (bool?)null);
             bool rims = OwnRimsBox.IsChecked == true, tyres = OwnTyresBox.IsChecked == true;
             var model = await Task.Run(() => ModelFile.Open(path));
-            var name = ModInstaller.NameOf(Path.GetFileNameWithoutExtension(model));
+            var name = ModInstaller.NameOf(ModelFile.NameOf(path, model));
             SetBusy($"Fitting it to the {donor.Title}…");
             var car = await Vehicles.SplitAsync(model, donor, new[] { "wheels", "uniform", "bounds", "none" }[Math.Max(0, FitBox.SelectedIndex)],
                 SelectedTurns(), name, _finishes, TexturesBox.IsChecked == true);

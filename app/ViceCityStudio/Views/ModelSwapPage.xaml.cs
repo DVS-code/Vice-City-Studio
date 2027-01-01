@@ -120,7 +120,7 @@ public sealed partial class ModelSwapPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        var file = await picker.PickSingleFileAsync();
+        var file = await picker.AskFileAsync();
         if (file != null) SourceFileBox.Text = file.Path;
     }
 
@@ -362,6 +362,20 @@ public sealed partial class ModelSwapPage : Page
         }
         Busy.IsActive = true;
         InstallButton.IsEnabled = false;
+        // what the other editors have open of this mod goes along
+        if (CarWheels.SameFolder(ModFolder, EditMod.Folder))
+            try
+            {
+                if (await EditMod.SaveAllAsync() is { } wrong) throw new ToolException(wrong);
+            }
+            catch (Exception ex)
+            {
+                Busy.IsActive = false;
+                InstallButton.IsEnabled = true;
+                Log(ex.Message);
+                Show(InfoBarSeverity.Error, "Not installed", ex.Message);
+                return;
+            }
         Log("vicerpf mod install (rebuilding archives; big archives take a while)");
         var result = await Vicerpf.ModInstallAsync(ModFolder, Log);
         Busy.IsActive = false;

@@ -73,7 +73,7 @@ impl File {
         let image = &self.json["images"][source as usize];
         match image["bufferView"].as_u64() {
             Some(v) => self.view_bytes(v as usize).map(<[u8]>::to_vec),
-            None => std::fs::read(beside.join(image["uri"].as_str()?)).ok(),
+            None => std::fs::read(crate::gltf_files::beside(beside, image["uri"].as_str()?)?).ok(),
         }
     }
 

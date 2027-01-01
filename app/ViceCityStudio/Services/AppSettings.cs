@@ -74,6 +74,9 @@ public sealed class AppSettings
     /// <summary>Installed mods are full copies of the game's archives, not only what is new in them (<see cref="Vicerpf.Small"/>).</summary>
     public bool FullCopies { get; set; }
 
+    /// <summary>The Claude that a new chat with Neon uses; empty for the best.</summary>
+    public string NeonModel { get; set; } = "";
+
     /// <summary>The accent colour as #RRGGBB; empty for Windows' own.</summary>
     public string AccentColor { get; set; } = "";
 
@@ -156,6 +159,14 @@ public sealed class AppSettings
         return string.IsNullOrWhiteSpace(home) ? Path.Combine(LocalAppData, "victory") : home;
     }
 
+    /// <summary>A file's text; one that another program has open for a moment (a backup, a virus scan) is waited for.</summary>
+    private static string ReadPatiently(string file)
+    {
+        for (int i = 0; ; i++)
+            try { return File.ReadAllText(file); }
+            catch (IOException) when (i < 10) { Thread.Sleep(100); }
+    }
+
     public static AppSettings Load()
     {
         try
@@ -163,7 +174,7 @@ public sealed class AppSettings
             AppSettings? settings = null;
             bool cameFromOldSettings = false;
             if (File.Exists(SettingsFile))
-                settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile));
+                settings = JsonSerializer.Deserialize<AppSettings>(ReadPatiently(SettingsFile));
             else if (File.Exists(OldSettingsFile))
             {
                 settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(OldSettingsFile));
@@ -175,9 +186,11 @@ public sealed class AppSettings
             if (cameFromOldSettings || moved) settings.Save();
             return settings;
         }
-        catch
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            // A damaged settings file starts over with the defaults.
+            // a damaged settings file starts over with the defaults, and stays beside the new one
+            try { if (File.Exists(SettingsFile)) File.Copy(SettingsFile, SettingsFile + ".bad", true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return new AppSettings();
     }

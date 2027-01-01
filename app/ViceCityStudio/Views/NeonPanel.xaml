@@ -1,0 +1,98 @@
+<UserControl
+    x:Class="GTA6TechStudio.Views.NeonPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Border Width="400" BorderThickness="1,0,0,0"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}">
+        <Grid Padding="14,10,14,12" RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Head -->
+            <Grid ColumnSpacing="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Neon" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="TitleText" Style="{StaticResource MutedTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button x:Name="UndoButton" Grid.Column="1" Style="{StaticResource GhostAccentButtonStyle}" Click="Undo_Click" ToolTipService.ToolTip="Undo what Neon did last" Visibility="Collapsed">
+                    <FontIcon Glyph="&#xE7A7;" FontSize="14"/>
+                </Button>
+                <Button x:Name="NewButton" Grid.Column="2" Style="{StaticResource GhostAccentButtonStyle}" Click="New_Click" ToolTipService.ToolTip="New chat">
+                    <FontIcon Glyph="&#xE710;" FontSize="14"/>
+                </Button>
+                <Button x:Name="ChatsButton" Grid.Column="3" Style="{StaticResource GhostAccentButtonStyle}" Click="Chats_Click" ToolTipService.ToolTip="Saved chats">
+                    <FontIcon Glyph="&#xE81C;" FontSize="14"/>
+                </Button>
+                <Button Grid.Column="4" Style="{StaticResource GhostAccentButtonStyle}" Click="Close_Click" ToolTipService.ToolTip="Close">
+                    <FontIcon Glyph="&#xE711;" FontSize="14"/>
+                </Button>
+            </Grid>
+
+            <!-- The key -->
+            <ScrollViewer x:Name="KeyView" Grid.Row="1" Visibility="Collapsed">
+                <StackPanel Spacing="12" VerticalAlignment="Center">
+                    <TextBlock Text="Enter your Claude API key" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock TextWrapping="Wrap" Text="Your key is not shared: it is stored only on this PC and sent only to Anthropic."/>
+                    <PasswordBox x:Name="KeyBox" PlaceholderText="sk-ant-…" KeyDown="KeyBox_KeyDown"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="Save key" Style="{StaticResource AccentButtonStyle}" Click="SaveKey_Click"/>
+                        <Button x:Name="KeyBackButton" Content="Back" Click="KeyBack_Click"/>
+                        <Button x:Name="ForgetButton" Content="Forget key" Click="Forget_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="KeyText" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed"/>
+                    <HyperlinkButton Content="Get a key" NavigateUri="https://platform.claude.com/settings/keys" Padding="0"/>
+                    <HyperlinkButton Content="What Neon sees and costs" Click="About_Click" Padding="0"/>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Saved chats -->
+            <ScrollViewer x:Name="ChatsView" Grid.Row="1" Visibility="Collapsed">
+                <StackPanel x:Name="ChatsList" Spacing="6"/>
+            </ScrollViewer>
+
+            <!-- The chat -->
+            <ScrollViewer x:Name="ChatView" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="Talk" Spacing="8" Padding="0,0,10,0"/>
+            </ScrollViewer>
+
+            <StackPanel x:Name="Foot" Grid.Row="2" Spacing="6">
+                <StackPanel x:Name="WorkRow" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                    <ProgressRing Width="14" Height="14" IsActive="True"/>
+                    <TextBlock x:Name="WorkText" Style="{StaticResource MutedTextStyle}" MaxWidth="330" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="InputBox" PlaceholderText="Ask Neon to do something" TextWrapping="Wrap" MaxHeight="160" PreviewKeyDown="InputBox_PreviewKeyDown"/>
+                    <Button x:Name="SendButton" Grid.Column="1" VerticalAlignment="Bottom" Style="{StaticResource AccentButtonStyle}" Content="Send" Click="Send_Click"/>
+                </Grid>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="ModelBox" FontSize="12" ToolTipService.ToolTip="Which Claude a new chat uses" SelectionChanged="ModelBox_SelectionChanged"/>
+                    <TextBlock x:Name="CostText" Grid.Column="1" Style="{StaticResource MutedTextStyle}" VerticalAlignment="Center" Margin="8,0" ToolTipService.ToolTip="About what this chat has cost your key"/>
+                    <Button Grid.Column="2" Style="{StaticResource GhostAccentButtonStyle}" Click="Key_Click" ToolTipService.ToolTip="API key">
+                        <FontIcon Glyph="&#xE192;" FontSize="14"/>
+                    </Button>
+                </Grid>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

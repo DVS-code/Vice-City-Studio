@@ -363,7 +363,7 @@ public sealed partial class AnimationEditorPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
         foreach (var type in new[] { ".glb", ".gltf", ".fbx" }) picker.FileTypeFilter.Add(type);
-        if (await picker.PickSingleFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         try { await ImportAsync(file.Path); }
         catch (Exception ex) { await App.ShowMessageAsync("Not imported", ex.Message); }
     }
@@ -392,7 +392,7 @@ public sealed partial class AnimationEditorPage : Page
         var picker = new FileSavePicker { SuggestedFileName = _clip.Name };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
-        if (await picker.PickSaveFileAsync() is not { } file) return;
+        if (await picker.AskFileAsync() is not { } file) return;
         try
         {
             await ExportAsync(file.Path);

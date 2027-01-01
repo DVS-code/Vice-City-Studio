@@ -75,6 +75,7 @@ fn from_back(to: [f32; 3]) -> [f32; 4] {
 /// scene's own lamps, "Key light" or "Sun", are not the car's). In the space `car_convert::read_gltf` reads the meshes to.
 pub fn read(path: &Path) -> Result<Vec<Shine>> {
     let g = gltf::Gltf::from_slice(&std::fs::read(path).with_context(|| format!("reading {}", path.display()))?).context("reading the glTF")?;
+    crate::gltf_files::check(&g.document)?;
     let Some(scene) = g.document.default_scene().or_else(|| g.document.scenes().next()) else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, IDENTITY)).collect();

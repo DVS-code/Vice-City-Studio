@@ -42,6 +42,7 @@ public sealed partial class PartsPage
         BeamsMode.IsEnabled = !on;
         if (!on)
         {
+            NightSolo.IsChecked = false;
             foreach (var i in _nightItems.Concat(_nightLamps)) viewport.Items.Remove(i);
             foreach (var i in _dayItems) viewport.Items.Add(i);
             _nightItems.Clear(); _nightLamps.Clear(); _dayItems.Clear(); _lampsOn.Clear();
@@ -72,20 +73,23 @@ public sealed partial class PartsPage
     {
         if (p.Hidden || _lamps?.All(p.Bone) is not { Count: > 0 } all) return null;
         var kind = VehicleLamps.KindOf(p.Bone).Id;
-        bool on = AlwaysLit.Contains(kind) || NightSwitches.Any(s => s.Kind == kind && s.Button.IsChecked == true);
+        bool solo = NightSolo.IsChecked == true && Selected.Any(x => x.Light);
+        bool on = solo ? _selection.Contains(p.Id) : AlwaysLit.Contains(kind) || NightSwitches.Any(s => s.Kind == kind && s.Button.IsChecked == true);
         if (!on) return null;
         return kind == "headlight" && NightHigh.IsChecked != true ? all.FirstOrDefault(l => l.Low) ?? all[^1] : all[0];
     }
 
     /// <summary>The bone of the lamp that a piece belongs to: its glass and what shines behind it.</summary>
-    private static string LampBoneOf(PartState p) => p.Bone.EndsWith("_glass", StringComparison.OrdinalIgnoreCase) ? p.Bone[..^6] : p.Bone.Replace("_glass_", "_", StringComparison.OrdinalIgnoreCase);
+    private string LampBoneOf(PartState p) => _project!.CircuitOf(p);
 
     /// <summary>How a piece of a lamp that is on looks, or null.</summary>
     private SDX.Color4? LitFace(PartState p)
     {
         if (!_night || p.Light || !_lampsOn.Contains(LampBoneOf(p)) || _project!.Parts.FirstOrDefault(l => l.Light && l.Bone.Equals(LampBoneOf(p), StringComparison.OrdinalIgnoreCase)) is not { } lamp || LitAs(lamp) is not { } lit) return null;
         var c = ColourOf(lamp);
-        var face = NightLights.Face(new Vector3(c.Red, c.Green, c.Blue), (float)(lit.Light.Power * (lamp.Tune?.Power ?? 1)));
+        var colour = new Vector3(c.Red, c.Green, c.Blue);
+        if ((p is { IsLampGlass: false, Glow: { } glow } ? _project.Share(glow) : _project.GlassShare(lamp.Bone)) is { } share) colour *= new Vector3(share[0], share[1], share[2]) / 255;
+        var face = NightLights.Face(colour, (float)(lit.Light.Power * (TuneOf(lamp)?.Power ?? 1)));
         return new SDX.Color4(face.X, face.Y, face.Z, 1);
     }
 
@@ -95,11 +99,11 @@ public sealed partial class PartsPage
 
     /// <summary>The lamps that are on, as they stand and are tuned now.</summary>
     private List<(PartState Part, LampLight Lit)> LitLamps() =>
-        _project!.Parts.Where(p => p.Light && !IsPlace(p)).Select(p => (Part: p, Lit: LitAs(p))).Where(x => x.Lit is { } l && l.Light.Power * (x.Part.Tune?.Power ?? 1) > 0).Select(x => (x.Part, x.Lit!)).ToList();
+        _project!.Parts.Where(p => p.Light && !IsPlace(p)).Select(p => (Part: p, Lit: LitAs(p))).Where(x => x.Lit is { } l && l.Light.Power * (TuneOf(x.Part)?.Power ?? 1) > 0).Select(x => (x.Part, x.Lit!)).ToList();
 
     private NightLamp LampOf(PartState p, LampLight lit, IReadOnlyDictionary<string, BeamPicture?> pictures)
     {
-        var tune = p.Tune ?? LampTune.Stock;
+        var tune = TuneOf(p) ?? LampTune.Stock;
         var place = Place(p);
         Vector3 Turned(Vector3 v) => Vector3.Normalize(Vector3.TransformNormal(v, place));
         var (way, right, up) = (Turned(-Vector3.UnitZ), Turned(Vector3.UnitX), Turned(Vector3.UnitY));
@@ -244,6 +248,7 @@ public sealed partial class PartsPage
         LightsButton.IsChecked = false;
         LightsButton.Content = "Generate lights";
         NightBar.Visibility = Visibility.Collapsed;
+        NightSolo.IsChecked = false;
         BeamsMode.IsEnabled = true;
     }
 }

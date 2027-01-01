@@ -139,6 +139,9 @@
             </NavigationView.MenuItems>
 
             <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="NeonItem" Content="Neon, your AI helper">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8BD;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Documentation" Tag="Docs">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE82D;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
@@ -149,6 +152,14 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- The side chat (NeonPanel), made when it is first opened -->
+                <ContentControl x:Name="NeonPlace" Grid.Column="1" Grid.RowSpan="2" Visibility="Collapsed"
+                                VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch" IsTabStop="False"/>
 
                 <StackPanel Grid.Row="0">
                     <InfoBar x:Name="SetupInfoBar"

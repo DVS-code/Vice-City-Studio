@@ -106,6 +106,10 @@ public sealed record PartState
     public LampTune? Tune { get; init; }
     /// <summary>A lamp as the converted car brought it, which is what it goes back to; null: as the game has it.</summary>
     public LampHome? Home { get; init; }
+    /// <summary>The lamp an added part lights up with, or null: lamp glass with the one it hangs on, anything else with none.</summary>
+    public PartGlow? Glow { get; init; }
+    /// <summary>Lamp glass that shines all over, not only where its bulbs are.</summary>
+    public bool FullLens { get; init; }
     /// <summary>On the vehicle's first place for a license plate: what is changed of its plates, or null.</summary>
     public PlateLook? Plate { get; init; }
     /// <summary>Not on the car but in this model of a tuning option (<see cref="OptionModel.Name"/>), or kept beside the car (<see cref="Spare"/>).
@@ -130,6 +134,8 @@ public sealed record PartState
     public const string Spare = "+";
 
     [JsonIgnore] public bool IsStock => Source == null;
+    /// <summary>An added part that is made lamp glass.</summary>
+    [JsonIgnore] public bool IsLampGlass => !IsStock && OnCar && Finish?.StartsWith("lamp:", StringComparison.Ordinal) == true;
     /// <summary>A part of the car as it stands: not a lamp, nor a tuning option's.</summary>
     [JsonIgnore] public bool OnCar => !Light && Option == null;
     [JsonIgnore] public bool IsSpare => Option?.StartsWith(Spare) == true;
@@ -139,7 +145,22 @@ public sealed record PartState
     [JsonIgnore] public bool IsEdited => Home == null ? IsPut : Hidden != Home.Hidden || Pose != Home.Pose || Tune != Home.Tune;
 
     /// <summary>Back to how it was before it was changed by hand.</summary>
-    public PartState AsItWas() => this with { Pose = Home?.Pose ?? PartPose.None, Hidden = Home?.Hidden ?? (!IsStock && Hidden), Tune = Home?.Tune };
+    public PartState AsItWas() => this with { Glow = null, FullLens = false, Pose = Home?.Pose ?? PartPose.None, Hidden = Home?.Hidden ?? (!IsStock && Hidden), Tune = Home?.Tune };
+}
+
+/// <summary>A part that lights up with one of the vehicle's lamps.</summary>
+/// <param name="Circuit">the lamp's bone</param>
+/// <param name="Colour">what it shines in (RRGGBB); null for lamp glass, which has the lamp's</param>
+/// <param name="Power">times what the lamp has</param>
+public sealed record PartGlow(string Circuit, string? Colour = null, double Power = 1)
+{
+    public const double Most = 8;
+
+    /// <summary>The colour a lamp of this kind has on most cars.</summary>
+    public static string ColourFor(string circuit) => VehicleLamps.KindOf(circuit).Id switch
+    {
+        "taillight" => "FF0803", "brakelight" => "FF0401", "indicator" => "FF4A02", "reversinglight" => "F4FAFF", "foglight" => "FFEEC1", "marker" => "FF6A08", _ => "D7EBFF"
+    };
 }
 
 /// <summary>A lamp of a converted car before anything was changed on it.</summary>
@@ -173,6 +194,8 @@ public sealed class PartProject
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
     public bool IsChanged => Parts.Any(p => p.IsChanged);
+    /// <summary>Whether anything of the vehicle differs from the game's: its parts, its paint or its cabin.</summary>
+    public bool HasChanges => IsChanged || Colour != null || Coat != null || Cabin != null;
     public PartState? this[int id] => Parts.FirstOrDefault(p => p.Id == id);
 
     /// <summary>Puts new states in. Edits in a row with the same <paramref name="key"/> (a drag, a number typed) undo as one.</summary>
@@ -367,7 +390,7 @@ public sealed class PartProject
     public bool IsConverted => Parts.Any(p => p.Whole && p.OnCar && !p.Hidden);
 
     /// <summary>Every lamp as the game, or the converted car, has it.</summary>
-    public void ResetLights() => Change(Parts.Where(p => p.Light && p.IsEdited).Select(p => p.Id).ToList(), p => p.AsItWas());
+    public void ResetLights() => Change(Parts.Where(p => p.Light ? p.IsEdited : p.Glow != null || p.FullLens).Select(p => p.Id).ToList(), p => p.Light ? p.AsItWas() : p with { Glow = null, FullLens = false });
 
     /// <summary>Whether this is the place of a plate that is made a long one.</summary>
     private bool IsLong(PartState p) => Plate?.Long == true && p.Option == null && p.Bone.StartsWith("plate_", StringComparison.OrdinalIgnoreCase);
@@ -375,8 +398,73 @@ public sealed class PartProject
     /// <summary>What is changed of the vehicle's license plates, or null.</summary>
     [JsonIgnore] public PlateLook? Plate => Parts.Select(p => p.Plate).FirstOrDefault(p => p != null);
 
-    /// <summary>The lamps' changed lights, by bone.</summary>
-    public Dictionary<string, LampTune> Tunes() => Parts.Where(p => p is { Light: true, Hidden: false, Tune: not null }).ToDictionary(p => p.Bone, p => p.Tune!);
+    /// <summary>The bone of the lamp that a piece belongs to: its glass and what shines behind it.</summary>
+    public static string LampBoneOf(PartState p) => p.Bone.EndsWith("_glass", StringComparison.OrdinalIgnoreCase) ? p.Bone[..^6] : p.Bone.Replace("_glass_", "_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A lamp that is there and on, by its bone.</summary>
+    public PartState? LampOn(string bone) => Parts.FirstOrDefault(p => p is { Light: true, Hidden: false } && p.Bone.Equals(bone, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The bone of the lamp a part lights up with: the one chosen for it, or the one it hangs on. Orange glass on a red or white lamp is
+    /// the indicator beside it, and clear glass on a tail light the reversing light, where the vehicle has those
+    /// on both sides (one on a single side lies in the middle of some cars) and, of clear glass, where the lamp has other glass too.</summary>
+    public string CircuitOf(PartState p)
+    {
+        if (p.Glow is { } glow) return glow.Circuit;
+        var on = LampBoneOf(p);
+        if (!p.IsLampGlass) return on;
+        var end = on.EndsWith("_l", StringComparison.OrdinalIgnoreCase) ? "l" : on.EndsWith("_r", StringComparison.OrdinalIgnoreCase) ? "r" : null;
+        var beside = (p.Finish, VehicleLamps.KindOf(on).Id) switch
+        {
+            _ when end == null => null,
+            ("lamp:amber", "headlight" or "drlight") => $"indicator_{end}f",
+            ("lamp:amber", "taillight" or "brakelight") => $"indicator_{end}r",
+            ("lamp:clear", "taillight" or "brakelight") => $"reversinglight_{end}",
+            _ => null
+        };
+        if (beside == null || LampOn(beside) == null || LampOn(beside.Replace($"_{end}", end == "l" ? "_r" : "_l")) == null) return on;
+        return p.Finish != "lamp:clear" || Parts.Any(o => o.IsLampGlass && !o.Hidden && o.Finish != "lamp:clear" && LampBoneOf(o).Equals(on, StringComparison.OrdinalIgnoreCase)) ? beside : on;
+    }
+
+    /// <summary>The parts other than glass that light up, each with its lamp. One whose lamp is off or gone stays dark.</summary>
+    private IEnumerable<(PartState Part, PartGlow Glow, PartState Lamp)> Glowing() =>
+        Parts.Where(p => p is { IsStock: false, OnCar: true, Hidden: false, IsLampGlass: false, Glow: not null }).Select(p => (p, p.Glow!, LampOn(p.Glow!.Circuit))).Where(x => x.Item3 != null).Select(x => (x.p, x.Item2, x.Item3!));
+
+    /// <summary>The parts that light up with a lamp that is off or gone.</summary>
+    public IEnumerable<PartState> Dark() => Parts.Where(p => p is { IsStock: false, OnCar: true, Hidden: false, Glow: { } g } && LampOn(g.Circuit) == null);
+
+    private static float[] LightOf(PartGlow g) => LampTune.Parts(g.Colour ?? PartGlow.ColourFor(g.Circuit)).Select(c => c * (float)g.Power).ToArray();
+
+    /// <summary>The lamps' changed lights, by bone. A lamp has one light for all that lights up with it: the brightest of each colour of its parts,
+    /// of which each part then takes its share (<see cref="Share"/>).</summary>
+    public Dictionary<string, LampTune> Tunes()
+    {
+        var tunes = Parts.Where(p => p is { Light: true, Hidden: false, Tune: not null }).ToDictionary(p => p.Bone, p => p.Tune!, StringComparer.OrdinalIgnoreCase);
+        foreach (var lamp in Glowing().GroupBy(x => x.Lamp.Bone))
+        {
+            var most = Most(lamp.Key);
+            double power = most.Max();
+            var tune = lamp.First().Lamp.Tune ?? LampTune.Stock;
+            tunes[lamp.Key] = tune with { Colour = power > 0 ? LampTune.Hex(most[0] / power, most[1] / power, most[2] / power) : tune.Colour, Power = tune.Power * power };
+        }
+        return tunes;
+    }
+
+    private float[] Most(string circuit)
+    {
+        var lights = Glowing().Where(x => x.Lamp.Bone.Equals(circuit, StringComparison.OrdinalIgnoreCase)).Select(x => LightOf(x.Glow)).ToList();
+        // the lamp's own glass shines beside them as it did
+        if (lights.Count > 0 && Parts.Any(p => p.IsLampGlass && !p.Hidden && CircuitOf(p).Equals(circuit, StringComparison.OrdinalIgnoreCase))) lights.Add(LightOf(Own(circuit)));
+        return lights.Aggregate(new float[3], (a, b) => a.Zip(b, MathF.Max).ToArray());
+    }
+
+    /// <summary>What a lamp shines in by itself.</summary>
+    private PartGlow Own(string circuit) => new(circuit, LampOn(circuit)?.Tune?.Colour);
+
+    /// <summary>How much of its lamp's light the glass of a lamp shines in (<see cref="Share"/>), or null when it is the lamp's only part.</summary>
+    public int[]? GlassShare(string circuit) => Glowing().Any(x => x.Lamp.Bone.Equals(circuit, StringComparison.OrdinalIgnoreCase)) ? Share(Own(circuit)) : null;
+
+    /// <summary>How much of its lamp's light a part shines in, 255 for all of it.</summary>
+    public int[] Share(PartGlow glow) => LightOf(glow).Zip(Most(glow.Circuit), (v, most) => most <= 0 ? 0 : Math.Clamp((int)MathF.Round(255 * v / most), 0, 255)).ToArray();
 
     public void Undo()
     {
@@ -427,6 +515,13 @@ public sealed class PartProject
             var add = New(p, p.Fit * p.Pose.Matrix(pivot(p)), p.Finish == null ? null : PartFinishes.Of(p.Finish)?.Value ?? p.Finish);
             add["bone"] = p.Bone;
             if (p.Whole) add["whole"] = true;
+            if (p.IsLampGlass)
+            {
+                if (CircuitOf(p) is var circuit && circuit != LampBoneOf(p) && LampOn(circuit) != null) add["emitterBone"] = circuit;
+                if (p.FullLens) add["fullLens"] = true;
+            }
+            else if (p.Glow is { } glow && LampOn(glow.Circuit) != null)
+                add["faceLights"] = new JsonArray(new JsonObject { ["circuit"] = glow.Circuit, ["tint"] = new JsonArray(Share(glow).Select(v => (JsonNode)v).ToArray()) });
             var e = Edit(p.Bone);
             if (e["add"] is JsonArray list) list.Add(add);
             else e["add"] = new JsonArray(add);
@@ -453,6 +548,7 @@ public sealed class PartProject
             {
                 ["entries"] = new JsonArray(Entries.Select(x => (JsonNode)x).ToArray()),
                 ["edits"] = new JsonArray(edits.Values.ToArray<JsonNode?>()),
+                ["tints"] = new JsonObject(Glowing().Select(x => x.Lamp.Bone).Distinct().Select(b => KeyValuePair.Create(b.ToLowerInvariant(), (JsonNode?)new JsonArray(GlassShare(b)!.Select(v => (JsonNode)v).ToArray())))),
                 ["lights"] = new JsonArray(Parts.Where(p => p.Light && (p.Hidden || !p.Pose.IsNone || IsLong(p))).Select(p =>
                 {
                     var l = new JsonObject { ["bone"] = p.Bone };
@@ -510,8 +606,10 @@ public sealed class PartProject
     /// build <paramref name="to"/>. A mod saved before this was written down has nothing to tell them by: its files stay behind.</summary>
     public static int KeepOthers(string from, string to)
     {
-        if (!File.Exists(OwnFilesOf(from))) return 0;
-        var own = new HashSet<string>(JsonSerializer.Deserialize<List<string>>(File.ReadAllText(OwnFilesOf(from))) ?? new(), StringComparer.OrdinalIgnoreCase);
+        bool told = File.Exists(OwnFilesOf(from));
+        // without a car of the Part Editor in it, all of it is the other editors'
+        if (!told && File.Exists(Path.Combine(from, FileName))) return 0;
+        var own = new HashSet<string>(told ? JsonSerializer.Deserialize<List<string>>(File.ReadAllText(OwnFilesOf(from))) ?? new() : new(), StringComparer.OrdinalIgnoreCase);
         int kept = 0;
         foreach (var f in FilesIn(from).Where(f => !own.Contains(f)).ToList())
         {

@@ -255,6 +255,9 @@ public sealed class SoundEdits
     private sealed record Moment(List<SoundSwap> Swaps, List<SoundChange> Sounds, List<CarTune> Tunes, double Pops);
 
     private List<SoundPlace> _places = new();
+    /// <summary>The mod's list as it was read or written last, and what it held: another editor may have changed it since.</summary>
+    private string? _text;
+    private Moment _base = new(new(), new(), new(), 0);
     private Moment _now = new(new(), new(), new(), 0);
     private readonly Stack<Moment> _undo = new(), _redo = new();
 
@@ -357,15 +360,46 @@ public sealed class SoundEdits
         try { return JsonSerializer.Deserialize<Kept>(File.ReadAllText(file), Outfits.Json) ?? new(); }
         catch (JsonException ex)
         {
-            App.Log($"{file}: {ex.Message}");
+            ProjectFile.Damaged(file, ex);
             return new();
         }
     }
 
+    private static string? TextOf(string folder) => Path.Combine(folder, FileName) is var file && File.Exists(file) ? File.ReadAllText(file) : null;
+    private static Moment Of(Kept kept) => new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList(), kept.Pops);
+
+    /// <summary>Takes in what other editors wrote into the mod's list since it was read: theirs, but where something was changed here.</summary>
+    public void Refresh(string folder)
+    {
+        if (TextOf(folder) is var text && text == _text) return;
+        if (!Unsaved) { Load(folder); return; }
+        var kept = Read(folder);
+        var theirs = Of(kept);
+        var was = _base;
+        Moment With(Moment m) => new(Merged(was.Swaps, m.Swaps, theirs.Swaps, s => (s.Car, s.Slot)), Merged(was.Sounds, m.Sounds, theirs.Sounds, s => s.Key),
+            Merged(was.Tunes, m.Tunes, theirs.Tunes, t => t.Car), m.Pops == was.Pops ? theirs.Pops : m.Pops);
+        foreach (var steps in new[] { _undo, _redo })
+        {
+            var all = steps.Reverse().Select(With).ToList();
+            steps.Clear();
+            all.ForEach(steps.Push);
+        }
+        _now = With(_now);
+        (_base, _text, _places) = (theirs, text, kept.Places);
+        Altered?.Invoke();
+    }
+
+    private static List<T> Merged<T, TKey>(List<T> was, List<T> mine, List<T> theirs, Func<T, TKey> key) where T : class where TKey : notnull
+    {
+        var (w, m, t) = (was.ToDictionary(key), mine.ToDictionary(key), theirs.ToDictionary(key));
+        return mine.Concat(theirs).Concat(was).Select(key).Distinct().Select(k => Equals(w.GetValueOrDefault(k), m.GetValueOrDefault(k)) ? t.GetValueOrDefault(k) : m.GetValueOrDefault(k)).OfType<T>().ToList();
+    }
+
     public void Load(string folder)
     {
+        _text = TextOf(folder);
         var kept = Read(folder);
-        _now = new(kept.Swaps, kept.Sounds, kept.Tunes.Select(t => t.Safe()).ToList(), kept.Pops);
+        _base = _now = Of(kept);
         _places = kept.Places;
         _undo.Clear();
         _redo.Clear();
@@ -376,6 +410,7 @@ public sealed class SoundEdits
     /// <summary>Writes the changed banks, and the table of which car sounds how, into the mod.</summary>
     public async Task SaveAsync(string folder)
     {
+        Refresh(folder);
         var now = _now;
         var before = Read(folder);
         var files = new List<string>();
@@ -414,10 +449,11 @@ public sealed class SoundEdits
             if (Path.Combine(folder, Local(old)) is var at && File.Exists(at)) File.Delete(at);
 
         var list = Path.Combine(folder, FileName);
-        if (files.Count > 0 || _places.Count > 0) await File.WriteAllTextAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Pops = now.Pops, Places = _places, Files = files }, Outfits.Json));
+        if (files.Count > 0 || _places.Count > 0) await ProjectFile.WriteAsync(list, JsonSerializer.Serialize(new Kept { Swaps = now.Swaps, Sounds = now.Sounds, Tunes = tunes, Pops = now.Pops, Places = _places, Files = files }, Outfits.Json));
         else if (File.Exists(list)) File.Delete(list);
         Unsaved = !ReferenceEquals(now, _now);
-        if (!Unsaved) _now = now with { Tunes = tunes };
+        (_base, _text) = (now with { Tunes = tunes }, TextOf(folder));
+        if (!Unsaved) _now = _base;
     }
 
     /// <summary>Whether a mod has a car heard from a place of its own.</summary>
@@ -442,7 +478,7 @@ public sealed class SoundEdits
                 File.Copy(Path.Combine(output, Local(f)), to, true);
             }
             var now = new Kept { Swaps = kept.Swaps, Sounds = kept.Sounds, Tunes = kept.Tunes, Pops = kept.Pops, Places = edits._places, Files = kept.Files.Union(made, StringComparer.OrdinalIgnoreCase).ToList() };
-            await File.WriteAllTextAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(now, Outfits.Json));
+            await ProjectFile.WriteAsync(Path.Combine(folder, FileName), JsonSerializer.Serialize(now, Outfits.Json));
         }
         finally
         {

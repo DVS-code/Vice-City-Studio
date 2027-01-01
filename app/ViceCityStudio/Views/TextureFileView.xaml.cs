@@ -162,7 +162,7 @@ public sealed partial class TextureFileView : UserControl, IFileView
         var picker = new FileSavePicker { SuggestedFileName = tile.Name };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("PNG picture", new[] { ".png" });
-        if (await picker.PickSaveFileAsync() is { } to) System.IO.File.Copy(tile.Edit ?? tile.Stock, to.Path, true);
+        if (await picker.AskFileAsync() is { } to) System.IO.File.Copy(tile.Edit ?? tile.Stock, to.Path, true);
     }
 
     private void Tiles_DragOver(object sender, DragEventArgs e)
@@ -188,6 +188,19 @@ public sealed partial class TextureFileView : UserControl, IFileView
         var folder = File.In(EditMod.Folder);
         var edits = _edited.Select(tile => (Tile: tile, tile.Edit, Path: Path.Combine(folder, tile.Name + ".png"))).ToList();
         foreach (var edit in edits) GameFile.CheckRevision(edit.Path, _revisions[edit.Tile]);
+        // undo may still want the picture this writes over
+        foreach (var (_, source, at) in edits)
+            if (!at.Equals(source, StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(at) && _undo.Concat(_redo).Any(s => at.Equals(s.Was, StringComparison.OrdinalIgnoreCase)))
+            {
+                var copy = Path.Combine(Directory.CreateDirectory(Path.Combine(App.Settings.WorkFolder, "files", "pictures")).FullName, $"{Path.GetFileNameWithoutExtension(at)}-{Guid.NewGuid():N}.png");
+                System.IO.File.Copy(at, copy);
+                foreach (var steps in new[] { _undo, _redo })
+                {
+                    var all = steps.Reverse().Select(s => at.Equals(s.Was, StringComparison.OrdinalIgnoreCase) ? (s.Tile, copy) : s).ToList();
+                    steps.Clear();
+                    all.ForEach(steps.Push);
+                }
+            }
         await Task.Run(() =>
         {
             foreach (var (_, source, at) in edits)

@@ -285,6 +285,8 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
         }
     };
     let mut done = Vec::new();
+    // the panels the model has as parts of their own
+    let mut ready: Vec<String> = Vec::new();
     let mut taken: HashMap<(usize, usize), usize> = HashMap::new();
     let mut todo: std::collections::VecDeque<(usize, std::borrow::Cow<Panel>, bool)> = panels.iter().enumerate().map(|(i, p)| (i, std::borrow::Cow::Borrowed(p), false)).collect();
     while let Some((pi, panel, again)) = todo.pop_front() {
@@ -295,6 +297,7 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
         }
         // whatever the donor's size: a lid or a door, not the trim of one
         if has.skin.iter().filter(|s| **s > f32::MIN).count() as f32 * CELL * CELL > NAMED {
+            ready.push(panel.name.clone());
             continue;
         }
         let door = panel.name.starts_with("door_");
@@ -384,7 +387,7 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
                 ties.push((w[0], w[1], long(e) * if flat(w[0], w[1]) { 1.0 } else { 0.04 } + 1e-5));
             }
         }
-        ties.sort_by_key(|t| (t.0, t.1));
+        ties.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
         let pull: Vec<f32> = tris.iter().map(|t| WRONG * t.area * t.pull).collect();
         let mut inn = part_in_two(&pull, &ties);
         // a small piece of its own (a handle, a badge, a mirror) is not cut
@@ -581,7 +584,7 @@ pub(super) fn open(parts: &mut Vec<Part>, panels: &[Panel], pieces: &HashMap<Str
     }
     // a door opens with the one across the car, or was misread
     let twin = |n: &str| if n.contains("_dside_") { n.replace("_dside_", "_pside_") } else { n.replace("_pside_", "_dside_") };
-    let open: Vec<String> = done.iter().filter(|c| c.open).map(|c| c.panel.clone()).collect();
+    let open: Vec<String> = done.iter().filter(|c| c.open).map(|c| c.panel.clone()).chain(ready).collect();
     for c in &mut done {
         if c.panel.starts_with("door_") && panels.iter().any(|p| p.name == twin(&c.panel)) && !open.contains(&twin(&c.panel)) {
             c.open = false;

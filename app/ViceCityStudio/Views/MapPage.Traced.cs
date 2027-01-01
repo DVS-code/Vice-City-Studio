@@ -277,7 +277,7 @@ public sealed partial class MapPage
         var picker = new FileSavePicker { SuggestedFileName = "Vice City" };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("Picture", new List<string> { ".png" });
-        if (await picker.PickSaveFileAsync() is { } file) await Try(TracePicture.SaveAsync(file.Path, picture, b.PixelWidth, b.PixelHeight));
+        if (await picker.AskFileAsync() is { } file) await Try(TracePicture.SaveAsync(file.Path, picture, b.PixelWidth, b.PixelHeight));
     }
 
 #if DEBUG

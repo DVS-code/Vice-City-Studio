@@ -209,7 +209,7 @@ pub fn put_on(game: &Path, glb: &Path, material: Option<usize>, look: &Look, pic
     let null = Value::Null;
     let material = material.map_or(&null, |m| &json["materials"][m]);
     let told = told(material);
-    let (_, _, images) = gltf::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
+    let (_, _, images) = crate::gltf_files::import(glb).map_err(|e| anyhow::anyhow!("reading {}: {e}", glb.display()))?;
     let mut lists = Vec::new();
     if look.kind != Kind::Plain {
         // the lender's other textures stay, where they are ones that are streamed

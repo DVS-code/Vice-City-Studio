@@ -39,6 +39,9 @@ public sealed record WheelLook(uint? Rim, uint? Tyre, uint[] Paints, uint[] Fini
 /// <param name="Colours">whether its materials have the rim's three colours (not in mods made before 0.6.8)</param>
 public sealed record ImportedWheel(string Model, bool Tyre, string From, string? Source = null, bool Flip = false, bool Colours = false);
 
+/// <summary>A vehicle's wheels on their way from one mod into another.</summary>
+internal sealed record CarriedWheels(string Vehicle, WheelLook Look, List<(ImportedWheel Wheel, string Folder)> Imports);
+
 /// <summary>
 /// The wheels of the vehicles. The game builds every vehicle from a recipe, a list of parts, among them its rim, its tyre and their sizes. Most vehicles
 /// have several recipes, and a change goes into all of them. The game reads them from one file for all vehicles (the files in each vehicle's own folder
@@ -83,7 +86,7 @@ public sealed class WheelMod
     {
         var file = Path.Combine(mod, ImportsFile);
         try { return File.Exists(file) ? JsonSerializer.Deserialize<List<ImportedWheel>>(File.ReadAllText(file)) ?? new() : new(); }
-        catch (JsonException ex) { App.Log($"wheels: {file}: {ex.Message}"); return new(); }
+        catch (JsonException ex) { ProjectFile.Damaged(file, ex); return new(); }
     }
 
     private static void WriteImports(string mod, List<ImportedWheel> list)
@@ -91,7 +94,7 @@ public sealed class WheelMod
         var file = Path.Combine(mod, ImportsFile);
         if (list.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
         Directory.CreateDirectory(mod);
-        File.WriteAllText(file, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+        ProjectFile.Write(file, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
     }
 
     public ImportedWheel? ImportOf(string model) => Imported.FirstOrDefault(i => i.Model == model);
@@ -246,6 +249,23 @@ public sealed class WheelMod
         else { _steps.Add((next, vehicle, merge)); _at++; }
         Looks = next;
         Version++;
+    }
+
+    /// <summary>A vehicle's wheels with the imports they need and where those are, to go into another mod; null when they are the game's.</summary>
+    internal CarriedWheels? Carry(string vehicle) => !IsChanged(vehicle) ? null
+        : new(vehicle, LookOf(vehicle), ModelsOf(LookOf(vehicle)).Select(ImportOf).OfType<ImportedWheel>().Select(w => (w, FolderOf(w.Model))).ToList());
+
+    /// <summary>Takes in wheels from another mod; they are saved with this one. False when it has another import in the same place.</summary>
+    internal bool Take(CarriedWheels wheels)
+    {
+        if (wheels.Imports.Any(i => ImportOf(i.Wheel.Model) is { } mine && (mine.From, mine.Source) != (i.Wheel.From, i.Wheel.Source))) return false;
+        foreach (var (wheel, folder) in wheels.Imports.Where(i => ImportOf(i.Wheel.Model) == null))
+        {
+            Imported = Imported.Append(wheel).ToList();
+            _waiting[wheel.Model] = folder;
+        }
+        Set(wheels.Vehicle, wheels.Look);
+        return true;
     }
 
     /// <summary>Counts the changes: what shows wheels tells by it whether they are still the same.</summary>

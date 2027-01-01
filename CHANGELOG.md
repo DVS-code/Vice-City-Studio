@@ -1,3 +1,58 @@
+## 0.7.6 - not released yet
+
+**Neon, an AI helper (new)**
+
+- A chat beside the tabs that does the work in the app while you watch: it opens tabs, presses buttons, fills in values, looks at the 3D view and reads the [guides](https://vicecitymodz.com/guides). See [Neon](docs/19-neon.md)
+- It needs a Claude API key of your own, which is stored only on your PC and sent only to Anthropic. The chat shows about what it has cost
+- It asks before it installs, deletes, overwrites or downloads anything, or leaves your mod folders. It never runs programs or writes into the game's folder
+- It handles files and .zips, keeps each chat by itself, and **Undo** puts the mods it changed back
+- **Open a report about this** packs the logs and the chat into a .zip for the Discord support channel, without your key, Windows user name and folders
+
+**Cars and mods**
+
+- **Install in game** saves everything you have open first, in every editor. Before, a car you converted but didn't save in the Part Editor was left out, so only its wheels or sounds reached the game, on the game's own car
+- A car goes into the mod that holds its wheels, if there is no other car in it. Otherwise it gets a mod of its own, and both are installed
+- Fixed: saving a car into the open mod could replace what the other editors had put there, such as sounds and flames
+- Fixed: a converted car lost its own rims, without a word, if you opened another mod before saving it
+- Fixed: a car could be saved over another one made from the same game vehicle. Now you are asked first
+- Fixed: a car whose only change was its paint could not be saved
+- Fixed: the **Sound Editor** could undo sounds, turbo or flames that another page had just changed
+- Fixed: after saving a texture, undo could bring back the wrong picture
+- Fixed: updating a mod from the library while it was open could put the old version back at the next save
+- If a file of a mod is damaged, a copy is kept and you are told, instead of the next save writing over it
+- A new **Mod projects folder** is used once you finish typing it, and what you have open is saved into the old one first
+- A model named `scene` or the like in a .zip gets the .zip's name
+
+**Installing**
+
+- Fixed: mods could be installed or removed while the game was running, which could crash it. Now you are told to close the game
+- If the game's own files were repaired or changed since, the next install builds the mods on the new ones
+- Fixed in the mod loader: parts of a small install could be read as empty if the game handed a file from one handle to another. The app updates the loader
+- The setup program only replaces or removes a folder that holds Vice City Studio, and waits until its tools are closed
+
+**Car Converter**
+
+To get these for a car you converted before, **open it in the Part Editor, save it and install it again**.
+
+- Fixed: tail lights, brake lights and indicators could float beside the car after a bump, where the new car is shorter or narrower than the game's. The light itself may now come from a little further in
+- Fixed: a car could sit a few centimetres to one side, with the wheels deeper in the arches on one side than on the other. Many of Forza's cars have wheels that are a little out of place, such as the 2003 Fairlady Z and the RS7. **Convert the car again** for this one
+- Fixed: lamps on the sides of a car got their reflector in the wrong place, and a reversing or tail light could be taken for the rear window. **Convert the car again** for this one
+- Models that name files outside their own folder are refused
+- Fixed: on 28 of the game's vehicles, such as the '72 Tulip, Stallion and Hustler, a converted car could be without its windscreen and rear window up close
+
+**Lights**
+
+- **Make any part light up**: pick a part of a converted car, or one you added, and choose the lamp it goes on and off with, its colour and its brightness. Good for light bars, strips and badges. See [Make a part light up](docs/06-parts.md#make-a-part-light-up). Not looked at in the game yet
+- **The whole lens shines**: a new box for the glass of tail lights, brake lights, indicators and reversing lights
+- Orange glass on a headlight or tail light goes on with the indicator, and clear glass on a tail light with the reversing light, if the car has those lamps on both sides. You can also choose the lamp yourself
+- Fixed: on a car with only one reversing light, such as the '90 Elegy, a clear left tail light stayed dark when driving
+- Fixed: on some cars, such as the Tulip, the tail lights, brake lights and indicators of a converted car were dark from a few metres away
+- How bright a converted car's lamps are now goes by their own size, not by that of the game car's lamps. Not looked at in the game yet
+- **Single faces** in **Pieces** picks one triangle at a time
+- **Only the selected** in the night view shows one lamp by itself, and a click on a lamp's glass picks the lamp
+- The Car Converter takes fewer things for lamps that are none, such as the dashboard's warning lights, and keeps the chrome of small bulbs from covering their light
+- Based on Lights-VCS, a lighting package made for 0.6.4
+
 ## 0.7.5 - 2026-12-30
 
 A map view and a car view that look rendered, converted cars that keep their textures, and **Clear** that leaves the building standing.

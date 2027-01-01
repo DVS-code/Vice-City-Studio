@@ -45,7 +45,7 @@ public sealed partial class ShellPage : Page
     };
 
     /// <summary>A plugin's menu item has this and its id as its tag.</summary>
-    private const string PluginTag = "plugin:";
+    internal const string PluginTag = "plugin:";
 
     private bool _syncing;
 
@@ -188,6 +188,19 @@ public sealed partial class ShellPage : Page
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (_syncing) return;
+        if (ReferenceEquals(args.SelectedItem, NeonItem))
+        {
+            // the chat is no tab: the open one is selected again
+            ShowNeon(NeonPlace.Visibility == Visibility.Collapsed);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                _syncing = true;
+                NavView.SelectedItem = _tab;
+                _syncing = false;
+            });
+            return;
+        }
+        _tab = args.SelectedItem;
         string? tag = args.IsSettingsSelected ? "Settings" : (args.SelectedItem as NavigationViewItem)?.Tag as string;
         if (tag == "Wheels")
             OpenWheels();
@@ -195,6 +208,41 @@ public sealed partial class ShellPage : Page
             ContentFrame.Navigate(page);
         else if (tag?.StartsWith(PluginTag) == true && (ContentFrame.Content as PluginPage)?.Id != tag[PluginTag.Length..])
             PluginPage.Open(tag[PluginTag.Length..]);
+    }
+
+    private bool _paneWasOpen;
+
+    /// <summary>The menu item of the open tab.</summary>
+    private object? _tab;
+
+    /// <summary>Opens or closes the side chat.</summary>
+    public void ShowNeon(bool open)
+    {
+        if (open) NeonPlace.Content ??= new NeonPanel();
+        if (open == (NeonPlace.Visibility == Visibility.Visible)) return;
+        NeonPlace.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        // the tabs keep their room
+        if (open) (_paneWasOpen, NavView.IsPaneOpen) = (NavView.IsPaneOpen, false);
+        else if (_paneWasOpen) NavView.IsPaneOpen = true;
+    }
+
+    // ---------- for Neon ----------
+
+    internal object TabContent => ContentFrame.Content;
+    internal FrameworkElement TabFrame => ContentFrame;
+    internal void Point(FrameworkElement e) => NeonPanel.Point(e);
+
+    /// <summary>What the menu calls the open tab.</summary>
+    internal string TabName => ReferenceEquals(NavView.SelectedItem, NavView.SettingsItem) ? "Game Setup"
+        : (NavView.SelectedItem as NavigationViewItem)?.Content as string ?? ContentFrame.Content?.GetType().Name ?? "";
+
+    /// <summary>Opens a tab by its tag, as its menu item does.</summary>
+    internal string OpenTab(string tag)
+    {
+        if (tag == "Wheels") { OpenWheels(); return "the Wheel Editor"; }
+        NavView.SelectedItem = (tag == "Settings" ? NavView.SettingsItem : FindItem(NavView.MenuItems, tag) ?? FindItem(NavView.FooterMenuItems, tag))
+            ?? throw new Services.Neon.NeonToolException("There is no such tab.");
+        return TabName;
     }
 
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)
@@ -211,6 +259,7 @@ public sealed partial class ShellPage : Page
         {
             _syncing = false;
         }
+        _tab = NavView.SelectedItem;
         RefreshSetupBanner();
     }
 

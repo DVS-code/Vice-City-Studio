@@ -9,6 +9,14 @@ public static class ModelFile
     public static string Open(string path) => Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) ? (Forza.IsCarFile(path) ? Forza.ToGlb(path) : Unpack(path)) : path;
 
     /// <summary>Unpacks a zip's largest model with its folder into the work folder.</summary>
+    /// <summary>What to call the model of a file: its own name, or the .zip's when that says nothing ("scene" in each one of some sites).</summary>
+    public static string NameOf(string path, string model)
+    {
+        var name = Path.GetFileNameWithoutExtension(model);
+        return Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase) && name.ToLowerInvariant() is "scene" or "model" or "source" or "untitled" or "car" or "export" or "final"
+            ? Path.GetFileNameWithoutExtension(path) : name;
+    }
+
     private static string Unpack(string zip)
     {
         // the preview, the materials and the matches ask for the same model at once

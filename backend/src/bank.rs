@@ -333,7 +333,7 @@ impl Bank {
                 put.insert(0xA3, starts.iter().flat_map(|v| v.to_le_bytes()).collect());
                 if head.looped {
                     set(&mut h, 22, &0u16.to_le_bytes());
-                    set(&mut h, 24, &((frames - 1) as u16).to_le_bytes());
+                    set(&mut h, 24, &(frames.saturating_sub(1).min(65_535) as u16).to_le_bytes());
                 }
                 (frames, frames)
             }

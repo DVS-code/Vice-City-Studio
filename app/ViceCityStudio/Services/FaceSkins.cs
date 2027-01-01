@@ -77,7 +77,7 @@ public sealed class FaceSkins
         var file = Path.Combine(modFolder, Folder, FileName);
         if (!File.Exists(file)) return;
         try { Edits = JsonSerializer.Deserialize<List<FaceEdit>>(File.ReadAllText(file), Json) ?? new(); }
-        catch (JsonException ex) { App.Log($"skins: {file}: {ex.Message}"); }
+        catch (JsonException ex) { ProjectFile.Damaged(file, ex); }
         // the pictures are kept beside it, by name
         foreach (var e in Edits)
         {

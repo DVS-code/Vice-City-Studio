@@ -24,6 +24,7 @@ thing, choose **Pieces** at the top (or press P).
 - **Open hood**, **Trunk** and **Doors** let you reach the engine bay, the trunk and the cabin.
 - **Pick what is inside it too** adds the small things within it, such as its bolts and brackets.
 - **Smaller pieces** splits things that hang together, at their sharp edges.
+- **Single faces** lets you pick one triangle at a time, for a strip within a lens.
 - **Remove** (or Delete) takes off only what is yellow.
 - **Make it a part of its own** keeps it as a new part, so you can move it, scale it, replace it or give it another finish.
 
@@ -80,11 +81,34 @@ The same tab has the car's other places. Move them like a lamp:
 
 A car converted from Forza gets its own places for both. Tail lights, brake lights, indicators, headlights and these places were seen working in the game on converted cars. Other lamps, such as neon and fog lights, haven't been looked at.
 
+- Click the glass of a lamp to pick the lamp behind it.
+
+### Make a part light up
+
+Any part you added, or a car converted with the Car Converter, can light up with one of the car's lamps: a light bar, a strip, a badge or a whole panel.
+
+1. On the **Parts** tab, pick the part. For only some of it, choose **Pieces**, pick what should shine and press **Make it a part of its own**.
+2. Under **Lights up with**, choose the lamp it goes on and off with.
+3. Choose its light's colour and brightness. **See it at night** shows it with that lamp on.
+
+For lamp glass the panel has two other things:
+
+- **Lights up with** sends the glass to another lamp than the one it is on. Orange glass on a headlight or tail light goes to the indicator beside it by itself, and clear glass on a tail light to the reversing light, if the car has those lamps on both sides and the tail light has other glass too.
+- **The whole lens shines** lights all of a tail light, brake light, indicator or reversing light, not only where its bulbs are.
+
+Good to know:
+
+- A light belongs to its lamp and moves with what the lamp is on. For a strip on the trunk lid, choose a lamp that is on the lid.
+- A lamp that is switched off keeps its parts dark.
+- Two lamps that share one lens share its room. If one of them fills the lens, the other gets smaller.
+- **Undo all changes**, in the **…** menu of the Lights and places tab, takes these lights off too.
+- This is new and hasn't been looked at in the game yet.
+
 ### Generate lights
 
 **Generate lights** above the view shows the car at night with its lamps on. Each lamp shines the game's own beam pattern on the road, in its colour, brightness, reach and width. Change or move a lamp and the light follows. **Back to editing** ends it.
 
-The buttons below switch on what the driver would: **High beams**, **Fog lights**, **Brakes**, **Indicators** and **Reversing**. Only those the car has are shown.
+The buttons below switch on what the driver would: **High beams**, **Fog lights**, **Brakes**, **Indicators** and **Reversing**. Only those the car has are shown. **Only the selected** leaves every other lamp off, to tell which lamp lights what.
 
 How near it is to the game: the headlights' beams of two cars were compared with the game. Their shape and colour match well. The brightness can be off by nearly two times, as it also depends on how the car stands, the street lamps nearby and how the game's camera adjusts to the dark. The other lamps are drawn by the same rules but haven't been compared. The game also lights up walls, people and other cars, which the view doesn't have, and it makes the indicators blink.
 

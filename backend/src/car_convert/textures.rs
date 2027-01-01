@@ -25,7 +25,7 @@ struct Sheet {
 
 /// The parts to print over the model's, all on one picture, and how many pictures are on it. The liveries among `parts`
 /// are moved onto the same one.
-pub(super) fn carry(parts: &mut [Part], opt: &Options, warnings: &mut Vec<String>) -> (Vec<Part>, usize) {
+pub(super) fn carry(parts: &mut Vec<Part>, opt: &Options, warnings: &mut Vec<String>) -> (Vec<Part>, usize) {
     let is_livery = |p: &Part| p.uv.is_some() && p.picture.is_some() && opt.finish_of(p) == "livery";
     let mut liveries: Vec<Picture> = Vec::new();
     for p in parts.iter().filter(|p| is_livery(p)) {
@@ -89,15 +89,31 @@ pub(super) fn carry(parts: &mut [Part], opt: &Options, warnings: &mut Vec<String
         return (Vec::new(), 0);
     }
     // a livery that is laid over its own edges repeats too
+    let mut repeated: Vec<String> = Vec::new();
+    let mut left: Vec<Part> = Vec::new();
     for p in parts.iter_mut().filter(|p| is_livery(p)) {
         let s = all.iter_mut().find(|s| Some(&s.file) == p.picture.as_ref()).unwrap();
+        // what the picture repeats too often on keeps its surface, without the picture
+        let wide = too_wide(p);
+        if !wide.is_empty() {
+            let mut q = p.some_of(&wide);
+            (q.picture, q.uv, q.drawn, q.kind) = (None, None, None, Kind::Paint);
+            left.push(q);
+            if !repeated.contains(&p.material) {
+                repeated.push(p.material.clone());
+            }
+        }
         *p = laid(p, p.uv.as_ref().unwrap(), 0.0);
         for v in p.uv.as_ref().unwrap() {
             (0..2).for_each(|k| s.high[k] = s.high[k].max(v[k]));
         }
     }
+    if !repeated.is_empty() {
+        warnings.push(format!("Parts of {} repeat their picture too often, so they have a plain finish.", repeated.join(", ")));
+    }
     all.extend(sheets);
     let Some((picture, cells)) = pack(&all) else {
+        parts.append(&mut left);
         warnings.push("The model has more pictures than a car has room for, so it has plain finishes.".into());
         return (Vec::new(), 0);
     };
@@ -109,6 +125,7 @@ pub(super) fn carry(parts: &mut [Part], opt: &Options, warnings: &mut Vec<String
         let i = all.iter().position(|s| Some(&s.file) == p.picture.as_ref()).unwrap();
         moved(p, &cells[i]);
     }
+    parts.append(&mut left);
     let mut out = Vec::new();
     let n = all.len();
     for (s, c) in all.into_iter().zip(&cells) {
@@ -142,6 +159,16 @@ fn coloured(p: &Part, uv: &[[f32; 2]], pixels: &Pixels) -> bool {
         own += if hi - lo > 48.0 { size } else { 0.0 };
     }
     own > all * COLOURED
+}
+
+/// The triangles of a part that a picture goes over more than `TIMES` on.
+fn too_wide(p: &Part) -> Vec<usize> {
+    let uv = p.uv.as_ref().unwrap();
+    let over = |t: &[u32], k: usize| {
+        let (lo, hi) = t.iter().map(|&v| uv[v as usize][k]).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+        hi - (lo + 0.002).floor() > TIMES
+    };
+    p.idx.chunks_exact(3).enumerate().filter(|(_, t)| (0..2).any(|k| over(t, k))).map(|(i, _)| i).collect()
 }
 
 /// `p` for printing: what hangs together on the picture is moved to where that begins, or triangle by triangle where it
@@ -286,7 +313,7 @@ mod tests {
     fn paint_keeps_its_colour_under_shade_and_patterns_stay_out() {
         let shade = png(|x, _| [100 + x as u8, 100 + x as u8, 100 + x as u8, 255]);
         let rust = png(|x, _| if x < 20 { [120, 60, 20, 255] } else { [230, 230, 230, 255] });
-        let of = |p: Part, o: &Options, w: &mut Vec<String>| carry(&mut [p], o, w).0.len();
+        let of = |p: Part, o: &Options, w: &mut Vec<String>| carry(&mut vec![p], o, w).0.len();
         let plain = Options::default();
         assert_eq!(of(square("body", Kind::Paint, &shade, 1.0), &plain, &mut Vec::new()), 0);
         let mut worn = square("body", Kind::Paint, &rust, 0.3);
@@ -305,10 +332,10 @@ mod tests {
         let own = png(|_, _| [20, 200, 200, 255]);
         let mut car = square("Livery", Kind::Paint, &livery, 1.0);
         (car.picture, car.drawn) = (Some(livery.clone()), None);
-        let mut alone = [car.some_of(&[0, 1])];
+        let mut alone = vec![car.some_of(&[0, 1])];
         assert_eq!(carry(&mut alone, &Options::default(), &mut Vec::new()).1, 0);
         assert_eq!(alone[0].picture, Some(livery.clone()), "a livery alone stays as it is");
-        let mut parts = [car, square("dash plastic", Kind::Other, &own, 1.0)];
+        let mut parts = vec![car, square("dash plastic", Kind::Other, &own, 1.0)];
         let (out, n) = carry(&mut parts, &Options::default(), &mut Vec::new());
         assert_eq!((out.len(), n), (1, 2));
         assert_eq!(parts[0].picture, out[0].picture);

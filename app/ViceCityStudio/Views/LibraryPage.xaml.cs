@@ -276,8 +276,13 @@ public sealed partial class LibraryPage : Page
             Library.Note(List, mod.Id, new Library.Here(folder!, mod.Sha256));
             for (int i = 0; i < _rows.Count; i++)
                 if (_rows[i].Mod.Id == mod.Id) _rows[i] = new LibraryRow { Mod = _rows[i].Mod with { Downloads = _rows[i].Mod.Downloads + (old == null ? 1 : 0) }, State = "Downloaded" };
-            if (folder!.Equals(EditMod.Folder, StringComparison.OrdinalIgnoreCase)) EditMod.Raise();
-            Show(InfoBarSeverity.Success, $"{mod.Name} is downloaded", folder);
+            if (CarWheels.SameFolder(folder!, EditMod.Folder))
+            {
+                // the editors still show the old one, and would save it over this
+                await EditMod.ReloadAsync();
+                EditMod.Raise();
+            }
+            Show(InfoBarSeverity.Success, $"{mod.Name} is downloaded", folder!);
         }
         catch (Exception ex)
         {
@@ -345,6 +350,7 @@ public sealed partial class LibraryPage : Page
             if (wrong == null)
             {
                 Work($"Installing {title}…");
+                using var hold = EditMod.Hold();
                 wrong = await ModInstaller.InstallAsync(folder, line => DispatcherQueue.TryEnqueue(() => { if (_work != null) Work(line.Split('\n')[0]); }));
             }
             if (wrong == null) Show(InfoBarSeverity.Success, $"{title} is installed", "It is in the Mod Manager.");

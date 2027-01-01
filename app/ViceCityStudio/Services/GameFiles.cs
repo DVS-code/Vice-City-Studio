@@ -287,6 +287,31 @@ public static class EditMod
     /// <param name="save">saves what isn't saved yet; false when there was nothing</param>
     internal static void Register(Type page, Func<Task<bool>> save, Func<Task> reload) => Pages[page] = (save, reload);
 
+    /// <summary>Saves the car that is open in the Part Editor when it isn't saved: the folder of its mod, or what went wrong;
+    /// neither when there was nothing to save.</summary>
+    internal static Func<Action<string>, Task<(string? Folder, string? Wrong)>>? SaveCar { get; set; }
+
+    /// <summary>Takes the wheels of a converted car that isn't saved yet out of the open mod: they are the car's, whichever mod is open.
+    /// What it returns puts them back into the one that is open then.</summary>
+    internal static Func<Func<Task>?>? HoldCarWheels { get; set; }
+
+    /// <summary>Whether an editor other than the Part Editor has something that isn't saved.</summary>
+    internal static bool EditorsOpen => Open.Any(o => o.Key != typeof(Views.PartsPage) && o.Value() != null);
+
+    /// <summary>Saves what the editors have open and checks the mod. Null when good, else what is wrong.</summary>
+    internal static async Task<string?> SaveAllAsync()
+    {
+        string? wrong = null;
+        await RunAsync(async () =>
+        {
+            await SaveEditorsAsync();
+            if (HasContent) wrong = await ModInstaller.PackageAsync(Folder, Name);
+        });
+        if (wrong == null) ModActions.Refresh(Folder);
+        Raise();
+        return wrong;
+    }
+
     private static bool _busy;
     internal static bool Busy => _busy;
     internal static Task RunAsync(Func<Task<bool>> operation) => RunAsync(async () => { _ = await operation(); });
@@ -359,9 +384,16 @@ public static class EditMod
         if (!ModInstaller.IsValidName(name)) throw new ToolException("Invalid mod name.");
         // the old mod is checked when something more went into it, not each time another one is opened
         var old = Name;
-        var error = (await SaveEditorsAsync() || !File.Exists(Path.Combine(Folder, "vicerpf-mod.json"))) && HasContent ? await ModInstaller.PackageAsync(Folder, old) : null;
+        var wheels = HoldCarWheels?.Invoke();
+        string? error;
+        try { error = (await SaveEditorsAsync() || !File.Exists(Path.Combine(Folder, "vicerpf-mod.json"))) && HasContent ? await ModInstaller.PackageAsync(Folder, old) : null; }
+        catch
+        {
+            if (wheels != null) await wheels();
+            throw;
+        }
         Name = name;
-        await ReloadEditorsAsync();
+        await ReloadEditorsAsync(wheels);
         // it is saved all the same: a mod with something wrong in it must not keep one from opening another
         if (error != null) _ = App.ShowMessageAsync($"\"{old}\" is saved, but has a problem", error);
     });
@@ -380,9 +412,15 @@ public static class EditMod
         Changed?.Invoke();
     }
 
-    internal static async Task ReloadEditorsAsync()
+    private static Task ReloadEditorsAsync() => ReloadEditorsAsync(null);
+
+    /// <param name="wheels">puts the open car's wheels back, when they were taken out already</param>
+    internal static async Task ReloadEditorsAsync(Func<Task>? wheels)
     {
+        wheels ??= HoldCarWheels?.Invoke();
         CarWheels.Drop();
+        // before the pages read the mod, so that they show them
+        if (wheels != null) await wheels();
         var errors = new List<string>();
         foreach (var (type, page) in Pages.ToArray())
         {

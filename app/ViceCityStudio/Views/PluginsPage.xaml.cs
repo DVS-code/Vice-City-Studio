@@ -70,7 +70,7 @@ public sealed partial class PluginsPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add(".zip");
-        if (await picker.PickSingleFileAsync() is { } file) await InstallAsync(file.Path);
+        if (await picker.AskFileAsync() is { } file) await InstallAsync(file.Path);
     }
 
     internal async Task InstallAsync(string zip)

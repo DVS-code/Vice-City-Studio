@@ -206,6 +206,8 @@ struct State {
     deployed: Vec<String>,
     /// Input fingerprint plus output size/time for each deployed archive: an unchanged archive can stay in place.
     archive_signatures: BTreeMap<String, String>,
+    /// The game's own file each was built from: its length and time. Another one (repaired, or changed by a tool) is built from again.
+    game_archives: BTreeMap<String, String>,
     /// the game version they were built from
     built_for: String,
     /// the `WRITER` that built them (1: from before it was written down)
@@ -298,6 +300,7 @@ impl State {
             deployed: strings("deployed"),
             archive_signatures: v["archive_signatures"].as_object().into_iter().flatten()
                 .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned()))).collect(),
+            game_archives: v["game_archives"].as_object().into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned()))).collect(),
             built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
             writer: v["writer"].as_u64().unwrap_or(1) as u32,
             entries: strings("entries"),
@@ -321,7 +324,7 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "writer": self.writer, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "archive_signatures": self.archive_signatures, "undo_archive_signatures": self.undo_archive_signatures }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "game_archives": self.game_archives, "built_for": self.built_for, "writer": self.writer, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "archive_signatures": self.archive_signatures, "undo_archive_signatures": self.undo_archive_signatures }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -557,7 +560,11 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
         for rel in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let Some(k) = modpack::archive_parts(game, rel) else { continue };
             let archive = rel.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase();
-            let h = hashes.entry(archive.clone()).or_insert_with(std::collections::hash_map::DefaultHasher::new);
+            let h = hashes.entry(archive.clone()).or_insert_with(|| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                output_stamp(&game_file(game, &archive)).hash(&mut h);
+                h
+            });
             cacheable.entry(archive.clone()).or_insert(true);
             // (the files come in load order, so where a mod stands among those of this archive counts by itself)
             WRITER.hash(h); name.to_ascii_lowercase().hash(h); rel.to_ascii_lowercase().hash(h);
@@ -573,6 +580,11 @@ fn archive_inputs(ctx: &Ctx, game: &Path, st: &State, from: Option<(&str, &Path)
         let value = if cacheable.get(&rel).copied().unwrap_or(false) { format!("{:016x}", h.finish()) } else { String::new() };
         (rel, value)
     }).collect())
+}
+
+/// The game's own file of an archive.
+fn game_file(game: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(game.to_path_buf(), |p, part| p.join(part))
 }
 
 fn output_stamp(path: &Path) -> Option<String> {
@@ -609,6 +621,11 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             to_build.push((rel, path));
         }
     }
+    let gone: Vec<String> = st.deployed.iter().filter(|d| !active.values().any(|a| a.eq_ignore_ascii_case(d))).cloned().collect();
+    if !to_build.is_empty() || !gone.is_empty() {
+        // the loader in a running game shares the archives for deleting, but not its log
+        in_the_way(&st.root.join("vicerpf_mods.log"))?;
+    }
     let built = if to_build.is_empty() { Vec::new() } else { modpack::build_with(ctx, game, to_build, &rpf, false, Some(&st.dir()))? };
     let exts = plugin_exts(ctx);
     let mut entries: Vec<String> = Vec::new();
@@ -617,7 +634,6 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st.deployed.iter().filter(|d| !active.values().any(|a| a.eq_ignore_ascii_case(d))).cloned().collect();
     let mut was = State::load(&st.root)?;
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
     was.undo_archive_signatures = Some(was.archive_signatures.clone());
@@ -649,6 +665,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
     st.archive_signatures.retain(|rel, _| active.contains_key(rel));
     deployed.extend(kept);
     st.deployed = deployed;
+    st.game_archives = active.values().filter_map(|rel| Some((rel.clone(), output_stamp(&game_file(game, rel))?))).collect();
     st.built_for = game_build(game)?;
     st.writer = WRITER;
     st.entries = entries;
@@ -1235,6 +1252,8 @@ mod tests {
         st.mods.retain(|m| State::name(m) == "m1");
         st.deployed = vec!["a.rpf".into()];
         st.undo = vec![("a.rpf".into(), true), ("b.rpf".into(), false)];
+        // the list saved before a change is the one of before
+        st.game_archives.retain(|rel, _| rel == "a.rpf");
         let prior_state = serde_json::from_slice::<Value>(&before.iter().find(|f| f.0 == "vicerpf/mods.json").unwrap().1).unwrap();
         st.undo_archive_signatures = Some(prior_state["archive_signatures"].as_object().unwrap().iter()
             .filter_map(|(k, v)| v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_owned())))
@@ -1401,7 +1420,25 @@ mod tests {
         assert!(format!("{e:#}").contains("the game is running"), "{e:#}");
         drop(held);
         assert_eq!(snapshot(&root), before);
+        // as the loader has it in a running game: the archives shared for deleting too, its log not
+        let log = root.join("vicerpf_mods.log");
+        std::fs::write(&log, "").unwrap();
+        let held = (std::fs::OpenOptions::new().read(true).share_mode(7).open(root.join("rpf").join("a.rpf")).unwrap(), std::fs::OpenOptions::new().append(true).share_mode(3).open(&log).unwrap());
+        for e in [install(&ctx, &g, &root, &m2, false).unwrap_err(), uninstall(&ctx, &g, &root, "m1").unwrap_err()] {
+            assert!(format!("{e:#}").contains("the game is running"), "{e:#}");
+        }
+        drop(held);
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(snapshot(&root), before);
         install(&ctx, &g, &root, &m2, false).unwrap();
+        // the game's own archive was changed since: the same mod is built on the new one
+        let time = || std::fs::metadata(root.join("rpf").join("a.rpf")).unwrap().modified().unwrap();
+        let first = time();
+        install(&ctx, &g, &root, &m2, false).unwrap();
+        assert_eq!(time(), first);
+        std::fs::File::options().write(true).open(g.join("a.rpf")).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        install(&ctx, &g, &root, &m2, false).unwrap();
+        assert_ne!(time(), first);
         let _ = std::fs::remove_dir_all(dir);
     }
 

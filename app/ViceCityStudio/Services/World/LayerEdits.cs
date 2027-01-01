@@ -115,7 +115,7 @@ public sealed class LayerEdits
             foreach (var e in edits.Changed)
             {
                 var glb = e.Own == null ? null : Path.Combine(folder, e.Own);
-                object Thing(Matrix4x4 at, bool gone) => new { name = e.Name, key = glb == null ? e.Model : (ulong?)null, glb, matrix = Rows(at), gone };
+                object Thing(Matrix4x4 at, bool gone) => new { name = e.Name, key = glb == null ? e.Model : (ulong?)null, glb, solid = glb == null ? null : OwnModels.SolidOf(glb), matrix = Rows(at), gone };
                 if (e.Stock is { } was) things.Add(Thing(was, true));
                 if (!e.Deleted) things.Add(Thing(e.Now, false));
             }

@@ -555,7 +555,7 @@ public sealed partial class LiveryEditorPage : Page
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = $"{_car?.Name ?? vehicle.Name}-livery" };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("PNG picture", new List<string> { ".png" });
-        if (await picker.PickSaveFileAsync() is { } file) await SaveTemplateAsync(guide, file.Path);
+        if (await picker.AskFileAsync() is { } file) await SaveTemplateAsync(guide, file.Path);
     }
 
     private async Task SaveTemplateAsync(Liveries.Guide guide, string file)

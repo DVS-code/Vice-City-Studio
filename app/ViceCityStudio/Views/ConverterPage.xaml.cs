@@ -109,7 +109,7 @@ public sealed partial class ConverterPage : Page
         picker.FileTypeFilter.Add(".glb");
         picker.FileTypeFilter.Add(".gltf");
         picker.FileTypeFilter.Add(".zip");
-        var file = await picker.PickSingleFileAsync();
+        var file = await picker.AskFileAsync();
         if (file != null) SourceBox.Text = file.Path;
     }
 
@@ -124,7 +124,7 @@ public sealed partial class ConverterPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add(".json");
-        var file = await picker.PickSingleFileAsync();
+        var file = await picker.AskFileAsync();
         if (file != null) BoneMapBox.Text = file.Path;
     }
 

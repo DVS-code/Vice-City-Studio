@@ -160,7 +160,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="ProjectsFolderBox" TextChanged="ProjectsFolderBox_TextChanged"/>
+                        <TextBox x:Name="ProjectsFolderBox" LostFocus="ProjectsFolderBox_LostFocus" KeyDown="ProjectsFolderBox_KeyDown"/>
                         <Button Grid.Column="1" Content="Browse…" Click="BrowseProjects_Click"/>
                     </Grid>
                 </StackPanel>

@@ -106,6 +106,12 @@ public sealed partial class PartsPage : Page
     private bool _openLater;
     /// <summary>The mod's folder this car was saved to or opened from, also after it was changed since.</summary>
     private string? _folder;
+    /// <summary>The name the mod was given here; another one in the box is the user's.</summary>
+    private string _givenName = "";
+    /// <summary>The count of changes when a saved mod was opened; -1 for a car that never was saved.</summary>
+    private int _openedAt = -1;
+    /// <summary>Hears what is done while another page has the car saved.</summary>
+    private Action<string>? _hears;
     /// <summary>The engine sound of the converted car, when it isn't the game car's.</summary>
     private EngineSound? _engine;
     private static EngineSound? _pendingEngine;
@@ -130,7 +136,9 @@ public sealed partial class PartsPage : Page
         InputSurface.PointerPressed += (_, _) => Focus(FocusState.Programmatic);
         SetMode(GizmoMode.Move);
 
-        EditMod.Open[typeof(PartsPage)] = () => _project is { IsChanged: true } && SavedAs == null ? _vehicle?.Title ?? "Part Editor" : null;
+        EditMod.Open[typeof(PartsPage)] = () => HasEdits && SavedAs == null && _openedAt != _edits ? _vehicle?.Title ?? "Part Editor" : null;
+        EditMod.SaveCar = SaveOpenAsync;
+        EditMod.HoldCarWheels = HoldWheels;
         // As in the 3D viewer: the viewport lives only while the page is shown.
         Loaded += Page_Loaded;
         Unloaded += (_, _) => { if (!IsLoaded) ReleaseViewport(); };
@@ -224,14 +232,14 @@ public sealed partial class PartsPage : Page
         if (_pending != vehicle || _pendingCar != car) return;
         _pending = null;
         _pendingCar = null;
-        if (car == null && _vehicle?.Name == vehicle.Name && _project is { IsChanged: true }) return;   // its edits are still here
+        if (car == null && _vehicle?.Name == vehicle.Name && HasEdits) return;   // its edits are still here
         var addOn = _pendingAddOn;
         _pendingAddOn = null;
         if (car == null && !await MayLeaveAsync() || !await OpenAsync(vehicle, _pendingPaint, more: car != null) || car == null) return;
         await PutCarAsync(car.Value.Car, _pendingMods);
         if (_project != null) (_project.SeatsDown, _project.DriverAhead) = (car.Value.Car.SeatsDown, car.Value.Car.DriverAhead);
         ConvertedCars.Unsaved = vehicle.Name;
-        NameBox.Text = car.Value.Name;
+        NameBox.Text = _givenName = car.Value.Name;
         SetAddOn(addOn);
         // a converted car comes out clean: the game car's rust and odd panels are its own, not the new body's
         CleanCheck.IsChecked = true;
@@ -266,6 +274,21 @@ public sealed partial class PartsPage : Page
             App.Log($"parts: the wheels of the converted car: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>See <see cref="EditMod.HoldCarWheels"/>. While the car is being saved its wheels go with it.</summary>
+    private Func<Task>? HoldWheels()
+    {
+        if (_working || _folder != null || _project is not { IsConverted: true } || _vehicle is not { } vehicle || CarWheels.Live is not { } live || live.Carry(vehicle.Name) is not { } held) return null;
+        live.Forget(vehicle.Name);
+        return async () =>
+        {
+            try
+            {
+                if (!(await CarWheels.LiveAsync()).Take(held)) App.Log($"parts: the wheels of {vehicle.Name}: \"{EditMod.Name}\" has other rims in their place");
+            }
+            catch (Exception ex) { App.Log($"parts: the wheels of {vehicle.Name}: {ex.Message}"); }
+        };
     }
 
     /// <summary>Puts a converted car's own rims on, in the place of a rim that no vehicle of the game wears; without one left the car keeps the
@@ -467,8 +490,11 @@ public sealed partial class PartsPage : Page
 
     // ---------- opening ----------
 
+    /// <summary>Whether there is anything to save: changes to the vehicle, or a name as a car of its own.</summary>
+    private bool HasEdits => _project is { } p && (p.HasChanges || AddOnName != null);
+
     private async Task<bool> MayLeaveAsync() =>
-        _project is not { IsChanged: true } || SavedAs != null ||
+        !HasEdits || SavedAs != null ||
         await App.ConfirmAsync("Discard the changes?", $"The changes to {_vehicle?.Title} are not saved.", "Discard");
 
     private async void OpenVehicle_Click(object sender, RoutedEventArgs e)
@@ -638,13 +664,14 @@ public sealed partial class PartsPage : Page
                 if (MakeShape(view, view.Meshes.Where(m => m.Piece == p.Name)) is { } shape) _shapes[StockKey(p.Name)] = shape;
             _project = new PartProject(vehicle.Name, vehicle.Models, scene.Pieces.Where(p => !p.Wheel).Select(p => p.Name), scene.Lights, options);
             SavedAs = _folder = null;
+            _openedAt = -1;
             ConvertedCars.Vehicle = vehicle.Name;
             ConvertedCars.Unsaved = null;
             CarText.Text = vehicle.Title;
             ForgetLamps();
             ForgetUpgrades();
             FillGroups();
-            NameBox.Text = $"{vehicle.Name}-parts";
+            NameBox.Text = _givenName = $"{vehicle.Name}-parts";
             SetAddOn(null);
             CleanCheck.IsChecked = false;
             ShowPaint();
@@ -850,6 +877,7 @@ public sealed partial class PartsPage : Page
             _drawn.Remove(id);
         }
         Dress();
+        _tunes = _project.Tunes();
         _lampsOn.Clear();
         if (_night) _lampsOn.UnionWith(LitLamps().Select(l => l.Part.Bone));
         _selection.RemoveAll(id => _project[id] is not { } p || p.Option != null && !_fitted.Contains(p.Option) || OnAnims);
@@ -924,9 +952,9 @@ public sealed partial class PartsPage : Page
         AddButton.IsEnabled = ready && (!OnUpgrades || OptionOf(_upgrade) != null);
         UndoButton.IsEnabled = ready && _project!.CanUndo;
         RedoButton.IsEnabled = ready && _project!.CanRedo;
-        ResetAllButton.IsEnabled = ready && (OnPlates ? !Look.IsStock : OnLights ? _project!.Parts.Any(p => p.Light && p.IsEdited)
+        ResetAllButton.IsEnabled = ready && (OnPlates ? !Look.IsStock : OnLights ? _project!.Parts.Any(p => p.Light ? p.IsEdited : p.Glow != null || p.FullLens)
             : OnUpgrades ? !_project!.IsConverted && _project.Parts.Any(p => p.Option != null && p.IsChanged) : _project!.IsChanged);
-        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && (_project!.IsChanged || AddOnName != null || _project.Colour != null || _project.Coat != null) && ModInstaller.IsValidName(NameBox.Text.Trim())
+        SaveButton.IsEnabled = InstallButton.IsEnabled = ready && HasEdits && ModInstaller.IsValidName(NameBox.Text.Trim())
             && (AddOnName is not { } addOn || Vehicles.AddOnProblem(addOn, _project.Vehicle) == null);
         ModeBar.Visibility = _project != null && !OnPlates && !OnAnims ? Visibility.Visible : Visibility.Collapsed;
         HintText.Text = _project == null ? "" : OnPlates ? "Drag: look around  ·  Shift+drag: pan" : "Click: select  ·  Ctrl+click: select more  ·  Drag: look around  ·  Shift+drag: pan  ·  Ctrl while dragging an arrow: snap";
@@ -1042,7 +1070,9 @@ public sealed partial class PartsPage : Page
         if (_pieces && ClickPiece(at, more)) return;
         if (OnLights)
         {
-            if (LampAt(at) is var lamp && (lamp != 0 || !more)) Select(lamp, more);
+            int lamp = LampAt(at);
+            if (lamp == 0) lamp = LampThrough(at);
+            if (lamp != 0 || !more) Select(lamp, more);
             return;
         }
         if (OnUpgrades)
@@ -1305,6 +1335,7 @@ public sealed partial class PartsPage : Page
             var finish = PartFinishes.Of(p.Finish)?.Value ?? p.Finish;
             FinishBox.SelectedItem = finishes.FirstOrDefault(c => c.Value == finish) ?? finishes[0];
             BoneBox.SelectedItem = ((List<Choice>)BoneBox.ItemsSource).FirstOrDefault(c => c.Value == p.Bone);
+            ShowGlow(p);
         }
         _syncing = false;
     }
@@ -1462,7 +1493,7 @@ public sealed partial class PartsPage : Page
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in new[] { ".glb", ".gltf", ".obj", ".zip" }) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) await AddFileAsync(file.Path, replace);
+        if (await picker.AskFileAsync() is { } file) await AddFileAsync(file.Path, replace);
     }
 
     private async Task AddFileAsync(string path, bool replace)
@@ -1758,7 +1789,7 @@ public sealed partial class PartsPage : Page
     private void NameBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         // TextChanged comes after the name was put in: a mod just opened or saved keeps its folder while the name is its own
-        if (SavedAs != null && NameBox.Text.Trim() == Path.GetFileName(SavedAs)) return;
+        if ((SavedAs ?? (_openedAt == _edits ? _folder : null)) is { } its && NameBox.Text.Trim() == Path.GetFileName(its)) return;
         SavedAs = null;
         UpdateButtons();
     }
@@ -1775,6 +1806,7 @@ public sealed partial class PartsPage : Page
     private void Working(string? text)
     {
         _working = text != null;
+        if (text != null) _hears?.Invoke(text);
         WorkBar.Visibility = WorkText.Visibility = _working ? Visibility.Visible : Visibility.Collapsed;
         WorkText.Text = text ?? "";
         UpdateButtons();
@@ -1787,6 +1819,7 @@ public sealed partial class PartsPage : Page
     private void Progress(string line)
     {
         EditMod.Leave(line.Trim());
+        if (line.Trim().Length > 0) _hears?.Invoke(line.Trim());
         DispatcherQueue.TryEnqueue(() => { if (_working && line.Trim().Length > 0) WorkText.Text = line.Trim(); });
     }
 
@@ -1806,6 +1839,22 @@ public sealed partial class PartsPage : Page
         bool wheels = _project is { } shown && CarWheels.Live?.IsUnsaved(shown.Vehicle) == true;
         var folder = SavedAs == expected && !wheels && File.Exists(Path.Combine(expected, "vicerpf-mod.json")) ? expected : await SaveAsync();
         if (folder == null) return;
+        // what is open in the other editors goes into the game as well, also when it is another mod's
+        string? also = null;
+        if (EditMod.EditorsOpen)
+        {
+            Working("Saving…");
+            string? wrong;
+            try { wrong = await EditMod.SaveAllAsync(); }
+            catch (Exception ex)
+            {
+                App.Log($"parts: save the other editors: {ex}");
+                wrong = ex.Message;
+            }
+            finally { Working(null); }
+            if (wrong != null) { Result(InfoBarSeverity.Error, $"\"{EditMod.Name}\" was not saved", wrong); return; }
+            if (!CarWheels.SameFolder(folder, EditMod.Folder) && EditMod.HasContent) also = EditMod.Folder;
+        }
         var addOn = AddOnName;
         Working("Installing… 00:00\nRebuilding the affected game archives…");
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -1830,7 +1879,9 @@ public sealed partial class PartsPage : Page
                 Progress(line);
             }
 
-            if (await ModInstaller.InstallAsync(folder, InstallProgress) is { } wrong) Result(InfoBarSeverity.Error, ModInstaller.Failed(wrong), wrong);
+            using var hold = EditMod.Hold();
+            var problem = also == null ? null : await ModInstaller.InstallAsync(also, InstallProgress);
+            if ((problem ?? await ModInstaller.InstallAsync(folder, InstallProgress)) is { } wrong) Result(InfoBarSeverity.Error, ModInstaller.Failed(wrong), wrong);
             else await CheckedAsync(InfoBarSeverity.Success, "Installed", addOn != null ? $"Start the game and spawn {addOn}." : "Start the game and find the vehicle.");
         }
         catch (Exception ex)
@@ -1844,11 +1895,54 @@ public sealed partial class PartsPage : Page
         }
     }
 
+    /// <summary>Saves the car for another page's "Install in game", when it isn't saved (<see cref="EditMod.SaveCar"/>).</summary>
+    private async Task<(string? Folder, string? Wrong)> SaveOpenAsync(Action<string> say)
+    {
+        if (Held || _openLater) return (null, "The Part Editor is still working. Try again when it is done.");
+        if (_project is not { } project || SavedAs != null || _openedAt == _edits || !HasEdits) return (null, null);
+        var was = NameBox.Text;
+        if (_folder == null && was.Trim() == _givenName)
+        {
+            var name = JoinsOpenMod(project.Vehicle) ? EditMod.Name : _givenName;
+            // not over a car that was saved before under the name this one was given
+            if (name != EditMod.Name)
+                for (int i = 2; Directory.Exists(ModInstaller.FolderOf(name)); i++) name = $"{_givenName}-{i}";
+            if (name != was)
+            {
+                NameBox.Text = name;
+                await Task.Delay(50);   // the box tells late of what was put in
+            }
+        }
+        _hears = say;
+        ResultBar.IsOpen = false;
+        try
+        {
+            if (await SaveAsync() is { } folder)
+            {
+                Result(_notes.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning, _notes.Count == 0 ? "Saved" : "Saved, but something is missing", _notes.Count == 0 ? folder : string.Join("\n", _notes));
+                return (folder, null);
+            }
+            NameBox.Text = was;
+            return (null, ResultBar.IsOpen ? ResultBar.Message : "Open it in the Part Editor and save it.");
+        }
+        finally { _hears = null; }
+    }
+
+    /// <summary>Whether a car that has no mod yet belongs in the one that is open: its wheels are there, and nothing but things of cars.</summary>
+    private static bool JoinsOpenMod(string vehicle)
+    {
+        if (File.Exists(Path.Combine(EditMod.Folder, PartProject.FileName)) || CarWheels.Live is not { } live || !live.IsChanged(vehicle) || live.Looks.Keys.Any(k => k != vehicle)) return false;
+        var files = EditMod.Files();
+        // a name nobody chose says less than the car's own
+        if (files.Count == 0) return !ModActions.Any(EditMod.Folder) && !EditMod.Name.StartsWith("my-mod", StringComparison.OrdinalIgnoreCase);
+        return files.All(f => f.StartsWith("audio.rpf/", StringComparison.OrdinalIgnoreCase) || f.Contains("vehicle", StringComparison.OrdinalIgnoreCase) || f.Contains("/veh_", StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>Makes the mod's folder anew. Returns it, or null when that failed (and an old one was kept).</summary>
     private async Task<string?> SaveAsync()
     {
         var addOn = AddOnName;
-        if (_project is not { } project || _working || (!project.IsChanged && addOn == null)) return null;
+        if (_project is not { } project || _working || !HasEdits) return null;
         var name = NameBox.Text.Trim();
         if (addOn != null && Vehicles.AddOnProblem(addOn, project.Vehicle) is { } badName)
         {
@@ -1880,7 +1974,11 @@ public sealed partial class PartsPage : Page
             string? other = null;
             try { again = File.Exists(own) && PartProject.Read(own).Vehicle == project.Vehicle; }
             catch (Exception ex) { App.Log($"parts: {own}: {ex.Message}"); }
+            // the mod that is open, without a car in it yet: the car joins what the other editors put there
+            if (!again && !File.Exists(own) && CarWheels.SameFolder(folder, EditMod.Folder)) again = true;
             if (!again) other = "It holds another mod.";
+            // the same vehicle, but another car made of it: that one isn't written over unasked
+            else if (File.Exists(own) && (_folder == null || !CarWheels.SameFolder(folder, _folder))) (again, other) = (false, $"It holds another car made of the {_vehicle?.Title ?? project.Vehicle}.");
             if (other != null && !await App.ConfirmAsync("Replace the mod?", $"{folder}\n\n{other}", "Replace")) return null;
         }
         IDisposable hold;
@@ -1910,7 +2008,7 @@ public sealed partial class PartsPage : Page
             if (project.Parts.Any(p => !p.IsStock && p.OnCar && !p.Hidden && p.Finish == LiveryFinish))
                 plan["livery"] = await Liveries.ConvertedPlanAsync(folder, build);
             // what is only in the game's data, or a new car that is as the one it is made of, changes no model
-            if (addOn != null || project.Parts.Any(p => p.Tune != null || p.Plate != null || p.Hides != null)) plan["data"] = true;
+            if (addOn != null || !project.IsChanged || project.Parts.Any(p => p.Tune != null || p.Plate != null || p.Hides != null)) plan["data"] = true;
             var said = EditMod.Said;
             EditMod.Said = line => Progress($"Building… {line}");
             Vehicles.PartsBuilt built;
@@ -1927,6 +2025,7 @@ public sealed partial class PartsPage : Page
             }
             finally { EditMod.Said = said; }
             var notes = built.Notes;
+            notes.AddRange(project.Dark().Select(p => $"{p.Label} stays dark: {PartNames.Friendly(p.Glow!.Circuit)} is off"));
             if (addOn != null)
             {
                 Working($"Making it a new car, {addOn}…");
@@ -1979,12 +2078,13 @@ public sealed partial class PartsPage : Page
             await ProjectFolder.ReplaceAsync(folder, false, stage => Task.Run(() => MoveFolder(build, stage)));
             App.Log($"parts: saved {project.Vehicle} to {folder}");
             if (wheels != null && !open) wheels.Forget(project.Vehicle);
-            if (open && !again) await EditMod.ReloadEditorsAsync();
+            if (open && !again) await EditMod.ReloadEditorsAsync(null);
             ConvertedCars.Unsaved = null;
             ConvertedCars.Pick(project.Vehicle, folder);
             _notes = notes;
             foreach (var n in notes) App.Log($"parts: {n}");
             _folder = folder;
+            _openedAt = -1;
             SavedAs = edits == _edits ? folder : null;
             TellFitted();
             _openLater |= _pendingCar != null;
@@ -2108,6 +2208,7 @@ public sealed partial class PartsPage : Page
             Sync();
             SavedAs = lost.Count == 0 ? folder : null;
             _folder = folder;
+            _openedAt = _edits;
             WearAgain();
             Sync();
             // the other vehicle tools show the car that is open here

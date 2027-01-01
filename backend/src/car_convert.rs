@@ -204,6 +204,7 @@ fn read_scene(path: &Path, skipped: &mut Vec<String>, upgrades: bool) -> Result<
             anyhow::anyhow!("reading the glTF: {e}")
         }
     })?;
+    crate::gltf_files::check(&g.document)?;
     let buffers = gltf::import_buffers(&g.document, path.parent(), g.blob.clone()).context("the glTF's buffers")?;
     let doc = &g.document;
     let told = doc.as_json().extras.as_ref().and_then(|e| serde_json::from_str::<Value>(e.get()).ok()).map_or(Value::Null, |mut e| e["forza"].take());
@@ -269,8 +270,8 @@ fn read_scene(path: &Path, skipped: &mut Vec<String>, upgrades: bool) -> Result<
                 }
             }
             let nrm = match reader.read_normals() {
-                Some(ns) => ns.map(|n| to_game(normalize(std::array::from_fn(|r| nm[r][0] * n[0] + nm[r][1] * n[1] + nm[r][2] * n[2])))).collect(),
-                None => smooth_normals(&pos, &idx),
+                Some(ns) if ns.len() == pos.len() => ns.map(|n| to_game(normalize(std::array::from_fn(|r| nm[r][0] * n[0] + nm[r][1] * n[1] + nm[r][2] * n[2])))).collect(),
+                _ => smooth_normals(&pos, &idx),
             };
             let uv: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
             let base = uv.as_ref().and_then(|_| base_picture(&prim.material(), &buffers, path.parent()));
@@ -294,8 +295,7 @@ fn base_picture(m: &gltf::Material, buffers: &[gltf::buffer::Data], folder: Opti
     let t = m.pbr_metallic_roughness().base_color_texture()?;
     let bytes = match t.texture().source().source() {
         gltf::image::Source::View { view, .. } => buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec(),
-        gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => std::fs::read(folder?.join(uri.replace("%20", " "))).ok()?,
-        _ => return None,
+        gltf::image::Source::Uri { uri, .. } => std::fs::read(crate::gltf_files::beside(folder?, uri)?).ok()?,
     };
     Some(std::sync::Arc::new(bytes))
 }
@@ -827,7 +827,7 @@ pub(crate) fn lamp_named(has: impl Fn(&[&str]) -> bool) -> Option<&'static str> 
         "platelight"
     } else if light && has(&["fog"]) {
         "foglight"
-    } else if light && has(&["reverse", "reversing", "backup"]) {
+    } else if has(&["revlight", "revlamp"]) || light && has(&["reverse", "reversing", "backup"]) {
         "reverselight"
     } else if has(&["marker"]) {
         "marker"
@@ -918,6 +918,32 @@ fn lent<'a>(finish: &str, found: Option<&'a str>, lamps: &'a HashMap<String, [f3
         Some((lid, _)) if matches!(finish, "taillight" | "brakelight") && with(lid) && !found.is_some_and(with) => Some(lid),
         _ => found,
     }
+}
+
+/// Whether a part is a window across the car, and not a lamp on one side.
+fn across(p: &Part, body: ([f32; 3], [f32; 3])) -> bool {
+    let (mid, wide) = ((body.0[0] + body.1[0]) / 2.0, body.1[0] - body.0[0]);
+    bbox(p.pos.iter()).is_some_and(|b| b.0[0] < mid && b.1[0] > mid && b.1[0] - b.0[0] > 0.35 * wide)
+}
+
+/// Whether a lamp looks out to the side more than along the car.
+fn looks_aside(p: &Part, tris: &[usize]) -> bool {
+    let (mut x, mut y) = (0.0, 0.0);
+    for &t in tris {
+        let [a, b, c] = [0, 1, 2].map(|k| p.pos[p.idx[3 * t + k] as usize]);
+        let (u, v): ([f32; 3], [f32; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+        x += (u[1] * v[2] - u[2] * v[1]).abs();
+        y += (u[2] * v[0] - u[0] * v[2]).abs();
+    }
+    x > 1.5 * y
+}
+
+/// How far along the car the reflector made for a lamp lies behind it; none for a bulb. Not along its normals: those of a thin shell
+/// look inward on one side, and the chrome came out before what shines.
+fn reflector_inset(bounds: ([f32; 3], [f32; 3]), front: bool) -> Option<f32> {
+    const DEPTH: f32 = 0.015;
+    let span = (bounds.1[0] - bounds.0[0]).max(bounds.1[2] - bounds.0[2]);
+    (span > if front { 0.04 } else { 2.0 * DEPTH }).then_some(if front { -DEPTH } else { DEPTH })
 }
 
 /// The pieces of a mesh that hang together, as lists of its triangles: corners at the same place are one.
@@ -1033,6 +1059,36 @@ fn finish(p: &Part) -> &'static str {
     }
     let ws: Vec<String> = words(&p.material).into_iter().chain(words(&p.name)).collect();
     let has = |list: &[&str]| ws.iter().any(|w| list.iter().any(|s| w.contains(s)));
+    // the warning lights of the dashboard are no indicators
+    let mat = p.material.to_ascii_lowercase();
+    if mat.contains("int_signal") || mat.contains("dash_signal") {
+        return "plastic";
+    }
+    // a lamp's or mirror's name is that of all in it, its plastic and chrome too
+    let name = p.name.to_ascii_lowercase();
+    if name.contains("fog") && !mat.contains("plastic") {
+        if mat.ends_with("fog") || mat.contains("fogglass") || mat.contains("fog_glass") {
+            return "foglight";
+        }
+        if mat.ends_with("_tail") || mat.contains("reflector") {
+            return "chrome";
+        }
+    }
+    if name.contains("mirror") && mat.contains("plastic") {
+        return "plastic";
+    }
+    if ["headlightframe", "headlight_frame", "headlampframe", "headlamp_frame"].iter().any(|s| name.contains(s)) {
+        if mat.contains("plastic") {
+            return "plastic";
+        }
+        if mat.contains("chrome") || mat.ends_with("_head") {
+            return "chrome";
+        }
+    }
+    // one named a reversing lamp is one, whatever it is painted with
+    if lamp_named(has) == Some("reverselight") {
+        return "reverselight";
+    }
     match p.kind {
         Kind::Paint => return "paint",
         // a lamp's glass is the lamp's
@@ -1090,7 +1146,7 @@ fn opens_with(p: &Part, pieces: &HashMap<String, [f32; 3]>) -> Option<String> {
         return pieces
             .iter()
             .filter(|(n, at)| n.starts_with("door_") && at[0] * mid[0] > 0.0)
-            .min_by(|x, y| (x.1[1] - mid[1]).abs().total_cmp(&(y.1[1] - mid[1]).abs()))
+            .min_by(|x, y| (x.1[1] - mid[1]).abs().total_cmp(&(y.1[1] - mid[1]).abs()).then_with(|| x.0.cmp(y.0)))
             .map(|x| x.0.clone());
     }
     if !has(&["hood", "bonnet", "trunk", "tailgate", "hatch", "bootlid"]) {
@@ -1186,20 +1242,25 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
             f.fit.warnings.push(format!("Nothing says where the gauges of {} are, so it is plastic.", p.material));
             look = "plastic";
         }
+        // a backlight is the rear window
+        let node = p.name.split('|').next().unwrap_or("").to_ascii_lowercase();
+        if node.contains("backlight") && across(p, body) && p.material.to_ascii_lowercase().contains("glass") && !opt.finishes.contains_key(&p.material) {
+            look = "glass";
+        }
         if is_lamp(look) {
             let mid = (body.0[1] + body.1[1]) / 2.0;
             // what the model's lamp opens with, named as the donor's bone it hangs on
             let opens = opens_with(p, pieces).map(|h| h.trim_end_matches("_mesh").to_owned());
             let with = |n: &str| hinges.get(n) == opens.as_ref();
             let lamps = &beside(lamps, hinges, opens.as_deref());
-            let mut put = |on: Option<&str>, look: &'static str, tris: &[usize], back: f32| {
+            let mut put = |on: Option<&str>, look: &'static str, tris: &[usize], inset: [f32; 3]| {
                 let g = groups.entry((p.tag.clone(), on.map(str::to_owned), look)).or_insert_with(|| Group::new(String::new(), None, [0.6, 0.6, 0.6, 1.0]));
                 let mut to: HashMap<u32, u32> = HashMap::new();
                 for &t in tris {
                     for &v in &p.idx[3 * t..3 * t + 3] {
                         let i = *to.entry(v).or_insert_with(|| {
                             let (a, n) = (p.pos[v as usize], p.nrm[v as usize]);
-                            g.pos.push(std::array::from_fn(|k| a[k] - n[k] * back));
+                            g.pos.push(std::array::from_fn(|k| a[k] + inset[k]));
                             g.nrm.push(n);
                             g.pos.len() as u32 - 1
                         });
@@ -1215,7 +1276,7 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                 let named = [&p.name, &p.material].iter().any(|n| n.to_ascii_lowercase().contains("head"));
                 let look = if look == "headlight" && !named && !opt.finishes.contains_key(&p.material) { lamp_by_place(at, &own) } else { Some(look) };
                 let Some(look) = look else {
-                    put(None, "glass", &tris, 0.0);
+                    put(None, "glass", &tris, [0.0; 3]);
                     continue;
                 };
                 // a strip across the car shines on both sides
@@ -1228,12 +1289,20 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                 };
                 for (x, half) in halves.iter().filter(|h| !h.1.is_empty()) {
                     let on = lent(look, lamp_of(look, [*x, at[1], at[2]], lamps, mid, &with), lamps, &with);
-                    put(on, lens(look, front), half, 0.0);
+                    put(on, lens(look, front), half, [0.0; 3]);
                 }
                 // many models have a lamp as one closed shape with a picture on it: see-through, it would show the
                 // inside of the body, so it gets a reflector behind it
-                let inward = if front { -0.25 } else { 0.25 };
-                let (lo, hi) = (b.0[1].min(b.0[1] + inward), b.1[1].max(b.1[1] + inward));
+                // in the axis it looks along, toward the car's middle
+                let aside = looks_aside(p, &tris);
+                let middle = (body.0[0] + body.1[0]) / 2.0;
+                let (axis, inward) = if aside { (0, at[0] > middle) } else { (1, front) };
+                let seen = if aside { ([b.0[1], b.0[0], b.0[2]], [b.1[1], b.1[0], b.1[2]]) } else { b };
+                let Some(inset) = reflector_inset(seen, inward) else { continue };
+                let inset: [f32; 3] = std::array::from_fn(|k| if k == axis { inset } else { 0.0 });
+                let reach = if inward { -0.25 } else { 0.25 };
+                let lo: [f32; 3] = std::array::from_fn(|k| if k == axis { b.0[k].min(b.0[k] + reach) } else { b.0[k] - 0.02 });
+                let hi: [f32; 3] = std::array::from_fn(|k| if k == axis { b.1[k].max(b.1[k] + reach) } else { b.1[k] + 0.02 });
                 let behind = fitted
                     .iter()
                     .filter(|q| match (&q.tag, &p.tag) {
@@ -1242,11 +1311,11 @@ pub fn split(model: &Path, donor_glb: &Path, body: ([f32; 3], [f32; 3]), pieces:
                     })
                     .filter(|q| q.kind != Kind::Wheel && !matches!(opt.finish_of(q), "paint" | "glass" | "livery" | "none") && !is_lamp(opt.finish_of(q)))
                     .flat_map(|q| &q.pos)
-                    .filter(|v| v[0] > b.0[0] - 0.02 && v[0] < b.1[0] + 0.02 && v[2] > b.0[2] - 0.02 && v[2] < b.1[2] + 0.02 && v[1] > lo && v[1] < hi)
+                    .filter(|v| (0..3).all(|k| v[k] > lo[k] && v[k] < hi[k]))
                     .take(12)
                     .count();
                 if behind < 12 {
-                    put(None, "chrome", &tris, 0.015);
+                    put(None, "chrome", &tris, inset);
                 }
             }
             continue;
@@ -1631,7 +1700,44 @@ mod tests {
         assert_eq!(lamp_of("brakelight", [0.42, -2.15, 0.1], &lamps, 0.0, &on_boot), Some("brakelight_m_glass"));
         assert_eq!(lamp_of("reverselight", [0.45, -2.15, 0.0], &lamps, 0.0, &body), Some("reversinglight_r_glass"));
         let words = |w: &'static str| lamp_named(move |list: &[&str]| list.iter().any(|s| w.contains(s)));
+        assert_eq!(words("LXRaltezza_revlight"), Some("reverselight"));
         assert_eq!(["headlight_glass", "taillight", "rear_light_l", "interiorlight", "sidemarker", "turnsignal_lf", "reverselight", "chrome"].map(words), [Some("headlight"), Some("taillight"), Some("taillight"), None, Some("marker"), Some("indicator"), Some("reverselight"), None]);
+    }
+
+    #[test]
+    fn assembly_materials_remain_separate() {
+        let of = |name: &str, mat: &str| finish(&Part {
+            name: name.into(), kind: Kind::Other, material: mat.into(), colour: None,
+            pos: vec![], nrm: vec![], uv: None, idx: vec![], picture: None, tag: None, drawn: None, opens: None,
+        });
+        assert_eq!(of("neo_fog_R","model_evofog"),"foglight");
+        assert_eq!(of("neo_fog_R","model_tail"),"chrome");
+        assert_eq!(of("neo_fog_R","plastic_grain"),"plastic");
+        assert_eq!(of("mirror_L_base","plastic_grain"),"plastic");
+        assert_eq!(of("mirror_L","mirror"),"metal");
+        assert_eq!(of("headlightframe_R","body_chrome"),"chrome");
+        assert_eq!(of("headlightframe_L","plastic_grain"),"plastic");
+        assert_eq!(of("headlight_L","headlight_on"),"headlight");
+    }
+
+    #[test]
+    fn a_side_lamp_looks_aside_and_a_lamp_is_no_window() {
+        let part = |pos: Vec<[f32; 3]>| Part { name: "x".into(), kind: Kind::Other, material: "m".into(), colour: None, nrm: vec![[1.0, 0.0, 0.0]; pos.len()], pos, uv: None, idx: vec![0, 1, 2], picture: None, tag: None, drawn: None, opens: None };
+        assert!(looks_aside(&part(vec![[0.9, 1.5, 0.3], [0.9, 1.6, 0.3], [0.9, 1.5, 0.35]]), &[0]));
+        assert!(!looks_aside(&part(vec![[0.5, 2.0, 0.3], [0.6, 2.0, 0.3], [0.5, 2.0, 0.35]]), &[0]));
+        let body = ([-0.9, -2.2, 0.0], [0.9, 2.2, 1.3]);
+        assert!(across(&part(vec![[-0.6, -1.5, 0.8], [0.6, -1.5, 0.8], [0.0, -1.2, 1.1]]), body));
+        assert!(!across(&part(vec![[-0.7, -2.1, 0.5], [-0.4, -2.1, 0.5], [-0.5, -2.1, 0.6]]), body));
+    }
+
+    #[test]
+    fn reflector_stays_inside_the_lamp() {
+        let bulb = ([0.6325, -2.146, 0.4025], [0.6512, -2.117, 0.4209]);
+        assert_eq!(reflector_inset(bulb, false), None);
+        assert_eq!(reflector_inset(bulb, true), None);
+        assert_eq!(reflector_inset(([0.4, 1.7, 0.12], [0.65, 1.8, 0.28]), true), Some(-0.015));
+        let pane = ([0.499, -2.222, 0.284], [0.614, -2.175, 0.336]);
+        assert_eq!(reflector_inset(pane, false), Some(0.015));
     }
 
     #[test]

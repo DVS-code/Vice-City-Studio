@@ -31,8 +31,9 @@ This is a modified version of parts of Save Garage, not the official one. NotHGM
 | [Symphonia](https://github.com/pdeljanov/Symphonia) by Philip Deljanov, unchanged | MPL-2.0 |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) and the other Rust crates | see `rust-crates.txt` |
 | [HelixToolkit](https://github.com/helix-toolkit/helix-toolkit), [SharpDX](https://github.com/sharpdx/SharpDX), Cyotek.Drawing.BitmapFont, .NET Community Toolkit | MIT |
-| [WinUIEdit](https://github.com/BreeceW/WinUIEdit) by Breece Walker, with Scintilla | see `WinUIEdit.txt` |
-| Windows App SDK | Microsoft's licence, see `WindowsAppSDK.txt` |
+| [WinUIEdit](https://github.com/BreeceW/WinUIEdit) by Breece Walker, with [Scintilla](https://www.scintilla.org) by Neil Hodgson | see `WinUIEdit.txt` and `Scintilla.txt` |
+| Windows App SDK, with ONNX Runtime, DirectML and WebView2 | Microsoft's licences, see `WindowsAppSDK.txt`, `WindowsAppSDK-ML.txt` and `WebView2.txt` |
+| [.NET](https://github.com/dotnet/runtime) 8 runtime | MIT, with its own notices in `DotNet.txt` |
 | Python 3.11 with cryptography, cffi, pycparser, psutil, lz4 and certifi | each with its licence in `tools\python` of the installed program |
 
 ## The game

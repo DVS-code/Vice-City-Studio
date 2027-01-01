@@ -251,6 +251,8 @@ public sealed partial class WheelEditorPage
             case "forza-dialog": if (a[2] == "open") { _testDialog = new ForzaCarDialog(wheels: true); _ = _testDialog.ShowAsync(); await Task.Delay(2500); return "open"; } else { _testDialog?.Hide(); _testDialog = null; return "closed"; }
             case "turn": { var why = await TurnAsync(_mod!.ImportOf(a[2])!); await Settle(); if (why != null) return "turn failed: " + why; break; }
             case "imports": return string.Join("; ", _mod!.Imported.Select(i => $"{i.Model} {(i.Tyre ? "tyre" : "rim")} from {i.From}{(i.Flip ? " turned round" : "")}, picture {_importPictures.GetValueOrDefault(i.Model)}"));
+            case "install": return await Mod.TestInstall();
+            case "name": return await Mod.TestName(a[2]);
             case "save": { var t = System.Diagnostics.Stopwatch.StartNew(); await Mod.SaveAsync(); return $"{t.ElapsedMilliseconds} ms; {string.Join(", ", EditMod.Files())}"; }
         }
         await Settle();

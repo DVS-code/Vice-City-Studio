@@ -193,21 +193,26 @@ pub(super) fn repoint(x: &mut Model, level: usize, b: usize, to: usize) -> Resul
     Ok(())
 }
 
-/// A mesh of the level that the old body left empty and no new part needs, with what the emitter's shader reads.
-pub(super) fn spare(work: &Level, known: &[Known]) -> Option<usize> {
+/// A mesh of the level that the old body left empty and no new part needs, with what the emitter's shader reads. `bones`: what it has to
+/// name. One that names them in a single byte does where they are low enough: the '72 Tulip's middle model has no other empty one, and a
+/// CT5-V on it had lamps that never shone (2027-01-01).
+pub(super) fn spare(work: &Level, known: &[Known], bones: &[u16]) -> Option<usize> {
     let x = work.x;
     let taken: HashSet<usize> = known.iter().flat_map(|k| &k.looks).filter_map(|l| l.0.map(|l| l.geometry)).collect();
     let uses = |b: usize| x.l.models.iter().flat_map(|(_, m)| &m.geoms).filter(|&&g| g == b).count();
     let fits = |m: &Mesh| {
         let size = |slot: usize, bytes: usize| m.stream(slot).is_some_and(|s| s.size == bytes);
-        m.idx.is_empty() && m.follows.is_none() && size(20, 2) && [24, 25, 28, 29].iter().all(|&s| size(s, 4))
+        let wide = size(20, 2);
+        let names = wide || size(20, 1) && bones.iter().all(|&b| b < 256);
+        (m.idx.is_empty() && m.follows.is_none() && names && [24, 25, 28, 29].iter().all(|&s| size(s, 4))).then_some(!wide)
     };
     // how many more meshes of its shader there are: the parts need the body's, the glass and the lamps' glass
     let more = |g: &(usize, u32)| work.geoms.iter().filter(|o| o.1 == g.1 && o.0 != g.0 && !work.meshes[&o.0].pos.is_empty()).count();
     work.geoms
         .iter()
-        .filter(|g| g.1 != crate::livery::DECAL && !taken.contains(&g.0) && uses(g.0) == 1 && fits(&work.meshes[&g.0]))
+        .filter(|g| g.1 != crate::livery::DECAL && !taken.contains(&g.0) && uses(g.0) == 1)
         .filter_map(|g| {
+            let narrow = fits(&work.meshes[&g.0])?;
             let rank = match g.1 {
                 EMITTER => 0,
                 // the new lamps' bulbs go there
@@ -216,10 +221,77 @@ pub(super) fn spare(work: &Level, known: &[Known]) -> Option<usize> {
                 LAMP_GLASS | GLASS => (more(g) > 0).then_some(2)?,
                 _ => 1,
             };
-            Some((rank, g.0))
+            Some((narrow, rank, g.0))
         })
         .min()
-        .map(|g| g.1)
+        .map(|g| g.2)
+}
+
+/// The bones of a model that what shines hangs on.
+pub(super) fn lit_bones(x: &Model, glow: &Glow) -> Vec<u16> {
+    let names: BTreeSet<&str> = glow.lit.iter().filter_map(|(a, _)| a.bone.as_deref()).collect();
+    (0..x.bones.len()).filter(|&i| names.iter().any(|n| x.bones[i].name.eq_ignore_ascii_case(n))).map(|i| i as u16).collect()
+}
+
+/// How much of each bone's lamps shines, in square metres: of geometries drawn with the emitter or as bulbs.
+pub(super) fn area_of(mesh: &Mesh, all: &mut HashMap<u16, f32>) {
+    for t in mesh.idx.chunks_exact(3) {
+        let Some(b) = mesh.triangle_bone(t) else { continue };
+        let [a, c, d] = [0, 1, 2].map(|k| mesh.pos[t[k] as usize]);
+        let n = ms::cross(sub(c, a), sub(d, a));
+        *all.entry(b).or_default() += ms::dot(n, n).sqrt() / 2.0;
+    }
+}
+
+/// Where a vehicle's model says how much of each lamp shines: the bones' numbers, the areas, how many. Two lists the head of the model
+/// points to, each from its own place. The values are those of what it has in all its levels (measured on stock cars, 2027-01-01).
+fn areas(x: &Model) -> Option<(usize, usize, usize)> {
+    const BONES: u32 = 0xdb82_b1cc;
+    const AREAS: u32 = 0xfae1_878f;
+    let (d, v) = (&x.d, x.virt);
+    let u32_at = |o: usize| (o + 4 <= v).then(|| u32::from_le_bytes(d[o..o + 4].try_into().unwrap()));
+    let head = ptr(d, v, ptr(d, v, ptr(d, v, 24)? + 24)? + 80)?;
+    if u32_at(head + 120)? != BONES || u32_at(head + 152)? != AREAS {
+        return None;
+    }
+    let n = u32_at(head + 136)? as usize;
+    let (bones, values) = (head + 144 + u32_at(head + 144)? as usize, head + 176 + u32_at(head + 176)? as usize);
+    (n <= 512 && u32_at(head + 168)? as usize == n && bones + 4 * n <= v && values + 4 * n <= v).then_some((bones, values, n))
+}
+
+/// Writes how much of each lamp shines now, where that changed: the game shares a lamp's light out over it. A lamp with nothing that shines keeps what it has. Returns the lamps that shine and aren't in the list.
+pub(super) fn set_areas(x: &mut Model, was: &HashMap<u16, f32>, now: &HashMap<u16, f32>) -> Vec<String> {
+    let Some((bones, values, n)) = areas(x) else { return Vec::new() };
+    let mut listed = HashSet::new();
+    for k in 0..n {
+        let b = u32::from_le_bytes(x.d[bones + 4 * k..bones + 4 * k + 4].try_into().unwrap());
+        let Ok(b) = u16::try_from(b) else { continue };
+        listed.insert(b);
+        let at = values + 4 * k;
+        let stock = f32::from_le_bytes(x.d[at..at + 4].try_into().unwrap());
+        let (a, c) = (was.get(&b).copied().unwrap_or(0.0), now.get(&b).copied().unwrap_or(0.0));
+        if let Some(area) = area_now(stock, a, c) {
+            x.d[at..at + 4].copy_from_slice(&area.to_le_bytes());
+        }
+    }
+    now.iter().filter(|(b, a)| **a > LEAST && !listed.contains(b)).map(|(b, _)| x.bone_name(Some(*b)).to_string()).filter(|b| is_light(b)).collect()
+}
+
+/// Whether a model lists its lamps at all: the farthest one has none that shine.
+pub(super) fn measured(x: &Model) -> bool {
+    areas(x).is_some()
+}
+
+/// A square centimetre's tenth: what shines on less is no lamp, and dividing by it would be blinding.
+const LEAST: f32 = 1e-5;
+
+/// What the list is to say of a lamp: the share of what it says of the stock one. In the near model that is the area itself; in the
+/// middle one about twice it, as what shines in the near one is counted in too.
+fn area_now(stock: f32, was: f32, now: f32) -> Option<f32> {
+    if now <= LEAST || (now - was).abs() <= 0.005 * was.max(now) {
+        return None;
+    }
+    Some(if was <= LEAST { stock + now } else { now * (stock / was).clamp(1.0, 2.5) })
 }
 
 // ---- what shines ----
@@ -652,12 +724,38 @@ fn moved(p: &Piece, by: [f32; 3]) -> Piece {
     Piece { pos: p.pos.iter().map(|v| std::array::from_fn(|k| v[k] + by[k])).collect(), ..p.clone() }
 }
 
+fn lens_sheet(shapes: &[&[Tri]]) -> Option<(Piece, [f32; 3])> {
+    let s = Sheet::of(shapes)?;
+    let (inner, _) = s.behind(shapes.len());
+    let outer = shapes.iter().zip(&inner).filter(|i| !*i.1).flat_map(|i| i.0.iter());
+    let p = piece(outer.filter(|t| t.1.iter().map(|n| ms::dot(*n, s.out)).sum::<f32>() > 0.0), -BEHIND);
+    (!p.idx.is_empty()).then_some((p, s.out))
+}
+
+/// The round reflector cups among the pieces of a red lens: middle and width, widest first. One circuit can feed two of them.
+fn cups_of(faces: &[&[Tri]]) -> Vec<([f32; 3], f32)> {
+    let mut cups: Vec<([f32; 3], f32)> = Vec::new();
+    for tris in faces.iter().filter(|t| t.len() >= 10) {
+        let Some((lo, hi)) = cc::bbox(tris.iter().flat_map(|t| &t.0)) else { continue };
+        let d = sub(hi, lo);
+        let width = d[0].max(d[2]);
+        if (0.016..=0.16).contains(&width) && d[0].min(d[2]) >= width * 0.72 && d[1] <= 0.10 {
+            cups.push((std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0), width));
+        }
+    }
+    cups.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // a small one is a lamp's only beside a whole reflector at its height; those below it are the signals'
+    let large: Vec<f32> = cups.iter().filter(|c| c.1 >= 0.072).map(|c| c.0[2]).collect();
+    cups.retain(|(p, w)| *w >= 0.072 || large.iter().any(|z| (p[2] - z).abs() < 0.035));
+    cups
+}
+
 /// The lamps a plan puts on the car, with their triangles in the model's space.
 fn lamps_of(m: &ModelPlan, sources: &Sources) -> Result<Vec<Lamp>> {
     let mut lamps: Vec<Lamp> = Vec::new();
     for (ei, e) in m.edits.iter().enumerate() {
-        for (ai, a) in e.add.iter().enumerate().filter(|(_, a)| a.look.as_deref().and_then(lens_tint).is_some()) {
-            let Some(name) = a.bone.as_ref().or(e.bones.first()).map(|n| n.to_ascii_lowercase()) else { continue };
+        for (ai, a) in e.add.iter().enumerate().filter(|(_, a)| a.face_lights.is_empty() && a.look.as_deref().and_then(lens_tint).is_some()) {
+            let Some(name) = a.emitter_bone.as_ref().or(a.bone.as_ref()).or(e.bones.first()).map(|n| n.to_ascii_lowercase()) else { continue };
             let name = lamp_of_glass(&name);
             if !is_light(&name) || name.starts_with("platelight") {
                 continue;
@@ -684,11 +782,27 @@ fn lamps_of(m: &ModelPlan, sources: &Sources) -> Result<Vec<Lamp>> {
     Ok(lamps)
 }
 
+/// Some of a mesh's triangles, or all of them, as a piece of their own; `used`: those that are taken already.
+fn selected_faces(p: &Piece, faces: Option<&[usize]>, used: &mut HashSet<usize>) -> Result<Piece> {
+    let all: Vec<usize> = faces.map_or_else(|| (0..p.idx.len() / 3).collect(), <[usize]>::to_vec);
+    let mut picked = Vec::new();
+    for f in all {
+        ensure!(f < p.idx.len() / 3 && used.insert(f), "Face {f} of {} is missing or lights up twice.", p.name);
+        let i = std::array::from_fn::<_, 3, _>(|k| p.idx[3 * f + k] as usize);
+        // one drawn together to a line has nothing to shine, and no mesh takes it
+        if p.pos[i[0]] == p.pos[i[1]] || p.pos[i[1]] == p.pos[i[2]] || p.pos[i[0]] == p.pos[i[2]] {
+            continue;
+        }
+        picked.push((i.map(|j| p.pos[j]), i.map(|j| p.nrm[j])));
+    }
+    Ok(piece(picked.iter(), 0.0))
+}
+
 /// What shines in the new lamps of a model (`x`: its nearest, as the game has it). None when the plan has no lamps.
 pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option<Glow>> {
     let off = |n: &str| m.lights.iter().any(|l| l.off && l.bone.eq_ignore_ascii_case(n));
     let lamps = lamps_of(m, sources)?;
-    if lamps.is_empty() {
+    if lamps.is_empty() && m.edits.iter().flat_map(|e| &e.add).all(|a| a.face_lights.is_empty()) {
         return Ok(None);
     }
     // the lamps that keep something of their own from the stock car
@@ -714,8 +828,47 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     let mut points: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
     let mut sheets: HashMap<String, Sheet> = HashMap::new();
     let mut out: HashMap<(usize, usize, usize), HashSet<usize>> = HashMap::new();
+    let mut sheets_only = HashSet::new();
+    let by_hand: HashSet<String> = m.edits.iter().flat_map(|e| &e.add).flat_map(|a| &a.face_lights).map(|l| l.circuit.to_ascii_lowercase()).collect();
     for l in &lamps {
         let Some(at) = lamp(&l.name) else { continue };
+        if ["taillight", "brakelight", "indicator", "reversinglight"].iter().any(|k| l.name.starts_with(k)) {
+            let of = |i: &(Vec<Tri>, (usize, usize, usize, Vec<usize>))| &m.edits[i.1.0].add[i.1.1];
+            let faces: Vec<&[Tri]> = l.islands.iter().filter(|i| of(i).full_lens).map(|i| i.0.as_slice()).collect();
+            if !faces.is_empty() {
+                let (p, way) = lens_sheet(&faces).with_context(|| format!("No outward lens faces for {}. Check its normals or turn off its full lens glow.", l.name))?;
+                // round reflector cups each have a round light of their own; any other lens shines all over, just behind its glass
+                let cups = if l.name.starts_with("taillight") || l.name.starts_with("brakelight") { cups_of(&faces) } else { Vec::new() };
+                if !cups.is_empty() && let Some(s) = Sheet::of(&faces) {
+                    let mut fitted: Vec<[f32; 3]> = Vec::new();
+                    for (mid, width) in cups {
+                        if fitted.iter().any(|v| dist(mid, *v) < 0.095) {
+                            continue;
+                        }
+                        if let Some(e) = s.bulb(mid, if width < 0.072 { 0.034 } else { (width * 0.27).min(0.034) }).filter(|e| fitted.iter().all(|v| dist(e.pos[0], *v) >= 0.095)) {
+                            fitted.push(e.pos[0]);
+                            shine.push((l.name.clone(), e, s.out));
+                        }
+                    }
+                    if !fitted.is_empty() {
+                        sheets_only.insert(l.name.clone());
+                        continue;
+                    }
+                }
+                // all of it behind clear glass would be a white pane by day and a black one at night: a round light in it
+                let clear = l.islands.iter().filter(|i| of(i).full_lens).all(|i| of(i).look.as_deref() == Some("lamp:clear"));
+                if clear && let Some(s) = Sheet::of(&faces) && let Some((lo, hi)) = cc::bbox(faces.iter().flat_map(|f| f.iter()).flat_map(|t| &t.0))
+                    && let Some(e) = s.bulb(std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0), 0.019) {
+                    shine.push((l.name.clone(), e, s.out));
+                    sheets_only.insert(l.name.clone());
+                    continue;
+                }
+                let p = moved(&p, way.map(|c| c * 0.003));
+                shine.push((l.name.clone(), p, way));
+                sheets_only.insert(l.name.clone());
+                continue;
+            }
+        }
         let shapes: Vec<&[Tri]> = l.islands.iter().map(|i| i.0.as_slice()).collect();
         let Some(s) = Sheet::of(&shapes) else { continue };
         let (inner, filled) = s.behind(shapes.len());
@@ -765,7 +918,7 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     // an indicator without glass shines through the lamp beside it
     let mut behind_red = Vec::new();
     for (name, left_side, front) in [("indicator_lf", true, true), ("indicator_rf", false, true), ("indicator_lr", true, false), ("indicator_rr", false, false)] {
-        let Some(at) = lamp(name).filter(|_| bare(name)) else { continue };
+        let Some(at) = lamp(name).filter(|_| bare(name) && !by_hand.contains(name)) else { continue };
         let kinds: &[&str] = if front { &["headlight", "drlight"] } else { &["taillight", "brakelight"] };
         let beside = |t: &&Tri| {
             let c: [f32; 3] = std::array::from_fn(|k| (t.0[0][k] + t.0[1][k] + t.0[2][k]) / 3.0);
@@ -795,27 +948,42 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
             .map(|two| two.iter().map(|(end, side)| (format!("{kind}{end}"), *side)).filter(|n| lamp(&n.0).is_some()).collect::<Vec<_>>())
             .find(|two| !two.is_empty())
             .unwrap_or_default();
+        let ones: Vec<(String, f32)> = ones.into_iter().filter(|n| !by_hand.contains(&n.0)).collect();
         if any || ones.is_empty() {
             continue;
         }
         // each has every second line of it: one in front of the other would hide it, as the emitter is black while it is off
-        let mut theirs: Vec<(Piece, [f32; 3])> = Vec::new();
-        for (_, p, way) in shine.iter_mut().filter(|s| s.0.starts_with(from)) {
+        let mut theirs: Vec<(Piece, [f32; 3], bool)> = Vec::new();
+        for (lamp, p, way) in shine.iter_mut().filter(|s| s.0.starts_with(from)) {
+            let full = sheets_only.contains(lamp);
             // a strip that curves down round the car crosses many lines: wider ones then
             let (mine, other) = (0..4)
                 .map(|w| [0, 1].map(|half| bands(p, [0.0, 0.0, 1.0], BAND * (1 << w) as f32, |k| k.rem_euclid(2) == half)))
                 .map(|[a, b]| (a, b))
                 .find(|(a, b)| a.idx.len() + b.idx.len() < 3 * MOST_LINES)
                 .unwrap_or_else(|| (p.clone(), empty()));
+            let (mine, other) = if (mine.idx.is_empty() || other.idx.is_empty()) && p.idx.len() >= 6 {
+                // thinner than a line: every second triangle of it
+                let half = |n: usize| {
+                    let t: Vec<Tri> = p.idx.chunks_exact(3).enumerate().filter(|(k, _)| k % 2 == n).map(|(_, t)| ([0, 1, 2].map(|k| p.pos[t[k] as usize]), [0, 1, 2].map(|k| p.nrm[t[k] as usize]))).collect();
+                    piece(t.iter(), 0.0)
+                };
+                (half(0), half(1))
+            } else {
+                (mine, other)
+            };
             if mine.idx.is_empty() || other.idx.is_empty() {
-                theirs.push((moved(p, way.map(|c| c * 0.0015)), *way));
+                theirs.push((moved(p, way.map(|c| c * 0.0015)), *way, full));
             } else {
                 *p = mine;
-                theirs.push((other, *way));
+                theirs.push((other, *way, full));
             }
         }
         for (name, side) in ones {
-            for (p, way) in theirs.iter().filter(|(p, _)| side * p.pos.iter().map(|v| v[0]).sum::<f32>() >= 0.0) {
+            for (p, way, full) in theirs.iter().filter(|(p, ..)| side * p.pos.iter().map(|v| v[0]).sum::<f32>() >= 0.0) {
+                if *full {
+                    sheets_only.insert(name.clone());
+                }
                 shine.push((name.clone(), p.clone(), *way));
             }
         }
@@ -859,6 +1027,24 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
             shine.push((name.to_owned(), p, s.out));
         }
     }
+    // what was made to light up by hand, as it is
+    let mut manual = Vec::new();
+    for (ei, e) in m.edits.iter().enumerate() {
+        for (ai, a) in e.add.iter().enumerate() {
+            for light in &a.face_lights {
+                let bone = light.circuit.to_ascii_lowercase();
+                ensure!(is_light(&bone) && lamp(&bone).is_some(), "The car has no lamp {bone} for a part to light up with.");
+                let all = &sources[&(a.from.clone(), a.from_bones.clone())];
+                ensure!(light.mesh.is_none_or(|n| n < all.len()), "{} has changed since a part of it was made to light up.", a.from);
+                for (n, src) in all.iter().enumerate().filter(|(n, _)| light.mesh.is_none_or(|m| m == *n)) {
+                    let p = selected_faces(src, light.faces.as_deref(), out.entry((ei, ai, n)).or_default())?;
+                    if !p.idx.is_empty() {
+                        manual.push((Add { matrix: a.matrix.clone(), bone: Some(bone.clone()), look: Some(LOOK.into()), face_tint: Some(light.tint), by_hand: true, whole: true, full_lens: true, ..Default::default() }, vec![p]));
+                    }
+                }
+            }
+        }
+    }
     let mut glass: HashMap<(usize, usize), Vec<Piece>> = HashMap::new();
     for &(ei, ai, _) in out.keys() {
         let a = &m.edits[ei].add[ai];
@@ -875,7 +1061,7 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
     // a lamp with nothing behind its glass, or that shines through another's, has points over what shines of it
     let names: BTreeSet<&String> = shine.iter().map(|s| &s.0).collect();
     for name in names {
-        if points.contains_key(name) {
+        if sheets_only.contains(name) || points.contains_key(name) {
             continue;
         }
         let pieces: Vec<Piece> = shine.iter().filter(|s| &s.0 == name).map(|s| s.1.clone()).collect();
@@ -885,7 +1071,8 @@ pub(super) fn plan(m: &ModelPlan, sources: &Sources, x: &Model) -> Result<Option
         }
     }
     points.retain(|name, _| shine.iter().any(|s| &s.0 == name) || bulbs.iter().any(|b| &b.0 == name));
-    let lit = shine.into_iter().map(|(bone, p, _)| (Add { bone: Some(bone), look: Some(LOOK.into()), whole: true, ..Default::default() }, vec![p])).collect();
+    let lit = shine.into_iter().map(|(bone, p, _)| (Add { face_tint: m.tints.get(&bone).copied(), full_lens: sheets_only.contains(&bone), bone: Some(bone), look: Some(LOOK.into()), whole: true, ..Default::default() }, vec![p]));
+    let lit = manual.into_iter().chain(lit).collect();
     let bulbs = bulbs.into_iter().map(|(bone, p)| (Add { bone: Some(bone), own_look: true, whole: true, ..Default::default() }, vec![p])).collect();
     Ok(Some(Glow { glass, lit, bulbs, points }))
 }
@@ -951,6 +1138,16 @@ mod tests {
             met.sort_by(|a, b| a.0.total_cmp(&b.0));
             met.iter().take(8).for_each(|m| println!("met {m:x?} y {:.4} cm2", m.0));
         }
+        for (g, _) in m.level(0).into_iter().filter(|g| g.1 == EMITTER) {
+            let x = m.mesh(g).unwrap();
+            let Some(tint) = x.stream(24).filter(|t| t.size == 4) else { continue };
+            let mut tints: BTreeMap<(String, [u8; 3]), usize> = BTreeMap::new();
+            for t in x.idx.chunks_exact(3) {
+                let at = 4 * t[0] as usize;
+                *tints.entry((m.bone_name(x.triangle_bone(t)).to_ascii_lowercase(), [0, 1, 2].map(|k| tint.data[at + k]))).or_default() += 1;
+            }
+            tints.iter().for_each(|((n, c), count)| println!("tint {n:24} {c:?} {count} tris"));
+        }
         for ((n, s), l) in all {
             let area: f32 = l.iter().map(|t| ms::cross(sub(t[1], t[0]), sub(t[2], t[0]))).map(|c| ms::dot(c, c).sqrt() / 2.0).sum();
             let (lo, hi) = cc::bbox(l.iter().flatten()).unwrap();
@@ -994,6 +1191,114 @@ mod tests {
                 println!("{} {n} {s:08x} {:.1} cm2 {:.0}x{:.0}x{:.0} mm n {} uv {:.3} {:.3}", v.name, area * 1e4, span(0) * 1e3, span(1) * 1e3, span(2) * 1e3, l.len(), u[0], u[1]);
             }
         }
+    }
+
+    #[test]
+    fn faces_light_up_once_and_keep_the_way_they_look() {
+        let mut p = empty();
+        p.pos = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+        p.nrm = vec![[0.0, 0.0, 1.0]; 4];
+        p.idx = vec![0, 1, 2, 2, 1, 3];
+        let mut used = HashSet::new();
+        let q = selected_faces(&p, Some(&[1]), &mut used).unwrap();
+        assert_eq!(q.pos, vec![p.pos[2], p.pos[1], p.pos[3]]);
+        assert!(selected_faces(&p, Some(&[1]), &mut used).is_err(), "twice");
+        assert!(selected_faces(&p, Some(&[2]), &mut used).is_err(), "there is none");
+        assert!(selected_faces(&p, Some(&[0]), &mut used).is_ok());
+        let mut used = HashSet::new();
+        assert_eq!(selected_faces(&p, None, &mut used).unwrap().idx.len(), 6);
+        assert_eq!(used.len(), 2);
+    }
+
+    #[test]
+    fn a_face_that_is_a_line_does_not_light_up() {
+        let mut p = empty();
+        p.pos = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        p.nrm = vec![[0.0, 0.0, 1.0]; 4];
+        p.idx = vec![0, 1, 2, 1, 3, 2];
+        let mut used = HashSet::new();
+        assert_eq!(selected_faces(&p, None, &mut used).unwrap().idx.len(), 3);
+        assert_eq!(used.len(), 2);
+    }
+
+    #[test]
+    fn a_lamp_says_how_much_of_it_shines() {
+        let near = |a: Option<f32>, b: f32| (a.unwrap() - b).abs() < 1e-6;
+        assert!(near(area_now(0.0116, 0.0116, 0.0178), 0.0178));
+        // a middle model counts the near one's in
+        assert!(near(area_now(0.04, 0.02, 0.1), 0.2));
+        // a lamp nothing shone in, and a list that says less than there is
+        assert!(near(area_now(0.03, 0.0, 0.02), 0.05));
+        assert!(near(area_now(0.01, 0.05, 0.02), 0.02));
+        // the same as before, or nothing there
+        assert_eq!(area_now(0.0117, 0.0116, 0.0116), None);
+        assert_eq!(area_now(0.0117, 0.0116, 0.0), None);
+    }
+
+    /// The list of a model (VCS_ENTRY, or the game's all) against what shines in it. Only looks.
+    #[test]
+    #[ignore = "needs the game"]
+    fn areas_of_the_game() {
+        let game = PathBuf::from(std::env::var("VCS_GAME").unwrap());
+        let reader = Reader::new(&game, std::env::var("VCS_NAMES").ok().map(PathBuf::from)).unwrap();
+        let of = |x: &Model| {
+            let mut all = HashMap::new();
+            for level in 0..4 {
+                for (g, _) in x.level(level).into_iter().filter(|g| [BULB, EMITTER].contains(&g.1)) {
+                    area_of(&x.mesh(g).unwrap(), &mut all);
+                }
+            }
+            all
+        };
+        let look = |name: &str, x: &Model| {
+            let all = of(x);
+            let Some((bones, values, n)) = areas(x) else { println!("{name}: no list"); return };
+            let (mut good, mut bad) = (0, Vec::new());
+            for k in 0..n {
+                let b = u32::from_le_bytes(x.d[bones + 4 * k..bones + 4 * k + 4].try_into().unwrap()) as u16;
+                let a = f32::from_le_bytes(x.d[values + 4 * k..values + 4 * k + 4].try_into().unwrap());
+                let m = all.get(&b).copied().unwrap_or(0.0);
+                if (a - m).abs() < 0.03 * m + 3e-5 { good += 1 } else { bad.push(format!("{} {:.1}/{:.1}", x.bone_name(Some(b)), a * 1e4, m * 1e4)) }
+            }
+            println!("{name}: {good} of {n}; {}", bad.join(", "));
+        };
+        if let Ok(files) = std::env::var("VCS_FILES") {
+            for f in files.split(';') {
+                let (entry, file) = f.split_once('=').unwrap();
+                look(file.rsplit(['/', '\\']).next().unwrap(), &Model::open_from(&reader, &game, entry, Some(std::path::Path::new(file))).unwrap().0);
+            }
+            return;
+        }
+        for v in vehicle::list(&reader, &game).unwrap() {
+            for e in [&v.high, &v.low].into_iter().flatten() {
+                if let Ok(x) = Model::open(&reader, &game, e) { look(e.rsplit('/').next().unwrap(), &x) }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_plan_says_of_lights() {
+        let old: Add = serde_json::from_str(r#"{"from":"a.glb"}"#).unwrap();
+        assert!(old.face_lights.is_empty() && old.emitter_bone.is_none() && !old.full_lens);
+        let glass: Add = serde_json::from_str(r#"{"from":"a.glb","bone":"boot","emitterBone":"indicator_lr","fullLens":true}"#).unwrap();
+        assert!(glass.bone.as_deref() == Some("boot") && glass.emitter_bone.as_deref() == Some("indicator_lr") && glass.full_lens);
+        let strip: Add = serde_json::from_str(r#"{"from":"a.glb","faceLights":[{"mesh":0,"faces":[2,5],"circuit":"taillight_l","tint":[128,0,255]},{"circuit":"brakelight_l","tint":[255,0,0]}]}"#).unwrap();
+        let [some, all] = &strip.face_lights[..] else { panic!() };
+        assert_eq!((some.mesh, some.faces.as_deref(), some.tint), (Some(0), Some(&[2usize, 5][..]), [128, 0, 255]));
+        assert!(all.mesh.is_none() && all.faces.is_none() && all.circuit == "brakelight_l");
+    }
+
+    #[test]
+    fn full_lens_uses_the_outer_surface_even_over_a_bulb() {
+        let glass = plate(-0.6, 0.5, 0.2, 0.2, -2.2);
+        let bulb = plate(-0.6, 0.5, 0.1, 0.1, -2.18);
+        let (p, _) = lens_sheet(&[&glass, &bulb]).unwrap();
+        assert_eq!(p.idx.len(), 6);
+        assert!(p.pos.iter().all(|v| (v[1] + 2.2 - BEHIND).abs() < 0.0001));
+        assert!(p.pos.iter().any(|v| v[0] < -0.69));
+        let a: Add = serde_json::from_str(r#"{"from":"a","fullLens":true}"#).unwrap();
+        assert!(a.full_lens);
+        assert!(!Add::default().full_lens);
     }
 
     #[test]

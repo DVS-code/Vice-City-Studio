@@ -166,10 +166,14 @@ public sealed partial class PartsPage
         };
     }
 
+    /// <summary>What is changed of a lamp's light, by hand or by the parts that light up with it.</summary>
+    private LampTune? TuneOf(PartState lamp) => _tunes.GetValueOrDefault(lamp.Bone);
+    private Dictionary<string, LampTune> _tunes = new();
+
     private SDX.Color4 ColourOf(PartState p)
     {
         if (IsPlace(p)) return VehicleLamps.KindOf(p.Bone).Id switch { "plate" => new(0.85f, 0.87f, 0.9f, 1), "exhaust" => new(1f, 0.45f, 0.1f, 1), _ => new(0.55f, 0.6f, 0.65f, 1) };
-        var c = p.Tune?.Colour is { } hex ? LampTune.Parts(hex) : _lamps?.Of(p.Bone)?.Light.Colour.Select(v => (float)v / 255).ToArray() ?? new[] { 1f, 0.8f, 0.4f };
+        var c = TuneOf(p)?.Colour is { } hex ? LampTune.Parts(hex) : _lamps?.Of(p.Bone)?.Light.Colour.Select(v => (float)v / 255).ToArray() ?? new[] { 1f, 0.8f, 0.4f };
         return new SDX.Color4(c[0], c[1], c[2], 1);
     }
 
@@ -193,7 +197,7 @@ public sealed partial class PartsPage
         foreach (var p in now)
         {
             var light = _lamps!.Of(p.Bone)!.Light;
-            var tune = p.Tune ?? LampTune.Stock;
+            var tune = TuneOf(p) ?? LampTune.Stock;
             float length = light.Power * tune.Power <= 0 ? 0.001f : 0.5f * MathF.Sqrt((float)(light.Reach * tune.Reach));
             float angle = (float)Math.Min(light.Outer * tune.Width, 80) * MathF.PI / 180, across = length * MathF.Sin(angle);
             var is_ = (Place: Matrix4x4.CreateScale(across, across, length * MathF.Cos(angle)) * Place(p), Colour: ColourOf(p), Selected: _selection.Contains(p.Id));
@@ -217,6 +221,16 @@ public sealed partial class PartsPage
         if (near.Count == 0) return 0;
         int now = _selection.Count == 1 ? near.IndexOf(_selection[0]) : -1;
         return near[(now + 1) % near.Count];
+    }
+
+    /// <summary>The lamp whose glass is under the pointer, when that is the first thing there.</summary>
+    private int LampThrough(Vector2 at)
+    {
+        var ray = _orbit.Ray(at);
+        var hits = _project!.Parts.Where(p => !p.Light && InView(p) && ShapeOf(p) != null).Select(p => (Part: p, Far: ShapeOf(p)!.Meshes.Min(m => Picking.Hit(ray, m.Geometry, Shown(p)))))
+            .Where(h => h.Far != null).OrderBy(h => h.Far).ToList();
+        // a cover, a frame or a reflector may lie a little before it
+        return hits.TakeWhile(h => h.Far < hits[0].Far + 0.1f).Select(h => _project.LampOn(_project.CircuitOf(h.Part))).FirstOrDefault(l => l != null && !IsPlace(l))?.Id ?? 0;
     }
 
     // ---- editing ----
@@ -474,6 +488,8 @@ public sealed partial class PartsPage
                 _orbit.TestLook(new SDX.BoundingBox(new SDX.Vector3(-N(4), -0.5f, -N(4) - N(5)), new SDX.Vector3(N(4), 0.5f, N(4) - N(5))), N(2), 1, N(3));
                 break;
             }
+            case "solo": NightSolo.IsChecked = a[2] == "on"; Night_Click(NightSolo, null!); await Task.Delay(1500); break;
+            case "through": { var v = a[2].Split(',').Select(x => float.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray(); Viewport_Clicked(_orbit.Project(new Vector3(v[0], v[1], v[2]))!.Value, false); break; }
             case "switch": RemoveSelected(); break;
             case "reset": Reset_Click(this, null!); break;
             case "reset-all": ResetAll_Click(this, null!); break;

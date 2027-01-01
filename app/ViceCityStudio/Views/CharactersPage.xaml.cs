@@ -256,7 +256,7 @@ public sealed partial class CharactersPage : Page
         var picker = new FileSavePicker { SuggestedFileName = _current.Name };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeChoices.Add("glTF binary", new List<string> { ".glb" });
-        var file = await picker.PickSaveFileAsync();
+        var file = await picker.AskFileAsync();
         if (file == null) return;
         var glb = await AssembleAsync();
         if (glb == null) return;

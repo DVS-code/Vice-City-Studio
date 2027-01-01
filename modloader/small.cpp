@@ -129,6 +129,22 @@ HANDLE openPast(const std::wstring& path, ULONG extra) {
     return s >= 0 ? h : nullptr;
 }
 
+// Puts a handle into the list; `of` counts it already. With g_openLock.
+void note(HANDLE h, Rebuilt* f, Shared* of) {
+    auto& b = bucket(h);
+    Open* o = b.load();
+    while (o && o->h.load()) o = o->next;
+    bool fresh = !o;
+    if (fresh) o = new Open();
+    o->f = f;
+    o->of = of;
+    o->h.store(h, std::memory_order_release);
+    if (fresh) {
+        o->next = b.load();
+        b.store(o, std::memory_order_release);
+    }
+}
+
 // Follows `h`, a handle of `f`; `like`: the one it is a duplicate of.
 void attach(HANDLE h, Rebuilt* f, const Open* like = nullptr) {
     if (!h || h == INVALID_HANDLE_VALUE || find(h)) return;
@@ -158,18 +174,7 @@ void attach(HANDLE h, Rebuilt* f, const Open* like = nullptr) {
         of->handles = 0;
     }
     of->handles++;
-    auto& b = bucket(h);
-    Open* o = b.load();
-    while (o && o->h.load()) o = o->next;
-    bool fresh = !o;
-    if (fresh) o = new Open();
-    o->f = f;
-    o->of = of;
-    o->h.store(h, std::memory_order_release);
-    if (fresh) {
-        o->next = b.load();
-        b.store(o, std::memory_order_release);
-    }
+    note(h, f, of);
 }
 
 bool sameText(const UNICODE_STRING* a, const std::wstring& b) {
@@ -202,20 +207,26 @@ Status NTAPI hkOpen(PHANDLE h, ACCESS_MASK access, POBJECT_ATTRIBUTES oa, Iosb* 
     return s;
 }
 
-// Forgets `h` and, if it was the last handle of its opened file, gives back what was opened for it, to close once `h` is.
+// One handle fewer: if it was the last of its opened file, gives back what was opened for it. With g_openLock.
 struct Left { HANDLE twin = nullptr, port = nullptr; };
+Left fewer(Shared* of) {
+    Left l;
+    if (!--of->handles) {
+        l = {of->twin, of->port};
+        of->twin = of->port = nullptr;
+        of->next = g_spare;
+        g_spare = of;
+    }
+    return l;
+}
+// Forgets `h`; what it gives back is to be closed once `h` is.
 Left forget(HANDLE h) {
     Left l;
     if (!find(h)) return l;
     std::lock_guard<std::mutex> lock(g_openLock);
     if (Open* o = find(h)) {
         o->h.store(nullptr, std::memory_order_release);
-        if (Shared* of = o->of; !--of->handles) {
-            l = {of->twin, of->port};
-            of->twin = of->port = nullptr;
-            of->next = g_spare;
-            g_spare = of;
-        }
+        l = fewer(o->of);
     }
     return l;
 }
@@ -236,9 +247,31 @@ Status NTAPI hkDup(HANDLE from, HANDLE h, HANDLE to, PHANDLE out, ACCESS_MASK ac
     bool here = o && GetProcessId(from) == GetCurrentProcessId();
     Rebuilt* f = here ? o->f : nullptr;
     bool there = here && to && GetProcessId(to) == GetCurrentProcessId();
+    if (!here || !(opts & DUPLICATE_CLOSE_SOURCE)) {
+        Status s = g_dup(from, h, to, out, access, attrs, opts);
+        if (s >= 0 && there && out) attach(*out, f, o);
+        return s;
+    }
+    // the source is closed, and Windows may give the new handle its number: the record goes from one to the other, and what was opened for
+    // it stays open
+    Shared* of = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_openLock);
+        if ((o = find(h)) != nullptr) {
+            f = o->f;
+            of = o->of;
+            o->h.store(nullptr, std::memory_order_release);
+        }
+    }
     Status s = g_dup(from, h, to, out, access, attrs, opts);
-    if (s >= 0 && there && out) attach(*out, f, o);
-    if (here && (opts & DUPLICATE_CLOSE_SOURCE)) drop(forget(h));
+    if (!of) return s;
+    Left l;
+    {
+        std::lock_guard<std::mutex> lock(g_openLock);
+        if (s >= 0 && there && out && *out && !find(*out)) note(*out, f, of);
+        else l = fewer(of);
+    }
+    drop(l);
     return s;
 }
 

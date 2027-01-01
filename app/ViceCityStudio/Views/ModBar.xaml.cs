@@ -54,7 +54,7 @@ public sealed partial class ModBar : UserControl
     private void UpdateButtons()
     {
         SaveButton.IsEnabled = _unsaved && !_busy;
-        InstallButton.IsEnabled = !_busy && (_unsaved || EditMod.HasContent);
+        InstallButton.IsEnabled = !_busy && (_unsaved || EditMod.HasContent || EditMod.Open.GetValueOrDefault(typeof(PartsPage))?.Invoke() != null);
     }
 
     private async void NameBox_LostFocus(object sender, RoutedEventArgs e) => await TakeNameAsync();
@@ -138,6 +138,12 @@ public sealed partial class ModBar : UserControl
     }
 
 #if DEBUG
+    public async Task<string> TestInstall()
+    {
+        await InstallAsync();
+        return $"{EditMod.Name}: {ResultBar.Severity}: {ResultBar.Title} {ResultBar.Message}";
+    }
+
     public async Task<string> TestName(string name)
     {
         if (name == "+") New_Click(this, null!);
@@ -210,10 +216,32 @@ public sealed partial class ModBar : UserControl
         }
     }
 
-    private async void Install_Click(object sender, RoutedEventArgs e)
+    private async void Install_Click(object sender, RoutedEventArgs e) => await InstallAsync();
+
+    internal async Task InstallAsync()
     {
+        if (_busy || IsLoaded && !await TakeNameAsync()) return;
+        // a car that is only in the Part Editor yet goes into the game as well
+        string? car = null;
+        if (EditMod.SaveCar is { } saveCar)
+        {
+            ResultBar.IsOpen = false;
+            Busy("Saving the car…");
+            string? wrong;
+            try { (car, wrong) = await saveCar(line => DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; })); }
+            catch (Exception ex)
+            {
+                App.Log($"save the car: {ex}");
+                wrong = ex.Message;
+            }
+            finally { Busy(null); }
+            if (wrong != null) { Show(InfoBarSeverity.Error, "The car in the Part Editor was not saved", Short(wrong)); return; }
+        }
         if (!await SaveAsync(allEditors: true)) return;
-        if (!EditMod.HasContent) { Show(InfoBarSeverity.Informational, "Nothing is changed yet", ""); return; }
+        var folders = new List<string>();
+        if (EditMod.HasContent) folders.Add(EditMod.Folder);
+        if (car != null && !CarWheels.SameFolder(car, EditMod.Folder)) folders.Add(car);
+        if (folders.Count == 0) { Show(InfoBarSeverity.Informational, "Nothing is changed yet", ""); return; }
         ResultBar.IsOpen = false;
         Busy("Installing…");
         try
@@ -221,9 +249,10 @@ public sealed partial class ModBar : UserControl
             string? wrong = null;
             await EditMod.RunAsync(async () =>
             {
-                wrong = await ModInstaller.InstallAsync(EditMod.Folder, line => { EditMod.Leave(line); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }); });
+                foreach (var folder in folders)
+                    wrong ??= await ModInstaller.InstallAsync(folder, line => { EditMod.Leave(line); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }); });
             });
-            if (wrong == null) Show(InfoBarSeverity.Success, "Installed", "Start the game to see it.");
+            if (wrong == null) Show(InfoBarSeverity.Success, folders.Count > 1 ? $"Installed {string.Join(" and ", folders.Select(Path.GetFileName))}" : "Installed", "Start the game to see it.");
             else Show(InfoBarSeverity.Error, ModInstaller.Failed(wrong), Short(wrong));
         }
         catch (Exception ex)

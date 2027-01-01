@@ -70,7 +70,7 @@ public sealed partial class ForzaGarmentDialog : ContentDialog
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         foreach (var t in GtaVClothes.Packs) picker.FileTypeFilter.Add(t);
-        if (await picker.PickSingleFileAsync() is { } file) await ReadPackAsync(file.Path);
+        if (await picker.AskFileAsync() is { } file) await ReadPackAsync(file.Path);
     }
 
     private void Read(string? cars)
@@ -112,7 +112,7 @@ public sealed partial class ForzaGarmentDialog : ContentDialog
         var picker = new FolderPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
         picker.FileTypeFilter.Add("*");
-        if (await picker.PickSingleFolderAsync() is not { } picked) return;
+        if (await picker.AskFolderAsync() is not { } picked) return;
         if (_gtaV != null) { await ReadPackAsync(picked.Path); return; }
         if (Forza.CarsFolder(picked.Path) is not { } cars || Forza.Garments(cars).Count == 0)
         {

@@ -29,7 +29,7 @@ public sealed class CharacterLooks
         if (File.Exists(file))
         {
             try { _looks.AddRange(JsonSerializer.Deserialize<List<CharacterLook>>(File.ReadAllText(file), Json) ?? new()); }
-            catch (JsonException ex) { App.Log($"{file}: {ex.Message}"); }
+            catch (JsonException ex) { ProjectFile.Damaged(file, ex); }
         }
         Unsaved = false;
     }

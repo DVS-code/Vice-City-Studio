@@ -139,7 +139,7 @@ fn pictures(json: &Value, beside: &Path, mesh: usize) -> u64 {
         let i = &json["images"][*i as usize];
         match i["bufferView"].as_u64() {
             Some(v) => json["bufferViews"][v as usize]["byteLength"].as_u64(),
-            None => i["uri"].as_str().filter(|u| !u.starts_with("data:")).and_then(|u| Some(std::fs::metadata(beside.join(u)).ok()?.len())),
+            None => i["uri"].as_str().and_then(|u| Some(std::fs::metadata(crate::gltf_files::beside(beside, u)?).ok()?.len())),
         }
     };
     images.iter().filter_map(size).sum()
@@ -238,7 +238,7 @@ fn one(theirs: &Value, blob: &[u8], beside: &Path, m: &Model) -> Result<Vec<u8>>
                             let image = &theirs["images"][theirs["textures"][t as usize]["source"].as_u64().unwrap_or(u64::MAX) as usize];
                             let bytes = match image["bufferView"].as_u64() {
                                 Some(v) => Some(of_view(v)?.to_vec()),
-                                None => image["uri"].as_str().filter(|u| !u.starts_with("data:")).and_then(|u| std::fs::read(beside.join(u)).ok()),
+                                None => image["uri"].as_str().and_then(|u| std::fs::read(crate::gltf_files::beside(beside, u)?).ok()),
                             };
                             match bytes {
                                 Some(b) => {

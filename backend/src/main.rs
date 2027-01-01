@@ -101,6 +101,7 @@ mod garment;
 mod garment_source;
 mod gtav_sound;
 mod geometry_edit;
+mod gltf_files;
 mod grains;
 mod index;
 mod kit;
@@ -954,7 +955,7 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
             None => json!({ "banks": backfire::forza_banks(&args.path("forza")?, args.opts.get("folder").map(Path::new), backfire::VALVES)?.into_iter().map(|b| b.0).collect::<Vec<_>>() }),
         },
         // Forza's turbos: the kinds of them, or the whistle of one
-        "turbo-forza" => forza_sound::turbines(&args.path("cars")?, args.opts.get("packs").map(Path::new), args.opts.contains_key("original"), args.opts.get("kind").map(String::as_str), args.opts.get("out").map(Path::new))?,
+        "turbo-forza" => forza_sound::turbines(&args.path("cars")?, args.opts.get("packs").map(Path::new), args.flag("original"), args.opts.get("kind").map(String::as_str), args.opts.get("out").map(Path::new))?,
         "backfire-pops" => {
             // the WAV files of a folder (as backfire-forza writes a bank's)
             let files = backfire::wavs(&args.path("from")?)?;

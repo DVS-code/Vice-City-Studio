@@ -57,9 +57,15 @@ public sealed class OrbitCamera : IViewCamera
     /// <summary>The camera was moved.</summary>
     public event Action? Changed;
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UIElement, OrbitCamera> Cameras = new();
+
+    /// <summary>The camera that an element's mouse drives, if any.</summary>
+    public static OrbitCamera? Of(UIElement surface) => Cameras.TryGetValue(surface, out var c) ? c : null;
+
     public OrbitCamera(UIElement surface)
     {
         _surface = surface;
+        Cameras.AddOrUpdate(surface, this);
         surface.PointerPressed += OnPressed;
         surface.PointerMoved += OnMoved;
         surface.PointerReleased += OnReleased;
@@ -168,6 +174,19 @@ public sealed class OrbitCamera : IViewCamera
 
     private Vector3 Right => new((float)Math.Cos(_yaw), 0, (float)-Math.Sin(_yaw));
     private Vector3 Up => Vector3.Cross(Outward, Right);
+
+    /// <summary>Turns around what is looked at, by degrees, and goes nearer (over 1) or further.</summary>
+    public void Turn(float right, float up, float nearer)
+    {
+        _animation.Stop();
+        _yaw += right * MathF.PI / 180;
+        _pitch = Math.Clamp(_pitch + up * MathF.PI / 180, -MaxPitch, MaxPitch);
+        _distance /= Math.Clamp(nearer, 0.1f, 10f);
+        Apply();
+    }
+
+    /// <summary>A click at a place of the view, as with the mouse.</summary>
+    public void ClickAt(System.Numerics.Vector2 at) => Clicked?.Invoke(at, false);
 
 #if DEBUG
     internal void TestTurn(float by) { _yaw += by * MathF.PI / 180; Apply(); }

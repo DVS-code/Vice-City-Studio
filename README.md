@@ -39,6 +39,7 @@
 | **Mod Manager** | Installs and removes mods |
 | **Asset Library** | Mods and plugins of others on vicecitymodz.com, and a place to share yours |
 | **Save Editor** | Edits saves of the PC port, PS5 and Xbox (beta) |
+| **Neon** | An AI helper that does things in the app for you, with a Claude API key of your own |
 | **Plugins** | Adds tools made by others, from vicecitymodz.com or a file, in Python, .NET or any other language |
 
 | Part Editor | Map Editor |
@@ -73,6 +74,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - [Character Editor](docs/11-characters.md): change face pictures and add tattoos
 - [Scripts](docs/09-scripts.md): what Lua scripts can do in the game
 - [Making plugins](docs/17-making-plugins.md): bring your own tool or library into the app
+- [Neon](docs/19-neon.md): the AI helper that works in the app with you
 
 ## Good to know
 

@@ -59,6 +59,10 @@ impl Near {
             for t in c.idx.chunks_exact(3) {
                 let q = [0, 1, 2].map(|k| c.pos[t[k] as usize]);
                 let (lo, hi) = bbox(q.iter()).unwrap_or_default();
+                // nothing on a car is this large: a stray corner, whose cells would fill the memory
+                if (0..3).any(|k| !(hi[k] - lo[k] < 8.0)) {
+                    continue;
+                }
                 let (lo, hi) = (lo.map(|v| (v / CELL).floor() as i32), hi.map(|v| (v / CELL).floor() as i32));
                 for x in lo[0]..=hi[0] {
                     for y in lo[1]..=hi[1] {

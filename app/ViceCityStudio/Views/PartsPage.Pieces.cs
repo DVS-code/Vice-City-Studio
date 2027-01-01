@@ -16,13 +16,15 @@ public sealed partial class PartsPage
     private bool _pieces;
     private readonly Dictionary<int, Picks> _picks = new();
     private readonly List<(int Id, MeshGeometryModel3D View)> _pickViews = new();
-    private readonly Dictionary<(Shape, bool), LoosePieces> _loose = new();
+    private readonly Dictionary<(Shape, bool, bool), LoosePieces> _loose = new();
 
     private bool Finer => FinerCheck.IsChecked == true;
 
     private bool CanPick => _project != null && !OnLights && !OnPlates && !OnAnims && !OnWheels;
 
-    private LoosePieces Loose(Shape shape) => _loose.TryGetValue((shape, Finer), out var l) ? l : _loose[(shape, Finer)] = new LoosePieces(shape.Meshes, Finer);
+    private bool OneByOne => FacesCheck.IsChecked == true;
+
+    private LoosePieces Loose(Shape shape) => _loose.TryGetValue((shape, Finer, OneByOne), out var l) ? l : _loose[(shape, Finer, OneByOne)] = new LoosePieces(shape.Meshes, Finer, OneByOne);
 
     /// <summary>Where the view has a part, its door or lid open or shut.</summary>
     private Matrix4x4 Shown(PartState p) => Place(p) * OpenOf(p);
@@ -135,6 +137,7 @@ public sealed partial class PartsPage
     private void Finer_Click(object sender, RoutedEventArgs e)
     {
         _picks.Clear();   // the pieces have other numbers
+        FinerCheck.IsEnabled = !OneByOne;
         Sync();
     }
 

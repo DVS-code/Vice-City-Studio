@@ -580,10 +580,11 @@ fn call(g: &Game<'_>, name: &str, v: &In<'_>) -> Result<Vec<Out>, String> {
         }
         "camera_off" => {
             let _ = g.keep_cameras_on_screen(false);
-            g.stop_rendering_cameras(0).map_err(e)?;
+            let stopped = g.stop_rendering_cameras(0);
             if let Some(id) = CAMERA.swap(0, Ordering::AcqRel).checked_sub(1) {
                 zrox::Camera::from_id(id as i32).destroy();
             }
+            stopped.map_err(e)?;
             return none;
         }
         // ---- anything placed ----
