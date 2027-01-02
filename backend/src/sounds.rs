@@ -1408,6 +1408,18 @@ const VALVES: [(u32, u32, u32); 4] = [
     (0xdd88_9b3b, 0x4f90_5968, 0x012c_b2e9),
     (0xfddd_f674, 0x60e7_fc17, 0x0e04_4c9f),
 ];
+/// Between a valve's wrapper and its end, a sound (type 30) that is silent while the driver has a foot on the gas: the game shuts the throttle for a
+/// quarter of a second at each gear change too, and the valve would be heard there. For each of `VALVES` one that only parts no car has lead to.
+const GATES: [u32; 4] = [0x15b4_88ac, 0xd473_50b7, 0x6895_f1f6, 0x537f_3d42];
+/// One of the game's own that is so, from `SHUT` on: as loud as ever with the pedal up, nothing from 2% on.
+const PEDAL_UP: u32 = 0x6d9c_9a01;
+const SHUT: usize = 10;
+/// How loud it is at the least, from `SHUT` on: 0.00001 in the game's own. A sound that starts so quiet is dropped for good, and now and then the pedal
+/// comes up in the very frame the valve opens (one lift-off of 11 in a recorded run): -40 dB isn't heard either, and goes on.
+const LEAST: usize = 32;
+const HUSHED: f32 = 0.01;
+/// How far the pedal is down, 0 to 1. It stays down in a gear change, when the throttle (0x740fcf70) doesn't.
+const PEDAL: u32 = 0x02b4_e5aa;
 /// How loud a flutter is at 0 dB, both of a turbo's volumes together, in hundredths of a decibel, for one in the middle of what the ear hears (`quieter`).
 /// Measured in the game (2027-01-02, a converted car): this is about as loud to the ear as its engine with the throttle closed.
 const FLUTTER: i32 = 1_650;
@@ -1448,6 +1460,10 @@ struct Valve {
     end_row: u32,
     end: usize,
     recording: u32,
+    /// The row of its gate, where that is, and what it becomes after its name of what is under it.
+    gate_row: u32,
+    gate: usize,
+    shut: Vec<u8>,
 }
 
 /// The valve of the spare turbo `nth`, for one that names it where `turbo` does; None: the game has other sounds than it had.
@@ -1464,9 +1480,22 @@ fn valve(t: &Tables, turbo: u32, nth: usize, bank: &Bank) -> Option<Valve> {
     if !fits || head.seconds() < 2.5 {
         return None;
     }
+    // the gate: what is under it is named at +2, and nothing else
+    let name = *GATES.get(nth)?;
+    let &(g, g_end) = s.at.get(&name)?;
+    let &(m, m_end) = s.at.get(&PEDAL_UP)?;
+    let mut shut = s.d[m..m_end].get(SHUT..)?.to_vec();
+    if f32::from_bits(u32_at(&shut, LEAST).ok()?) != 0.000_01 {
+        return None;
+    }
+    shut[LEAST..LEAST + 4].copy_from_slice(&HUSHED.to_le_bytes());
+    let fits = s.d[g..g + 2] == [30, 0] && s.named(name).map(|n| n.0 - g).eq([2]) && s.plays(name).count() == 0 && g_end - g > 6 + shut.len() + 3;
+    if !fits || s.d[m] != 30 || shut.first() != Some(&1) || u32_at(&shut, 1).ok()? != PEDAL {
+        return None;
+    }
     let kind = of(&o.references, o.at.get(&turbo)?.0 + DUMP, &o.d)?;
     let under = of(&s.references, w + BELOW, &s.d)?;
-    Some(Valve { row: row(&o.references, wrapper, kind)?, wrapper: w, end_row: row(&s.references, end, under)?, end: e, recording })
+    Some(Valve { row: row(&o.references, wrapper, kind)?, wrapper: w, end_row: row(&s.references, end, under)?, end: e, recording, gate_row: row(&s.references, name, under)?, gate: g, shut })
 }
 
 /// A file that goes into a recording of `HISSES`.
@@ -1532,11 +1561,18 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
                     let [lo, hi] = ((FLUTTER + more + x.quieter - under) as i16).to_le_bytes();
                     for (at, now) in [
                         (v.wrapper + VOLUME - 1, u32::from_le_bytes([s[v.wrapper + VOLUME - 1], lo, hi, s[v.wrapper + VOLUME + 2]])),
-                        (v.wrapper + BELOW, v.end_row),
+                        (v.wrapper + BELOW, v.gate_row),
+                        (v.gate + 2, v.end_row),
                         (v.end + 2, b.bank),
                         (v.end + 6, v.recording),
                     ] {
                         sounds.insert(at, (u32_at(s, at)?, now));
+                    }
+                    for (i, four) in v.shut.chunks(4).enumerate() {
+                        let at = v.gate + 6 + 4 * i;
+                        let mut now = s[at..at + 4].to_vec();
+                        now[..four.len()].copy_from_slice(four);
+                        sounds.insert(at, (u32_at(s, at)?, u32_at(&now, 0)?));
                     }
                     // the whistle goes on when the valve opens, and the valve opens once
                     let follow = armed(t, whistle);
@@ -2466,6 +2502,17 @@ mod research_named_by {
         }
         let spares = spare_turbos(&t).unwrap();
         assert!(spares.len() <= VALVES.len());
+        for gate in GATES {
+            assert!(!live.contains(&gate), "{gate:08x}");
+            // nor is it in a whistle that a car may get
+            let (mut todo, mut seen) = (spares.iter().map(|s| s.1).collect::<Vec<_>>(), HashSet::new());
+            while let Some(h) = todo.pop() {
+                if seen.insert(h) {
+                    todo.extend(t.sounds.named(h).map(|n| n.1));
+                }
+            }
+            assert!(!seen.contains(&gate), "{gate:08x}");
+        }
         assert!(["elegy", "sultan"].iter().all(|c| valves(&t.objects, c).iter().all(|v| *v == 0xe38f_cf16)));
         let words_in = |d: &[u8], words: &BTreeMap<usize, (u32, u32)>| {
             let mut d = d.to_vec();
@@ -2489,7 +2536,13 @@ mod research_named_by {
                     assert!(got.len() == 4 && got.iter().all(|v| *v == if flutter { wrapper } else { 0xe38f_cf16 }), "{car} {got:08x?}");
                     assert!(valves(&t.objects, "banshee").iter().all(|v| *v == 0xe38f_cf16));
                     if flutter {
-                        assert_eq!(t.sounds.named(wrapper).map(|n| n.1).collect::<Vec<_>>(), [end]);
+                        // through the gate, which is as the game's own after its name of what is under it
+                        let gate = GATES[nth];
+                        assert_eq!(t.sounds.named(wrapper).map(|n| n.1).collect::<Vec<_>>(), [gate]);
+                        assert_eq!(t.sounds.named(gate).map(|n| n.1).collect::<Vec<_>>(), [end]);
+                        let (g, like) = (t.sounds.at[&gate].0, &t.sounds.d[t.sounds.at[&PEDAL_UP].0 + SHUT..t.sounds.at[&PEDAL_UP].1]);
+                        let like = [&like[..LEAST], &HUSHED.to_le_bytes(), &like[LEAST + 4..]].concat();
+                        assert!(like.len() == 55 && like[1..5] == PEDAL.to_le_bytes() && t.sounds.d[g + 6..].starts_with(&like) && t.sounds.d[g + 6 + like.len()] == was.1.d[g + 6 + like.len()]);
                         let hiss = blower(&t, spares[nth].1).unwrap().bank;
                         assert_eq!(t.sounds.plays(end).collect::<Vec<_>>(), [(hiss, recording)]);
                         assert!(blown.len() == 1 && blown[0].once && blown[0].recording == recording);

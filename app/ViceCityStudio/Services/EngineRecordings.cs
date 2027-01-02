@@ -194,7 +194,7 @@ public sealed class RecordedEngine : EngineSource
     // The same as the game plays it, measured with tones in place of the whistle (2026-12-23): at 33 dB its loudness to the ear is 15 dB under the
     // engine's at full throttle, and 25 dB more made it 33.5 louder. It has one pitch at all speeds, and grows for a second once the boost is there.
     private const float GameLevel = 0.4f, GameSlope = 33.5f / 25, GamePitch = 0.975f;
-    private float _boost, _air;
+    private float _boost, _air, _gate = 1;
     private double _blown, _blowPitch = 1;
 
     // As loud beside the engine as in the game, recorded there on one car (2027-01-02), to the ear: idling is 10 dB under full throttle, 5 less than the recordings
@@ -261,7 +261,7 @@ public sealed class RecordedEngine : EngineSource
     }
 
     /// <summary>The turbo of a car in the game (read in its program and recorded, 2027-01-02): the boost follows the revs times the throttle. The valve opens when the
-    /// throttle is shut, in gear changes too, while there is boost, 0.75 s apart and not before the last one has played.</summary>
+    /// throttle is shut while there is boost, 0.75 s apart and not before the last one has played, and is hushed while there is a foot on the gas.</summary>
     private float GameTurbo(TurboAir t)
     {
         const float Step = 1f / EngineSynth.Rate;
@@ -273,10 +273,11 @@ public sealed class RecordedEngine : EngineSource
         float y = 0;
         if (_blow is { } b)
         {
-            y = At(b, _blown) * GameValve * ValveGain;
+            _gate += ((gas > 0.02f ? 0.01f : 1) - _gate) * (Step / 0.01f);
+            y = At(b, _blown) * GameValve * ValveGain * _gate;
             if ((_blown += _blowPitch) >= b.Length - 1) _blow = null;
         }
-        else if (valve && gas <= 0 && _boost > 0.22f && _since > 0.75f) (_blow, _blown, _blowPitch, _since) = (_valves[0][0], 0, 0.95 + 0.1 * _random.NextDouble(), 0);
+        else if (valve && gas <= 0 && _boost > 0.22f && _since > 0.75f) (_blow, _blown, _blowPitch, _since, _gate) = (_valves[0][0], 0, 0.95 + 0.1 * _random.NextDouble(), 0, 1);
         if (_whistle is not { Length: > 4096 } w) return y;
         // the air's loudness by the boost, as recorded: with the gas on it is nearly all there at half the boost; off it, it is gone by then
         float db = gas > 0.05f ? -8 * (1 - Math.Min(2 * _boost, 1)) : -3 - 32 * Math.Max(0.95f - _boost, 0);

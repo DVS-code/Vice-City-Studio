@@ -1,5 +1,7 @@
 ## 0.7.6 - not released yet
 
+Neon, an AI helper that works in the app with you, your own turbo sounds, any part of a car can light up, and an **Install in game** that leaves nothing out.
+
 **Neon, an AI helper (new)**
 
 - A chat beside the tabs that does the work in the app while you watch: it opens tabs, presses buttons, fills in values, looks at the 3D view and reads the [guides](https://vicecitymodz.com/guides). See [Neon](docs/19-neon.md)
@@ -18,7 +20,7 @@
 
 - **Move window stickers**: new sliders put a sticker anywhere on the glass, such as at the bottom of the windscreen, and make it larger or smaller. This works for the game's own stickers too. See [Window stickers](docs/09-livery.md#window-stickers)
 - Fixed: with **Render car** on, a window sticker was repeated all over the glass
-- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. The turbo plays your flutter as its own blow-off valve, each time you lift off after boost, and the rest of the car goes on sounding. See [Turbo](docs/09-tuning.md#turbo)
+- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. The turbo plays your flutter as its own blow-off valve, each time you lift off after boost but not when the car changes gear, and the rest of the car goes on sounding. See [Turbo](docs/09-tuning.md#turbo)
 - **The dyno sounds like the game**: it now plays the game's own turbos too, the flutter by the game's rules, and idle, turbo and flutter as loud beside the engine as they were recorded in the game. See [Turbo](docs/09-tuning.md#turbo)
 - **More kinds of sound files**: `.opus`, `.wma`, `.webm`, sound banks and others. See [Sound files](docs/07-sounds.md#sound-files)
 - **Sound Editor**: a file of an engine that stays at one speed, such as an idle, could play a quarter too fast. It now keeps the speed you typed
@@ -38,6 +40,11 @@
 - If a file of a mod is damaged, a copy is kept and you are told, instead of the next save writing over it
 - A new **Mod projects folder** is used once you finish typing it, and what you have open is saved into the old one first
 - A model named `scene` or the like in a .zip gets the .zip's name
+
+**Map and clothes**
+
+- The **Map Editor** shows what is solid of a model of your own as it is in the game: nothing, a box or several
+- Fixed: in the **Outfit Editor**, a copy of an outfit could take the place of another outfit's copy
 
 **Installing**
 

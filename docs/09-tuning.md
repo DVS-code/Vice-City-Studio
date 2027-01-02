@@ -73,11 +73,12 @@ The **Turbo** card sets how the car's turbo sounds in the game. It is saved into
   the engine's own sound and less clean.
 - **Use own flutter…**: a sound file of yours ([which kinds](07-sounds.md#sound-files)), heard when you lift off after boost. It works on the game's cars and on converted ones.
   - The turbo plays it as its blow-off valve, once each time you lift off. The first second counts, without the silence before it: the game plays no second one while the first still sounds.
-  - It opens when you close the throttle with some boost, in gear changes too, and at most every 0.75 seconds. Very quick taps don't give one each.
+  - You need some boost, and it plays at most every 0.75 seconds: very quick taps don't give one each.
+  - It stays quiet in gear changes while you keep your foot on the gas, and stops when you step on the gas again. Lift off within a second of a gear change and you hear less of it.
   - **Flutter volume** makes it louder or quieter. At **normal** every file, deep or bright, is a little quieter than the engine at full throttle.
   - You hear it in the next pull on the dyno, before you save too. **None** under **Blow-off valve** takes it off.
   - It takes one of the game's spare turbos (see below). When none is left, or the game has no turbo for the car, it goes into the engine's own sound: quieter, and cars that share that sound have it too. The card says how many.
-  - Did you put a flutter on with an early 0.7.6? It could come late or not at all, and cut off the turbo's own rush of air. Move **Flutter volume** a step, save, and install the mod again.
+  - Did you put a flutter on with an early 0.7.6? It could come late or not at all, play at each gear change, and cut off the turbo's own rush of air. Move **Flutter volume** a step, save, and install the mod again.
   - The turbo's own air also falls away when you lift off. With **Loud enough to hear over the engine** on, it is the loudest part of the car: untick that, or lower **Turbo volume**, to hear mostly your flutter.
   - Pops and bangs when you lift off are the [backfire's](#backfire), not the flutter. Turn **Pops volume** down if they drown it out.
 - **Reset** gives the car the game's own turbo back.
