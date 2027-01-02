@@ -7,6 +7,7 @@ using HelixToolkit.WinUI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.UI;
@@ -233,7 +234,8 @@ public sealed partial class LiveryEditorPage
         foreach (var mesh in _onGlass) { _viewport?.Items.Remove(mesh); _meshes.Remove(mesh); }
         _onGlass.Clear();
         if (_viewport == null || !ShowsStickers || _game == null || Tile is not { } tile) return;
-        var (spot, change) = (_game.Spots[tile.Of.Layout], tile.Change);
+        var (place, change) = (_game.Spots[tile.Of.Layout], tile.Change);
+        var spot = change?.On(place) ?? place;
         TextureModel picture;
         try
         {
@@ -243,7 +245,8 @@ public sealed partial class LiveryEditorPage
         catch (Exception ex) when (Unreadable(ex)) { App.Log($"stickers: {tile.Name}: {ex.Message}"); return; }
         // something else was picked or changed meanwhile, and is drawn by its own call
         if (_viewport == null || Tile != tile || tile.Change != change || _onGlass.Count > 0) return;
-        foreach (var from in Under(spot))
+        // the game draws it on the windows of its place, wherever on them it is
+        foreach (var from in Under(place))
         {
             var mesh = new MeshGeometryModel3D
             {
@@ -275,10 +278,10 @@ public sealed partial class LiveryEditorPage
     private static Color Rgb(string hex) => Color.FromArgb(255, Convert.ToByte(hex[..2], 16), Convert.ToByte(hex.Substring(2, 2), 16), Convert.ToByte(hex.Substring(4, 2), 16));
 
     /// <summary>How large a place on the glass is on the open car, in centimetres; null where it has no such window.</summary>
-    private (double Width, double Height)? SizeOf(StickerSpot spot)
+    private (double Width, double Height)? SizeOf(StickerSpot place, double times)
     {
         double area = 0, flat = 0;
-        foreach (var g in Under(spot))
+        foreach (var g in Under(place))
             for (int i = 0; i + 2 < g.Indices!.Count; i += 3)
             {
                 var (a, b, c) = (g.Indices[i], g.Indices[i + 1], g.Indices[i + 2]);
@@ -287,18 +290,85 @@ public sealed partial class LiveryEditorPage
                 flat += Math.Abs(u.X * v.Y - u.Y * v.X);
             }
         if (flat <= 0) return null;
-        double cm = 100 * Math.Sqrt(area / flat);
-        return (spot.Size[0] * cm, spot.Size[1] * cm);
+        double cm = 100 * times * Math.Sqrt(area / flat);
+        return (place.Size[0] * cm, place.Size[1] * cm);
+    }
+
+    /// <summary>The glass a place is on, as it is seen from outside: the UVs at its left and right edges and at its lower and upper ones.
+    /// Null where the car has no such window.</summary>
+    private (float Left, float Right, float Down, float Up)? GlassOf(WindowSticker s)
+    {
+        var glass = Under(_game!.Spots[s.Layout]);
+        if (glass.Count == 0) return null;
+        // which way the UVs run: how the position changes along them, over all of the glass
+        SDX.Vector3 alongU = default, alongV = default;
+        foreach (var g in glass)
+            for (int i = 0; i + 2 < g.Indices!.Count; i += 3)
+            {
+                var (a, b, c) = (g.Indices[i], g.Indices[i + 1], g.Indices[i + 2]);
+                var (u, v) = (g.TextureCoordinates![b] - g.TextureCoordinates[a], g.TextureCoordinates[c] - g.TextureCoordinates[a]);
+                var (p, q) = (g.Positions![b] - g.Positions[a], g.Positions[c] - g.Positions[a]);
+                float flat = u.X * v.Y - u.Y * v.X;
+                alongU += (p * v.Y - q * u.Y) * Math.Sign(flat);
+                alongV += (q * u.X - p * v.X) * Math.Sign(flat);
+            }
+        var (low, high) = (new SDX.Vector2(float.MaxValue), new SDX.Vector2(float.MinValue));
+        foreach (var uv in glass.SelectMany(g => g.TextureCoordinates!)) (low, high) = (SDX.Vector2.Min(low, uv), SDX.Vector2.Max(high, uv));
+        var box = glass.Select(g => g.Bound).Aggregate(SDX.BoundingBox.Merge);
+        // one who looks at the car from that end has its right hand there
+        var right = SDX.Vector3.Cross(SDX.Vector3.UnitY, new(0, 0, box.Center.Z - _bounds.Center.Z));
+        bool u1 = SDX.Vector3.Dot(alongU, right) > 0, v1 = alongV.Y > 0;
+        return (u1 ? low.X : high.X, u1 ? high.X : low.X, v1 ? low.Y : high.Y, v1 ? high.Y : low.Y);
+    }
+
+    private static double Share(float at, float from, float to) => Math.Clamp(100.0 * (at - from) / (to - from), 0, 100);
+
+    /// <summary>Puts the sliders to where the sticker is. Side windows have none: both sides' stickers are in one picture.</summary>
+    private void FillMove(StickerTile tile)
+    {
+        var glass = tile.Of.Window == "sides" ? null : GlassOf(tile.Of);
+        MoveRow.Visibility = glass == null ? Visibility.Collapsed : Visibility.Visible;
+        if (glass is not { } g) return;
+        var at = (tile.Change?.On(_game!.Spots[tile.Of.Layout]) ?? _game!.Spots[tile.Of.Layout]).At;
+        (StickerXSlider.Value, StickerYSlider.Value) = (Share(at[0], g.Left, g.Right), Share(at[1], g.Down, g.Up));
+        StickerSizeSlider.Value = 100 * (tile.Change?.Scale ?? 1);
+    }
+
+    private void Move_Changed(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_cardFilling || Tile is not { } tile || _game is not { } game || GlassOf(tile.Of) is not { } g) return;
+        var (place, was) = (game.Spots[tile.Of.Layout], tile.Change ?? new StickerChange { Part = $"{tile.Of.Part:X8}" });
+        if (sender == StickerSizeSlider) was = was with { Scale = Math.Abs(e.NewValue - 100) < 0.5 ? null : (float)e.NewValue / 100 };
+        else
+        {
+            var at = (was.At ?? place.At).ToArray();
+            int k = sender == StickerXSlider ? 0 : 1;
+            var (from, to) = k == 0 ? (g.Left, g.Right) : (g.Down, g.Up);
+            at[k] = from + (to - from) * (float)e.NewValue / 100;
+            // back on the game's place, as near as the slider goes
+            if (Math.Abs(at[k] - place.At[k]) <= Math.Abs(to - from) * 0.0026f) at[k] = place.At[k];
+            was = was with { At = at.SequenceEqual(place.At) ? null : at };
+        }
+        Take(tile, was);
+        StickerText.Text = TextOf(tile);
+    }
+
+    private string TextOf(StickerTile tile)
+    {
+        int shared = _game!.VehiclesWith(tile.Change?.Id != null ? new[] { Convert.ToUInt32(tile.Change.List, 16) } : _game.ListsWith(tile.Of.Part));
+        return $"{PlaceName(tile.Of, tile.Change?.Scale ?? 1)}. {(shared == 1 ? "Only this vehicle has it." : $"The shops offer it for {shared} vehicles.")}";
     }
 
     /// <summary>Whether the car has a window the sticker goes on: a list for the side windows has some for rear doors and some for quarter windows.</summary>
     private bool Fits(WindowSticker s) => Under(_game!.Spots[s.Layout]).Count > 0;
 
-    private string PlaceName(WindowSticker s)
+    private string PlaceName(WindowSticker s) => PlaceName(s, 1);
+
+    private string PlaceName(WindowSticker s, double times)
     {
         var spot = _game!.Spots[s.Layout];
         double sides = s.Window == "sides" ? 2 : 1;
-        return SizeOf(spot) is { } cm ? $"About {cm.Width:0} × {cm.Height / sides:0} cm" : $"{spot.Aspect * sides:0.#} : 1, on a window this model does not have";
+        return SizeOf(spot, times) is { } cm ? $"About {cm.Width:0} × {cm.Height / sides:0} cm" : $"{spot.Aspect * sides:0.#} : 1, on a window this model does not have";
     }
 
     /// <summary>The places an added sticker of this window can have: one of the game's stickers for each.</summary>
@@ -311,13 +381,13 @@ public sealed partial class LiveryEditorPage
         _cardFilling = true;
         StickerTitle.Text = tile.Name;
         bool own = tile.Change?.File != null, added = tile.Change?.Id != null;
-        int shared = game.VehiclesWith(added ? new[] { Convert.ToUInt32(tile.Change!.List, 16) } : game.ListsWith(tile.Of.Part));
-        StickerText.Text = $"{PlaceName(tile.Of)}. {(shared == 1 ? "Only this vehicle has it." : $"The shops offer it for {shared} vehicles.")}";
+        StickerText.Text = TextOf(tile);
+        FillMove(tile);
         PlaceBox.Visibility = added ? Visibility.Visible : Visibility.Collapsed;
         if (added)
         {
             var places = Places(tile.Of.Window);
-            PlaceBox.ItemsSource = places.Select(PlaceName).ToList();
+            PlaceBox.ItemsSource = places.Select(p => PlaceName(p)).ToList();
             PlaceBox.SelectedIndex = places.FindIndex(p => p.Layout == tile.Of.Layout);
         }
         StretchBox.Visibility = own ? Visibility.Visible : Visibility.Collapsed;
@@ -420,7 +490,7 @@ public sealed partial class LiveryEditorPage
         if (_cardFilling || Tile is not { Change: { Id: not null } change } || PlaceBox.SelectedIndex < 0) return;
         var of = Places(Window)[PlaceBox.SelectedIndex];
         if (of.Part == change.Of) return;
-        var roomed = Roomed(change with { Part = $"{of.Part:X8}" }, of);
+        var roomed = Roomed(change with { Part = $"{of.Part:X8}", At = null, Scale = null }, of);
         _stickers!.Set(roomed);
         _stickersDirty = true;
         await FillTilesAsync(roomed.Key);
@@ -474,6 +544,10 @@ public sealed partial class LiveryEditorPage
             case "picture": UsePicture(Tile!, a[3]); return await Now();
             case "add": await AddStickerAsync(a[3]); return await Now();
             case "place": PlaceBox.SelectedIndex = int.Parse(a[3]); await Task.Delay(1500); return $"{string.Join(" | ", (List<string>)PlaceBox.ItemsSource)}; {await Now()}";
+            case "move":
+                (StickerXSlider.Value, StickerYSlider.Value, StickerSizeSlider.Value) = (double.Parse(a[3]), double.Parse(a[4]), double.Parse(a[5]));
+                return await Now();
+            case "glass": return $"{GlassOf(Tile!.Of)}; sliders {MoveRow.Visibility} {StickerXSlider.Value} {StickerYSlider.Value} {StickerSizeSlider.Value}; at {string.Join(",", Tile.Change?.At ?? new float[0])} x {Tile.Change?.Scale}";
             case "stretch": StretchBox.IsChecked = StretchBox.IsChecked != true; Stretch_Click(this, null!); return await Now();
             case "restore": RestoreSticker_Click(this, null!); return await Now();
             case "delete": DeleteSticker_Click(this, null!); return await Now();

@@ -30,6 +30,7 @@
     <Content Include="..\..\third_party\vicerpf\target\release\vicerpf.exe" Link="tools\vicerpf.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\third_party\vicerpf\target\release\vicerpf.exe')" />
     <Content Include="..\..\modloader\build\Release\vicerpf_mods.dll" Link="tools\vicerpf_mods.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\modloader\build\Release\vicerpf_mods.dll')" />
     <Content Include="..\..\modloader\build\Release\winmm.dll" Link="tools\winmm.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\modloader\build\Release\winmm.dll')" />
+    <Content Include="..\..\modloader\build\Release\vcs_luacheck.exe" Link="tools\vcs_luacheck.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\modloader\build\Release\vcs_luacheck.exe')" />
     <Content Include="..\..\gamelink\target\x86_64-pc-windows-msvc\release\vcs_gamelink.dll" Link="tools\vcs_gamelink.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\gamelink\target\x86_64-pc-windows-msvc\release\vcs_gamelink.dll')" />
     <Content Include="..\..\data\**\*" LinkBase="data" CopyToOutputDirectory="PreserveNewest" />
     <!-- The GTA VI Save Tool (savetool/, copied from its own project by tools/sync_savetool.py) for the Save Editor page. -->

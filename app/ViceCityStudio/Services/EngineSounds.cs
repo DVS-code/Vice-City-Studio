@@ -189,7 +189,7 @@ public static class EngineSounds
         if (sound.Turbo != null && edits.HasTune(car))
         {
             var now = edits.Tune(car);
-            var tune = now with { Valve = null, Whistle = await BlowOff.WhistleOfAsync(sound.Turbo, sound.Vanilla) ?? now.Whistle };
+            var tune = now with { Valve = null, Whistle = now.Whistle?.StartsWith(BlowOff.Own) == true ? now.Whistle : await BlowOff.WhistleOfAsync(sound.Turbo, sound.Vanilla) ?? now.Whistle };
             if (tune != now)
             {
                 edits.Set(tune);

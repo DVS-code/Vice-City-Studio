@@ -370,8 +370,10 @@ public sealed class NeonFiles(NeonAsk ask)
         name = name[(name.LastIndexOf('/') + 1)..];
         if (!Regex.IsMatch(name, "^[a-z0-9-]*$")) throw new NeonToolException("There is no such guide.");
         if (Guides.TryGetValue(name, out var had)) return had;
-        // it goes with this version, so the app's own copy counts
-        if (name == "fixing-problems" && Path.Combine(AppContext.BaseDirectory, "docs", "20-fixing-problems.md") is var here && File.Exists(here)) return Guides[name] = await File.ReadAllTextAsync(here, stop);
+        var own = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "docs")) ? Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "docs"), "*.md") : Array.Empty<string>();
+        static string Short(string f) => Regex.Replace(Path.GetFileNameWithoutExtension(f), "^[0-9]+-", "");
+        // the same guides as on the site, but those that go with this version
+        if (own.FirstOrDefault(f => Short(f) == name) is { } here) return Guides[name] = await File.ReadAllTextAsync(here, stop);
         string? text = null;
         try
         {
@@ -384,9 +386,6 @@ public sealed class NeonFiles(NeonAsk ask)
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException && !stop.IsCancellationRequested) { App.Log($"neon: guide {name}: {ex.Message}"); }
         if (text is { Length: > 200 }) return Guides[name] = text;
-        var own = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "docs")) ? Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "docs"), "*.md") : Array.Empty<string>();
-        static string Short(string f) => Regex.Replace(Path.GetFileNameWithoutExtension(f), "^[0-9]+-", "");
-        if (own.FirstOrDefault(f => Short(f) == name) is { } file) return "(the app's own copy)\n" + await File.ReadAllTextAsync(file, stop);
         return $"There is no guide \"{name}\". These are there: {string.Join(", ", own.Select(Short))}";
     }
 

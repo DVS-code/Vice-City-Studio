@@ -28,6 +28,11 @@ add_library(vicerpf_mods SHARED vicerpf_mods.cpp scripts.cpp small.cpp)
 target_link_libraries(vicerpf_mods PRIVATE minhook lua shell32 ole32 user32)
 target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
 
+# Vice City Studio: tells what is wrong with a script, before the game runs it (check/luacheck.cpp)
+add_executable(vcs_luacheck check/luacheck.cpp)
+target_link_libraries(vcs_luacheck PRIVATE lua)
+target_compile_options(vcs_luacheck PRIVATE /W4 /EHsc)
+
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)
 add_library(fakegame SHARED test/fakegame.cpp)
 set_target_properties(fakegame PROPERTIES OUTPUT_NAME "victory-image-test")

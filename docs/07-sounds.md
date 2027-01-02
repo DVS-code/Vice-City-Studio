@@ -2,7 +2,7 @@
 
 **Beta: expect bugs.** The Sound Editor is new and hasn't been tested in the game yet. Please report what works and what doesn't.
 
-Changes what a vehicle sounds like: engine, exhaust, turbo, gears, horn, doors and more.
+Changes what a vehicle sounds like: engine, exhaust, gears, horn, doors and more.
 
 1. Pick a vehicle on the left.
 2. Play its sounds in the middle.
@@ -25,6 +25,10 @@ The game doesn't play an engine recording from start to end. It cuts it into sin
 - If you only have an engine that **stays at one speed**, type that speed. It is then played faster or slower for the others, which sounds less real.
 - **Start** and **End** cut off what doesn't belong.
 
+**Speeding up of your own**: under **Engine**, replace every **Engine, speeding up** and **Exhaust, speeding up** with the same file, and type its speeds in **From** and **To**. The **slowing down** ones are heard off the throttle and take a file that slows down.
+
+**An idle of your own**: under **Engine**, replace **Engine, idling** and every **Exhaust, idling**. Say that the file stays at one speed, and at which, such as 900.
+
 An engine is several recordings: pulling and coasting, at the engine and at the exhaust. Replace all of them, or the old engine is still heard through the new one.
 
 ## An engine from Forza Horizon 6
@@ -35,6 +39,10 @@ when that car's mod is open.
 ## Hearing a car while it drives
 
 The [Car Tuning Shop](09-tuning.md#the-sound) plays a car on the rollers with the mod you have open, once the mod is saved. **Change its recordings…** there brings you back here.
+
+## Turbo and blow-off valve
+
+These aren't in the Sound Editor. They are in the [Car Tuning Shop](09-tuning.md#turbo), which has the game's turbo whistles and Forza Horizon 6's, and takes files of your own for the whistle and the flutter.
 
 ## What to know
 

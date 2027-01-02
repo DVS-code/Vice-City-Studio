@@ -156,6 +156,9 @@ public sealed record StickerChange
     public string? Title { get; init; }
     /// <summary>The picture fills its place whatever its shape, else it is seen whole in its own.</summary>
     public bool Stretch { get; init; }
+    /// <summary>Where its middle is on the glass, in the glass's UVs, and how many times its size it has; null as its place has it.</summary>
+    public float[]? At { get; init; }
+    public float? Scale { get; init; }
     /// <summary>The game's unused picture it goes into, and its store and size.</summary>
     public string? Texture { get; init; }
     public string? Store { get; init; }
@@ -163,8 +166,12 @@ public sealed record StickerChange
     public int Height { get; init; }
 
     [JsonIgnore] public uint Of => uint.Parse(Part, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-    [JsonIgnore] public bool Nothing => Id == null && Colours == null && File == null;
+    [JsonIgnore] public bool Moved => At != null || Scale != null;
+    [JsonIgnore] public bool Nothing => Id == null && Colours == null && File == null && !Moved;
     [JsonIgnore] public string Key => Id ?? Part;
+
+    /// <summary>Where it is, its place being <paramref name="place"/>.</summary>
+    public StickerSpot On(StickerSpot place) => Moved ? new(At ?? place.At, place.Size.Select(s => s * (Scale ?? 1)).ToArray()) : place;
 
     public string PathIn(string folder) => Path.IsPathFullyQualified(File!) ? File! : Path.Combine(folder, File!.Replace('/', Path.DirectorySeparatorChar));
 }
@@ -177,7 +184,9 @@ public sealed class StickerProject
 {
     public const string FileName = "vcs-sources/window-stickers.json";
     private const string Sources = "vcs-sources/stickers/";
-    private const string Items = "B411FA7E", Parts = "BF340AAB", Puts = "61E1E572", StickerOf = "22C10B34";
+    private const string Items = "B411FA7E", Parts = "BF340AAB", Puts = "61E1E572", StickerOf = "22C10B34", PlaceOf = "B13F2C2F";
+    /// <summary>The game's places on the glass: a moved sticker has one of its own there.</summary>
+    private const string Layouts = "data.rpf/data/sticker_layout_presets.zmt";
     private static readonly string[] Colours = { "9DBBD803", "9B5DCD73", "B5752AE0" };
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
@@ -272,6 +281,7 @@ public sealed class StickerProject
         var common = DataChanges.Read(folder, VehicleData.Common);
         Put(common, game);
         common.Write(folder, VehicleData.Common);
+        await PutPlacesAsync(folder, game);
         await OfferAsync(folder, game, vehicle);
         var file = FileIn(folder);
         if (Stickers.Count == 0 && Offered.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
@@ -279,12 +289,34 @@ public sealed class StickerProject
         await ProjectFile.WriteAsync(file, JsonSerializer.Serialize(this, Json));
     }
 
+    private static uint NameOf(string what, StickerChange c) => Vehicles.Joaat($"vcs_{what}_{c.Key}".ToLowerInvariant());
+
+    /// <summary>Writes the places of the moved stickers (vicerpf's sticker_places), or takes the file away.</summary>
+    private async Task PutPlacesAsync(string folder, WindowStickers game)
+    {
+        var file = DataChanges.FileIn(folder, Layouts);
+        var places = new JsonArray();
+        foreach (var c in Stickers.Where(c => c.Moved))
+        {
+            if (!game.Parts.TryGetValue(c.Of, out var of)) continue;
+            var (spot, names) = (c.On(game.Spots[of.Layout]), of.Layout.Split('/'));
+            places.Add(new JsonObject
+            {
+                ["like"] = names[0], ["shape"] = names[1], ["name"] = $"{NameOf("stickerlayout", c):X8}",
+                ["at"] = new JsonArray(spot.At[0], spot.At[1]), ["size"] = new JsonArray(spot.Size[0], spot.Size[1]),
+            });
+        }
+        if (places.Count == 0) { if (File.Exists(file)) File.Delete(file); return; }
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        await ProjectFile.WriteAsync(file, new JsonObject { ["sticker_places"] = places }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    }
+
     /// <summary>The stickers in the place of those <paramref name="common"/> had; what other editors changed in it stays.</summary>
     private void Put(DataChanges common, WindowStickers game)
     {
         var paint = VehiclePaint.MadeIn(common);
         common.Copies.RemoveAll(c => c.In == Items && !Plates.Owns(c) && !paint.Contains(c) && (c.Values.ContainsKey("54EC9205") || c.Values.Keys.Any(Colours.Contains) || c.Values.ContainsKey(StickerOf) || c.Lists.ContainsKey(Puts)));
-        foreach (var v in common.Values.Keys.Where(k => k.EndsWith("/" + StickerOf)).ToList()) common.Values.Remove(v);
+        foreach (var v in common.Values.Keys.Where(k => k.EndsWith("/" + StickerOf) || k.EndsWith("/" + PlaceOf)).ToList()) common.Values.Remove(v);
         foreach (var l in common.Lists.Keys.Where(k => k.EndsWith("/" + Parts)).ToList()) common.Lists.Remove(l);
         // a list the shop has no menu for: it gets one while the mod offers it or puts stickers on that window
         foreach (var (list, menu) in Unlisted)
@@ -299,7 +331,8 @@ public sealed class StickerProject
         foreach (var c in Stickers)
         {
             if (!game.Parts.TryGetValue(c.Of, out var of)) continue;
-            uint Name(string of) => Vehicles.Joaat($"vcs_{of}_{c.Key}".ToLowerInvariant());
+            uint Name(string what) => NameOf(what, c);
+            var (layout, moved) = ("0x" + of.Layout.Split('/')[0], DataChanges.Hash(Name("stickerlayout")));
             var sticker = of.Sticker;
             var look = Values();
             if (c.File != null && c.Texture != null)
@@ -320,12 +353,14 @@ public sealed class StickerProject
             if (c.Id == null)
             {
                 if (sticker != of.Sticker) common.Values[$"{Items}[{of.Place:X8}]/{StickerOf}"] = (DataChanges.Hash(of.Sticker), DataChanges.Hash(sticker));
+                if (c.Moved) common.Values[$"{Items}[{of.Place:X8}]/{PlaceOf}"] = (layout, moved);
                 continue;
             }
             if (c.List == null || !game.Groups.TryGetValue(uint.Parse(c.List, NumberStyles.HexNumber, CultureInfo.InvariantCulture), out var list)) continue;
             var (place, part) = (Name("stickerplace"), Name("stickerpart"));
             var on = Values();
             on[StickerOf] = DataChanges.Hash(sticker);
+            if (c.Moved) on[PlaceOf] = moved;
             common.Copies.Add(new(Items, $"{of.Place:X8}", $"{place:X8}", on, Lists()));
             var puts = Lists();
             puts[Puts] = DataChanges.Hashes(of.On.Select(o => o == of.Place ? place : o));

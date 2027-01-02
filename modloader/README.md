@@ -13,6 +13,8 @@ This copy started from vicerpf's loader, described below, and does more:
 - What scripts can do in the game comes from `mods\vcs\vcs_gamelink.dll` (`gamelink/`, Rust, on Z-ROX). It is only
   linked when every address it uses fits the running version of the game; else scripts run without it.
 
+`build\Release\vcs_luacheck.exe <file.lua> <name>` tells whether Lua can read a script, for the app (`check\luacheck.cpp`).
+
 `build\Release\harness.exe` checks all of it without the game.
 
 ## The loader of vicerpf

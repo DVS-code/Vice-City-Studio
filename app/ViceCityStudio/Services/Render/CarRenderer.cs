@@ -19,7 +19,7 @@ using StepData = GTA6TechStudio.Services.World.WorldRenderer.StepData;
 namespace GTA6TechStudio.Services.Render;
 
 [Flags]
-public enum LookFlags : uint { None = 0, Picture = 1, Bumped = 2, BothSides = 4, Glass = 8, Floor = 16, Tube = 32, Unlit = 64, Laid = 128, Cut = 256, Tinted = 512 }
+public enum LookFlags : uint { None = 0, Picture = 1, Bumped = 2, BothSides = 4, Glass = 8, Floor = 16, Tube = 32, Unlit = 64, Laid = 128, Cut = 256, Tinted = 512, Once = 1024 }
 
 /// <summary>What a surface is made of. Colours are linear.</summary>
 public readonly record struct Look(Vector4 Colour, float Rough = 0.5f, float Metal = 0, float Coat = 0, Vector3 Glow = default, LookFlags Flags = LookFlags.None, TextureModel? Picture = null, TextureModel? Bump = null);

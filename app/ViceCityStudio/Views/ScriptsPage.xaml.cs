@@ -88,6 +88,7 @@ public sealed partial class ScriptsPage : Page
     private void Reload(string? open)
     {
         _filling = true;
+        Mod.Note = null;
         var all = ModActions.Scripts(EditMod.Folder);
         ScriptList.ItemsSource = all;
         NoneText.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -117,10 +118,12 @@ public sealed partial class ScriptsPage : Page
     {
         if (!_changed || _open == null) return;
         Directory.CreateDirectory(FolderNow);
-        await File.WriteAllTextAsync(Path.Combine(FolderNow, _open), E.GetText(E.Length), new UTF8Encoding(false));
+        var (text, file) = (E.GetText(E.Length), _open);
+        await File.WriteAllTextAsync(Path.Combine(FolderNow, file), text, new UTF8Encoding(false));
         ModActions.Refresh(EditMod.Folder);
         E.SetSavePoint();
         SetChanged(false);
+        Mod.Note = await ScriptCheck.RunAsync(text, file) is { } wrong ? $"{file}: {wrong}" : null;
     }
 
     private async Task AddAsync(string file, string text)

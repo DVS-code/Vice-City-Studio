@@ -6,11 +6,20 @@
 - It needs a Claude API key of your own, which is stored only on your PC and sent only to Anthropic. The chat shows about what it has cost
 - It finds out what is wrong: it checks your folders, the mod loader, what is saved and installed, mods that clash, and the game's last run and crash, and knows the problems we have run into. They are in a new guide, [Fixing problems](docs/20-fixing-problems.md)
 - Claude **Max, Ultra and Team** plans include monthly API credits that your key can use. See [Neon](docs/19-neon.md#if-you-have-a-claude-plan)
+- It knows the way to make each kind of mod, and writes the code for one where no tab does it: scripts in the **Scripts** tab and data in the **File Editor**, where you see it. See [Mods with code](docs/19-neon.md#mods-with-code)
 - It asks before it installs, deletes, overwrites or downloads anything, or leaves your mod folders. It never runs programs or writes into the game's folder
 - **Shift + Enter** starts a new line
 - Add pictures to a message with the paper clip, **Ctrl + V** or by dropping them: to show a problem, or to put them on a car
 - It handles files and .zips, keeps each chat by itself, and **Undo** puts the mods it changed back
 - **Open a report about this** packs the logs and the chat, with its pictures, into a .zip for the Discord support channel, without your key, Windows user name and folders
+
+**Liveries, sounds and scripts**
+
+- **Move window stickers**: new sliders put a sticker anywhere on the glass, such as at the bottom of the windscreen, and make it larger or smaller. This works for the game's own stickers too. See [Window stickers](docs/09-livery.md#window-stickers)
+- Fixed: with **Render car** on, a window sticker was repeated all over the glass
+- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. See [Turbo](docs/09-tuning.md#turbo)
+- **Sound Editor**: a file of an engine that stays at one speed, such as an idle, could play a quarter too fast. It now keeps the speed you typed
+- **Save** in the **Scripts** tab tells you about mistakes: code that can't be read, and functions that don't exist
 
 **Cars and mods**
 

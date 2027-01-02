@@ -263,28 +263,7 @@ impl Turning {
     /// A blow-off valve on an engine off the throttle, as strong as `strong`: the game plays the turns of the speed the engine has, so from its
     /// highest speeds down each has the next bit of the valve, and lifting off up there plays it from its start as the engine slows down.
     fn blow(&mut self, valve: &[f32], strong: f32) {
-        let most = self.turns.iter().map(|t| t.1).fold(0f32, f32::max);
-        let long = valve.len().min((RATE as f32 * BLOW_LONG) as usize);
-        let has = strength(&valve[..long.min(RATE as usize / 2)]);
-        if most <= 0.0 || has < 1e-5 {
-            return;
-        }
-        let (by, fade) = (strong / has, RATE as usize / 400);
-        for i in 0..self.turns.len() {
-            let along = (1.0 - self.turns[i].1 / most) / BLOW_DOWN;
-            if along >= 1.0 {
-                continue;
-            }
-            let (from, to) = (self.turns[i].0 as usize, self.end(i));
-            let start = (along * long as f32) as usize;
-            // it dies away towards the speed it ends at
-            let level = by * (1.0 - along).sqrt();
-            for n in 0..to.saturating_sub(from) {
-                let Some(v) = valve.get(start + n) else { break };
-                let edge = (n.min(to - from - 1 - n) as f32 / fade as f32).min(1.0);
-                self.x[from + n] += v * level * edge;
-            }
-        }
+        blow(&mut self.x, &self.turns, RATE, valve, strong);
     }
 
     fn file(&self, faster: f32) -> Vec<u8> {
@@ -411,16 +390,43 @@ impl Cams {
     }
 }
 
+/// `Turning::blow` on any recording of an engine off the throttle, by where its turns start and how fast each is.
+pub fn blow(x: &mut [f32], turns: &[(u32, f32)], rate: u32, valve: &[f32], strong: f32) {
+    let most = turns.iter().map(|t| t.1).fold(0f32, f32::max);
+    let long = valve.len().min((rate as f32 * BLOW_LONG) as usize);
+    let has = strength(&valve[..long.min(rate as usize / 2)]);
+    if most <= 0.0 || has < 1e-5 {
+        return;
+    }
+    let (by, fade) = (strong / has, rate as usize / 400);
+    for i in 0..turns.len() {
+        let along = (1.0 - turns[i].1 / most) / BLOW_DOWN;
+        if along >= 1.0 {
+            continue;
+        }
+        let to = turns.get(i + 1).map_or(x.len(), |t| t.0 as usize).min(x.len());
+        let from = (turns[i].0 as usize).min(to);
+        let start = (along * long as f32) as usize;
+        // it dies away towards the speed it ends at
+        let level = by * (1.0 - along).sqrt();
+        for n in 0..to - from {
+            let Some(v) = valve.get(start + n) else { break };
+            let edge = (n.min(to - from - 1 - n) as f32 / fade as f32).min(1.0);
+            x[from + n] += v * level * edge;
+        }
+    }
+}
+
 /// How much of a blow-off valve is heard, in seconds, over how much of the engine's speeds: from the highest down to this share under it.
 const BLOW_LONG: f32 = 1.0;
 const BLOW_DOWN: f32 = 0.45;
 /// How strong it is against the engine on the throttle: 12 dB under it to the ear, as Forza plays it (42 blow-offs in the owner's videos, found by
 /// their recordings and measured, 2026-12-23).
-const BLOW: f32 = 0.21;
+pub const BLOW: f32 = 0.21;
 /// How much quieter an engine gets off the throttle than the game's do, at most, decibels: Forza's are some 11 to 16 under what they are on it, the
 /// game's 2.
 const COAST: f32 = 8.0;
-const GAME_COAST: f32 = 2.0;
+pub const GAME_COAST: f32 = 2.0;
 
 /// How loud Forza plays a pack, by the text beside it (`EngineSynth/<name>.xml`): on the throttle, off it, and by the engine's speed. A
 /// sound mod often has that text alone and leaves the recordings as they are.

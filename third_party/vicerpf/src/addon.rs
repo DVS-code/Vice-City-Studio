@@ -83,9 +83,17 @@ const DETAILS: [&str; 3] = ["", "_mid", "_hi"];
 /// vehicleinfo by the joaat of their path.
 const OWN_FILES: [&str; 4] = ["vehicleinfostr", "hullinfo", "handlinginfo", "lights"];
 
+/// Where stickers go on the glass (sticker_layout_presets.zmt): the root, its list of places (a name and an array of shapes, 24 bytes)
+/// and the shapes (40 bytes: a name at 0, and halves from 12 on, 1 by the width and height, and a half less the middle).
+const PLACES_ROOT: u32 = 0xDE5A_FE2D;
+const PLACE: (u32, usize) = (0xB0DD_20CB, 24);
+const SHAPE: (u32, usize) = (0xE2D9_C73A, 40);
+
 /// What a `.vcsadd` file adds: `{"root_files": [...]}` to vehiclecontent.zmt (`<model>/vehicleinfo`), `{"models":
 /// [{"like": donor, "name": new}]}` to a vehicles_<class>.zmt; `{"unlit": [model]}`, whose points of light it takes out
 /// of one; and `{"lit": {model: {lamp bone: [[x, y, z], ...]}}}`, the points of light a model has instead (in its space).
+/// `{"sticker_places": [{"like": place, "shape": its shape, "name": new, "at": [x, y], "size": [w, h]}]}` (names as eight hex digits) to
+/// sticker_layout_presets.zmt: a place more, with that one shape, its middle and size in the glass's last UV set.
 #[derive(Default)]
 pub struct Add {
     pub root_files: Vec<String>,
@@ -94,7 +102,33 @@ pub struct Add {
     pub lit: Vec<(String, Vec<(String, Vec<[f32; 3]>)>)>,
     /// to vehiclehandling.zmt (pso/handling.rs)
     pub handling: Vec<crate::pso::handling::Entry>,
+    pub places: Vec<StickerPlace>,
 }
+
+#[derive(Debug, PartialEq)]
+pub struct StickerPlace {
+    like: u32,
+    shape: u32,
+    name: u32,
+    at: [f32; 2],
+    size: [f32; 2],
+}
+
+impl StickerPlace {
+    fn parse(v: &serde_json::Value) -> Result<StickerPlace> {
+        let o = v.as_object().context("a sticker's place is not an object")?;
+        ensure!(o.keys().all(|k| ["like", "shape", "name", "at", "size"].contains(&k.as_str())), "a sticker's place holds more than like, shape, name, at and size");
+        let name = |k: &str| o.get(k).and_then(|x| x.as_str()).filter(|x| x.len() == 8).and_then(|x| u32::from_str_radix(x, 16).ok()).with_context(|| format!("a sticker's place: {k} is not eight hex digits"));
+        let two = |k: &str| {
+            let n: Vec<f32> = o.get(k).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+            <[f32; 2]>::try_from(n).ok().with_context(|| format!("a sticker's place: {k} is not two numbers"))
+        };
+        let p = StickerPlace { like: name("like")?, shape: name("shape")?, name: name("name")?, at: two("at")?, size: two("size")? };
+        ensure!(p.size.iter().all(|s| (0.001..=4.0).contains(s)) && p.at.iter().all(|a| (-4.0..=4.0).contains(a)), "a sticker's place: too small, too large or too far off");
+        Ok(p)
+    }
+}
+
 
 impl Add {
     fn parse(text: &str) -> Result<Add> {
@@ -143,7 +177,8 @@ impl Add {
                         add.unlit.push(m.as_str().context("an unlit model is not a string")?.to_string());
                     }
                 }
-                _ => bail!("{k}: not root_files, models, unlit, lit or handling"),
+                "sticker_places" => add.places = list.iter().map(StickerPlace::parse).collect::<Result<_>>()?,
+                _ => bail!("{k}: not root_files, models, unlit, lit, handling or sticker_places"),
             }
         }
         Ok(add)
@@ -297,6 +332,9 @@ pub fn apply(game: &[u8], data: &[u8], adds: &[(String, PathBuf)]) -> Result<Vec
         for m in &add.models {
             add_model(&mut p, m).with_context(|| format!("{}: model {}", path.display(), m.name))?;
         }
+        for s in &add.places {
+            add_place(&mut p, s).with_context(|| format!("{}: the sticker's place {:08X}", path.display(), s.name))?;
+        }
     }
     // after every mod's new cars: one made of a car that another mod changes has that car's lamps
     for (add, path) in &adds {
@@ -345,6 +383,48 @@ fn add_root_file(p: &mut Psin, text: &str) -> Result<()> {
     };
     p.blocks[sb].extend_from_slice(&rec);
     p.set_array(root, ROOT_FILES, count + 1, mkref(sb, off));
+    Ok(())
+}
+
+/// A number from 0.0001 on as a half, rounded (and 0).
+fn half(v: f32) -> u16 {
+    let sign = if v < 0.0 { 0x8000 } else { 0 };
+    let a = v.abs();
+    if a < 6.2e-5 {
+        return 0;
+    }
+    // the exponent's bias goes from 127 to 15, and 13 bits of the fraction go
+    sign | (((a.to_bits() + 0x1000) >> 13) - (112 << 10)) as u16
+}
+
+/// A place for stickers made after one of the game's; what a later mod puts under the same name is the one that counts.
+fn add_place(p: &mut Psin, s: &StickerPlace) -> Result<()> {
+    let root = p.block_of(PLACES_ROOT).context("not the places of stickers (sticker_layout_presets.zmt)")?;
+    let (pb, sb) = (p.block_of(PLACE.0)?, p.block_of(SHAPE.0)?);
+    let (count, b, o) = p.at_end(root, 0, PLACE.1, 8)?;
+    ensure!(b == pb, "the list of places is not of places");
+    let at = |p: &Psin, name: u32| (0..count).map(|k| o + PLACE.1 * k).find(|&q| u32_at(&p.blocks[pb], q).is_ok_and(|n| n == name));
+    let like = at(p, s.like).with_context(|| format!("the game has no place {:08X}", s.like))?;
+    let (shapes, r) = p.array(pb, like + 8)?;
+    let (from, so) = deref(r)?;
+    ensure!(from == sb, "the shapes of a place are not shapes");
+    let shape = (0..shapes).map(|k| so + SHAPE.1 * k).find(|&q| u32_at(&p.blocks[sb], q).is_ok_and(|n| n == s.shape)).with_context(|| format!("no shape {:08X} in it", s.shape))?;
+    let mut new = p.blocks[sb].get(shape..shape + SHAPE.1).context("a shape past its block")?.to_vec();
+    for (i, v) in [1.0 / s.size[0], 1.0 / s.size[1], 0.5 - s.at[0], 0.5 - s.at[1]].into_iter().enumerate() {
+        new[12 + 2 * i..14 + 2 * i].copy_from_slice(&half(v).to_le_bytes());
+    }
+    let to = p.append(sb, &new, 8);
+    let q = match at(p, s.name) {
+        Some(q) => q,
+        None => {
+            let mut place = p.blocks[pb][like..like + PLACE.1].to_vec();
+            place[..4].copy_from_slice(&s.name.to_le_bytes());
+            p.blocks[pb].extend_from_slice(&place);
+            p.set_array(root, 0, count + 1, mkref(b, o));
+            o + PLACE.1 * count
+        }
+    };
+    p.set_array(pb, q + 8, 1, mkref(sb, to));
     Ok(())
 }
 
@@ -904,6 +984,61 @@ mod tests {
         assert_eq!(pools(&words(&[0x5659_2A7C, 9000])), []);
         assert_eq!(pools(&words(&[0x5659_2A7C, 100, 0x5659_2A7C, 100])), []);
         assert_eq!(pools(&words(&[1, 2])), []);
+    }
+
+    #[test]
+    fn halves_are_rounded() {
+        for (v, h) in [(0.0, 0), (1.0, 0x3C00), (-1.0, 0xBC00), (0.25, 0x3400), (3.914_062_5, 0x43D4), (31.3125, 0x4FD4), (0.461_914_06, 0x3764), (1000.0, 0x63D0), (0.37, 0x35EC)] {
+            assert_eq!(half(v), h, "{v}");
+        }
+    }
+
+    /// Two places, the second with two shapes: one more made after its second shape, twice under one name.
+    #[test]
+    fn a_sticker_place_is_added() {
+        let shape = |n: u32, v: u8| [&n.to_le_bytes()[..], &[v; 36]].concat();
+        let shapes = [shape(1, 1), shape(2, 2), shape(3, 3)].concat();
+        let place = |n: u32, count: u32, at: usize| {
+            let mut d = vec![0u8; 24];
+            d[..4].copy_from_slice(&n.to_le_bytes());
+            put_array(&mut d, 8, count, mkref(1, at));
+            d
+        };
+        let places = [place(0xA, 1, 0), place(0xB, 2, 40)].concat();
+        let mut root = vec![0u8; 16];
+        put_array(&mut root, 0, 2, mkref(0, 0));
+        let d = psin(&[(PLACE.0, places), (SHAPE.0, shapes.clone()), (PLACES_ROOT, root)]);
+        let add = |x: &str| vec![(format!(r#"{{"sticker_places":[{{"like":"0000000B","shape":"00000003","name":"000000CC","at":{x},"size":[0.5,0.125]}}]}}"#), PathBuf::from("a.vcsadd"))];
+        let out = apply(&d, &d, &[add("[0.25,0.5]"), add("[0.75,0.5]")].concat()).unwrap();
+        let p = Psin::read(&out).unwrap();
+        assert_eq!(p.array(2, 0).unwrap().0, 3);
+        assert_eq!(p.blocks[1][..120], shapes);
+        assert_eq!(u32_at(&p.blocks[0], 48).unwrap(), 0xCC);
+        let (n, r) = p.array(0, 48 + 8).unwrap();
+        let (b, o) = deref(r).unwrap();
+        let mut want = shape(3, 3);
+        want[12..20].copy_from_slice(&[0x00, 0x40, 0x00, 0x48, 0x00, 0xB4, 0x00, 0x00]);
+        assert_eq!((n, b, &p.blocks[1][o..o + 40]), (1, 1, &want[..]));
+        for bad in ["[0.25]", "[9,0]"] {
+            assert!(apply(&d, &d, &add(bad)).is_err());
+        }
+    }
+
+    /// The game's own places with one more, read back as XML (VICERPF_GAME_DIR).
+    #[test]
+    #[ignore = "needs the game"]
+    fn a_place_in_the_games_file() {
+        let (dir, ctx) = crate::tests::game().unwrap();
+        let (a, e) = ctx.open(&dir.join("data.rpf/data/sticker_layout_presets.zmt").to_string_lossy()).unwrap();
+        let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        let add = vec![(r#"{"sticker_places":[{"like":"C8C8D94A","shape":"D3DE89B0","name":"7C5A0002","at":[0.2,0.19],"size":[0.155,0.0389]}]}"#.to_string(), PathBuf::from("a.vcsadd"))];
+        let none = |_: u32| None;
+        let xml = |d: &[u8]| crate::pso::to_xml(d, 0, &crate::psin::Dict(&none)).unwrap().unwrap();
+        let (was, now) = (xml(&d), xml(&apply(&d, &d, &add).unwrap()));
+        let more = now.len() - was.len();
+        let i = now.find("7C5A0002").unwrap();
+        println!("{}", &now[i - 60..]);
+        assert!(more < 1200 && now[..i - 60].replace("n=\"2303\"", "n=\"2302\"") == was[..i - 60], "{more}");
     }
 
     /// A small vehicle index: block 1 strings (two root files), block 2 chars, block 3 the root.

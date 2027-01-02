@@ -37,6 +37,9 @@ A chat keeps its model. Long chats cost more for each message, so start a new on
 - "Make a new mod called FastComet and give the Comet S2 20 percent more top speed."
 - "Take the front bumper off this car and install it."
 - "Put this picture on both doors." (with a picture added)
+- "Put this logo at the bottom of the Sultan's windscreen, only on cars I put it on."
+- "Make a mod: F7 puts a Comet in front of me, F8 repairs my car."
+- "Put this flutter on the Sultan and the '90 Elegy."
 - "Why does my mod not show up in the game?"
 - "My converted car doesn't show in the game. What's wrong?"
 - "Pack my three car mods into one .zip."
@@ -52,6 +55,12 @@ Neon gets a smaller copy. The picture itself is copied into **Neon pictures**, b
 Each chat is saved by itself. The clock button lists them; **+** starts a new one.
 
 Neon reads the [guides](https://vicecitymodz.com/guides) to learn how a tab works. It can't see the game, so look at the result there yourself.
+
+### Mods with code
+
+If no tab does what you want, Neon writes a [script](09-scripts.md) for it, in the **Scripts** tab where you can read along. It can change the game's data in the [File Editor](08-files.md) the same way. The app checks each script for mistakes, but only the game shows whether it does the right thing. If it doesn't, tell Neon: it reads the log and puts it right.
+
+Scripts can do what the [list of functions](09-scripts.md#functions) has. Compiled mods (`.dll`, `.asi`) and online play are out.
 
 ## When something is wrong
 

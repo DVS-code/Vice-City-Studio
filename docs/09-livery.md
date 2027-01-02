@@ -72,6 +72,8 @@ it, the rear window and, on some cars, the side windows. The one you pick is sho
 - **Use own picture** puts a picture of yours in the place of the game's. **Back to the game's** undoes every change.
 - **Add sticker** adds one of your own to the list of the window that is open; the game's stickers stay. Choose its **Place**,
   which is how large it is and where on the window. **Delete** takes it out again.
+- **Left and right**, **Down and up** and **Size (%)** move a sticker on the glass and make it larger or smaller, the game's own ones too. They set its middle: at 0 it is
+  on the left or the lower edge, and half of it is cut off. So a banner can sit at the bottom of the windscreen. What goes past the edge of the glass isn't shown.
 - **Stretch it over the whole place** fills the place with your picture. Without it, the picture keeps its shape.
 - **Add to the shop** is there when the car's shop has no stickers for a window, as most cars have none for the side windows.
   Tick a window and its stickers are offered for this car too, so you can use and change them like the others. A converted car has the shop
@@ -83,12 +85,12 @@ it, the rear window and, on some cars, the side windows. The one you pick is sho
 
 Good to know:
 
-- **A sticker can't be moved freely**: the game has a few fixed places on the glass, on the windscreen all near its upper edge. For another one, press **Add sticker** and choose another **Place**, or leave clear space
-  above or below the picture in your PNG, which makes it smaller too. To have two pictures in the same position, replace two stickers that show the same size.
-- The shops share their stickers. The card beside the car says how many vehicles have the one you picked: a change shows on all of them.
+- The shops share their stickers. The card beside the car says how many vehicles have the one you picked: a change shows on all of them, and so does moving it. To leave the game's own alone, use **Add sticker**.
+- Stickers on the side windows can't be moved: one picture holds those of both sides.
+- Each car's glass has its own shape, so a sticker you moved sits a little differently on other cars.
 - A PNG with a clear background works best. On the side windows, your picture goes on both sides and reads the right way on each.
 - Save a car you converted earlier again in the Part Editor, or stickers do not show on its rear and side windows.
-- Tested in the game: side stickers offered on the zion2 show in its shop and on its side window. So does one with a picture of your own.
+- Tested in the game: side stickers offered on the zion2 show in its shop and on its side window. So does one with a picture of your own. Two windscreen stickers, moved and made larger on a Comet S2, were where the app shows them. Moving one on the rear window or the sunstrip has not been tried in the game yet.
 
 ## What to know
 

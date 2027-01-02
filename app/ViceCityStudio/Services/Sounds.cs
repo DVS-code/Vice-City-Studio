@@ -62,6 +62,11 @@ public sealed record SoundChange(string Bank, string Id)
     public double? RpmTo { get; init; }
     /// <summary>The file stays at this speed.</summary>
     public double? Steady { get; init; }
+    /// <summary>The flutter that is put on it while it is written (<see cref="CarTune.Flutter"/>): its file in the work folder, and its decibels.</summary>
+    [JsonIgnore]
+    public string? Flutter { get; init; }
+    [JsonIgnore]
+    public double FlutterGain { get; init; }
 
     [JsonIgnore]
     public string Key => $"{Bank}/{Id}";
@@ -78,14 +83,16 @@ public sealed record SoundPlace(string Car, double X, double Y, double Z);
 
 /// <summary>What is set of a car's sound besides its recordings (gta6ts-core, sounds.rs <c>Tune</c>). <c>Turbo</c>: its turbo, in decibels over
 /// the game's at its best upgrade; null: as it is. <c>Clear</c>: brought forward, to be heard over the engine. <c>Spare</c>: the unused turbo of the game that it got for its own. <c>Whistle</c>: Forza's
-/// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it. <c>Cams</c>: only while it is edited, as the valve; it is in the engine sound.</summary>
-public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null, double Cams = 0)
+/// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it. <c>Cams</c>: only while it is edited, as the valve; it is in the engine sound.
+/// <c>Flutter</c>: a sound file of the user's (its name in the work folder) that is heard when the car lifts off, in the engine's recordings off the throttle; <c>FlutterTitle</c>: what the file was
+/// called; <c>FlutterGain</c>: decibels over how loud Forza plays a blow-off valve. <c>WhistleTitle</c>: what the whistle's file was called when it is the user's (<see cref="BlowOff.Own"/>).</summary>
+public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null, double Cams = 0, string? Flutter = null, string? FlutterTitle = null, double FlutterGain = 0, string? WhistleTitle = null)
 {
     /// <summary>The most decibels over the game's: +12, as 0.6.5 first had it, hurt the ears. The backend holds to the same.</summary>
     public const double Loudest = 3;
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool Nothing => Turbo == null && !Clear && Whistle == null;
+    public bool Nothing => Turbo == null && !Clear && Whistle == null && Flutter == null;
 
     /// <summary>As it is, or as loud as can be where it was set louder than that.</summary>
     public CarTune Safe() => Turbo > Loudest ? this with { Turbo = Loudest } : this;
@@ -199,7 +206,8 @@ public static class Sounds
 
     private static object Plan(SoundChange c) => new
     {
-        bank = c.Bank, id = c.Id, file = c.Source == null ? null : SourceFile(c.Source), gain = c.Gain, from = c.From, to = c.To, rpmFrom = c.RpmFrom, rpmTo = c.RpmTo, steady = c.Steady
+        bank = c.Bank, id = c.Id, file = c.Source == null ? null : SourceFile(c.Source), gain = c.Gain, from = c.From, to = c.To, rpmFrom = c.RpmFrom, rpmTo = c.RpmTo, steady = c.Steady,
+        flutter = c.Flutter == null ? null : SourceFile(c.Flutter), flutterGain = c.FlutterGain
     };
 
     /// <summary>Copies a sound file into the work folder, so that it stays there for later changes. Returns its name there.</summary>
@@ -215,6 +223,24 @@ public static class Sounds
         }
         return name;
     }
+
+    /// <summary>The recordings a car's engine has off the throttle, its exhaust's too, and how many other cars are heard with one of them.
+    /// <paramref name="swaps"/>: those of the mod; the car may have another one's engine.</summary>
+    public static async Task<(List<Recording> Recordings, int Others)> LiftOffAsync(string car, IEnumerable<SoundSwap> swaps)
+    {
+        var index = await IndexAsync(null);
+        string? Engine(string of) => of.StartsWith("engine:") ? of[7..] : index.Cars.FirstOrDefault(c => c.Hash == of)?.Slots.GetValueOrDefault("engine");
+        bool Off(Recording r) => r.Ramp && r.CanReplace && (r.Name != null ? r.Name.StartsWith("engine_decel") || r.Name.StartsWith("exhaust_decel") : r.RpmTo * 1.3 < r.RpmFrom);
+        var mine = Engine(swaps.FirstOrDefault(s => s.Car == car && s.Slot == "engine")?.From ?? car);
+        if (mine == null || !index.Objects.TryGetValue(mine, out var rows)) return (new(), 0);
+        var off = rows.Where(r => Off(index.Recordings[r])).ToHashSet();
+        return (off.Select(r => index.Recordings[r]).ToList(),
+            index.Cars.Count(c => c.Hash != car && c.Slots.GetValueOrDefault("engine") is { } e && index.Objects.TryGetValue(e, out var its) && its.Any(off.Contains)));
+    }
+
+    public static bool HasSource(string name) => File.Exists(SourceFile(name));
+    /// <summary>A sound file of the user's by its name in the work folder; null: it isn't on this PC.</summary>
+    public static string? Source(string name) => HasSource(name) ? SourceFile(name) : null;
 
     /// <summary>What can be set of the sound of a car (by its hash).</summary>
     public static async Task<SoundSetUp> SetUpAsync(string car) =>
@@ -425,6 +451,17 @@ public sealed class SoundEdits
             files.Add(file);
         }
         var tunes = now.Tunes;
+        foreach (var t in tunes.Where(t => t.Flutter != null))
+        {
+            if (!Sounds.HasSource(t.Flutter!)) throw new ToolException($"{t.FlutterTitle} isn't on this PC. Choose the flutter again.");
+            foreach (var r in (await Sounds.LiftOffAsync(t.Car, now.Swaps)).Recordings)
+            {
+                if (files.Contains($"audio.rpf/sfx/{r.Bank.Replace("/", ".rpf/")}")) throw new ToolException("This car's engine sound was made on another PC. Choose it again to put a flutter on it.");
+                int at = make.FindIndex(m => m.Key == r.Key);
+                var with = (at < 0 ? new SoundChange(r.Bank, r.Id) : make[at]) with { Flutter = t.Flutter, FlutterGain = t.FlutterGain };
+                if (at < 0) make.Add(with); else make[at] = with;
+            }
+        }
         if (now.Swaps.Count > 0 || make.Count > 0 || tunes.Count > 0 || now.Pops != 0 || _places.Count > 0)
         {
             var output = Path.Combine(App.Settings.WorkFolder, "sounds", $"build-{Guid.NewGuid():N}");

@@ -127,6 +127,11 @@
                                     <TextBlock x:Name="StickerText" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <ComboBox x:Name="PlaceBox" Header="Place" HorizontalAlignment="Stretch" SelectionChanged="Place_SelectionChanged"/>
+                                <StackPanel x:Name="MoveRow">
+                                    <Slider x:Name="StickerXSlider" Header="Left and right" Minimum="0" Maximum="100" StepFrequency="0.5" ValueChanged="Move_Changed"/>
+                                    <Slider x:Name="StickerYSlider" Header="Down and up" Minimum="0" Maximum="100" StepFrequency="0.5" ValueChanged="Move_Changed"/>
+                                    <Slider x:Name="StickerSizeSlider" Header="Size (%)" Minimum="25" Maximum="300" StepFrequency="1" ValueChanged="Move_Changed"/>
+                                </StackPanel>
                                 <StackPanel x:Name="ColourRow" Orientation="Horizontal" Spacing="8"/>
                                 <Button Content="Use own picture" Click="StickerPicture_Click" HorizontalAlignment="Stretch"/>
                                 <CheckBox x:Name="StretchBox" Content="Stretch it over the whole place" Click="Stretch_Click"/>

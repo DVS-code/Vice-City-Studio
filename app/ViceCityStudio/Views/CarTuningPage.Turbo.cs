@@ -4,6 +4,7 @@ using GTA6TechStudio.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Windows.Storage.Pickers;
 
 namespace GTA6TechStudio.Views;
 
@@ -21,15 +22,17 @@ public sealed partial class CarTuningPage
     private bool _tuneFilling;
     private int _tuneLoads;
 
-    /// <summary>A whistle or a blow-off valve in the list: one of Forza's by its name, or the game's (which has no valve).</summary>
-    public sealed record Valve(string? Name, string Title);
+    /// <summary>A whistle or a blow-off valve in the list: one of Forza's by its name, the game's (no name), or a flutter of the user's own (<c>File</c>, see <see cref="CarTune.Flutter"/>).</summary>
+    public sealed record Valve(string? Name, string Title, string? File = null);
+    /// <summary>Whether the car has recordings a flutter can go on, and how many others are heard with them.</summary>
+    private (bool Can, int Others) _flutter;
 
     private bool TunesChanged => _tunes.Count > 0;
 
     private async Task LoadTuneAsync(VehicleInfo vehicle)
     {
         int load = ++_tuneLoads;
-        (_tuneSaved, _setUp) = (null, null);
+        (_tuneSaved, _setUp, _flutter) = (null, null, default);
         FillTune();
         try
         {
@@ -38,6 +41,7 @@ public sealed partial class CarTuningPage
             var edits = new SoundEdits();
             edits.Load(folder);
             var of = await Sounds.SetUpAsync(car);
+            var (off, others) = await Sounds.LiftOffAsync(car, edits.Swaps);
             var (valves, whistles) = (await BlowOff.NamesAsync(), await BlowOff.WhistlesAsync());
             if (load != _tuneLoads) return;
             var kept = edits.Tune(car);
@@ -47,11 +51,18 @@ public sealed partial class CarTuningPage
             if (load != _tuneLoads) return;
             List<Valve> All(string none, IReadOnlyList<string> names, string? has) => new[] { new Valve(null, none) }.Concat(names.Append(has).OfType<string>().Distinct().Select(n => new Valve(n, BlowOff.Title(n)))).ToList();
             _tuneFilling = true;
-            ValveBox.ItemsSource = All("None", valves, valve);
-            WhistleBox.ItemsSource = All("The game's", whistles, kept.Whistle);
-            ValveBox.IsEnabled = CamsSlider.IsEnabled = engine?.Engine != null;
+            bool forza = engine?.Engine != null;
+            var list = All("None", forza ? valves : Array.Empty<string>(), valve);
+            if (kept.Flutter != null) list.Add(Own(kept));
+            ValveBox.ItemsSource = list;
+            bool mine = kept.Whistle?.StartsWith(BlowOff.Own) == true;
+            var all = All("The game's", whistles, mine ? null : kept.Whistle);
+            if (mine) all.Add(new Valve(kept.Whistle, OwnTitle(kept.WhistleTitle)));
+            WhistleBox.ItemsSource = all;
+            CamsSlider.IsEnabled = forza;
             _tuneFilling = false;
-            (_tuneSaved, _setUp) = (kept with { Valve = valve, Cams = engine?.Cams ?? 0 }, of);
+            (_tuneSaved, _setUp) = (kept with { Valve = kept.Flutter == null ? valve : null, Cams = engine?.Cams ?? 0 }, of);
+            _flutter = (off.Count > 0, others);
         }
         catch (Exception ex)
         {
@@ -61,16 +72,23 @@ public sealed partial class CarTuningPage
         if (load == _tuneLoads) FillTune();
     }
 
+    private static string OwnTitle(string? file) => $"Own: {Path.GetFileNameWithoutExtension(file)}";
+    private static Valve Own(CarTune t) => new(null, OwnTitle(t.FlutterTitle), t.Flutter);
+
     private CarTune? TuneNow => _tuneSaved is { } s ? _tunes.GetValueOrDefault(s.Car, s) : null;
 
     private void FillTune()
     {
         _tuneFilling = true;
         var now = TuneNow;
-        TurboCard.Visibility = _setUp?.Turbo != null ? Visibility.Visible : Visibility.Collapsed;
+        bool turbo = _setUp?.Turbo != null;
+        TurboCard.Visibility = turbo || _flutter.Can ? Visibility.Visible : Visibility.Collapsed;
+        TurboSlider.Visibility = WhistleBox.Visibility = WhistleButton.Visibility = TurboClearCheck.Visibility = TurboNote.Visibility = turbo ? Visibility.Visible : Visibility.Collapsed;
+        FlutterButton.IsEnabled = _flutter.Can;
+        FlutterSlider.Value = now?.FlutterGain ?? 0;
         TurboSlider.Value = now?.Turbo ?? 0;
         TurboClearCheck.IsChecked = now?.Clear == true;
-        ValveBox.SelectedItem = (ValveBox.ItemsSource as List<Valve>)?.FirstOrDefault(v => v.Name == now?.Valve);
+        ValveBox.SelectedItem = (ValveBox.ItemsSource as List<Valve>)?.FirstOrDefault(v => v.File == now?.Flutter && v.Name == now?.Valve);
         WhistleBox.SelectedItem = (WhistleBox.ItemsSource as List<Valve>)?.FirstOrDefault(v => v.Name == now?.Whistle);
         CamsSlider.Value = Math.Round((now?.Cams ?? 0) * 100);
         if (now == null) CamsSlider.IsEnabled = false;
@@ -83,6 +101,13 @@ public sealed partial class CarTuningPage
         int db = (int)TurboSlider.Value;
         TurboSlider.Header = db == 0 ? "Turbo volume: the game's" : $"Turbo volume: {db.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
         CamsSlider.Header = CamsSlider.Value == 0 ? "Cams: stock" : $"Cams: {CamsSlider.Value.ToString("0", CultureInfo.CurrentCulture)}% choppy idle";
+        ValveBox.IsEnabled = ValveBox.Items.Count > 1;
+        int flutter = (int)FlutterSlider.Value;
+        FlutterSlider.Header = flutter == 0 ? "Flutter volume: as loud as Forza's" : $"Flutter volume: {flutter.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
+        bool own = TuneNow?.Flutter != null;
+        FlutterSlider.Visibility = own ? Visibility.Visible : Visibility.Collapsed;
+        FlutterNote.Visibility = own && _flutter.Others > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FlutterNote.Text = $"{_flutter.Others} other {(_flutter.Others == 1 ? "car shares" : "cars share")} this engine sound and will have the flutter too.";
         TurboReset.IsEnabled = TuneNow is { } t && (!t.Nothing || t.Valve != null);
         UpdateButtons();
     }
@@ -90,7 +115,12 @@ public sealed partial class CarTuningPage
     private void SetTune()
     {
         if (_tuneFilling || _tuneSaved is not { } saved || _setUp == null) return;
-        var tune = saved with { Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = (ValveBox.SelectedItem as Valve)?.Name, Whistle = (WhistleBox.SelectedItem as Valve)?.Name, Cams = CamsSlider.Value / 100 };
+        var valve = ValveBox.SelectedItem as Valve;
+        bool own = valve?.File != null;
+        var title = own ? _flutterTitles.GetValueOrDefault(valve!.File!, saved.FlutterTitle ?? "flutter") : null;
+        var whistle = (WhistleBox.SelectedItem as Valve)?.Name;
+        var whistleTitle = whistle?.StartsWith(BlowOff.Own) == true ? _flutterTitles.GetValueOrDefault(whistle[BlowOff.Own.Length..], saved.WhistleTitle ?? "whistle") : null;
+        var tune = saved with { WhistleTitle = whistleTitle, Flutter = valve?.File, FlutterTitle = title, FlutterGain = own ? FlutterSlider.Value : 0, Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = valve?.Name, Whistle = whistle, Cams = CamsSlider.Value / 100 };
         if (tune == saved) _tunes.Remove(saved.Car); else _tunes[saved.Car] = tune;
         // heard at once on the dyno; another whistle, once it is saved
         if (_synth is RecordedEngine { Whistle: not null } playing) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
@@ -102,10 +132,58 @@ public sealed partial class CarTuningPage
 
     private void ValveBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => SetTune();
 
+    /// <summary>What the files were called that were chosen as flutters and whistles, by their names in the work folder.</summary>
+    private readonly Dictionary<string, string> _flutterTitles = new();
+
+    private async void Flutter_Click(object sender, RoutedEventArgs e)
+    {
+        if (await AskSoundAsync() is { } file) await OwnAsync(file, false);
+    }
+
+    private async void Whistle_Click(object sender, RoutedEventArgs e)
+    {
+        if (await AskSoundAsync() is { } file) await OwnAsync(file, true);
+    }
+
+    private static async Task<string?> AskSoundAsync()
+    {
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        foreach (var x in new[] { ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".aiff", ".aif" }) picker.FileTypeFilter.Add(x);
+        return (await picker.AskFileAsync())?.Path;
+    }
+
+    /// <summary>A sound file of the user's for the turbo's whistle, or its flutter.</summary>
+    private async Task OwnAsync(string path, bool whistle)
+    {
+        if (_tuneSaved == null) return;
+        int load = _tuneLoads;
+        try
+        {
+            var source = await Sounds.TakeAsync(path);
+            // whether it is a sound at all
+            await Sounds.SourceAsync(new SoundChange("", "") { Source = source });
+            if (load != _tuneLoads) return;
+            _flutterTitles[source] = Path.GetFileName(path);
+            var own = whistle ? new Valve(BlowOff.Own + source, OwnTitle(path)) : Own(new CarTune("", Flutter: source, FlutterTitle: Path.GetFileName(path)));
+            var box = whistle ? WhistleBox : ValveBox;
+            _tuneFilling = true;
+            box.ItemsSource = ((List<Valve>)box.ItemsSource).Where(v => v.File == null && v.Name?.StartsWith(BlowOff.Own) != true).Append(own).ToList();
+            // the game's turbos are so quiet that the engine drowns them out
+            if (whistle) TurboClearCheck.IsChecked = true;
+            _tuneFilling = false;
+            box.SelectedItem = own;
+        }
+        catch (Exception ex) when (ex is ToolException or IOException or UnauthorizedAccessException)
+        {
+            Mod.Show(InfoBarSeverity.Error, "That file can't be used", ex.Message);
+        }
+    }
+
     private void TurboReset_Click(object sender, RoutedEventArgs e)
     {
         _tuneFilling = true;
-        TurboSlider.Value = 0;
+        TurboSlider.Value = FlutterSlider.Value = 0;
         TurboClearCheck.IsChecked = false;
         ValveBox.SelectedIndex = WhistleBox.SelectedIndex = 0;
         _tuneFilling = false;
@@ -143,6 +221,9 @@ public sealed partial class CarTuningPage
             case "clear": TurboClearCheck.IsChecked = a[3] == "on"; break;
             case "valve": ValveBox.SelectedItem = ((List<Valve>)ValveBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;
             case "whistle": WhistleBox.SelectedItem = ((List<Valve>)WhistleBox.ItemsSource).First(v => v.Name == (a[3] == "-" ? null : a[3])); break;
+            case "flutter": await OwnAsync(a[3], false); break;
+            case "own-whistle": await OwnAsync(a[3], true); break;
+            case "flutter-volume": FlutterSlider.Value = double.Parse(a[3], CultureInfo.InvariantCulture); break;
             case "reset": TurboReset_Click(this, null!); break;
             case "show": Tabs.SelectedItem = SoundTab; await Task.Delay(100); TurboCard.StartBringIntoView(); await Task.Delay(800); break;
         }

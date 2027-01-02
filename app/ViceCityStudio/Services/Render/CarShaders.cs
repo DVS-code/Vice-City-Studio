@@ -28,7 +28,7 @@ cbuffer Thing : register(b1)
     float4 colour; float3 glow; float rough;
     float metal, coat, bumps; uint flags;
 };
-static const uint Picture = 1, Bumped = 2, BothSides = 4, Glass = 8, Floor = 16, Tube = 32, Unlit = 64, Laid = 128, Cut = 256, Tinted = 512;
+static const uint Picture = 1, Bumped = 2, BothSides = 4, Glass = 8, Floor = 16, Tube = 32, Unlit = 64, Laid = 128, Cut = 256, Tinted = 512, Once = 1024;
 static const float Pi = 3.14159265;
 
 Texture2D pic : register(t0);
@@ -138,6 +138,7 @@ Drawn ThingP(Out i, bool front : SV_IsFrontFace)
     v /= max(away, 1e-5);
     float4 c = (flags & Tinted) ? i.tint : colour;
     if (flags & Picture) c *= pic.SampleBias(smooth, i.uv, turn > 0 ? -0.7 : 0);
+    if ((flags & Once) && any(i.uv != saturate(i.uv))) c.a = 0;
     if (flags & Cut) clip(c.a - 0.4);
     Drawn o;
     float3 n = normalize(i.normal + 1e-7);

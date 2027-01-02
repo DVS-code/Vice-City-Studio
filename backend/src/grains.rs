@@ -234,13 +234,29 @@ pub fn thin(x: &[f32], g: &Grains, seconds: f32) -> Option<(Vec<f32>, Grains)> {
     Some((out, grains))
 }
 
+/// The speed of a recording that stays at one: `found`, or one next to the `said` when that fits about as well. Cylinders that all
+/// sound the same fit as well with one of them too many or too few in a turn, and the engine would be a quarter too fast.
+fn near(x: &[f32], said: f32, found: f32) -> f32 {
+    if (found / said).log2().abs() < 0.085 {
+        return found;
+    }
+    let fits = |speed: f32| {
+        let turn = (RATE / speed).round() as usize;
+        let from: Vec<usize> = (0..12).map(|i| x.len().saturating_sub(2 * turn) * i / 11).filter(|f| f + 2 * turn <= x.len()).collect();
+        from.iter().map(|f| likeness(&x[*f..f + turn], &x[f + turn..f + 2 * turn])).sum::<f32>() / from.len().max(1) as f32
+    };
+    let best = |middle: f32| (-60..=60).into_par_iter().map(|i| middle * (1.0 + i as f32 * 0.001)).map(|v| (v, fits(v))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    let (here, there) = (best(said), best(found));
+    if here.1 > there.1 - 0.03 { here.0 } else { found }
+}
+
 /// Makes a recording that goes through `speeds` in `seconds` from one that stays at `steady`.
 pub fn sweep(x: &[f32], steady: f32, speeds: Speeds, seconds: f32, was: &Grains) -> Result<(Vec<f32>, Grains)> {
     ensure!(x.len() > RATE as usize / 2, "the recording is too short for an engine: it needs half a second at least");
     // its true speed, near what was said
     let mut found = follow(x, Speeds { from: steady, to: steady });
     found.sort_by(f32::total_cmp);
-    let steady = found[found.len() / 2];
+    let steady = near(x, steady, found[found.len() / 2]);
     // whole turns, with the end faded into the start, to go round in
     let turn = RATE / steady;
     let fade = (turn as usize).min(x.len() / 4);
@@ -320,6 +336,33 @@ mod tests {
         assert_eq!(g.loops.len(), 3);
         assert!(g.loops.iter().all(|l| l.iter().all(|i| (*i as usize) < g.grains.len())));
         assert!(g.loops[0][0] < g.loops[1][0] && g.loops[1][0] < g.loops[2][0]);
+    }
+
+    #[test]
+    fn cylinders_that_sound_the_same_keep_the_speed_that_was_said() {
+        // four of them at 900 rpm, 30 firings a second, with a tone over them
+        let x: Vec<f32> = (0..192_000)
+            .map(|i| {
+                let t = i as f32 / RATE;
+                let p = (t * 30.0).fract();
+                (-9.0 * p).exp() * (p * 71.2).sin() * 0.6 + 0.15 * ((t * 6000.0).fract() * std::f32::consts::TAU).sin()
+            })
+            .collect();
+        for said in [7.5, 7.3, 7.7] {
+            assert!((near(&x, said, 6.0) / 7.5 - 1.0).abs() < 0.01);
+        }
+        let (y, g) = sweep(&x, 7.5, Speeds { from: 8.43, to: 8.43 }, 4.0, &original()).unwrap();
+        let turn = (RATE / 8.43 / 4.0).round() as usize;
+        assert!(likeness(&y[30_000..40_000], &y[30_000 + turn..40_000 + turn]) > 0.8);
+        assert!(g.grains.iter().all(|g| (g.pitch / 8.43 - 1.0).abs() < 0.02));
+        // one whose cylinders differ, and that was told wrong by more than a tenth, is still found
+        let x: Vec<f32> = (0..64_000)
+            .map(|i| {
+                let p = (i as f32 / RATE * 25.0).fract() * 4.0;
+                [1.0, 0.1, 0.6, 0.2][p as usize % 4] * (-6.0 * p.fract()).exp() * (p.fract() * 20.0).sin()
+            })
+            .collect();
+        assert!((near(&x, 22.0, 25.0) / 25.0 - 1.0).abs() < 0.01);
     }
 
     #[test]

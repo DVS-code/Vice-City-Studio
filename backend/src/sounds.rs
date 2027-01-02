@@ -23,7 +23,7 @@ use sixng_core::meta7a::joaat;
 
 use crate::audio_file::{self, Sound};
 use crate::bank::{Bank, Grain, Grains, OPUS, PLAIN, XMA2};
-use crate::{grains, toc};
+use crate::{forza_sound, grains, toc};
 
 const ARCHIVE: &str = "audio.rpf";
 const METADATA: &str = "core.metadata";
@@ -491,6 +491,11 @@ pub struct Change {
     rpm_to: Option<f32>,
     /// For the same when the file stays at one speed: which one.
     steady: Option<f32>,
+    /// A sound that is heard as the engine slows down, such as a turbo's flutter, on top of a recording of it off the throttle.
+    flutter: Option<PathBuf>,
+    /// Decibels over how loud a blow-off valve of Forza is.
+    #[serde(default)]
+    flutter_gain: f32,
 }
 
 /// What a swap's `from` starts with when it names an object rather than a car.
@@ -623,6 +628,16 @@ impl Change {
     }
 
     fn make(&self, bank: &Bank) -> Result<Made> {
+        let mut made = self.plain(bank)?;
+        let Some(file) = &self.flutter else { return Ok(made) };
+        let head = bank.head(unhex(&self.id)?).context("the recording is missing")?;
+        let rate = if self.file.is_some() && head.codec == XMA2 { crate::xma::RATE } else { head.rate };
+        flutter(&mut made, rate, &Sound::read(file)?.to(1, rate, 0.0, None)?, self.flutter_gain).with_context(|| file.display().to_string())?;
+        Ok(made)
+    }
+
+    /// The recording without a flutter.
+    fn plain(&self, bank: &Bank) -> Result<Made> {
         let id = unhex(&self.id)?;
         let (head, old) = bank.decode(id)?;
         let was = bank.grains(id)?;
@@ -702,6 +717,26 @@ impl Change {
         }
         Ok(scaled(x, turns, by.min(room), false))
     }
+}
+
+/// Puts a flutter on an engine off the throttle, `more` decibels over how loud Forza plays its blow-off valves.
+fn flutter(made: &mut Made, rate: u32, x: &[f32], more: f32) -> Result<()> {
+    let grains = made.grains.as_mut().filter(|g| !g.grains.is_empty()).context("a flutter only goes on an engine's recording")?;
+    let top = peak(x);
+    ensure!(top > 1e-4, "the sound is silent");
+    // from where it starts to be heard
+    let start = x.iter().position(|v| v.abs() > top * 0.03).unwrap_or(0).saturating_sub(rate as usize / 200);
+    ensure!(x.len() - start > rate as usize / 10, "the sound is too short: a flutter has to be a tenth of a second at least");
+    let more = if more.is_finite() { more.clamp(-24.0, 12.0) } else { 0.0 };
+    // how loud the engine is on the throttle, by how much quieter the game's are off it
+    let on = loudness(&made.samples) * 10f32.powf(forza_sound::GAME_COAST / 20.0);
+    let turns: Vec<(u32, f32)> = grains.grains.iter().map(|g| (g.at, g.pitch)).collect();
+    forza_sound::blow(&mut made.samples, &turns, rate, &x[start..], on * forza_sound::BLOW * 10f32.powf(more / 20.0));
+    if peak(&made.samples) > TOP {
+        limit(&mut made.samples, 1, rate as f32);
+    }
+    grains::remeasure(grains, &made.samples);
+    Ok(())
 }
 
 /// How far the loudest moments of a sound may be brought down: 8 dB.
@@ -1088,16 +1123,26 @@ pub fn set_up(game: &Path, names: Option<PathBuf>, car: &str) -> Result<Value> {
 }
 
 /// The bank that the hiss of every turbo is in, by turns one of two recordings that go round and round while it turns (not a blow-off valve, as
-/// was thought until 2026-12-23: the game's turbos have none). It has room for whistles: recordings that no sound names.
+/// was thought until 2026-12-23: that is a sound of its own, dc37ad47, which every turbo shares). It has room for whistles: recordings that no sound names.
 const HISSES: &str = "core.vehicles/damage_core.awc";
 const HISS: [u32; 2] = [0xB90B_F025, 0xC76C_0CE5];
 /// What of a recording's hash the banks keep.
 const ID: u32 = 0x1FFF_FFFF;
 
+/// A sound without the silence at its ends, and its last `most` samples when it is longer: a turbo that spins up is at its full speed there.
+fn heard_part(mut x: Vec<f32>, most: usize) -> Vec<f32> {
+    let low = peak(&x) * 0.01;
+    let end = x.iter().rposition(|v| v.abs() > low).map_or(0, |i| i + 1);
+    let start = x.iter().position(|v| v.abs() > low).unwrap_or(0).max(end.saturating_sub(most));
+    x.truncate(end);
+    x.drain(..start.min(end));
+    x
+}
+
 /// A whistle from a file, to go round and round in a recording of `frames`: as often as it fits, a little faster or slower so it ends where
 /// it starts, and as loud as the game's own (`WHISTLE_LEVEL`).
 fn whistle_sound(file: &Path, frames: usize) -> Result<Vec<f32>> {
-    let mut x = Sound::read(file)?.to(1, 48_000, 0.0, None)?;
+    let mut x = heard_part(Sound::read(file)?.to(1, 48_000, 0.0, None)?, frames);
     ensure!(x.len() > 9600, "the whistle is too short");
     smooth_ends(&mut x, 1, 48_000, true);
     let times = (frames as f32 / x.len() as f32).round().max(1.0) as usize;
@@ -1232,7 +1277,7 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
             // Forza's whistle needs one whose own can be filtered
             let fits = |w: u32| x.whistle.is_none() || blower(t, w).is_some_and(|b| b.own.is_some());
             let free = || spares.iter().filter(|s| !taken.contains(&s.0) && fits(s.1));
-            let none = if x.whistle.is_some() { "every turbo of the game that can have a whistle from Forza is taken by other mods. Choose the game's whistle for one of them" } else { "every spare turbo of the game is taken by other mods. Set one of them back to the game's own turbo" };
+            let none = if x.whistle.is_some() { "every turbo of the game that can have another whistle is taken by other mods. Choose the game's whistle for one of them" } else { "every spare turbo of the game is taken by other mods. Set one of them back to the game's own turbo" };
             let &(spare, whistle, idle) = free().find(|s| Some(s.0) == had).or_else(|| free().next()).context(none)?;
             taken.insert(spare);
             let (from, to) = (t.objects.at[&like], t.objects.at[&spare]);
@@ -2044,6 +2089,109 @@ mod research_named_by {
             println!("== spare {:08x}", x.0);
             show(s, x.1, 0, 0);
         }
+    }
+
+    /// Research: all that a turbo's levels name, not only the whistle, and which cars share it (VCS_CARS: names).
+    #[test]
+    fn a_whistle_is_taken_from_where_the_turbo_is_at_full_speed() {
+        // a second of silence, five seconds of sound, and silence again
+        let x: Vec<f32> = (0..384_000).map(|i| if (48_000..288_000).contains(&i) { 0.5 } else { 0.0 }).collect();
+        assert_eq!(heard_part(x.clone(), 1_000_000).len(), 240_000);
+        let mut y = x;
+        y[287_999] = 0.4;
+        let y = heard_part(y, 96_000);
+        assert!(y.len() == 96_000 && y[95_999] == 0.4);
+        assert!(heard_part(vec![0.0; 100], 50).is_empty());
+    }
+
+    #[test]
+    fn a_turbo_spinning_up_is_heard_at_its_full_speed() {
+        // half a second of silence, six seconds from 800 to 2,600 Hz, seven at 2,600, and silence again; packed as the game has it
+        let mut phase = 0.0f32;
+        let mut x = vec![0.0; 24_000];
+        x.extend((0..624_000).map(|i| {
+            phase = (phase + (800.0 + 1_800.0 * (i as f32 / 288_000.0).min(1.0)) / 48_000.0).fract();
+            0.4 * (phase * std::f32::consts::TAU).sin()
+        }));
+        x.extend(vec![0.0; 12_000]);
+        let file = std::env::temp_dir().join(format!("vcs-spool-{}.wav", std::process::id()));
+        std::fs::write(&file, audio_file::wav(&x, 1, 48_000)).unwrap();
+        let y = whistle_sound(&file, 288_000);
+        std::fs::remove_file(&file).unwrap();
+        let y = crate::opus::decode(&crate::opus::encode(&y.unwrap(), 1, 160).unwrap(), 1).unwrap();
+        // every half second of it goes up through nothing 2,600 times a second, and is as strong as the rest
+        for part in y[4_800..283_200].chunks_exact(24_000) {
+            let ups = part.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+            assert!((1_285..=1_315).contains(&ups), "{ups}");
+            let strong = (part.iter().map(|v| v * v).sum::<f32>() / part.len() as f32).sqrt();
+            assert!((strong - WHISTLE_LEVEL).abs() < 0.02, "{strong}");
+        }
+    }
+
+    #[test]
+    fn a_flutter_is_heard_as_the_engine_slows_down() {
+        // 60 turns from 60 a second down to 1, as quiet as an engine off the throttle
+        let grains = Grains { grains: (0..60).map(|i| Grain { at: i * 800, pitch: 60.0 - i as f32, peak: 0.1, around: 0.1 }).collect(), loops: Vec::new() };
+        let was: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
+        // half a second of silence before it, which is left out
+        let sound: Vec<f32> = (0..96_000).map(|i| if i < 24_000 { 0.0 } else { (i as f32 * 0.9).sin() * 0.5 }).collect();
+        let with = |more: f32| {
+            let mut made = Made { samples: was.clone(), grains: Some(grains.clone()), limited: false };
+            flutter(&mut made, 48_000, &sound, more).unwrap();
+            made
+        };
+        let on = |m: &Made, i: usize| loudness(&(i * 800..(i + 1) * 800).map(|n| m.samples[n] - was[n]).collect::<Vec<_>>());
+        let (plain, loud) = (with(0.0), with(6.0));
+        assert!(on(&plain, 0) > 0.008 && on(&plain, 10) > 0.005 && on(&plain, 40) < 1e-6, "{} {} {}", on(&plain, 0), on(&plain, 10), on(&plain, 40));
+        assert!((on(&loud, 5) / on(&plain, 5) - 2.0).abs() < 0.05);
+        assert!(loud.grains.unwrap().grains[5].peak > plain.grains.unwrap().grains[5].peak);
+        let mut none = Made { samples: was.clone(), grains: None, limited: false };
+        assert!(flutter(&mut none, 48_000, &sound, 0.0).is_err());
+    }
+
+    #[test]
+    #[ignore = "needs the game"]
+    fn turbo_valves() {
+        let (Ok(game), Ok(cars)) = (std::env::var("VCS_GAME"), std::env::var("VCS_CARS")) else { return };
+        let audio = Audio::open(Path::new(&game), None).unwrap();
+        let t = audio.tables().unwrap();
+        let (o, s) = (&t.objects, &t.sounds);
+        fn show(s: &Objects, h: u32, at: usize, deep: usize) {
+            let Some(&(a, b)) = s.at.get(&h) else { return println!("{}+{at} {h:08x} (not here)", "  ".repeat(deep)) };
+            let plays: Vec<String> = s.within(&s.recordings, h).iter().map(|p| format!("+{} {:08x}/{:08x}", p - a, u32_at(&s.d, *p).unwrap(), u32_at(&s.d, *p + 4).unwrap())).collect();
+            println!("{}+{at} {h:08x} type {} {} bytes: {} {}", "  ".repeat(deep), s.d[a], b - a, s.d[a..b.min(a + 60)].iter().map(|v| format!("{v:02x}")).collect::<String>(), plays.join(" "));
+            if deep < 9 {
+                s.named(h).for_each(|n| show(s, n.1, n.0 - a, deep + 1));
+            }
+        }
+        let mut seen = HashSet::new();
+        for car in cars.split(',') {
+            let Some(turbo) = o.car(joaat(car)).ok().and_then(|c| c.slots.get(&joaat("turbo")).map(|s| s.1)) else { println!("== {car}: none"); continue };
+            for n in o.named(turbo) {
+                let (a, b) = o.at[&n.1];
+                println!("== {car} turbo {turbo:08x} level +{}: {:08x} type {} {}", n.0 - o.at[&turbo].0, n.1, o.d[a], o.d[a..b].chunks(4).map(|c| c.iter().map(|v| format!("{v:02x}")).collect::<String>()).collect::<Vec<_>>().join(" "));
+                for x in o.named(n.1).filter(|x| x.0 - a != 16) {
+                    println!("   names {:08x} at +{}", x.1, x.0 - a);
+                    if seen.insert(x.1) {
+                        show(s, x.1, x.0 - a, 2);
+                    }
+                }
+            }
+        }
+        for row in [0x7560u32, 0x7561, 0x7579, 0x7580, 0x7581, 0x7582, 0x7583, 0x7584, 0x7585, 0x7586, 0x7587, 0x7588] {
+            let Some(r) = s.references.get(row as usize) else { continue };
+            println!("== row {row:x} {:08x} {:x}", r.0, r.1);
+            show(s, r.0, 0, 2);
+        }
+        for h in [0xda4f446bu32, 0xd6ee3baa, 0xdc37ad47, 0x0bb4d205, 0x170c6557] {
+            println!("== plays {h:08x} {:x?}", s.plays(h).collect::<Vec<_>>());
+        }
+        // how many of the turbos name each of them
+        let mut by: BTreeMap<(usize, u32), usize> = BTreeMap::new();
+        for (h, (a, _)) in o.at.iter().filter(|x| o.d[x.1.0] == WHISTLE) {
+            o.named(*h).for_each(|x| *by.entry((x.0 - a, x.1)).or_default() += 1);
+        }
+        by.iter().for_each(|x| println!("== all {x:?}"));
     }
 
     #[test]

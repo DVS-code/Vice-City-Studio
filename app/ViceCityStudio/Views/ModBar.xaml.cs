@@ -8,6 +8,9 @@ namespace GTA6TechStudio.Views;
 /// <summary>The mod the File Editor and the Menu Editor save into: its name, save, install.</summary>
 public sealed partial class ModBar : UserControl
 {
+    /// <summary>What is wrong with what the page saved last, though it was saved.</summary>
+    public string? Note { get; set; }
+
     /// <summary>Saves what is open on the page; throws with what is wrong.</summary>
     private Func<Task>? Save { get; set; }
 
@@ -200,7 +203,8 @@ public sealed partial class ModBar : UserControl
             }
             ModActions.Refresh(EditMod.Folder);
             EditMod.Raise();
-            Show(InfoBarSeverity.Success, "Saved", "");
+            if (Note is { } note) Show(InfoBarSeverity.Warning, "Saved, with a mistake", note);
+            else Show(InfoBarSeverity.Success, "Saved", "");
             return true;
         }
         catch (Exception ex)
@@ -252,7 +256,8 @@ public sealed partial class ModBar : UserControl
                 foreach (var folder in folders)
                     wrong ??= await ModInstaller.InstallAsync(folder, line => { EditMod.Leave(line); DispatcherQueue.TryEnqueue(() => { if (_busy) WorkText.Text = line; }); });
             });
-            if (wrong == null) Show(InfoBarSeverity.Success, folders.Count > 1 ? $"Installed {string.Join(" and ", folders.Select(Path.GetFileName))}" : "Installed", "Start the game to see it.");
+            if (wrong == null && Note is { } note) Show(InfoBarSeverity.Warning, "Installed, with a mistake", note);
+            else if (wrong == null) Show(InfoBarSeverity.Success, folders.Count > 1 ? $"Installed {string.Join(" and ", folders.Select(Path.GetFileName))}" : "Installed", "Start the game to see it.");
             else Show(InfoBarSeverity.Error, ModInstaller.Failed(wrong), Short(wrong));
         }
         catch (Exception ex)

@@ -235,6 +235,8 @@ public sealed class CarView : IDisposable
         bool through = model.IsTransparent;
         if (_looks.TryGetValue(model, out var had) && had.Geometry == model.Geometry && had.Material == m && had.Colour == colour && had.Glow == glow && had.Picture == picture && had.Through == through) return had.Look;
         var look = Made(model, m, Known.Of(model.Geometry), colour, glow, picture, bump, through);
+        // a sticker on a window: nothing past its picture's edges
+        if (m is PhongMaterialCore { DiffuseMapSampler.AddressU: SDX.Direct3D11.TextureAddressMode.Border }) look = look with { Flags = look.Flags | LookFlags.Once };
         _looks[model] = (model.Geometry, m, colour, glow, picture, through, look);
         return look;
     }

@@ -57,7 +57,7 @@ kind (I6 turbo, V6 twin turbo, rotary and so on), the engine and its exhaust. Th
 
 ## Turbo
 
-The **Turbo** card sets how the car's turbo sounds in the game. It is there for cars the game has a turbo for, and is saved into the mod.
+The **Turbo** card sets how the car's turbo sounds in the game. It is saved into the mod. A car the game has no turbo for only has the blow-off valve and the flutter there.
 
 - **Turbo volume**: louder or quieter, in decibels. It goes to +3 and no further, and there is a limit on the turbo as a whole, to spare your ears.
   The car has the sound of its best turbo upgrade.
@@ -66,9 +66,16 @@ The **Turbo** card sets how the car's turbo sounds in the game. It is there for 
   a mod again.
 - **Whistle**: the turbo spinning up. **The game's**, or one of Forza Horizon 6's, read from your own copy of it. It follows the engine's speed and is
   hardly heard when it idles. Two cars can have one of Forza's at the same time.
+- **Use own whistle…**: a sound file of yours for the turbo at full speed. It goes round and round, so a steady part without a start or an end is best. Of a long file, the end is used.
+  The game plays it at one pitch and takes the highest tones off. Two cars can have a whistle of their own or Forza's at the same time.
 - **Blow-off valve**: the whoosh when you lift off at high revs, for a car with an engine sound from Forza. With a sound mod in Forza you can pick its
-  valves or the vanilla ones. On the dyno it plays as in Forza, small to large by the boost. The game has no blow-off valves, so there it is part of
+  valves or the vanilla ones. On the dyno it plays as in Forza, small to large by the boost. In the game it is part of
   the engine's own sound and less clean.
+- **Use own flutter…**: a sound file of yours (`.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` or `.aiff`), heard when you lift off at high revs. It works on the game's cars and on converted ones.
+  - The first second counts, without the silence before it. It plays as the revs fall, and is gone at about half of them.
+  - **Flutter volume** makes it louder or quieter.
+  - It is part of the engine's own sound, so cars that share that sound have it too. The card says how many.
+  - Press **Save** to hear it on the dyno. **None** under **Blow-off valve** takes it off.
 - **Reset** gives the car the game's own turbo back.
 
 On the dyno you hear Forza's whistles as loud as they are in the game, and the volume follows the slider at once. The game's own turbos aren't played there. A turbo sounds the same at every upgrade that has one. The game has only a few turbos that no

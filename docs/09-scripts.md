@@ -4,6 +4,8 @@ Small programs in [Lua](https://www.lua.org/manual/5.4/) that run in the game. A
 
 - **New script** has some that work. **Insert** writes a function for you.
 - `start.lua` runs by itself when the game has started. Every other script waits for a button, or for `include`.
+- **Save** looks for mistakes: code Lua can't read, and functions that don't exist. Whether a script does what you want only shows in the game.
+- [Neon](19-neon.md) can write a script for you. Tell it what should happen, and on which key.
 - **Log** shows what the scripts said and what went wrong in the last run.
 
 Scripts belong to the mod named at the bottom right and go into the game with it. If the mod is installed already, **Save** is enough: a button runs the new version at once.

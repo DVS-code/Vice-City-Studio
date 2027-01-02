@@ -28,7 +28,7 @@ Each step has to be right, in this order. Most problems are at one of them.
 - **Another mod wins.** Two mods made from the same game car can't both show: the one installed last does. Uninstall one, or make one with **Add it as a new car**.
 - **The mod is right, but not where you look.** A mod for a game car changes that car: find or spawn that one.
 - **A livery** has to be built with **Build into mod** in the Livery Editor before you install. On a converted car, save the car first and build the livery after.
-- **A window banner sits too high or too low**: stickers have fixed places on the glass. See [Window stickers](09-livery.md#window-stickers) for what you can do.
+- **A window banner sits too high or too low**: move it with **Down and up** under [Window stickers](09-livery.md#window-stickers), save and install again.
 - **An object of the map still looks as before from far away**, changed with a version before 0.7.4: put it back and change it again.
 
 ## The game doesn't start, or crashes

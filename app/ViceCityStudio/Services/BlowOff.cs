@@ -16,6 +16,9 @@ public static partial class BlowOff
     /// <summary>What a name of Forza's own starts with, where a sound mod has changed them.</summary>
     internal const string Vanilla = "vanilla-";
 
+    /// <summary>What a whistle's name starts with when it is a file of the user's; the file's name in the work folder follows.</summary>
+    internal const string Own = "own:";
+
     /// <summary>The names of Forza's valves; none without Forza.</summary>
     public static async Task<IReadOnlyList<string>> NamesAsync()
     {
@@ -111,6 +114,7 @@ public static partial class BlowOff
 
     internal static async Task<string> WhistleAsync(string name)
     {
+        if (name.StartsWith(Own)) return Sounds.Source(name[Own.Length..]) ?? throw new ToolException("The turbo's own whistle isn't on this PC. Choose its file again.");
         // versions before 0.7.6 kept stock whistles as modded ones: theirs had other names
         bool vanilla = name.StartsWith(Vanilla) || !Forza.HasModdedSounds;
         var file = Path.Combine(Folder, "whistles", (vanilla ? "stock-" : "modded-") + (name.StartsWith(Vanilla) ? name[Vanilla.Length..] : name) + ".wav");

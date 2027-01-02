@@ -407,6 +407,15 @@ public sealed class NeonChat
                 FileWindows.Next = real;
                 return $"The next file window takes {real}";
             }
+            case "read_code": Did("Read the code"); return NeonScreen.ReadCode((int)Number("from_line", 1), Maybe("find"));
+            case "edit_code":
+            {
+                await SnapAsync();
+                var code = NeonScreen.EditCode(Get<string>("old") ?? "", Need("new"));
+                Did("Wrote code");
+                bool lua = ShellPage.Current.TabContent is ScriptsPage;
+                return "Written into the editor, not saved yet." + (!lua ? "" : await ScriptCheck.RunAsync(code, "script") is { } wrong ? $"\nMistakes:\n{wrong}" : " No mistakes found in the way it is written; only the game shows whether it does the right thing.");
+            }
             case "guide":
             {
                 var name = Maybe("name") ?? "";
@@ -420,8 +429,8 @@ public sealed class NeonChat
                 var (text, picture, type) = await _files.ReadAsync(Need("path"), (int)Number("from", 0));
                 return picture != null ? new JsonArray(Image(picture, type)) : text!.Length > 0 ? text : "(an empty file)";
             }
-            case "write_file": await SnapAsync(); return After(await _files.WriteAsync(Need("path"), Need("text")));
-            case "replace_in_file": await SnapAsync(); return After(await _files.ReplaceAsync(Need("path"), Need("old"), Need("new")));
+            case "write_file": await SnapAsync(); return await ScriptedAsync(After(await _files.WriteAsync(Need("path"), Need("text"))));
+            case "replace_in_file": await SnapAsync(); return await ScriptedAsync(After(await _files.ReplaceAsync(Need("path"), Need("old"), Need("new"))));
             case "move_file": await SnapAsync(); return After(await _files.MoveAsync(Need("from"), Need("to"), Get<bool>("copy")));
             case "delete_file": await SnapAsync(); return After(await _files.DeleteAsync(Need("path")));
             case "zip":
@@ -451,6 +460,13 @@ public sealed class NeonChat
                 return $"Made: {file}. The user sees it with a button to the support channel. They look at it and post it themselves.";
             }
             default: throw new NeonToolException("There is no such tool.");
+        }
+        // a script that was written as a file
+        async Task<string> ScriptedAsync(string done)
+        {
+            if (!Need("path").EndsWith(".lua", StringComparison.OrdinalIgnoreCase)) return done;
+            var (text, _, _) = await _files.ReadAsync(Need("path"), 0);
+            return done + (await ScriptCheck.RunAsync(text ?? "", "script") is { } wrong ? $"\nMistakes:\n{wrong}" : "\nNo mistakes found in the way it is written.");
         }
         string After(string done)
         {

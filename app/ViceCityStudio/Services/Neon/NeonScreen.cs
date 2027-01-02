@@ -168,6 +168,7 @@ public sealed class NeonScreen
             case Expander x: inside = true; return Named("section", x.IsExpanded ? " (open)" : " (closed)");
             case RichTextBlock r: return TextIn(r, 4000);
             case TextBlock t: return string.IsNullOrWhiteSpace(t.Text) || IsGlyph(t.Text) ? "" : t.Text.Trim().ReplaceLineEndings(" ");
+            case WinUIEditor.CodeEditorControl c: return $"(a code editor with {c.Editor.LineCount} lines: read_code reads it, edit_code writes in it)";
             case SwapChainPanel: return null;
         }
         inside = true;
@@ -423,6 +424,51 @@ public sealed class NeonScreen
                 break;
             default: throw new NeonToolException($"\"{NameOf(e)}\" can't be filled in.");
         }
+    }
+
+    // ---------- code ----------
+
+    private static WinUIEditor.Editor Code() => Roots().SelectMany(Deep).OfType<WinUIEditor.CodeEditorControl>().FirstOrDefault()?.Editor
+        ?? throw new NeonToolException("There is no code editor on the open tab. Scripts has one once a script is open, File Editor once a data file is.");
+
+    /// <summary>Lines of the open code with their numbers.</summary>
+    public static string ReadCode(int from, string? find)
+    {
+        var e = Code();
+        var lines = e.GetText(e.Length).ReplaceLineEndings("\n").Split('\n');
+        var shown = Enumerable.Range(0, lines.Length).Where(i => i + 1 >= from && (find is not { Length: > 0 } || lines[i].Contains(find, StringComparison.OrdinalIgnoreCase)));
+        var said = new StringBuilder();
+        int n = 0;
+        foreach (int i in shown)
+        {
+            if (++n > 400 || said.Length > 24_000) { said.Append($"… more from line {i + 1} on"); break; }
+            said.Append(i + 1).Append("| ").Append(lines[i].Length > 1000 ? lines[i][..1000] + "…" : lines[i]).Append('\n');
+        }
+        return said.Length == 0 ? $"Nothing there; the code has {lines.Length} lines." : said.ToString();
+    }
+
+    /// <summary>Puts text in the place of other text in the open code, or of all of it; the code after that.</summary>
+    public static string EditCode(string old, string now)
+    {
+        var e = Code();
+        if (e.ReadOnly) throw new NeonToolException("This code can only be read.");
+        var text = e.GetText(e.Length);
+        var ending = text.Contains("\r\n") ? "\r\n" : "\n";
+        (old, now) = (old.ReplaceLineEndings(ending), now.ReplaceLineEndings(ending));
+        int at = 0, length = text.Length;
+        if (old.Length > 0)
+        {
+            at = text.IndexOf(old, StringComparison.Ordinal);
+            if (at < 0) throw new NeonToolException("The old text isn't in the code. Copy it exactly from read_code, without the line numbers.");
+            if (text.IndexOf(old, at + 1, StringComparison.Ordinal) >= 0) throw new NeonToolException("The old text is there more than once. Take more of the lines around it.");
+            length = old.Length;
+        }
+        long start = Encoding.UTF8.GetByteCount(text.AsSpan(0, at));
+        e.SetTargetRange(start, start + Encoding.UTF8.GetByteCount(text.AsSpan(at, length)));
+        e.ReplaceTarget(Encoding.UTF8.GetByteCount(now), now);
+        e.GotoPos(start);
+        e.ScrollCaret();
+        return text[..at] + now + text[(at + length)..];
     }
 
     // ---------- pictures ----------

@@ -1327,6 +1327,12 @@ of `game_scarlett_master.exe`, build 1.0.2.1.
 - The app (`Services/WindowStickers.cs`): copies of sticker, placement and part under new names, the part put into its list. Own pictures are
   new textures (Texture stores can be added to, below); one was seen on a car's glass **[game]** 2026-12-22. Two mods that each add to
   the end of one list are put together (`pso/items.rs`). Sources: `vcs-sources/window-stickers.json` and `vcs-sources/stickers/`.
+- **Stickers can be moved** (2027-01-02, run `stkmove`, comet7 **[game]**): a place more in `sticker_layout_presets.zmt`, put at the end of its list, and the placement's
+  `B13F2C2F` pointing at it. Seen: C8C8D94A at twice its size with its middle at u 0.30, v 0.13, and D3DE89B0 at u 0.20, v 0.19 with the width 0.155, both where the numbers say; the list
+  needs no order. That file is the old PSIN kind, its places are keyed by `ACEC22BE`, and a shape (40 bytes) has halves from 12 on: 1 / width, 1 / height, 0.5 - u, 0.5 - v.
+  vicerpf writes them from `sticker_places` (`addon.rs`, `add_place`), the app from `StickerChange.At`/`Scale` (`PutPlacesAsync`). Sliders count as seen from outside (`GlassOf`): on
+  the windscreen u runs to the right. Rear window and sunstrip: **[app]** only. The side windows have no sliders: one picture holds both sides.
+- The rendered car view repeats every picture; a material whose sampler has a border is drawn once (`LookFlags.Once`).
 - A side picture is the left side's in the upper half and the right side's, turned by 180 degrees, in the lower one. 15 of the 21 have the same
   on both; 6 have others on the right (61badc38, f0c95519, 9900c195, 1a82ac62, e06ef1d6, 1a3b5fe8). An own picture goes on both.
 
@@ -1707,6 +1713,9 @@ All of this is **[offline]**: read from the files, no game run (no-launch rule f
 - **I/O rings** (modloader/small.cpp, 2027-01-02): small installs refused `NtCreateIoRing` to the whole process, so CNF (VITrainer's users) quit with exit code 3. Now the reads are changed in kernelbase's `BuildIoRing...`; a read across stretches goes through a temporary file, so it stays one completion. Only rings made past kernelbase are refused. Harness: 56 reads; the old loader fails it with 0x80070032. larp-more-better and VODKA Continued use no rings. Not run with CNF or larp AMD. Windows itself fails reads of a registered file whose handle was closed (0x80070006).
 - **Finding faults** (`NeonCheck`, tool `check_up`, 2027-01-02): code looks at the facts (folders, other runners' newer loader logs, loader, changed game archives, saved against installed, clashes, last run and crash) and says what is surely wrong; Claude reasons from it with docs/20-fixing-problems.md, which the guide tool gives as the app's own copy. A new known problem goes into that guide, one that can be told from files into `NeonCheck` too. Tried with planted faults: wrong runner, a car that was never saved, an updated game, two mods of one car, the dark shade: right cause each time, Haiku too. Effort high gave the same answers as medium (Opus, one case).
 - Anthropic doesn't allow other apps a claude.ai login or a plan's usage (code.claude.com/docs/en/legal-and-compliance, read 2027-01-02). Allowed: the user's own Console key, or "linked billing" (beta; an app reviewed by Anthropic, a verified domain). Max, Ultra and Team have monthly API credits that a Console key uses.
+- **Routes and code** (2027-01-02): the instructions say which tab makes which mod and how scripts are written. `read_code`/`edit_code` work in the `CodeEditorControl` of the open tab (Scripts, File Editor), which the
+  tree walk can't see into. `ScriptCheck` runs `vcs_luacheck.exe` (modloader/check, the loader's Lua 5.4.7, compiles only) and compares `game.…`, `vehicle.…` and the like with the names in docs/09-scripts.md: **a new
+  function has to be in that guide**, or it is called a mistake. Guides come from the app's own docs, the site only has what those lack. A user asked for a turbo flutter of their own (2027-01-02): Neon hunted through the "Extra" recordings (bank vehicles.extras, which has the backfire pops), so the Turbo card got **Use own flutter…** and **Use own whistle…**, and the routes name them, and how an own idle and acceleration go in. Tried: a two-key script with Haiku ($0.006), a low windscreen banner with Opus ($0.28).
 - Debug builds: `VCS_NEON_KEYFILE` names a file with a key, `VCS_NEON_URL` another server; the test command is `neon | tool | <name> | <json>` (no cost) or `neon | say | <text>`.
 - Tried for real: a question, a tuning mod, a part removed and installed, a livery with a picture, a download, a report, Stop, reopening a chat, a file with planted orders (ignored and told). About $0.90 in all.
 
@@ -1804,7 +1813,8 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
   three upgrades) or 218 (none). Type 90: +12 a volume in hundredths of a decibel, +16 the whistle, +20 an air rush every car shares. The whistle is a wrapper (type 6, 23 bytes):
   +5 **its own volume** in hundredths of a decibel (1,200 to 2,900 on penumbraff; not a filter in Hz, as noted before: with 16,000 there tones of 3.3 and 7 kHz were 38 and 30 dB
   louder), +11 the row of what is under it. Under it a node of type 44 names the sound heard under boost, at one pitch, and a node of type 3 two hisses that go round by turns and follow the
-  engine (`damage_core.awc` b90bf025 and c76c0ce5, their volume at +5 of a type 6, -24 to -18 dB). **There is no blow-off valve.** Ends of type 12, 17 bytes: +4 the frequency
+  engine (`damage_core.awc` b90bf025 and c76c0ce5, their volume at +5 of a type 6, -24 to -18 dB). **The blow-off valve** is +20 (corrected 2027-01-02, after a look at VITrainer, whose notes say the turbo's own code starts a dump valve): sound dc37ad47, the
+  same one in all 40 turbos, made of two recordings (bank 7250eee7, 5a9f4db8 and ef151a16) played in quick bursts. Not in the banks we index, and **never heard or changed in a test yet**. Ends of type 12, 17 bytes: +4 the frequency
   sound is cut under, +6 the bank, +10 the recording. Six turbos of type 90 no car has; four are of the right form (`spare_turbos`), two of them with an end of their own.
   - `sounds::tune` puts Forza's whistle (`Turbo_Turbine_*_Tbo.zip`, its fastest loop) in one of eight looped recordings of damage_core.awc that no sound names. The two volumes
     together are 3,900 at most: at some 5,300 the owner's ears hurt.
@@ -1819,6 +1829,13 @@ test it, and release notes call it a beta build and say to expect bugs. Nothing 
     It isn't heard in burnouts with the camera behind the car, not even 25 dB louder.
   - Lifting off, a hum falls from 300 to 200 Hz, as loud as the engine: the game's two hisses following the engine, not the whistle. A mod has them as loud as the best
     turbo has them, 8 dB over the quietest (the four levels of penumbraff: 19, 22, 12, 20 dB), and an unmodded car with that one fitted was as much quieter.
+  - **A flutter of the user's own** (2027-01-02, `CarTune.Flutter`): `forza_sound::blow` on the car's recordings off the throttle (`Change.flutter`, added while saving by `SoundEdits.SaveAsync` for those
+    `Sounds.LiftOffAsync` finds), so it is per engine, not per car. 0 dB is Forza's valve level; at +6 dB it is 6 to 7 dB under the Sultan's recording at the top speeds, and nothing but the recordings off the throttle changes.
+    **[game]** (2027-01-02, a 5 kHz tone as the flutter on the Sultan, one recorded run): heard after every one of the three full-throttle lift-offs, 12 to 15 dB over what is beside it, for half a second to a second.
+  - **A whistle of the user's own** (2027-01-02, `CarTune.Whistle` = `own:` and the file's name in the work folder): goes the way of Forza's, the end of a long file (`heard_part`), and ticks `Clear`. Saved and decoded right;
+    in one recorded run with the camera behind the car a 2,600 Hz tone as the whistle was **not found**, which fits the burnout note above, so it is not proven in the game.
+  - **Own idle** (2027-01-02): a file that stays at one speed could be taken a quarter too fast (`grains::follow` took five firings of a four-cylinder for a turn; in the game its 6,000 Hz tone was at 8,450). Since `grains::near` the speed that was typed stays when it fits about as well. Offline: 1,001 to 1,017 rpm where the game's are 1,006 to 1,012. Not run in the game again.
+  - **Own acceleration** (2027-01-02, offline): a file from 1,000 to 7,500 rpm keeps its speeds and is as loud as the game's recording.
   - The dyno looked only into a converted car's mod until 2026-12-23: for the game's own cars it played the game's sounds whatever the open mod changed.
 - **What Forza plays (2026-12-23)**: `ModularCars/<car>-Engine.xml` has the packs at each upgrade, `RPMScalar`, the turbo's `Profile`, `TurboBOV`, `Burbles`; `Cars/ModularCarConfig.xml` turns
   profiles into banks at each upgrade; `EngineSynth/<pack>.xml` has how loud a pack is by throttle and speed. A sound mod's are in `mediapc/audio` and go first, `--original` leaves them out.

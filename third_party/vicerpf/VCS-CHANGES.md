@@ -46,6 +46,8 @@ A texture can be added to a texture store: `<store>.ttpf/<16 hex digits>.new.png
 
 A label can be added to a text table through its JSON, not only changed. See `apply` in `src/texttable.rs`.
 
+A `.vcsadd` beside `data/sticker_layout_presets.zmt` holds `{"sticker_places": [{"like", "shape", "name", "at", "size"}]}`: a place on the glass more, made after one of the game's, with its middle and size in the glass's UVs. Those of several mods are put together. See `add_place` in `src/addon.rs`.
+
 `{"records": ["<file>"]}` in a `.vcsadd` puts every record of another resource at the end of the list of this one. `mod addon` puts a new car into the game's list of all vehicles so. See `records` in `src/pso/items.rs`.
 
 `mod addon --title <name> --maker <maker>` gives a new car a name of its own in the game's 13 languages, under labels of its own (`labels` in `src/pso/handling.rs`), and makes the pools larger that the game keeps vehicles' models in (`data/gameconfig.zmt`; two cars of one donor filled them, and the game stopped while loading). A `.vcsadd` with `words` can be beside a PSIN file too. Donors whose name the game writes in capitals work, and so do donors' parts that are plain models (`.zdr`). `stickers --free` is gone.
