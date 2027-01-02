@@ -4,10 +4,11 @@ using Windows.Storage.Streams;
 
 namespace GTA6TechStudio.Services.Neon;
 
-/// <summary>A picture the user adds to a message.</summary>
+/// <summary>A picture or a sound the user adds to a message.</summary>
 /// <param name="Data">the file as it was</param>
-/// <param name="Jpeg">what Claude gets</param>
-public sealed record NeonPicture(string Name, byte[] Data, byte[] Jpeg);
+/// <param name="Jpeg">what Claude gets; empty for a sound</param>
+/// <param name="Sound">the sound's file</param>
+public sealed record NeonPicture(string Name, byte[] Data, byte[] Jpeg, string? Sound = null);
 
 /// <summary>Pictures for Claude: any kind Windows can read, made small enough to send.</summary>
 public static class NeonPictures
@@ -17,6 +18,15 @@ public static class NeonPictures
     public static readonly string[] Kinds = { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff" };
 
     public static bool IsOne(string path) => Kinds.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    private const long MostSound = 500_000_000;
+
+    public static NeonPicture FromSound(string path)
+    {
+        var size = new FileInfo(path).Length;
+        if (size > MostSound) throw new NeonToolException($"{Path.GetFileName(path)} is too large ({NeonFiles.Size(size)}).");
+        return new(Path.GetFileName(path), Array.Empty<byte>(), Array.Empty<byte>(), path);
+    }
 
     public static async Task<NeonPicture> FromFileAsync(string path)
     {
@@ -83,9 +93,29 @@ public static class NeonPictures
         return bytes;
     }
 
+    private static async Task<string> KeepSoundAsync(string from)
+    {
+        if (NeonFiles.InSounds(from)) return from;
+        Directory.CreateDirectory(NeonFiles.Sounds);
+        for (int i = 1; ; i++)
+        {
+            var to = Path.Combine(NeonFiles.Sounds, $"{Path.GetFileNameWithoutExtension(from)}{(i == 1 ? "" : $" ({i})")}{Path.GetExtension(from)}");
+            if (!File.Exists(to)) { await Task.Run(() => File.Copy(from, to)); return to; }
+            if (new FileInfo(to).Length == new FileInfo(from).Length && await Task.Run(() => Same(from, to))) return to;
+        }
+    }
+
+    private static bool Same(string a, string b)
+    {
+        using var x = File.OpenRead(a);
+        using var y = File.OpenRead(b);
+        return System.Security.Cryptography.SHA256.HashData(x).AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(y));
+    }
+
     /// <summary>Saves it where Neon may read it, so that it can go on a car too.</summary>
     public static async Task<string> KeepAsync(NeonPicture p)
     {
+        if (p.Sound != null) return await KeepSoundAsync(p.Sound);
         Directory.CreateDirectory(NeonFiles.Pictures);
         var stem = Path.GetFileNameWithoutExtension(p.Name);
         for (int i = 1; ; i++)

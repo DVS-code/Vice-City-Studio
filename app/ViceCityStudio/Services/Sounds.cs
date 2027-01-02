@@ -157,23 +157,60 @@ public static class Sounds
             var node = await RunAsync("Reading the engine's sound", null, args.ToArray());
             var parts = node["parts"]!.AsArray();
             bool changed = node["swapped"]!.GetValue<bool>() || parts.Any(p => p!["changed"]!.GetValue<bool>());
-            var files = parts.Select(p => (p!["role"]!.GetValue<string>(), p["file"]!.GetValue<string>())).ToList();
-            var heard = await Task.Run(() => EngineRecordings.Read(files, changed));
             // Forza's whistle is in the game too when the mod has it; its valve is in the recordings
             var car = folder == null ? null : EngineSounds.SoundsOf(folder, vehicle);
-            if (heard != null && car != null && SoundEdits.TuneOf(folder!, car) is { Whistle: { } whistle } tune)
-                try
+            var tune = car == null ? null : SoundEdits.TuneOf(folder!, car);
+            var flutter = tune?.Flutter is { } own ? Source(own) : null;
+            var files = new List<(string Role, string File)>();
+            foreach (var p in parts)
+            {
+                var (role, file) = (p!["role"]!.GetValue<string>(), p["file"]!.GetValue<string>());
+                // the user's flutter is mixed into these for the game; the rollers slow a car down so gently that it would come late, so here it is played by itself
+                if (flutter != null && role.EndsWith("_decel"))
                 {
-                    var (file, of) = (await BlowOff.WhistleAsync(whistle), await SetUpAsync(car));
-                    if (of.Whistle(tune.Turbo ?? 0) is { } loud) await Task.Run(() => heard.Boost(file, Array.Empty<string[]>(), loud));
+                    if (await WithoutFlutterAsync(folder!, p["bank"]!.GetValue<string>(), p["id"]!.GetValue<string>()) is { } plain) file = plain;
+                    else flutter = null;
                 }
-                catch (ToolException ex) { App.Log($"whistle {whistle}: {ex.Message}"); }
+                files.Add((role, file));
+            }
+            var heard = await Task.Run(() => EngineRecordings.Read(files, changed));
+            if (heard != null && tune != null && (tune.Whistle != null || flutter != null))
+            {
+                var valves = Array.Empty<string[]>();
+                string? whistle = null;
+                double? loud = null;
+                if (flutter != null)
+                    try { valves = new[] { new[] { await TurboAsync(flutter, true) } }; heard.Flutter = tune.Flutter; }
+                    catch (ToolException ex) { App.Log($"flutter: {ex.Message}"); }
+                if (tune.Whistle != null)
+                    try
+                    {
+                        whistle = await BlowOff.HeardAsync(tune.Whistle);
+                        loud = (await SetUpAsync(car!)).Whistle(tune.Turbo ?? 0);
+                    }
+                    catch (ToolException ex) { App.Log($"whistle {tune.Whistle}: {ex.Message}"); }
+                await Task.Run(() => heard.Boost(loud == null ? null : whistle, valves, loud, valves.Length == 0 ? 1 : (float)Math.Pow(10, tune.FlutterGain / 20)));
+            }
             return heard;
         }
         finally
         {
             if (Directory.Exists(output)) Directory.Delete(output, true);
         }
+    }
+
+    /// <summary>A recording as the mod would have it without the user's flutter; null: what it was made of isn't known.</summary>
+    private static async Task<string?> WithoutFlutterAsync(string folder, string bank, string id)
+    {
+        try
+        {
+            var edits = new SoundEdits();
+            edits.Load(folder);
+            if (edits.Changes.FirstOrDefault(c => c.Bank == bank && c.Id == id) is { } change) return HasSource(change) ? (await TryAsync(change)).File : null;
+            if (EngineSounds.Of(folder)?.Engine != null) return null;
+            return (await IndexAsync(null)).Recordings.FirstOrDefault(r => r.Bank == bank && r.Id == id) is { } own ? (await OwnAsync(own)).File : null;
+        }
+        catch (ToolException ex) { App.Log($"without flutter: {ex.Message}"); return null; }
     }
 
     /// <summary>A sound file from outside the game, as it is.</summary>
@@ -212,6 +249,35 @@ public static class Sounds
 
     /// <summary>Copies a sound file into the work folder, so that it stays there for later changes. Returns its name there.</summary>
     public static async Task<string> TakeAsync(string path)
+    {
+        if (AudioFiles.IsBank(path)) return await TakeFromBankAsync(path);
+        var plain = await AudioFiles.ReadableAsync(path);
+        try { return await CopyAsync(plain); }
+        finally { if (plain != path) AudioFiles.Remove(plain); }
+    }
+
+    /// <summary>The sound in a bank that has just one.</summary>
+    private static async Task<string> TakeFromBankAsync(string path)
+    {
+        var folder = Path.Combine(Folder, $"bank-{Guid.NewGuid():N}");
+        try
+        {
+            var (_, sounds, _) = await AudioFiles.UnpackAsync(path, folder);
+            if (sounds.Count > 1) throw new ToolException($"{Path.GetFileName(path)} holds {sounds.Count} sounds: ask Neon to unpack it, then choose one.");
+            return await CopyAsync(sounds[0].File);
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+    }
+
+    /// <summary>A turbo's sound from a file of the work folder, as the dyno plays it before it is in a mod.</summary>
+    public static async Task<string> TurboAsync(string source, bool flutter)
+    {
+        var to = Path.Combine(Folder, "turbo", $"{Path.GetFileNameWithoutExtension(source)}-{(flutter ? "flutter" : "whistle")}.wav");
+        if (!File.Exists(to)) await RunAsync("Reading the sound", null, "sound-turbo", "--file", source, "--as", flutter ? "flutter" : "whistle", "--out", to);
+        return to;
+    }
+
+    private static async Task<string> CopyAsync(string path)
     {
         await using var from = File.OpenRead(path);
         var name = Convert.ToHexString(await SHA256.HashDataAsync(from))[..16].ToLowerInvariant() + Path.GetExtension(path).ToLowerInvariant();

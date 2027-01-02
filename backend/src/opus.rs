@@ -10,6 +10,11 @@ pub const AHEAD: usize = 312;
 
 /// The samples of `packets`, channels side by side, from where the sound starts.
 pub fn decode(packets: &[Vec<u8>], channels: u8) -> Result<Vec<f32>> {
+    decode_after(packets, channels, AHEAD)
+}
+
+/// The same when it starts after `ahead` samples.
+pub fn decode_after(packets: &[Vec<u8>], channels: u8, ahead: usize) -> Result<Vec<f32>> {
     let mut error = 0;
     let decoder = unsafe { opus_decoder_create(48_000, i32::from(channels), &mut error) };
     ensure!(error == 0 && !decoder.is_null(), "Opus does not start ({error})");
@@ -28,7 +33,7 @@ pub fn decode(packets: &[Vec<u8>], channels: u8) -> Result<Vec<f32>> {
     if let Some(n) = bad {
         bail!("a packet that isn't Opus ({n})");
     }
-    out.drain(..(AHEAD * usize::from(channels)).min(out.len()));
+    out.drain(..(ahead * usize::from(channels)).min(out.len()));
     Ok(out)
 }
 

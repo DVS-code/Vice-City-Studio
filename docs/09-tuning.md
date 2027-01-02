@@ -66,16 +66,18 @@ The **Turbo** card sets how the car's turbo sounds in the game. It is saved into
   a mod again.
 - **Whistle**: the turbo spinning up. **The game's**, or one of Forza Horizon 6's, read from your own copy of it. It follows the engine's speed and is
   hardly heard when it idles. Two cars can have one of Forza's at the same time.
-- **Use own whistle…**: a sound file of yours for the turbo at full speed. It goes round and round, so a steady part without a start or an end is best. Of a long file, the end is used.
+- **Use own whistle…**: a sound file of yours for the turbo at full speed. It goes round and round, so a steady part without a start or an end is best. Of a file in which the turbo spins up, the part at full speed is used. You hear it in the next pull on the dyno, before you save too.
   The game plays it at one pitch and takes the highest tones off. Two cars can have a whistle of their own or Forza's at the same time.
 - **Blow-off valve**: the whoosh when you lift off at high revs, for a car with an engine sound from Forza. With a sound mod in Forza you can pick its
   valves or the vanilla ones. On the dyno it plays as in Forza, small to large by the boost. In the game it is part of
   the engine's own sound and less clean.
-- **Use own flutter…**: a sound file of yours (`.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` or `.aiff`), heard when you lift off at high revs. It works on the game's cars and on converted ones.
+- **Use own flutter…**: a sound file of yours ([which kinds](07-sounds.md#sound-files)), heard when you lift off at high revs. It works on the game's cars and on converted ones.
   - The first second counts, without the silence before it. It plays as the revs fall, and is gone at about half of them.
   - **Flutter volume** makes it louder or quieter.
   - It is part of the engine's own sound, so cars that share that sound have it too. The card says how many.
-  - Press **Save** to hear it on the dyno. **None** under **Blow-off valve** takes it off.
+  - You hear it in the next pull on the dyno, before you save too. **None** under **Blow-off valve** takes it off.
+  - The game has a blow-off sound of its own for every car with a turbo. It is switched off for this car, so that only yours is heard. That takes one of the game's spare turbos (see below); when none is left, the game's plays along.
+  - Did you put a flutter on with an early 0.7.6 and still hear the game's? Move **Flutter volume** a step, save, and install the mod again.
 - **Reset** gives the car the game's own turbo back.
 
 On the dyno you hear Forza's whistles as loud as they are in the game, and the volume follows the slider at once. The game's own turbos aren't played there. A turbo sounds the same at every upgrade that has one. The game has only a few turbos that no

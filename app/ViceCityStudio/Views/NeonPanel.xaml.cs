@@ -147,6 +147,7 @@ public sealed partial class NeonPanel : UserControl
         {
             var name = Path.GetFileName(file);
             if (!File.Exists(file)) { all.Children.Add(new TextBlock { Text = $"{name} (no longer there)", TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") }); continue; }
+            if (AudioFiles.IsOne(file)) { all.Children.Add(Sound(name, Brush("TextOnAccentFillColorPrimaryBrush"))); continue; }
             var picture = new Image { Source = new BitmapImage { DecodePixelWidth = 480, UriSource = new Uri(file) }, MaxWidth = 240, MaxHeight = line.Pictures!.Count > 1 ? 90 : 180, Stretch = Stretch.Uniform };
             // it takes its room only now
             picture.ImageOpened += (_, _) => ToEnd();
@@ -365,8 +366,14 @@ public sealed partial class NeonPanel : UserControl
         PicturesRow.Children.Clear();
         foreach (var p in _pictures)
         {
-            var small = new BitmapImage { DecodePixelHeight = 128 };
-            _ = small.SetSourceAsync(new MemoryStream(p.Jpeg).AsRandomAccessStream());
+            FrameworkElement shown;
+            if (p.Sound != null) shown = Sound(p.Name);
+            else
+            {
+                var small = new BitmapImage { DecodePixelHeight = 128 };
+                _ = small.SetSourceAsync(new MemoryStream(p.Jpeg).AsRandomAccessStream());
+                shown = new Image { Source = small, Stretch = Stretch.Uniform };
+            }
             var away = new Button
             {
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 9 }, Padding = new(4), MinWidth = 0, MinHeight = 0, CornerRadius = new(10), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
@@ -375,13 +382,21 @@ public sealed partial class NeonPanel : UserControl
             ToolTipService.SetToolTip(away, "Remove");
             AutomationProperties.SetName(away, $"Remove {p.Name}");
             away.Click += (_, _) => { _pictures.Remove(p); ShowPictures(); };
-            var card = new Grid { Height = 64, MinWidth = 40, MaxWidth = 130, CornerRadius = new(6), Background = Brush("ControlFillColorSecondaryBrush"), Children = { new Image { Source = small, Stretch = Stretch.Uniform }, away } };
+            var card = new Grid { Height = 64, MinWidth = 40, MaxWidth = 130, CornerRadius = new(6), Background = Brush("ControlFillColorSecondaryBrush"), Children = { shown, away } };
             ToolTipService.SetToolTip(card, p.Name);
             PicturesRow.Children.Add(card);
         }
         PicturesView.Visibility = _pictures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PictureText.Text = wrong ?? "";
         PictureText.Visibility = wrong != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static StackPanel Sound(string name, Brush? color = null)
+    {
+        var icon = new FontIcon { Glyph = "\uE767", FontSize = 14 };
+        var text = new TextBlock { Text = name, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (color != null) (icon.Foreground, text.Foreground) = (color, color);
+        return new() { Spacing = 4, Margin = new(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center, Children = { icon, text } };
     }
 
     /// <summary>Makes pictures ready one after another; the first that fails is told, the rest still come along.</summary>
@@ -394,7 +409,7 @@ public sealed partial class NeonPanel : UserControl
         {
             foreach (var one in all)
             {
-                if (_pictures.Count >= NeonPictures.Most) { wrong ??= $"At most {NeonPictures.Most} pictures in a message."; break; }
+                if (_pictures.Count >= NeonPictures.Most) { wrong ??= $"At most {NeonPictures.Most} files in a message."; break; }
                 try { _pictures.Add(await one()); }
                 catch (Exception ex)
                 {
@@ -411,9 +426,9 @@ public sealed partial class NeonPanel : UserControl
     private Task AddFilesAsync(IEnumerable<string> files)
     {
         var all = files.ToList();
-        var pictures = all.Where(NeonPictures.IsOne).ToList();
-        if (pictures.Count == 0) { ShowPictures("Only pictures can be added."); return Task.CompletedTask; }
-        return AddPicturesAsync(pictures.Select(f => (Func<Task<NeonPicture>>)(() => NeonPictures.FromFileAsync(f))));
+        var some = all.Where(f => NeonPictures.IsOne(f) || AudioFiles.IsOne(f)).ToList();
+        if (some.Count == 0) { ShowPictures("Only pictures and sounds can be added."); return Task.CompletedTask; }
+        return AddPicturesAsync(some.Select(f => (Func<Task<NeonPicture>>)(() => AudioFiles.IsOne(f) ? Task.FromResult(NeonPictures.FromSound(f)) : NeonPictures.FromFileAsync(f))));
     }
 
     /// <summary>Whether something copied or dragged is a picture. Text goes before: Word and Excel add a picture of it.</summary>
@@ -433,7 +448,7 @@ public sealed partial class NeonPanel : UserControl
         catch (Exception ex)
         {
             App.Log($"neon: picture: {ex}");
-            ShowPictures("That picture can't be added.");
+            ShowPictures("That file can't be added.");
         }
     }
 
@@ -442,7 +457,7 @@ public sealed partial class NeonPanel : UserControl
         // the user's own window: not through FileWindows, which answers for Neon
         var picker = new FileOpenPicker { ViewMode = PickerViewMode.Thumbnail, SuggestedStartLocation = PickerLocationId.PicturesLibrary };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        foreach (var kind in NeonPictures.Kinds) picker.FileTypeFilter.Add(kind);
+        foreach (var kind in NeonPictures.Kinds.Concat(AudioFiles.Kinds).Concat(AudioFiles.Banks)) picker.FileTypeFilter.Add(kind);
         var files = await picker.PickMultipleFilesAsync();
         if (files.Count > 0) await AddFilesAsync(files.Select(f => f.Path));
     }

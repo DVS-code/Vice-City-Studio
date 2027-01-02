@@ -13,9 +13,16 @@ Changes what a vehicle sounds like: engine, exhaust, gears, horn, doors and more
 
 - **Sound like another…** takes every sound of another vehicle.
 - **Take from another…** does that for one sound, such as the engine alone.
-- **Replace with a file…** puts in a recording of your own: `.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` or `.aiff`.
+- **Replace with a file…** puts in a recording of your own, of any of [these kinds](#sound-files).
 - **Loudness** makes a recording louder or quieter than the game has it.
 - **Reset** and **Its own again** bring the game's sounds back.
+
+## Sound files
+
+- **With one sound**: `.wav`, `.wave`, `.mp3`, `.mp2`, `.ogg`, `.opus`, `.flac`, `.m4a`, `.aac`, `.aiff` and `.aifc`. Windows helps with `.wma`, `.webm`, `.mka`, `.ac3`, `.amr`, `.3gp` and the sound of an `.mp4`; if it can't play one, save it as `.wav`.
+- **Sound banks**, with many sounds: `.bank` and `.fsb` of FMOD, and `.awc` of GTA V (FiveM) and GTA VI. One with a single sound goes in as it is. For one with more, add it to a chat with [Neon](19-neon.md#sounds), which makes a `.wav` of each.
+- Most FMOD banks can only be read with Forza Horizon 6 on your PC. A `.bank` without sounds has them in the file beside it that ends in `.assets.bank` or `.streams.bank`.
+- Locked banks, and those of Wwise (`.bnk`, `.wem`), can't be read.
 
 ## Your own engine
 

@@ -571,6 +571,8 @@ struct Tune {
     spare: Option<String>,
     /// A sound that goes round and round, for its whistle at full speed; none: the game's.
     whistle: Option<PathBuf>,
+    /// The user's flutter, which is in the engine's recordings: the blow-off valve that the game plays for every turbo is silent then.
+    flutter: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -971,7 +973,7 @@ pub fn engine(game: &Path, names: Option<PathBuf>, index_dir: &Path, car: &str, 
         let (bank, changed) = &banks[path];
         let to = out.join(format!("{}.wav", ROLES[usize::from(role)]));
         put(bank, unhex(id)?, &to)?;
-        parts.push(json!({ "role": ROLES[usize::from(role)], "file": to, "changed": changed }));
+        parts.push(json!({ "role": ROLES[usize::from(role)], "file": to, "changed": changed, "bank": path, "id": id }));
     }
     Ok(json!({ "parts": parts, "swapped": swapped }))
 }
@@ -1129,6 +1131,32 @@ const HISS: [u32; 2] = [0xB90B_F025, 0xC76C_0CE5];
 /// What of a recording's hash the banks keep.
 const ID: u32 = 0x1FFF_FFFF;
 
+/// A turbo's sound from a file of the user's, for the dyno before it is in a mod: the whistle as the game gets it, or the part of a flutter
+/// that is heard, as strong as Forza's valves are beside an engine there (EngineRecordings.cs, `ValveLevel`).
+pub fn turbo_sound(file: &Path, flutter: bool, out: &Path) -> Result<Value> {
+    const RATE: u32 = 48_000;
+    let x = if flutter {
+        let mut x = Sound::read(file)?.to(1, RATE, 0.0, None)?;
+        let low = peak(&x) * 0.03;
+        let start = x.iter().position(|v| v.abs() > low).unwrap_or(0);
+        x.drain(..start);
+        ensure!(x.len() > RATE as usize / 10 && low > 3e-6, "the sound is too short or silent");
+        x.truncate(RATE as usize);
+        let n = x.len();
+        let has = (x.iter().map(|v| v * v).sum::<f32>() / n as f32).sqrt();
+        let by = (0.23 / has).min(TOP / peak(&x));
+        x.iter_mut().enumerate().for_each(|(i, v)| *v *= by * (1.0 - i as f32 / n as f32).sqrt());
+        x
+    } else {
+        whistle_sound(file, 6 * RATE as usize)?
+    };
+    if let Some(p) = out.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    std::fs::write(out, audio_file::wav(&x, 1, RATE))?;
+    Ok(json!({ "seconds": x.len() as f64 / f64::from(RATE) }))
+}
+
 /// A sound without the silence at its ends, and its last `most` samples when it is longer: a turbo that spins up is at its full speed there.
 fn heard_part(mut x: Vec<f32>, most: usize) -> Vec<f32> {
     let low = peak(&x) * 0.01;
@@ -1139,10 +1167,46 @@ fn heard_part(mut x: Vec<f32>, most: usize) -> Vec<f32> {
     x
 }
 
+/// The end of a turbo's sound (48 kHz) in which it stays as high and as loud, when the rest of it spins up: going round and round, it would
+/// fall back and rise again. What slows down after that is left out too. A sound that hardly changes stays whole.
+fn steady_part(mut x: Vec<f32>) -> Vec<f32> {
+    const PART: usize = 12_000;
+    // how strong each quarter of a second is, and how high: how often it goes through nothing
+    let parts: Vec<(f32, f32)> = x
+        .chunks_exact(PART)
+        .map(|p| ((p.iter().map(|v| v * v).sum::<f32>() / PART as f32).sqrt(), p.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32))
+        .collect();
+    let most = parts.iter().map(|p| p.0).fold(0.0, f32::max);
+    let high = parts.iter().filter(|p| p.0 > most * 0.5).map(|p| p.1).fold(0.0, f32::max);
+    let good = |p: &(f32, f32)| p.0 > most * 0.5 && p.1 > high * 0.92;
+    let Some(last) = parts.iter().rposition(good) else { return x };
+    let first = parts[..=last].iter().rposition(|p| !good(p)).map_or(0, |i| i + 1);
+    let (from, to) = (first * PART, (last + 1) * PART);
+    // less than a second would be heard going round
+    if to - from >= 4 * PART && (to - from) * 10 < x.len() * 8 {
+        x.truncate(to);
+        x.drain(..from);
+    }
+    x
+}
+
 /// A whistle from a file, to go round and round in a recording of `frames`: as often as it fits, a little faster or slower so it ends where
 /// it starts, and as loud as the game's own (`WHISTLE_LEVEL`).
 fn whistle_sound(file: &Path, frames: usize) -> Result<Vec<f32>> {
-    let mut x = heard_part(Sound::read(file)?.to(1, 48_000, 0.0, None)?, frames);
+    let heard = heard_part(Sound::read(file)?.to(1, 48_000, 0.0, None)?, frames);
+    let long = heard.len();
+    let mut x = steady_part(heard);
+    if x.len() < long {
+        // of a part that stays the same, as much as goes into the recording without making it higher; `smooth_ends` takes the fade off
+        const FADE: usize = 2_400;
+        let times = frames.div_ceil(x.len().saturating_sub(FADE).max(1));
+        let most = (frames / times + FADE).min(x.len());
+        // where it is highest: what is before and after that still spins up or slows down
+        let high = |from: usize| x[from..from + most].windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        let from = (0..=x.len() - most).step_by(FADE).max_by_key(|f| high(*f)).unwrap_or(0);
+        x.truncate(from + most);
+        x.drain(..from);
+    }
     ensure!(x.len() > 9600, "the whistle is too short");
     smooth_ends(&mut x, 1, 48_000, true);
     let times = (frames as f32 / x.len() as f32).round().max(1.0) as usize;
@@ -1246,6 +1310,24 @@ fn pop_volumes(t: &Tables) -> Result<Vec<usize>> {
     Ok(out.into_iter().collect())
 }
 
+/// Where a turbo names the blow-off valve that its own code starts, the same sound (dc37ad47) in all 40 of the game.
+const DUMP: usize = 20;
+/// Where it names a sound that plays nothing (e38fcf16), the same in all of them too.
+const QUIET: usize = 52;
+
+/// The row of the sound that plays nothing, for the valve of `turbo`.
+fn silent(t: &Tables, turbo: u32) -> Result<u32> {
+    let at = t.objects.at[&turbo].0;
+    let other = "the game's turbo is made in another way";
+    let name = t.objects.named(turbo).find(|n| n.0 == at + QUIET).context(other)?.1;
+    let &(a, b) = t.sounds.at.get(&name).context(other)?;
+    // a wrapper with nothing set and nothing under it
+    ensure!(b - a == 14 && t.sounds.d[a] == 6 && t.sounds.d[a + 2..b].iter().all(|v| *v == 0xff), other);
+    // as the kind of thing the valve is named as
+    let kind = t.objects.references.get(u32_at(&t.objects.d, at + DUMP)? as usize).context(other)?.1;
+    Ok(t.objects.references.iter().position(|r| *r == (name, kind)).context(other)? as u32)
+}
+
 /// The changes to the two tables for the cars' `tunes`, on top of `words`, and which spare each took.
 fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, words: &mut BTreeMap<usize, (u32, u32)>, sounds: &mut BTreeMap<usize, (u32, u32)>) -> Result<(Vec<Value>, Vec<(u32, PathBuf)>)> {
     let mut blown = Vec::new();
@@ -1266,7 +1348,10 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
         };
         let turbo = named("turbo");
         let mut said = json!({ "car": x.car });
-        if x.turbo.is_some() || x.clear || x.whistle.is_some() {
+        let more = x.turbo.is_some() || x.clear || x.whistle.is_some();
+        // a flutter alone is heard without a turbo of its own too, with the game's valve over it
+        let can = turbo.as_ref().is_ok_and(|n| t.objects.at.get(&n.1).is_some_and(|r| d[r.0] == TURBO)) && spares.iter().any(|s| !taken.contains(&s.0));
+        if more || (x.flutter.is_some() && can) {
             let (slot, turbo) = turbo?;
             let place = t.objects.at.get(&turbo).filter(|r| d[r.0] == TURBO && r.1 - r.0 == 24).context("this car has no turbo in the game")?.0;
             let levels: Vec<(usize, u32)> = t.objects.named(turbo).map(|n| (n.0 - place, n.1)).collect();
@@ -1286,6 +1371,9 @@ fn tune(t: &Tables, tunes: &[Tune], taken: &[String], valves: Option<&Bank>, wor
             for o in (4..72).step_by(4).filter(|o| *o != 16) {
                 let now = u32_at(d, from.0 + o)?;
                 words.insert(to.0 + o, (u32_at(d, to.0 + o)?, now));
+            }
+            if x.flutter.is_some() {
+                words.insert(to.0 + DUMP, (u32_at(d, to.0 + DUMP)?, silent(t, like)?));
             }
             // the whistle, as loud as it is wanted
             let s = &t.sounds.d;
@@ -2106,11 +2194,12 @@ mod research_named_by {
 
     #[test]
     fn a_turbo_spinning_up_is_heard_at_its_full_speed() {
-        // half a second of silence, six seconds from 800 to 2,600 Hz, seven at 2,600, and silence again; packed as the game has it
+        // half a second of silence, six seconds from 800 to 2,600 Hz, three at 2,600, two in which it falls, and silence again; packed as the game has it
         let mut phase = 0.0f32;
         let mut x = vec![0.0; 24_000];
-        x.extend((0..624_000).map(|i| {
-            phase = (phase + (800.0 + 1_800.0 * (i as f32 / 288_000.0).min(1.0)) / 48_000.0).fract();
+        x.extend((0..528_000).map(|i| {
+            let fall = (i as f32 - 432_000.0).max(0.0) / 96_000.0;
+            phase = (phase + (800.0 + 1_800.0 * ((i as f32 / 288_000.0).min(1.0) - fall)) / 48_000.0).fract();
             0.4 * (phase * std::f32::consts::TAU).sin()
         }));
         x.extend(vec![0.0; 12_000]);
@@ -2149,6 +2238,42 @@ mod research_named_by {
         assert!(flutter(&mut none, 48_000, &sound, 0.0).is_err());
     }
 
+    /// A car with a flutter of the user's has a turbo of its own whose valve plays nothing; one without keeps the game's.
+    #[test]
+    #[ignore = "needs the game"]
+    fn a_flutter_silences_the_games_valve() {
+        let Ok(game) = std::env::var("VCS_GAME") else { return };
+        let mut t = Audio::open(Path::new(&game), None).unwrap().tables().unwrap();
+        for car in ["elegy", "sultan"] {
+            let hash = joaat(car);
+            let valves = |o: &Objects| -> Vec<u32> {
+                let turbo = o.car(hash).unwrap().slots[&joaat("turbo")].1;
+                o.named(turbo).map(|n| o.named(n.1).find(|x| x.0 - o.at[&n.1].0 == DUMP).unwrap().1).collect()
+            };
+            assert!(valves(&t.objects).iter().all(|v| *v == 0xdc37_ad47));
+            for (flutter, clear, want) in [(true, false, 0xe38f_cf16u32), (true, true, 0xe38f_cf16), (false, true, 0xdc37_ad47)] {
+                let tune = Tune { car: hex(hash), turbo: None, clear, spare: None, whistle: None, flutter: flutter.then(|| "x.wav".to_owned()) };
+                let (mut words, mut sounds) = (BTreeMap::new(), BTreeMap::new());
+                let (said, _) = super::tune(&t, &[tune], &[], None, &mut words, &mut sounds).unwrap();
+                assert!(said[0]["spare"].is_string());
+                let mut d = t.objects.d.clone();
+                words.iter().for_each(|(at, w)| d[*at..at + 4].copy_from_slice(&w.1.to_le_bytes()));
+                let was = std::mem::replace(&mut t.objects, Objects::new(d, false).unwrap());
+                let got = valves(&t.objects);
+                assert!(got.len() == 4 && got.iter().all(|v| *v == want), "{car} {flutter} {clear} {got:08x?}");
+                // the other cars keep theirs
+                let other = t.objects.car(joaat("banshee")).unwrap().slots.get(&joaat("turbo")).map(|s| s.1);
+                assert_eq!(other, was.car(joaat("banshee")).unwrap().slots.get(&joaat("turbo")).map(|s| s.1));
+                t.objects = was;
+            }
+        }
+        // without a spare left the flutter still goes in
+        let all: Vec<String> = spare_turbos(&t).unwrap().iter().map(|s| hex(s.0)).collect();
+        let tune = Tune { car: hex(joaat("elegy")), turbo: None, clear: false, spare: None, whistle: None, flutter: Some("x.wav".into()) };
+        let (mut words, mut sounds) = (BTreeMap::new(), BTreeMap::new());
+        assert!(super::tune(&t, &[tune], &all, None, &mut words, &mut sounds).unwrap().0[0]["spare"].is_null() && words.is_empty());
+    }
+
     #[test]
     #[ignore = "needs the game"]
     fn turbo_valves() {
@@ -2163,6 +2288,9 @@ mod research_named_by {
             if deep < 9 {
                 s.named(h).for_each(|n| show(s, n.1, n.0 - a, deep + 1));
             }
+        }
+        for h in [0xdc37ad47u32, 0xe38fcf16] {
+            println!("== rows {h:08x} {:x?}", [&o.references, &s.references].map(|l| l.iter().enumerate().filter(|r| r.1.0 == h).collect::<Vec<_>>()));
         }
         let mut seen = HashSet::new();
         for car in cars.split(',') {

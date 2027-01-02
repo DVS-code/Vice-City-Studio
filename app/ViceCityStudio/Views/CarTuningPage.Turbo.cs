@@ -69,7 +69,9 @@ public sealed partial class CarTuningPage
             // a vehicle without sounds of its own: a boat, a trailer
             if (load == _tuneLoads) App.Log($"tuning turbo of {vehicle.Name}: {ex.Message}");
         }
-        if (load == _tuneLoads) FillTune();
+        if (load != _tuneLoads) return;
+        FillTune();
+        await PreviewTurboAsync();
     }
 
     private static string OwnTitle(string? file) => $"Own: {Path.GetFileNameWithoutExtension(file)}";
@@ -122,9 +124,42 @@ public sealed partial class CarTuningPage
         var whistleTitle = whistle?.StartsWith(BlowOff.Own) == true ? _flutterTitles.GetValueOrDefault(whistle[BlowOff.Own.Length..], saved.WhistleTitle ?? "whistle") : null;
         var tune = saved with { WhistleTitle = whistleTitle, Flutter = valve?.File, FlutterTitle = title, FlutterGain = own ? FlutterSlider.Value : 0, Turbo = TurboSlider.Value == 0 ? null : TurboSlider.Value, Clear = TurboClearCheck.IsChecked == true, Valve = valve?.Name, Whistle = whistle, Cams = CamsSlider.Value / 100 };
         if (tune == saved) _tunes.Remove(saved.Car); else _tunes[saved.Car] = tune;
-        // heard at once on the dyno; another whistle, once it is saved
-        if (_synth is RecordedEngine { Whistle: not null } playing) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
+        // heard at once on the dyno
+        if (_synth is RecordedEngine playing)
+        {
+            if (playing.Whistle != null) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
+            playing.ValveGain = Gain(tune);
+        }
         ShowTune();
+        _ = PreviewTurboAsync();
+    }
+
+    private static float Gain(CarTune t) => t.Flutter == null ? 1 : (float)Math.Pow(10, t.FlutterGain / 20);
+
+    private int _previews;
+    /// <summary>What the dyno plays over the recordings: which recordings, and the whistle and flutter that aren't in the mod yet.</summary>
+    private (EngineRecordings? On, string? Whistle, string? Flutter) _previewed;
+
+    /// <summary>A whistle or a flutter that was just chosen is heard in the next pull, before it is saved.</summary>
+    private async Task PreviewTurboAsync()
+    {
+        if (_recordings is not { } on || TuneNow is not { } now || _tuneSaved is not { } saved || _setUp is not { } of) return;
+        // one that is saved can be in the recordings already
+        var flutter = now.Flutter == saved.Flutter && on.Flutter == null ? null : now.Flutter;
+        if (_previewed.On != on) _previewed = (on, saved.Whistle, on.Flutter);
+        if (_previewed == (on, now.Whistle, flutter)) return;
+        int load = ++_previews;
+        try
+        {
+            var whistle = now.Whistle == null ? null : await BlowOff.HeardAsync(now.Whistle);
+            var valves = flutter != null && Sounds.Source(flutter) is { } file ? new[] { new[] { await Sounds.TurboAsync(file, true) } } : Array.Empty<string[]>();
+            if (load != _previews || _recordings != on) return;
+            await Task.Run(() => on.Boost(whistle, valves, whistle == null ? null : of.Whistle(now.Turbo ?? 0), Gain(now)));
+            if (load != _previews || _recordings != on) return;
+            _previewed = (on, now.Whistle, flutter);
+            if (VoiceBox.SelectedIndex <= 0) ChangeVoice();
+        }
+        catch (Exception ex) { App.Log($"turbo preview: {ex.Message}"); }
     }
 
     private void TurboSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => SetTune();
@@ -149,7 +184,7 @@ public sealed partial class CarTuningPage
     {
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        foreach (var x in new[] { ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".aiff", ".aif" }) picker.FileTypeFilter.Add(x);
+        foreach (var x in AudioFiles.Kinds.Concat(AudioFiles.Banks)) picker.FileTypeFilter.Add(x);
         return (await picker.AskFileAsync())?.Path;
     }
 

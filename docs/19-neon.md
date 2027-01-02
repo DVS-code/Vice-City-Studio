@@ -50,6 +50,14 @@ Show Neon a screenshot of a problem, or give it a picture to put on a car. Press
 
 Neon gets a smaller copy. The picture itself is copied into **Neon pictures**, beside your **Mod projects folder**, so Neon can use it in a livery. It stays there when you delete the chat.
 
+### Sounds
+
+Sounds and sound banks are added the same way: "Use this as the Sultan's flutter". The [kinds of files](07-sounds.md#sound-files) are those of the Sound Editor.
+
+- Neon can't hear. It goes by names and lengths, so say which sound you want when a bank has many.
+- It makes a `.wav` of every sound in a bank. They are in **Neon sounds**, beside your **Mod projects folder**, for you to listen to.
+- The sound itself isn't sent to Anthropic, only its name and length.
+
 **Enter** sends, **Shift + Enter** starts a new line, and **Stop** ends what it is doing. You can use the app yourself meanwhile, but better leave the tab it works in alone.
 
 Each chat is saved by itself. The clock button lists them; **+** starts a new one.

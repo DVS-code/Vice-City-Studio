@@ -1,11 +1,12 @@
-//! Audio files from outside the game (WAV, MP3, FLAC, OGG, M4A, AIFF), and WAV files of what is in it.
+//! Audio files from outside the game (WAV, MP3, FLAC, OGG, Opus, M4A, AIFF), and WAV files of what is in it.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::{CODEC_TYPE_NULL, CODEC_TYPE_OPUS, CodecParameters, DecoderOptions};
 use symphonia::core::errors::Error;
+use symphonia::core::formats::FormatReader;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::probe::Hint;
 
@@ -23,7 +24,7 @@ impl Sound {
     pub fn read(path: &Path) -> Result<Self> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // which the reader below doesn't know
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+        if path.extension().is_some_and(|e| ["wav", "wave"].iter().any(|w| e.eq_ignore_ascii_case(w))) {
             let d = std::fs::read(path).with_context(|| format!("{name} can't be opened"))?;
             if chunk(&d, b"fmt ").is_some_and(|f| f.starts_with(&[2, 0])) {
                 return Self::of_wav(&d).with_context(|| name.clone());
@@ -39,6 +40,9 @@ impl Sound {
         let mut format = probed.format;
         let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).with_context(|| format!("there is no sound in {name}"))?;
         let (id, params) = (track.id, track.codec_params.clone());
+        if params.codec == CODEC_TYPE_OPUS {
+            return Self::of_opus(format.as_mut(), id, &params).with_context(|| name.clone());
+        }
         let mut decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default()).with_context(|| format!("the sound in {name} is of a kind that can't be read: save it as WAV"))?;
         let mut out = Self { rate: 0, channels: 0, samples: Vec::new() };
         loop {
@@ -73,6 +77,26 @@ impl Sound {
         }
         out.samples.iter_mut().filter(|v| !v.is_finite()).for_each(|v| *v = 0.0);
         Ok(out)
+    }
+
+    /// Opus, which the reader takes out of its file but can't decode.
+    fn of_opus(format: &mut dyn FormatReader, id: u32, params: &CodecParameters) -> Result<Self> {
+        let head = params.extra_data.as_deref().filter(|h| h.len() >= 12);
+        let channels = head.map_or(params.channels.map_or(1, |c| c.count()), |h| usize::from(h[9]));
+        ensure!((1..=2).contains(&channels), "a sound with {channels} channels: save it as WAV");
+        let ahead = head.map_or(crate::opus::AHEAD, |h| usize::from(u16::from_le_bytes([h[10], h[11]])));
+        let mut packets = Vec::new();
+        // a packet is 2.5 to 120 ms
+        while let Ok(p) = format.next_packet() {
+            if p.track_id() == id {
+                packets.push(p.data.to_vec());
+            }
+            ensure!(packets.len() <= 400 * 60 * MINUTES, "it is longer than {MINUTES} minutes");
+        }
+        let samples = crate::opus::decode_after(&packets, channels as u8, ahead)?;
+        ensure!(!samples.is_empty(), "there is no sound in it");
+        ensure!(samples.len() / channels <= 48_000 * 60 * MINUTES, "it is longer than {MINUTES} minutes");
+        Ok(Self { rate: 48_000, channels, samples })
     }
 
     /// A WAV file that is in memory: 16 bits, or the four bits of Microsoft's ADPCM.

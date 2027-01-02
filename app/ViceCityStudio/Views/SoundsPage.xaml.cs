@@ -542,7 +542,7 @@ public sealed partial class SoundsPage : Page
         if (Sound is not { } sound) return;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
         WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
-        foreach (var x in new[] { ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".aiff", ".aif" }) picker.FileTypeFilter.Add(x);
+        foreach (var x in AudioFiles.Kinds.Concat(AudioFiles.Banks)) picker.FileTypeFilter.Add(x);
         if (await picker.AskFileAsync() is { } file) await ReplaceAsync(sound, file.Path);
     }
 

@@ -18,7 +18,7 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_VORBIS, CodecParameters, DecoderOptions};
 use symphonia::core::formats::Packet;
 
-const VORBIS: u32 = 15;
+pub const VORBIS: u32 = 15;
 const HEADER: usize = 0x3c;
 const RATES: [u32; 10] = [0, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000];
 
@@ -31,6 +31,8 @@ pub struct Sample {
     pub length: usize,
     /// The CRC-32 of its Vorbis setup header.
     pub setup: u32,
+    /// What it is packed with: 1 to 5 plain, 15 Vorbis.
+    pub codec: u32,
     pub data: Vec<u8>,
 }
 
@@ -41,9 +43,28 @@ fn u32_at(d: &[u8], o: usize) -> Result<u32> {
 /// The sounds of an FSB5 bank (or of a file that holds one, such as FMOD's `.assets.bank`).
 pub fn samples(file: &[u8]) -> Result<Vec<Sample>> {
     let at = file.windows(4).position(|w| w == b"FSB5").context("no FSB5 bank in the file")?;
-    let d = &file[at..];
+    let (all, _) = one(&file[at..])?;
+    if let Some(s) = all.iter().find(|s| s.codec != VORBIS) {
+        bail!("the bank's sounds are of kind {}, not Vorbis", s.codec);
+    }
+    Ok(all)
+}
+
+/// The sounds of every FSB5 bank in a file.
+pub fn all(file: &[u8]) -> Result<Vec<Sample>> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    while let Some(at) = file[from..].windows(4).position(|w| w == b"FSB5") {
+        let (some, size) = one(&file[from + at..])?;
+        out.extend(some);
+        from += at + size;
+    }
+    Ok(out)
+}
+
+/// The sounds of the FSB5 bank that `d` starts with, and how long it is.
+fn one(d: &[u8]) -> Result<(Vec<Sample>, usize)> {
     let (count, heads, names, data, codec) = (u32_at(d, 8)? as usize, u32_at(d, 12)? as usize, u32_at(d, 16)? as usize, u32_at(d, 20)? as usize, u32_at(d, 24)?);
-    ensure!(codec == VORBIS, "the bank's sounds are of kind {codec}, not Vorbis");
+    ensure!(u32_at(d, 4)? == 1, "an FMOD bank of a version that isn't known");
     let start = HEADER + heads + names;
     ensure!(d.len() >= start + data, "the bank ends too soon");
     let mut p = HEADER;
@@ -53,7 +74,7 @@ pub fn samples(file: &[u8]) -> Result<Vec<Sample>> {
         p += 8;
         let (mut more, rate, stereo) = (v & 1 != 0, ((v >> 1) & 0xf) as usize, (v >> 5) & 1 != 0);
         let (offset, length) = (((v >> 6) & 0x0fff_ffff) as usize * 16, (v >> 34) as usize);
-        let mut s = Sample { name: String::new(), rate: *RATES.get(rate).unwrap_or(&0), channels: if stereo { 2 } else { 1 }, length, setup: 0, data: Vec::new() };
+        let mut s = Sample { name: String::new(), rate: *RATES.get(rate).unwrap_or(&0), channels: if stereo { 2 } else { 1 }, length, setup: 0, codec, data: Vec::new() };
         while more {
             let c = u32_at(d, p)?;
             let (size, kind) = (((c >> 1) & 0x00ff_ffff) as usize, c >> 25);
@@ -74,16 +95,33 @@ pub fn samples(file: &[u8]) -> Result<Vec<Sample>> {
     ends.sort_unstable();
     for (i, (s, offset)) in out.iter_mut().enumerate() {
         let end = ends.iter().copied().find(|e| e > offset).unwrap_or(data);
+        ensure!(*offset <= end, "the bank ends too soon");
         s.data = d[start + *offset..start + end].to_vec();
         if names > 0 {
             let n = HEADER + heads + u32_at(d, HEADER + heads + 4 * i)? as usize;
+            ensure!(n <= d.len(), "the bank ends too soon");
             let len = d[n..].iter().position(|&b| b == 0).unwrap_or(0);
             s.name = String::from_utf8_lossy(&d[n..n + len]).into_owned();
         } else {
             s.name = format!("sound {}", i + 1);
         }
     }
-    Ok(out.into_iter().map(|o| o.0).collect())
+    Ok((out.into_iter().map(|o| o.0).collect(), start + data))
+}
+
+/// A sound that isn't packed.
+pub fn plain(s: &Sample) -> Result<Vec<f32>> {
+    let d = &s.data;
+    let mut x: Vec<f32> = match s.codec {
+        1 => d.iter().map(|b| f32::from(*b as i8) / 128.0).collect(),
+        2 => d.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect(),
+        3 => d.chunks_exact(3).map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0).collect(),
+        4 => d.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0).collect(),
+        5 => d.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).map(|v| if v.is_finite() { v } else { 0.0 }).collect(),
+        c => bail!("it is packed as {}, which can't be read: save it as WAV", match c { 6 => "GameCube ADPCM", 7 => "IMA ADPCM", 10 => "XMA", 11 => "MP3", 13 => "ATRAC9", 14 => "XWMA", 16 => "FADPCM", _ => "a kind that isn't known" }),
+    };
+    x.truncate(s.length.saturating_mul(s.channels));
+    Ok(x)
 }
 
 /// Where in a PE file a virtual address is.
@@ -108,6 +146,15 @@ fn crc32(d: &[u8]) -> u32 {
 
 /// The Vorbis setup headers with these CRC-32s, from FMOD's table in a program (Forza's).
 pub fn setup_headers(exe: &Path, wanted: &[u32]) -> Result<HashMap<u32, Vec<u8>>> {
+    let out = find_headers(exe, wanted)?;
+    if let Some(crc) = wanted.iter().find(|c| !out.contains_key(c)) {
+        bail!("the Vorbis setup header {crc:08x} isn't in {}", exe.display());
+    }
+    Ok(out)
+}
+
+/// Those of them that are there.
+pub fn find_headers(exe: &Path, wanted: &[u32]) -> Result<HashMap<u32, Vec<u8>>> {
     let d = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut out = HashMap::new();
     for &crc in wanted {
@@ -119,7 +166,9 @@ pub fn setup_headers(exe: &Path, wanted: &[u32]) -> Result<HashMap<u32, Vec<u8>>
             let h = d.get(at..at + size)?;
             (h.starts_with(b"\x05vorbis") && crc32(h) == crc).then(|| h.to_vec())
         });
-        out.insert(crc, found.with_context(|| format!("the Vorbis setup header {crc:08x} isn't in {}", exe.display()))?);
+        if let Some(h) = found {
+            out.insert(crc, h);
+        }
     }
     Ok(out)
 }

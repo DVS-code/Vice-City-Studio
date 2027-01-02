@@ -367,6 +367,7 @@ public sealed partial class CarTuningPage : Page
         VoiceNote.Text = found == null ? "This car has no recordings that can be played here, so its sound is made up."
             : found.FromMod ? $"The recordings in {car?.Name ?? EditMod.Name}." : "The game's recordings.";
         if (found != null && VoiceBox.SelectedIndex <= 0) ChangeVoice();
+        await PreviewTurboAsync();
     }
 
     /// <summary>An engine of Forza that was picked to be heard instead of the car's own, until another car is shown.</summary>

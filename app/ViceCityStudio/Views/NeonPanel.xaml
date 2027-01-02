@@ -83,7 +83,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <Button VerticalAlignment="Bottom" Style="{StaticResource GhostAccentButtonStyle}" Click="Picture_Click" AutomationProperties.Name="Add pictures" ToolTipService.ToolTip="Add pictures, or paste or drop them here">
+                    <Button VerticalAlignment="Bottom" Style="{StaticResource GhostAccentButtonStyle}" Click="Picture_Click" AutomationProperties.Name="Add pictures or sounds" ToolTipService.ToolTip="Add pictures or sounds, or paste or drop them here">
                         <FontIcon Glyph="&#xE723;" FontSize="14"/>
                     </Button>
                     <TextBox x:Name="InputBox" Grid.Column="1" AllowDrop="False" PlaceholderText="Ask Neon to do something" TextWrapping="Wrap" AcceptsReturn="True" ScrollViewer.VerticalScrollBarVisibility="Auto" MaxHeight="160" PreviewKeyDown="InputBox_PreviewKeyDown"/>

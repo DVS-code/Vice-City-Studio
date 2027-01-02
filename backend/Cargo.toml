@@ -34,7 +34,7 @@ crc32fast = "1"
 rayon = "1"
 # the sounds of cars (src/opus.rs, src/audio_file.rs): libopus in Rust (BSD-3-Clause), and the files people have (MPL-2.0)
 unsafe-libopus = "0.2"
-symphonia = { version = "0.5.4", default-features = false, features = ["aac", "aiff", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "aiff", "flac", "isomp4", "mp1", "mp2", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
 
 # OpenVI and SixNG are vendored at the revisions above, with our changes (third_party/*/VCS-CHANGES.md): every

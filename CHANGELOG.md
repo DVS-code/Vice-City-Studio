@@ -10,6 +10,7 @@
 - It asks before it installs, deletes, overwrites or downloads anything, or leaves your mod folders. It never runs programs or writes into the game's folder
 - **Shift + Enter** starts a new line
 - Add pictures to a message with the paper clip, **Ctrl + V** or by dropping them: to show a problem, or to put them on a car
+- Add sounds and sound banks (`.bank`, `.fsb`, `.awc`) too: Neon makes a `.wav` of every sound in a bank and puts the one you want on your car. See [Sounds](docs/19-neon.md#sounds)
 - It handles files and .zips, keeps each chat by itself, and **Undo** puts the mods it changed back
 - **Open a report about this** packs the logs and the chat, with its pictures, into a .zip for the Discord support channel, without your key, Windows user name and folders
 
@@ -17,7 +18,8 @@
 
 - **Move window stickers**: new sliders put a sticker anywhere on the glass, such as at the bottom of the windscreen, and make it larger or smaller. This works for the game's own stickers too. See [Window stickers](docs/09-livery.md#window-stickers)
 - Fixed: with **Render car** on, a window sticker was repeated all over the glass
-- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. See [Turbo](docs/09-tuning.md#turbo)
+- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. Both are heard in the next pull on the dyno, and the game's own blow-off is switched off for a car with your flutter. See [Turbo](docs/09-tuning.md#turbo)
+- **More kinds of sound files**: `.opus`, `.wma`, `.webm`, sound banks and others. See [Sound files](docs/07-sounds.md#sound-files)
 - **Sound Editor**: a file of an engine that stays at one speed, such as an idle, could play a quarter too fast. It now keeps the speed you typed
 - **Save** in the **Scripts** tab tells you about mistakes: code that can't be read, and functions that don't exist
 

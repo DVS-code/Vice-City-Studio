@@ -46,12 +46,26 @@ fn head(b: &Bank, name: u32) -> Option<(usize, u32, u8)> {
     Some((u32_at(h, 0)? as usize, u32::from(u16::from_le_bytes([h[8], h[9]])), h[19]))
 }
 
-fn hash(name: &str) -> u32 {
+pub fn hash(name: &str) -> u32 {
     joaat(name) & 0x1FFF_FFFF
 }
 
 pub fn is_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("awc"))
+}
+
+/// One recording of a GTA V bank.
+pub fn recording(bank: &Bank, name: u32) -> Result<Sound> {
+    let (samples, rate, codec) = head(bank, name).context("a recording that says nothing of itself")?;
+    let data = bank.raw(name, 0x55).context("a recording without a sound")?;
+    let mut x: Vec<f32> = match codec {
+        PLAIN => data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect(),
+        ADPCM => adpcm(data),
+        c => bail!("a recording in a form that isn't read ({c})"),
+    };
+    x.truncate(samples.max(1));
+    ensure!(rate > 0, "a recording that says nothing of itself");
+    Ok(Sound { rate, channels: 1, samples: x })
 }
 
 impl Pack {
@@ -109,15 +123,7 @@ impl Pack {
     }
 
     fn sound(&self, name: u32) -> Result<Sound> {
-        let (samples, rate, codec) = head(&self.bank, name).context("a recording that says nothing of itself")?;
-        let data = self.bank.raw(name, 0x55).context("a recording without a sound")?;
-        let mut x: Vec<f32> = match codec {
-            PLAIN => data.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect(),
-            ADPCM => adpcm(data),
-            c => bail!("a recording in a form that isn't read ({c})"),
-        };
-        x.truncate(samples.max(1));
-        Ok(Sound { rate, channels: 1, samples: x })
+        recording(&self.bank, name)
     }
 
     /// The engine going through its speeds: the sound, and where its turns start.

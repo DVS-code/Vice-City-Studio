@@ -110,7 +110,10 @@ public static partial class BlowOff
 
     /// <summary>A car's tune for the backend: its whistle by the sound file.</summary>
     internal static async Task<object> PlanAsync(CarTune t) =>
-        new { car = t.Car, turbo = t.Turbo, clear = t.Clear, spare = t.Spare, whistle = t.Whistle == null ? null : await WhistleAsync(t.Whistle) };
+        new { car = t.Car, turbo = t.Turbo, clear = t.Clear, spare = t.Spare, whistle = t.Whistle == null ? null : await WhistleAsync(t.Whistle), flutter = t.Flutter };
+
+    /// <summary>A whistle for the dyno, a plain .wav: the user's own the way the game gets it.</summary>
+    internal static async Task<string> HeardAsync(string name) => await WhistleAsync(name) is var file && name.StartsWith(Own) ? await Sounds.TurboAsync(file, false) : file;
 
     internal static async Task<string> WhistleAsync(string name)
     {

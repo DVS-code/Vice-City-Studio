@@ -20,13 +20,15 @@ public sealed class NeonFiles(NeonAsk ask)
     private static string Home => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Mods))) ?? Mods;
     public static string Downloads => Path.Combine(Home, "Neon downloads");
     public static string Pictures => Path.Combine(Home, "Neon pictures");
+    public static string Sounds => Path.Combine(Home, "Neon sounds");
+    public static bool InSounds(string path) => Within(Path.GetFullPath(path), Sounds);
     public static string Reports => Path.Combine(Home, "Neon reports");
     public static string Kept => Path.Combine(AppSettings.DataFolder, "neon", "kept");
 
     /// <summary>Folders outside that the user let it read in this chat.</summary>
     private readonly HashSet<string> _allowed = new(StringComparer.OrdinalIgnoreCase);
 
-    private static IEnumerable<string> Free() => new[] { Mods, Downloads, Pictures, Reports, App.Settings.WorkFolder, App.Settings.GameFolder, App.Settings.ModsFolderError == null ? App.Settings.ModsFolder : "",
+    private static IEnumerable<string> Free() => new[] { Mods, Downloads, Pictures, Sounds, Reports, App.Settings.WorkFolder, App.Settings.GameFolder, App.Settings.ModsFolderError == null ? App.Settings.ModsFolder : "",
         Path.Combine(AppContext.BaseDirectory, "docs"), Path.Combine(AppContext.BaseDirectory, "data") }.Where(f => !string.IsNullOrWhiteSpace(f));
 
     private static bool Within(string path, string folder)
@@ -142,6 +144,7 @@ public sealed class NeonFiles(NeonAsk ask)
         if (!File.Exists(real)) throw new NeonToolException("There is no such file.");
         // always made anew: a picture the API refuses would spoil the rest of the chat
         if (NeonPictures.IsOne(real)) return (null, (await NeonPictures.FromFileAsync(real)).Jpeg, "image/jpeg");
+        if (AudioFiles.IsOne(real)) throw new NeonToolException("That is a sound: unpack_sounds tells what is in it.");
         const int part = 40_000;
         using var file = new FileStream(real, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var head = new byte[Math.Min(file.Length, 4096)];
@@ -154,6 +157,31 @@ public sealed class NeonFiles(NeonAsk ask)
         from = Math.Min(from, text.Length);
         var some = text.Substring(from, Math.Min(part, text.Length - from));
         return (from + some.Length < text.Length || from > 0 ? $"(characters {from} to {from + some.Length} of {text.Length})\n{some}" : some, null, "text/plain");
+    }
+
+    /// <summary>Makes .wav files of a sound or of all in a bank, in a new folder among Neon's sounds.</summary>
+    public async Task<string> UnpackSoundsAsync(string path, string? find)
+    {
+        var real = await ReadableAsync(path);
+        if (!File.Exists(real)) throw new NeonToolException("There is no such file.");
+        if (new[] { ".bnk", ".wem", ".pck" }.Contains(Path.GetExtension(real), StringComparer.OrdinalIgnoreCase)) throw new NeonToolException("That is a sound of Wwise, which can't be read: it has to be saved as .wav first.");
+        if (!AudioFiles.IsOne(real)) throw new NeonToolException("That is no sound or bank that can be read.");
+        var stem = Path.Combine(Sounds, Path.GetFileNameWithoutExtension(real).TrimEnd(' ', '.'));
+        var to = stem;
+        for (int i = 2; Directory.Exists(to) || File.Exists(to); i++) to = $"{stem} ({i})";
+        try
+        {
+            var (kind, all, missing) = await AudioFiles.UnpackAsync(real, to);
+            var some = all.Where(s => find == null || s.Name.Contains(find, StringComparison.OrdinalIgnoreCase)).ToList();
+            return $"A {kind} with {all.Count + missing.Count} sound{(all.Count + missing.Count == 1 ? "" : "s")}, unpacked as .wav into {to}:\n"
+                + string.Join("\n", some.Take(300).Select(s => FormattableString.Invariant($"{Path.GetFileName(s.File)} ({s.Seconds:0.##} s, {(s.Channels == 1 ? "mono" : "stereo")})"))) + (some.Count > 300 ? $"\n… {some.Count - 300} more: use find" : "")
+                + (missing.Count > 0 ? $"\n{missing.Count} can't be read, such as {string.Join("; ", missing.Take(3))}" : "");
+        }
+        catch (ToolException ex)
+        {
+            if (Directory.Exists(to) && !Directory.EnumerateFileSystemEntries(to).Any()) Directory.Delete(to);
+            throw new NeonToolException(ex.Message);
+        }
     }
 
     public async Task<string> WriteAsync(string path, string text)

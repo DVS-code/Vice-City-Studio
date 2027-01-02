@@ -201,13 +201,13 @@ public sealed class NeonChat
         foreach (var p in pictures ?? Array.Empty<NeonPicture>())
             try { files.Add(await NeonPictures.KeepAsync(p)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"neon: picture not kept: {ex.Message}"); }
-        if (Lines.Count == 0) Title = (text.Length > 0 ? text : "Picture").ReplaceLineEndings(" ") is var t && t.Length > 60 ? t[..60].TrimEnd() + "…" : t;
+        if (Lines.Count == 0) Title = (text.Length > 0 ? text : pictures?.Any(p => p.Sound != null) == true ? "Sound" : "Picture").ReplaceLineEndings(" ") is var t && t.Length > 60 ? t[..60].TrimEnd() + "…" : t;
         Say("you", text, files.Count > 0 ? files : null);
         Doing?.Invoke("Thinking…");
         var said = new JsonArray();
-        foreach (var p in pictures ?? Array.Empty<NeonPicture>()) said.Add(Image(p.Jpeg, "image/jpeg"));
+        foreach (var p in (pictures ?? Array.Empty<NeonPicture>()).Where(p => p.Sound == null)) said.Add(Image(p.Jpeg, "image/jpeg"));
         if (text.Length > 0) said.Add(Words(text));
-        said.Add(Words($"(From the app, not the user: the open tab is {ShellPage.Current.TabName}, the open mod is \"{EditMod.Name}\", the mods folder is {App.Settings.ProjectsFolder}.{(files.Count > 0 ? $" The user's pictures, in this order, are saved as: {string.Join("; ", files)}." : "")})"));
+        said.Add(Words($"(From the app, not the user: the open tab is {ShellPage.Current.TabName}, the open mod is \"{EditMod.Name}\", the mods folder is {App.Settings.ProjectsFolder}.{(files.Count > 0 ? $" The user's files, in this order, are saved as: {string.Join("; ", files)}." : "")})"));
         _messages.Add(new JsonObject { ["role"] = "user", ["content"] = said });
         Save();
         try { await WorkAsync(key, _stop.Token); }
@@ -429,6 +429,7 @@ public sealed class NeonChat
                 var (text, picture, type) = await _files.ReadAsync(Need("path"), (int)Number("from", 0));
                 return picture != null ? new JsonArray(Image(picture, type)) : text!.Length > 0 ? text : "(an empty file)";
             }
+            case "unpack_sounds": Doing?.Invoke("Reading the sounds…"); Did($"Looked into {Short(Path.GetFileName(Need("path")))}"); return await _files.UnpackSoundsAsync(Need("path"), Maybe("find"));
             case "write_file": await SnapAsync(); return await ScriptedAsync(After(await _files.WriteAsync(Need("path"), Need("text"))));
             case "replace_in_file": await SnapAsync(); return await ScriptedAsync(After(await _files.ReplaceAsync(Need("path"), Need("old"), Need("new"))));
             case "move_file": await SnapAsync(); return After(await _files.MoveAsync(Need("from"), Need("to"), Get<bool>("copy")));

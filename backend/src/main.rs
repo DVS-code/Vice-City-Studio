@@ -97,6 +97,7 @@ mod forza_lock;
 mod forza_parts;
 mod forza_sound;
 mod fsb5;
+mod sound_files;
 mod garment;
 mod garment_source;
 mod gtav_sound;
@@ -1154,6 +1155,8 @@ fn run(raw: &[String]) -> Result<serde_json::Value> {
         }
 
         // The Sound Editor's (sounds.rs).
+        "sound-unpack" => sound_files::unpack(&args.path("file")?, &args.path("out")?, args.opts.get("exe").map(Path::new))?,
+        "sound-turbo" => sounds::turbo_sound(&args.path("file")?, args.opt("as")? == "flutter", &args.path("out")?)?,
         "sound-look" => sounds::look(&args.path("file")?)?,
         "sound-index" | "sound-wav" | "sound-try" | "sound-build" | "sound-engine" | "sound-set-up" => {
             let ctx = Ctx::from(&args)?;

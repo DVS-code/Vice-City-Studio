@@ -32,10 +32,15 @@ public sealed class EngineRecordings
     internal float[][][] Valves { get; private set; } = Array.Empty<float[][]>();
     /// <summary>How loud the game plays the whistle, in decibels (<see cref="SoundSetUp.Whistle"/>); null: as loud as in Forza.</summary>
     internal double? Boosted { get; private set; }
+    internal float ValveGain { get; private set; } = 1;
+    /// <summary>The user's flutter in the mod, when it is played as a valve and isn't in the recordings here.</summary>
+    public string? Flutter { get; set; }
 
     /// <summary>Gives the engine a turbo's own sounds. <paramref name="game"/>: its whistle is heard as the game plays it, this loud.</summary>
-    public void Boost(string? whistle, IReadOnlyList<string[]> valves, double? game = null)
+    /// <param name="valve">how many times as loud as Forza's its valves are</param>
+    public void Boost(string? whistle, IReadOnlyList<string[]> valves, double? game = null, float valve = 1)
     {
+        ValveGain = valve;
         Whistle = whistle == null ? null : Read(whistle);
         Boosted = game;
         if (game != null && Whistle is { Length: > 0 } w) AsInMod(w);
@@ -163,6 +168,8 @@ public sealed class RecordedEngine : EngineSource
     private float[]? _blow;
     private int _blowAt;
     private float _spool, _blowLevel;
+    /// <summary>How many times as loud as Forza's the valves are.</summary>
+    public volatile float ValveGain;
 
     // The same as the game plays it, measured with tones in place of the whistle (2026-12-23): at 33 dB its loudness to the ear is 15 dB under the
     // engine's at full throttle, and 25 dB more made it 33.5 louder. It has one pitch at all speeds, and grows for a second once the boost is there.
@@ -182,7 +189,7 @@ public sealed class RecordedEngine : EngineSource
         var idle = _voices.Where(v => v.Idle).SelectMany(v => v.Part.Speed).Order().ToList();
         _idle = idle.Count == 0 ? 0 : idle[idle.Count / 2] * 120;
         _coasts = _voices.Any(v => !v.Idle && !v.Accel);
-        (_whistle, _valves, Whistle) = (from.Whistle, from.Valves, from.Boosted);
+        (_whistle, _valves, Whistle, ValveGain) = (from.Whistle, from.Valves, from.Boosted, from.ValveGain);
     }
 
     /// <summary>A turn at about this speed: not the same one twice, which would buzz.</summary>
@@ -234,7 +241,7 @@ public sealed class RecordedEngine : EngineSource
             if (_spool > 0.25f && _valves.Length > 0)
             {
                 var size = _valves[Math.Min((int)(_spool * 1.15f * _valves.Length), _valves.Length - 1)];
-                (_blow, _blowAt, _blowLevel) = (size[_random.Next(size.Length)], 0, ValveLevel);
+                (_blow, _blowAt, _blowLevel) = (size[_random.Next(size.Length)], 0, ValveLevel * ValveGain);
             }
         }
         float y = 0;
