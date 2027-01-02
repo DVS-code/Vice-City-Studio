@@ -107,7 +107,7 @@ public sealed partial class CarTuningPage
         CamsSlider.Header = CamsSlider.Value == 0 ? "Cams: stock" : $"Cams: {CamsSlider.Value.ToString("0", CultureInfo.CurrentCulture)}% choppy idle";
         ValveBox.IsEnabled = ValveBox.Items.Count > 1;
         int flutter = (int)FlutterSlider.Value;
-        FlutterSlider.Header = flutter == 0 ? "Flutter volume: as loud as Forza's" : $"Flutter volume: {flutter.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
+        FlutterSlider.Header = flutter == 0 ? "Flutter volume: normal" : $"Flutter volume: {flutter.ToString("+0;-0", CultureInfo.CurrentCulture)} dB";
         bool own = TuneNow?.Flutter != null;
         FlutterSlider.Visibility = own ? Visibility.Visible : Visibility.Collapsed;
         FlutterNote.Visibility = own && _flutter.Others > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -129,7 +129,7 @@ public sealed partial class CarTuningPage
         // heard at once on the dyno
         if (_synth is RecordedEngine playing)
         {
-            if (playing.Whistle != null) playing.Whistle = _setUp.Whistle(TurboSlider.Value);
+            if (playing.Whistle != null) playing.Whistle = _setUp.Whistle(TuneNow);
             playing.ValveGain = Gain(tune);
         }
         ShowTune();
@@ -153,10 +153,10 @@ public sealed partial class CarTuningPage
         int load = ++_previews;
         try
         {
-            var whistle = now.Whistle == null ? null : await BlowOff.HeardAsync(now.Whistle);
+            var (whistle, own) = await Sounds.WhistleAsync(of, now);
             var valves = flutter != null && Sounds.Source(flutter) is { } file ? new[] { new[] { await Sounds.TurboAsync(file, true) } } : Array.Empty<string[]>();
             if (load != _previews || _recordings != on) return;
-            await Task.Run(() => on.Boost(whistle, valves, whistle == null ? null : of.Whistle(now.Turbo ?? 0), Gain(now)));
+            await Task.Run(() => on.Boost(whistle, valves, whistle == null ? null : of.Whistle(now), Gain(now), of.Air, own));
             if (load != _previews || _recordings != on) return;
             _previewed = (on, now.Whistle, flutter);
             if (VoiceBox.SelectedIndex <= 0) ChangeVoice();

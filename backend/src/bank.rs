@@ -343,6 +343,10 @@ impl Bank {
             }
             c => bail!("a recording in a form that can't be written ({c})"),
         };
+        // its last sample (vicerpf's `last_sample`)
+        if head.codec != XMA2 && !head.looped && u32_at(&h, 0)?.wrapping_sub(1) as u16 == u16_at(&h, 24)? {
+            set(&mut h, 24, &(total.wrapping_sub(1) as u16).to_le_bytes());
+        }
         set(&mut h, 0, &(total as u32).to_le_bytes());
         if head.looped {
             set(&mut h, 4, &0u32.to_le_bytes());

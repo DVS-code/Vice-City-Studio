@@ -72,7 +72,7 @@ What isn't possible or not solved yet:
 
 ## Sounds
 
-The Sound Editor is a beta: expect bugs. A new sound needs the mod saved and installed again. If pops can't be heard, turn up **Pops volume**.
+The Sound Editor is a beta: expect bugs. A new sound needs the mod saved and installed again. If pops can't be heard, turn up **Pops volume**. If your flutter is late, missing now and then, or cuts off other sounds, see [Turbo](09-tuning.md#turbo).
 
 ## The app itself
 

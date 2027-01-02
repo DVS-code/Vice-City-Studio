@@ -102,12 +102,22 @@ public sealed record CarTune(string Car, double? Turbo = null, bool Clear = fals
 public sealed record TurboLevel(double Volume, double Own);
 
 /// <summary>What can be set of a car's sound: its turbo (null: the game has none for it), and how many unused turbos the game has to give to cars.</summary>
-/// <c>Forza</c>: how much louder a whistle from Forza is made; <c>Most</c>: the loudest a turbo can be (decibels).
-public sealed record SoundSetUp(List<TurboLevel>? Turbo, int Spares, double Forza = 0, double Most = 0)
+/// <c>Forza</c>: how much louder a whistle from Forza is made, <c>Clear</c>: the game's own when it is to be heard over the engine; <c>Most</c>: the loudest a turbo can be (decibels).
+public sealed record SoundSetUp(List<TurboLevel>? Turbo, int Spares, double Forza = 0, double Most = 0, double Clear = 0, TurboAir? Air = null)
 {
-    /// <summary>How loud the game plays a whistle from Forza that is set <paramref name="more"/> decibels louder; null: the car has no turbo.</summary>
-    public double? Whistle(double more) => Turbo is { Count: > 0 } t ? Math.Min(t[^1].Volume + t[^1].Own + Forza + more, Most) : null;
+    /// <summary>How loud the game plays the car's whistle with <paramref name="tune"/>, in decibels; null: the car has no turbo.</summary>
+    public double? Whistle(CarTune? tune)
+    {
+        if (Turbo is not { Count: > 0 } t) return null;
+        // all upgrades of a tuned turbo are as its last one
+        if (tune == null || (tune.Turbo == null && !tune.Clear && tune.Whistle == null && tune.Flutter == null)) return t[0].Volume + t[0].Own;
+        return Math.Min(t[^1].Volume + t[^1].Own + (tune.Whistle != null ? Forza : tune.Clear ? Clear : 0) + (tune.Turbo ?? 0), Most);
+    }
 }
+
+/// <summary>A turbo's own sound in the game: the recording that goes round and round, and how the boost follows the engine: it comes between two speeds
+/// (0 idling, 1 at the most), and so much of it comes and goes in a second (<c>ValveFall</c>: at least, with a flutter).</summary>
+public sealed record TurboAir(string Bank, string Id, double From, double To, double Rise, double Fall, double ValveFall);
 
 /// <summary>The sounds of the game's cars (gta6ts-core, sounds.rs).</summary>
 public static class Sounds
@@ -174,22 +184,17 @@ public static class Sounds
                 files.Add((role, file));
             }
             var heard = await Task.Run(() => EngineRecordings.Read(files, changed));
-            if (heard != null && tune != null && (tune.Whistle != null || flutter != null))
+            if (heard != null && (car ?? (await IndexAsync(null)).Cars.FirstOrDefault(c => c.Hash == $"{Vehicles.Joaat(vehicle):x8}")?.Hash) is { } voice)
             {
                 var valves = Array.Empty<string[]>();
-                string? whistle = null;
-                double? loud = null;
+                SoundSetUp? of = null;
+                try { of = await SetUpAsync(voice); }
+                catch (ToolException ex) { App.Log($"turbo of {vehicle}: {ex.Message}"); }
                 if (flutter != null)
                     try { valves = new[] { new[] { await TurboAsync(flutter, true) } }; heard.Flutter = tune.Flutter; }
                     catch (ToolException ex) { App.Log($"flutter: {ex.Message}"); }
-                if (tune.Whistle != null)
-                    try
-                    {
-                        whistle = await BlowOff.HeardAsync(tune.Whistle);
-                        loud = (await SetUpAsync(car!)).Whistle(tune.Turbo ?? 0);
-                    }
-                    catch (ToolException ex) { App.Log($"whistle {tune.Whistle}: {ex.Message}"); }
-                await Task.Run(() => heard.Boost(loud == null ? null : whistle, valves, loud, valves.Length == 0 ? 1 : (float)Math.Pow(10, tune.FlutterGain / 20)));
+                var (whistle, air) = await WhistleAsync(of, tune);
+                await Task.Run(() => heard.Boost(whistle, valves, whistle == null ? null : of?.Whistle(tune), valves.Length == 0 ? 1 : (float)Math.Pow(10, tune!.FlutterGain / 20), of?.Air, air));
             }
             return heard;
         }
@@ -197,6 +202,21 @@ public static class Sounds
         {
             if (Directory.Exists(output)) Directory.Delete(output, true);
         }
+    }
+
+    /// <summary>What goes round and round in a car's turbo: the whistle of <paramref name="tune"/>, or the game's own air (<c>Own</c>).</summary>
+    internal static async Task<(string? File, bool Own)> WhistleAsync(SoundSetUp? of, CarTune? tune)
+    {
+        if (of?.Turbo is not { Count: > 0 }) return (null, false);
+        try
+        {
+            if (tune?.Whistle is { } chosen) return (await BlowOff.HeardAsync(chosen), false);
+            if (of.Air is not { } air) return (null, false);
+            var file = Path.Combine(Folder, "game", $"{Safe(air.Bank)}-{air.Id}.wav");
+            if (!File.Exists(file)) await RunAsync("Reading the turbo's sound", null, "sound-wav", "--bank", air.Bank, "--id", air.Id, "--out", file);
+            return (file, true);
+        }
+        catch (ToolException ex) { App.Log($"whistle {tune?.Whistle}: {ex.Message}"); return (null, false); }
     }
 
     /// <summary>A recording as the mod would have it without the user's flutter; null: what it was made of isn't known.</summary>
@@ -272,7 +292,7 @@ public static class Sounds
     /// <summary>A turbo's sound from a file of the work folder, as the dyno plays it before it is in a mod.</summary>
     public static async Task<string> TurboAsync(string source, bool flutter)
     {
-        var to = Path.Combine(Folder, "turbo", $"{Path.GetFileNameWithoutExtension(source)}-{(flutter ? "valve" : "whistle")}.wav");
+        var to = Path.Combine(Folder, "turbo", $"{Path.GetFileNameWithoutExtension(source)}-{(flutter ? "flutter" : "whistle")}.wav");
         if (!File.Exists(to)) await RunAsync("Reading the sound", null, "sound-turbo", "--file", source, "--as", flutter ? "flutter" : "whistle", "--out", to);
         return to;
     }

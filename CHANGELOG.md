@@ -18,7 +18,8 @@
 
 - **Move window stickers**: new sliders put a sticker anywhere on the glass, such as at the bottom of the windscreen, and make it larger or smaller. This works for the game's own stickers too. See [Window stickers](docs/09-livery.md#window-stickers)
 - Fixed: with **Render car** on, a window sticker was repeated all over the glass
-- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. The turbo plays your flutter as its own blow-off valve, and both are heard in the next pull on the dyno. See [Turbo](docs/09-tuning.md#turbo)
+- **Your own turbo sounds**: on the **Turbo** card of the **Car Tuning Shop**, **Use own flutter…** takes a sound file that is heard when you lift off, and **Use own whistle…** one for the turbo spinning up. The turbo plays your flutter as its own blow-off valve, each time you lift off after boost, and the rest of the car goes on sounding. See [Turbo](docs/09-tuning.md#turbo)
+- **The dyno sounds like the game**: it now plays the game's own turbos too, the flutter by the game's rules, and idle, turbo and flutter as loud beside the engine as they were recorded in the game. See [Turbo](docs/09-tuning.md#turbo)
 - **More kinds of sound files**: `.opus`, `.wma`, `.webm`, sound banks and others. See [Sound files](docs/07-sounds.md#sound-files)
 - **Sound Editor**: a file of an engine that stays at one speed, such as an idle, could play a quarter too fast. It now keeps the speed you typed
 - **Save** in the **Scripts** tab tells you about mistakes: code that can't be read, and functions that don't exist

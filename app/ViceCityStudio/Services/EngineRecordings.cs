@@ -33,17 +33,25 @@ public sealed class EngineRecordings
     /// <summary>How loud the game plays the whistle, in decibels (<see cref="SoundSetUp.Whistle"/>); null: as loud as in Forza.</summary>
     internal double? Boosted { get; private set; }
     internal float ValveGain { get; private set; } = 1;
+    internal TurboAir? Air { get; private set; }
+    internal bool OwnAir { get; private set; }
     /// <summary>The user's flutter in the mod, when it is played as a valve and isn't in the recordings here.</summary>
     public string? Flutter { get; set; }
 
     /// <summary>Gives the engine a turbo's own sounds. <paramref name="game"/>: its whistle is heard as the game plays it, this loud.</summary>
     /// <param name="valve">how many times as loud as Forza's its valves are</param>
-    public void Boost(string? whistle, IReadOnlyList<string[]> valves, double? game = null, float valve = 1)
+    /// <param name="air">how the game's turbo follows the engine; null: as Forza's</param>
+    /// <param name="own">whether <paramref name="whistle"/> is the game's own recording</param>
+    public void Boost(string? whistle, IReadOnlyList<string[]> valves, double? game = null, float valve = 1, TurboAir? air = null, bool own = false)
     {
         ValveGain = valve;
         Whistle = whistle == null ? null : Read(whistle);
-        Boosted = game;
-        if (game != null && Whistle is { Length: > 0 } w) AsInMod(w);
+        (Boosted, Air, OwnAir) = (game, air, own);
+        if (Whistle is { Length: > 0 } w)
+        {
+            if (own) AsInGame(w);
+            else if (game != null) AsInMod(w);
+        }
         Valves = valves.Select(v => v.Select(Read).ToArray()).ToArray();
     }
 
@@ -58,6 +66,18 @@ public sealed class EngineRecordings
         {
             a += (x[i] * by - a) * k;
             x[i] = b += (a - b) * k;
+        }
+    }
+
+    /// <summary>The game's own air as it is heard there (2027-01-02: the same drive recorded with it and without): without its lows and its highest part.</summary>
+    private static void AsInGame(float[] x)
+    {
+        float low = 1 - MathF.Exp(-2 * MathF.PI * 700 / EngineSynth.Rate), high = 1 - MathF.Exp(-2 * MathF.PI * 7000 / EngineSynth.Rate), a = 0, b = 0, c = 0;
+        for (int i = 0; i < x.Length; i++)
+        {
+            a += (x[i] - a) * low;
+            b += (x[i] - a - b) * high;
+            x[i] = c += (b - c) * high;
         }
     }
 
@@ -167,14 +187,25 @@ public sealed class RecordedEngine : EngineSource
     private readonly float[][][] _valves;
     private float[]? _blow;
     private int _blowAt;
-    private float _spool, _blowLevel;
+    private float _spool, _blowLevel, _slow;
     /// <summary>How many times as loud as Forza's the valves are.</summary>
     public volatile float ValveGain;
 
     // The same as the game plays it, measured with tones in place of the whistle (2026-12-23): at 33 dB its loudness to the ear is 15 dB under the
     // engine's at full throttle, and 25 dB more made it 33.5 louder. It has one pitch at all speeds, and grows for a second once the boost is there.
     private const float GameLevel = 0.4f, GameSlope = 33.5f / 25, GamePitch = 0.975f;
-    private float _boost;
+    private float _boost, _air;
+    private double _blown, _blowPitch = 1;
+
+    // As loud beside the engine as in the game, recorded there on one car (2027-01-02), to the ear: idling is 10 dB under full throttle, 5 less than the recordings
+    // have it. The turbo's own air, made loud enough to hear, is 9 dB over full throttle at full boost; a flutter at 0 dB 2 dB under it. Revs and lifting off are as recorded.
+    private const float GameIdle = 0.56f, GameValve = 3.7f, AirLevel = 10.4f;
+    private readonly TurboAir? _turbo;
+    private readonly bool _ownAir;
+    /// <summary>How loud all of it can be: a turbo over the engine needs room.</summary>
+    internal float Room => _turbo != null && _whistle != null && _ownAir ? 1 / (1 + 2.2f * _gain) : 1;
+    /// <summary>Seconds since the valve opened.</summary>
+    private float _since = 9;
 
     /// <summary>How loud the game plays the whistle, in decibels, as the mod sets it; null: as in Forza.</summary>
     public double? Whistle { get => _loud; set => (_loud, _gain) = (value, value is { } db ? GameLevel * (float)Math.Pow(10, (db - 33) * GameSlope / 20) : 0); }
@@ -189,7 +220,7 @@ public sealed class RecordedEngine : EngineSource
         var idle = _voices.Where(v => v.Idle).SelectMany(v => v.Part.Speed).Order().ToList();
         _idle = idle.Count == 0 ? 0 : idle[idle.Count / 2] * 120;
         _coasts = _voices.Any(v => !v.Idle && !v.Accel);
-        (_whistle, _valves, Whistle, ValveGain) = (from.Whistle, from.Valves, from.Boosted, from.ValveGain);
+        (_whistle, _valves, Whistle, ValveGain, _turbo, _ownAir) = (from.Whistle, from.Valves, from.Boosted, from.ValveGain, from.Air, from.OwnAir);
     }
 
     /// <summary>A turn at about this speed: not the same one twice, which would buzz.</summary>
@@ -229,9 +260,44 @@ public sealed class RecordedEngine : EngineSource
         return At(p.Samples, p.Start[turn] + part * (p.Start[turn + 1] - p.Start[turn]));
     }
 
-    /// <summary>The turbo: it spools up under load with the engine's speed, and lifting off opens its valve, once.</summary>
+    /// <summary>The turbo of a car in the game (read in its program and recorded, 2027-01-02): the boost follows the revs times the throttle. The valve opens when the
+    /// throttle is shut, in gear changes too, while there is boost, 0.75 s apart and not before the last one has played.</summary>
+    private float GameTurbo(TurboAir t)
+    {
+        const float Step = 1f / EngineSynth.Rate;
+        float revs = Math.Clamp((_rpm - _slow) / Math.Max(Redline - _slow, 1), 0, 1), gas = Throttle;
+        float want = Math.Clamp((revs - (float)t.From) / (float)(t.To - t.From), 0, 1) * gas;
+        bool valve = _valves.Length > 0;
+        _boost += Math.Clamp(want - _boost, -(float)(valve ? Math.Max(t.Fall, t.ValveFall) : t.Fall) * Step, (float)t.Rise * Step);
+        _since += Step;
+        float y = 0;
+        if (_blow is { } b)
+        {
+            y = At(b, _blown) * GameValve * ValveGain;
+            if ((_blown += _blowPitch) >= b.Length - 1) _blow = null;
+        }
+        else if (valve && gas <= 0 && _boost > 0.22f && _since > 0.75f) (_blow, _blown, _blowPitch, _since) = (_valves[0][0], 0, 0.95 + 0.1 * _random.NextDouble(), 0);
+        if (_whistle is not { Length: > 4096 } w) return y;
+        // the air's loudness by the boost, as recorded: with the gas on it is nearly all there at half the boost; off it, it is gone by then
+        float db = gas > 0.05f ? -8 * (1 - Math.Min(2 * _boost, 1)) : -3 - 32 * Math.Max(0.95f - _boost, 0);
+        _air += ((_boost > 0.02f ? MathF.Pow(10, db / 20) : 0) - _air) * (Step / 0.05f);
+        if (_air < 0.0005f) return y;
+        return y + Round(w, GamePitch) * _air * _gain * (_ownAir ? AirLevel : 1);
+    }
+
+    /// <summary>The next of a recording that goes round and round: its last part goes over into its first.</summary>
+    private float Round(float[] w, double pitch)
+    {
+        int over = 2048, long_ = w.Length - over;
+        _round = (_round + pitch) % long_;
+        float s = At(w, _round);
+        return _round < over ? s * (float)(_round / over) + At(w, _round + long_) * (1 - (float)(_round / over)) : s;
+    }
+
+    /// <summary>A turbo as in Forza: it spools up under load with the engine's speed, and lifting off opens its valve, once.</summary>
     private float Turbo()
     {
+        if (_turbo is { } game) return GameTurbo(game);
         float revs = Math.Clamp(_rpm / Math.Max(Redline, 1), 0, 1.1f), want = Math.Clamp(_load * (0.15f + revs * 1.05f), 0, 1);
         _spool += (want - _spool) / (EngineSynth.Rate * (want > _spool ? 0.45f : 0.55f));
         if (Throttle > 0.6f) _open = true;
@@ -250,24 +316,19 @@ public sealed class RecordedEngine : EngineSource
             y = b[_blowAt] * _blowLevel;
             if (++_blowAt >= b.Length) _blow = null;
         }
-        bool game = _loud != null;
-        _boost = Math.Clamp(_boost + (_load > 0.3f && revs > 0.35f ? 1f : -1.6f) / EngineSynth.Rate, 0, 1);
-        if (_whistle is { Length: > 4096 } w && (game ? _boost > 0 : _spool > 0.02f))
-        {
-            // its last part goes over into its first
-            int over = 2048, long_ = w.Length - over;
-            _round = (_round + (game ? GamePitch : 0.42 + 0.45 * _spool)) % long_;
-            float s = At(w, _round);
-            if (_round < over) s = s * (float)(_round / over) + At(w, _round + long_) * (1 - (float)(_round / over));
-            y += s * (game ? _boost * _boost * _gain : _spool * _spool * WhistleLevel);
-        }
+        if (_whistle is { Length: > 4096 } w && _spool > 0.02f) y += Round(w, 0.42 + 0.45 * _spool) * _spool * _spool * WhistleLevel;
         return y;
     }
+
+    /// <summary>Rounds off what is louder than can be played.</summary>
+    private static float Soft(float x) => MathF.Abs(x) < 0.7f ? x : MathF.CopySign(0.7f + 0.3f * MathF.Tanh((MathF.Abs(x) - 0.7f) / 0.3f), x);
 
     public override void Fill(Span<float> to)
     {
         float glide = 1 - MathF.Exp(-1f / (EngineSynth.Rate * 0.012f)), slow = 1 - MathF.Exp(-1f / (EngineSynth.Rate * 0.06f));
+        float room = Room;
         if (_rpm == 0) _rpm = Rpm;
+        if (_slow == 0) _slow = _idle > 0 ? _idle : 800;
         for (int i = 0; i < to.Length; i++)
         {
             _rpm += (Rpm - _rpm) * glide;
@@ -284,7 +345,7 @@ public sealed class RecordedEngine : EngineSource
             float x = 0;
             foreach (var v in _voices)
             {
-                float level = v.Idle ? MathF.Sqrt(idling) : MathF.Sqrt(1 - idling) * (v.Accel ? pull : coast);
+                float level = v.Idle ? MathF.Sqrt(idling) * GameIdle : MathF.Sqrt(1 - idling) * (v.Accel ? pull : coast);
                 v.Level += (level - v.Level) * glide;
                 if (next || v.Now < 0) (v.Now, v.Before) = (Pick(v, speed), v.Now);
                 if (v.Level < 0.001f) continue;
@@ -299,7 +360,7 @@ public sealed class RecordedEngine : EngineSource
             // the rollers under the wheels
             _rumble += (((float)_random.NextDouble() * 2 - 1) - _rumble) * 0.04f;
             float rollers = _rumble * Math.Clamp(_speed / 60, 0, 1.2f) * 0.25f;
-            to[i] = Math.Clamp((MathF.Tanh(x * 0.9f) * 0.85f + rollers + Turbo()) * _volume, -1, 1);
+            to[i] = Soft((MathF.Tanh(x * 0.9f) * 0.85f + rollers + Turbo()) * room) * _volume;
         }
     }
 }

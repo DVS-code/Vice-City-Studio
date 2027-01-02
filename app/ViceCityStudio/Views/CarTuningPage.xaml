@@ -155,11 +155,11 @@
                                 <ComboBox x:Name="WhistleBox" Header="Whistle" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The turbo as it spins up; Forza Horizon 6's need your own copy of it"/>
                                 <Button x:Name="WhistleButton" Content="Use own whistle…" HorizontalAlignment="Stretch" Click="Whistle_Click" ToolTipService.ToolTip="A sound file of yours for the turbo at full speed; it goes round and round"/>
                                 <ComboBox x:Name="ValveBox" Header="Blow-off valve" HorizontalAlignment="Stretch" DisplayMemberPath="Title" SelectionChanged="ValveBox_SelectionChanged" ToolTipService.ToolTip="The hiss when you lift off; Forza Horizon 6's need a Forza engine sound on the car"/>
-                                <Button x:Name="FlutterButton" Content="Use own flutter…" HorizontalAlignment="Stretch" Click="Flutter_Click" ToolTipService.ToolTip="A sound file of yours, heard when you lift off; its first three seconds are used"/>
+                                <Button x:Name="FlutterButton" Content="Use own flutter…" HorizontalAlignment="Stretch" Click="Flutter_Click" ToolTipService.ToolTip="A sound file of yours, heard when you lift off; its first second is used"/>
                                 <Slider x:Name="FlutterSlider" Header="Flutter volume" Minimum="-12" Maximum="12" StepFrequency="1" Value="0" ValueChanged="TurboSlider_ValueChanged" Visibility="Collapsed"/>
                                 <TextBlock x:Name="FlutterNote" Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
                                 <CheckBox x:Name="TurboClearCheck" Content="Loud enough to hear over the engine" Checked="Tuning_Changed" Unchecked="Tuning_Changed" ToolTipService.ToolTip="The game's turbos are drowned out by the engine"/>
-                                <TextBlock x:Name="TurboNote" Text="The dyno plays Forza's turbos, not the game's." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="TurboNote" Text="The dyno plays the turbo as the game does." Style="{StaticResource MutedTextStyle}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                         <Border x:Name="BackfireCard" Style="{StaticResource CardBorderStyle}" Padding="12">

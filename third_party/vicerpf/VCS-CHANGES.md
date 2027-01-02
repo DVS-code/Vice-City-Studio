@@ -64,4 +64,6 @@ An install, uninstall or redeploy stops before it builds anything when a running
 
 An install puts the true count of vertices into a mod's models (`recount` in `src/model.rs`): files Vice City Studio wrote up to 0.7.0 have the old mesh's, and the game's light went black around them.
 
+A sound of another length than the one it replaces gets its last sample's number too (`last_sample` in `src/awc.rs`), as the game's own have it.
+
 Its `.github` folder is left out.

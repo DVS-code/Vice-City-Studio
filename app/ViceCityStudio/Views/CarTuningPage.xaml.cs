@@ -334,7 +334,7 @@ public sealed partial class CarTuningPage : Page
         var voice = Voices[Math.Max(VoiceBox.SelectedIndex, 0)].Voice;
         EngineSource made = voice == null && (_forza ?? _recordings) is { } own ? new RecordedEngine(own) : new EngineSynth(voice ?? EngineVoice.Of(car.Curve, _handling!.Game.PeakTorque));
         (made.Rpm, made.Redline, made.Volume) = (rpm, car.Redline, (float)VolumeSlider.Value / 100);
-        if (made is RecordedEngine { Whistle: not null } turbo && _setUp != null) turbo.Whistle = _setUp.Whistle(TurboSlider.Value);
+        if (made is RecordedEngine { Whistle: not null } turbo && _setUp != null) turbo.Whistle = _setUp.Whistle(TuneNow);
         return made;
     }
 

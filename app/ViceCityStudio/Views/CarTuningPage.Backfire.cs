@@ -222,7 +222,7 @@ public sealed partial class CarTuningPage
                 _pops = new PopSource { Volume = (float)VolumeSlider.Value / 100 };
                 _popPlayer = new EnginePlayer(_pops, "pops");
             }
-            _pops.Pop(pop.Samples, _bf.Over);
+            _pops.Pop(pop.Samples, _bf.Over + 20 * Math.Log10((_synth as RecordedEngine)?.Room ?? 1));
         }
         // the flame when the sound is heard: it goes through a few blocks first
         _room.Fire(pop != null ? 0.08f : 0);

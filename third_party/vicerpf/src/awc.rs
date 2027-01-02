@@ -504,6 +504,7 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
             let ((_, _, h, _), data_tag) = (find(0x76).context("stream without a sound header")?, find(0x55).context("stream without data")?);
             repl.insert(data_tag.3, data.to_vec());
+            last_sample(&mut out, h, samples as u32)?;
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 8..h + 10].copy_from_slice(&(rate as u16).to_le_bytes());
@@ -545,6 +546,7 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             repl.insert(t.3, peaks);
         }
         if let Some((_, _, h, _)) = find(0x76) {
+            last_sample(&mut out, h, samples as u32)?;
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
         }
@@ -562,6 +564,15 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
         return Ok(out);
     }
     relayout(&out, &all, &repl)
+}
+
+/// The u16 at +0x18 of a sound's header is its last sample (of a long one the low 16 bits), so it goes along with the length.
+/// Where the game has something else there (a short sound's 0xFFFF, a loop that ends before the sound) it stays.
+fn last_sample(d: &mut [u8], h: usize, samples: u32) -> Result<()> {
+    if rd32(d, h)?.wrapping_sub(1) as u16 == u16::from_le_bytes([d[h + 0x18], d[h + 0x19]]) {
+        d[h + 0x18..h + 0x1A].copy_from_slice(&(samples.wrapping_sub(1) as u16).to_le_bytes());
+    }
+    Ok(())
 }
 
 /// A PCM sound's peak levels (tag 0x36): one u16 for each 4096 samples after the first block, up to
@@ -1096,6 +1107,13 @@ mod tests {
         let s = streams(&e).unwrap();
         assert_eq!((s[0].packets.len(), s[0].samples), (200, Some(200 * 960 - 312)));
         assert!(s[0].packets.iter().all(|p| p == &other.packets[0]));
+
+        // the last sample's number goes along with the length, and stays where it was something else
+        let last = |e: &[u8]| { let h = tags(e).unwrap()[0].1.iter().find(|t| t.0 == 0x76).unwrap().2; u16::from_le_bytes([e[h + 0x18], e[h + 0x19]]) };
+        for (had, want) in [(1607u16, ((200u32 * 960 - 313) & 0xFFFF) as u16), (0xFFFF, 0xFFFF)] {
+            d[0x58..0x5A].copy_from_slice(&had.to_le_bytes());
+            assert_eq!(last(&import(&d, &[(0, ogg_opus(&other).unwrap())]).unwrap()), want);
+        }
     }
 
     /// A two-sound AWC with flags 0x400000, 0x10000 and 0x200000: the streams' hashes are their ids
