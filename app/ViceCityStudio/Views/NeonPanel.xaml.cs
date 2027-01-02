@@ -9,6 +9,10 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
 using Windows.System;
 
 namespace GTA6TechStudio.Views;
@@ -117,7 +121,7 @@ public sealed partial class NeonPanel : UserControl
                 Talk.Children.Add(new Border
                 {
                     Background = Brush("AccentFillColorDefaultBrush"), CornerRadius = new(10), Padding = new(12, 7, 12, 8), Margin = new(40, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Right,
-                    Child = new TextBlock { Text = line.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") }
+                    Child = Said(line)
                 });
                 break;
             case "neon":
@@ -134,6 +138,24 @@ public sealed partial class NeonPanel : UserControl
                 break;
         }
         ToEnd();
+    }
+
+    private StackPanel Said(NeonLine line)
+    {
+        var all = new StackPanel { Spacing = 6 };
+        foreach (var file in line.Pictures ?? Array.Empty<string>())
+        {
+            var name = Path.GetFileName(file);
+            if (!File.Exists(file)) { all.Children.Add(new TextBlock { Text = $"{name} (no longer there)", TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") }); continue; }
+            var picture = new Image { Source = new BitmapImage { DecodePixelWidth = 480, UriSource = new Uri(file) }, MaxWidth = 240, MaxHeight = line.Pictures!.Count > 1 ? 90 : 180, Stretch = Stretch.Uniform };
+            // it takes its room only now
+            picture.ImageOpened += (_, _) => ToEnd();
+            ToolTipService.SetToolTip(picture, name);
+            AutomationProperties.SetName(picture, name);
+            all.Children.Add(picture);
+        }
+        if (line.Text.Length > 0) all.Children.Add(new TextBlock { Text = line.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") });
+        return all;
     }
 
     private Border Report(string file)
@@ -322,15 +344,143 @@ public sealed partial class NeonPanel : UserControl
 
     private async Task SendAsync(string text)
     {
-        if (text.Length == 0 || _chat.Running) return;
+        // a text box ends its lines with \r alone
+        text = text.ReplaceLineEndings("\n");
+        if (text.Length == 0 && _pictures.Count == 0 || _chat.Running || _adding) return;
         if (NeonKey.Read() is not { } key) { ShowKey(); return; }
         InputBox.Text = "";
-        await _chat.SendAsync(text, key);
+        var pictures = _pictures.ToList();
+        _pictures.Clear();
+        ShowPictures();
+        await _chat.SendAsync(text, key, pictures);
+    }
+
+    // ---------- pictures for the next message ----------
+
+    private readonly List<NeonPicture> _pictures = new();
+    private bool _adding;
+
+    private void ShowPictures(string? wrong = null)
+    {
+        PicturesRow.Children.Clear();
+        foreach (var p in _pictures)
+        {
+            var small = new BitmapImage { DecodePixelHeight = 128 };
+            _ = small.SetSourceAsync(new MemoryStream(p.Jpeg).AsRandomAccessStream());
+            var away = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 9 }, Padding = new(4), MinWidth = 0, MinHeight = 0, CornerRadius = new(10), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Background = Brush("SolidBackgroundFillColorBaseBrush")
+            };
+            ToolTipService.SetToolTip(away, "Remove");
+            AutomationProperties.SetName(away, $"Remove {p.Name}");
+            away.Click += (_, _) => { _pictures.Remove(p); ShowPictures(); };
+            var card = new Grid { Height = 64, MinWidth = 40, MaxWidth = 130, CornerRadius = new(6), Background = Brush("ControlFillColorSecondaryBrush"), Children = { new Image { Source = small, Stretch = Stretch.Uniform }, away } };
+            ToolTipService.SetToolTip(card, p.Name);
+            PicturesRow.Children.Add(card);
+        }
+        PicturesView.Visibility = _pictures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PictureText.Text = wrong ?? "";
+        PictureText.Visibility = wrong != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Makes pictures ready one after another; the first that fails is told, the rest still come along.</summary>
+    private async Task AddPicturesAsync(IEnumerable<Func<Task<NeonPicture>>> all)
+    {
+        if (_adding) return;
+        _adding = true;
+        string? wrong = null;
+        try
+        {
+            foreach (var one in all)
+            {
+                if (_pictures.Count >= NeonPictures.Most) { wrong ??= $"At most {NeonPictures.Most} pictures in a message."; break; }
+                try { _pictures.Add(await one()); }
+                catch (Exception ex)
+                {
+                    if (ex is not NeonToolException) App.Log($"neon: picture: {ex}");
+                    wrong ??= ex.Message;
+                }
+            }
+        }
+        finally { _adding = false; }
+        ShowPictures(wrong);
+        Refocus();
+    }
+
+    private Task AddFilesAsync(IEnumerable<string> files)
+    {
+        var all = files.ToList();
+        var pictures = all.Where(NeonPictures.IsOne).ToList();
+        if (pictures.Count == 0) { ShowPictures("Only pictures can be added."); return Task.CompletedTask; }
+        return AddPicturesAsync(pictures.Select(f => (Func<Task<NeonPicture>>)(() => NeonPictures.FromFileAsync(f))));
+    }
+
+    /// <summary>Whether something copied or dragged is a picture. Text goes before: Word and Excel add a picture of it.</summary>
+    private static bool HoldsPicture(DataPackageView v) => v.Contains(StandardDataFormats.StorageItems) || v.Contains(StandardDataFormats.Bitmap) && !v.Contains(StandardDataFormats.Text);
+
+    private async Task AddFromAsync(DataPackageView v)
+    {
+        try
+        {
+            if (v.Contains(StandardDataFormats.StorageItems)) await AddFilesAsync((await v.GetStorageItemsAsync()).OfType<StorageFile>().Select(f => f.Path));
+            else
+            {
+                var bitmap = await v.GetBitmapAsync();
+                await AddPicturesAsync(new Func<Task<NeonPicture>>[] { async () => { using var s = await bitmap.OpenReadAsync(); return await NeonPictures.FromStreamAsync(s); } });
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log($"neon: picture: {ex}");
+            ShowPictures("That picture can't be added.");
+        }
+    }
+
+    private async void Picture_Click(object sender, RoutedEventArgs e)
+    {
+        // the user's own window: not through FileWindows, which answers for Neon
+        var picker = new FileOpenPicker { ViewMode = PickerViewMode.Thumbnail, SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle);
+        foreach (var kind in NeonPictures.Kinds) picker.FileTypeFilter.Add(kind);
+        var files = await picker.PickMultipleFilesAsync();
+        if (files.Count > 0) await AddFilesAsync(files.Select(f => f.Path));
+    }
+
+    private void Panel_DragOver(object sender, DragEventArgs e)
+    {
+        if (ChatView.Visibility != Visibility.Visible || !HoldsPicture(e.DataView)) return;
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        e.DragUIOverride.Caption = "Add to the message";
+        e.Handled = true;
+    }
+
+    private async void Panel_Drop(object sender, DragEventArgs e)
+    {
+        if (ChatView.Visibility != Visibility.Visible || !HoldsPicture(e.DataView)) return;
+        e.Handled = true;
+        var wait = e.GetDeferral();
+        try { await AddFromAsync(e.DataView); }
+        finally { wait.Complete(); }
     }
 
     private async void InputBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        static bool Down(VirtualKey k) => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (e.Key == VirtualKey.V && Down(VirtualKey.Control))
+        {
+            DataPackageView copied;
+            try
+            {
+                copied = Clipboard.GetContent();
+                if (!HoldsPicture(copied)) return;
+            }
+            catch (Exception ex) { App.Log($"neon: clipboard: {ex.Message}"); return; }
+            e.Handled = true;
+            await AddFromAsync(copied);
+            return;
+        }
+        bool shift = Down(VirtualKey.Shift);
         if (e.Key != VirtualKey.Enter || shift) return;
         e.Handled = true;
         await SendAsync(InputBox.Text.Trim());
@@ -461,6 +611,10 @@ public sealed partial class NeonPanel : UserControl
     private void About_Click(object sender, RoutedEventArgs e) => ShellPage.Current.Navigate(typeof(DocsPage), "neon");
 
 #if DEBUG
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetKeyboardState(byte[] keys);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern nint GetFocus();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool PostMessageW(nint window, uint message, nint w, nint l);
+
     /// <summary>Tests: neon | what | with what.</summary>
     internal async Task<string> TestAsync(string[] a)
     {
@@ -486,6 +640,42 @@ public sealed partial class NeonPanel : UserControl
                 await t;
                 return string.Concat(_chat.Lines.Skip(from).Select(l => $"\n    {l.Who}: {l.Text}"));
             }
+            case "add": await AddFilesAsync(rest.Split(';')); return $"{_pictures.Count} pictures, {string.Join(" ", _pictures.Select(p => $"{p.Name}:{p.Jpeg.Length}"))} {PictureText.Text}";
+            case "paste":   // as from the clipboard, without touching the user's: a file as a file, or its picture
+            {
+                var copied = new DataPackage();
+                var file = await StorageFile.GetFileFromPathAsync(a[3]);
+                if (a[2] == "file") copied.SetStorageItems(new[] { file });
+                else copied.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(file));
+                if (a[2] == "text") copied.SetText("words");
+                var v = copied.GetView();
+                if (!HoldsPicture(v)) return "not taken";
+                await AddFromAsync(v);
+                return $"{_pictures.Count} pictures, the last {_pictures.LastOrDefault()?.Name} {PictureText.Text}";
+            }
+            case "jpeg": for (int i = 0; i < _pictures.Count; i++) await File.WriteAllBytesAsync($"{rest}{i}.jpg", _pictures[i].Jpeg); return "";
+            case "none": _pictures.Clear(); ShowPictures(); return "";
+            case "enter":   // neon | enter | shift: the key as the box gets it, in this app's own thread only
+            {
+                InputBox.Text = "one";
+                InputBox.SelectionStart = 3;
+                Refocus();
+                await Task.Delay(300);
+                int lines = _chat.Lines.Count;
+                double high = InputBox.ActualHeight;
+                var keys = new byte[256];
+                if (rest == "shift") keys[0x10] = keys[0xA0] = 0x80;
+                SetKeyboardState(keys);
+                var at = GetFocus();
+                PostMessageW(at, 0x100, 0x0D, 0x1C0001);
+                PostMessageW(at, 0x101, 0x0D, unchecked((nint)0xC01C0001));
+                await Task.Delay(400);
+                SetKeyboardState(new byte[256]);
+                var has = InputBox.Text.Replace("\r", "\\r").Replace("\n", "\\n");
+                StopNow();
+                return $"focus {at != 0}; box \"{has}\", {high:0} to {InputBox.ActualHeight:0} high, {_chat.Lines.Count - lines} lines said";
+            }
+            case "effort": _chat.Effort = rest; return "";
             case "begin": _ = SendAsync(rest); return "";
             case "tool":
             {

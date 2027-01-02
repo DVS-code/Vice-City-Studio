@@ -83,6 +83,8 @@ it, the rear window and, on some cars, the side windows. The one you pick is sho
 
 Good to know:
 
+- **A sticker can't be moved freely**: the game has a few fixed places on the glass, on the windscreen all near its upper edge. For another one, press **Add sticker** and choose another **Place**, or leave clear space
+  above or below the picture in your PNG, which makes it smaller too. To have two pictures in the same position, replace two stickers that show the same size.
 - The shops share their stickers. The card beside the car says how many vehicles have the one you picked: a change shows on all of them.
 - A PNG with a clear background works best. On the side windows, your picture goes on both sides and reads the right way on each.
 - Save a car you converted earlier again in the Part Editor, or stickers do not show on its rear and side windows.

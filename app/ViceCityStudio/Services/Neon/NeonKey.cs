@@ -6,7 +6,13 @@ namespace GTA6TechStudio.Services.Neon;
 /// <summary>The user's own Claude API key, kept by Windows' Credential Manager: never in settings.json, a chat, a log or a report.</summary>
 public static class NeonKey
 {
-    private const string Place = "Vice City Studio Neon", User = "Claude API key";
+    private const string User = "Claude API key";
+#if DEBUG
+    // a test app never gets at the key of the user of this PC
+    private static readonly string Place = Environment.GetEnvironmentVariable("VCS_DATA") is { Length: > 0 } ? "Vice City Studio Neon (test)" : "Vice City Studio Neon";
+#else
+    private const string Place = "Vice City Studio Neon";
+#endif
 
     private static PasswordCredential? Find()
     {

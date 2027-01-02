@@ -40,7 +40,7 @@ public static class NeonReport
 
     /// <param name="body">what Neon wrote: what happened, the steps, what was expected</param>
     /// <returns>the .zip</returns>
-    public static async Task<string> MakeAsync(string title, string body, string chat, string? key)
+    public static async Task<string> MakeAsync(string title, string body, string chat, IReadOnlyList<byte[]> pictures, string? key)
     {
         var s = App.Settings;
         var log = Tail(App.LogPath, 1_500_000);
@@ -53,8 +53,12 @@ public static class NeonReport
         string mods;
         try { mods = s.ModsFolderError == null ? string.Join("\n", (await Vicerpf.ModListAsync()).Combined.Split('\n').Where(l => !l.Contains("\"conflict\""))) : ""; }
         catch (Exception ex) { mods = ex.Message; }
+        string check;
+        try { check = await NeonCheck.RunAsync(null); }
+        catch (Exception ex) { check = ex.ToString(); }
         var made = new Dictionary<string, string>
         {
+            ["check-up.txt"] = check,
             ["report.md"] = $"# {title}\n\n{body.Trim()}\n\n## This PC\n\n{facts}\n## Installed mods\n\n```\n{mods.Trim()}\n```\n",
             ["chat.txt"] = chat,
             ["app.log"] = log
@@ -71,6 +75,11 @@ public static class NeonReport
             {
                 using var w = new StreamWriter(zip.CreateEntry(n, CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
                 w.Write(Clean(text, key));
+            }
+            for (int i = 0; i < pictures.Count; i++)
+            {
+                using var w = zip.CreateEntry($"pictures/{i + 1}.jpg", CompressionLevel.NoCompression).Open();
+                w.Write(pictures[i]);
             }
         });
         return file;

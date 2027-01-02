@@ -75,6 +75,7 @@ To remove it, use Windows' list of apps. Your mods and settings stay.
 - [Scripts](docs/09-scripts.md): what Lua scripts can do in the game
 - [Making plugins](docs/17-making-plugins.md): bring your own tool or library into the app
 - [Neon](docs/19-neon.md): the AI helper that works in the app with you
+- [Fixing problems](docs/20-fixing-problems.md): what goes wrong most often, and what to do
 
 ## Good to know
 

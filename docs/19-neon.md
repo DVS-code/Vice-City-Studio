@@ -6,12 +6,21 @@ Open it with **Neon, your AI helper** at the bottom of the menu.
 
 ## Your key
 
-Neon runs on Claude, by Anthropic, and needs an API key of your own. Anthropic bills its use to you; it is not part of a Claude subscription's chat.
+Neon runs on Claude, by Anthropic, and needs an API key of your own. Anthropic bills its use to you.
 
 1. Press **Get a key**, log in to Anthropic's console, add some credit and make a key. You can set a spending limit there.
 2. Paste it into Neon and press **Save key**.
 
 Your key is not shared. It is stored only on this PC, by Windows' Credential Manager, and sent only to Anthropic, with each message. It is never written into a log, a chat or a report. The key button at the bottom changes or forgets it.
+
+### If you have a Claude plan
+
+Neon can't log in to your Claude account: Anthropic doesn't let other apps use a plan's normal usage. But **Max, Ultra and Team** plans come with [monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans), and a key uses those before money you added. In January 2027 that was $100 a month for Max and $200 for Ultra.
+
+1. On claude.ai, open **Settings**, then **Billing**, and press **Link organization** under **API credits**. On Team, an owner does this under **Organization settings**.
+2. Choose the Console organization your key is from. A plan links to only one.
+
+New plans can claim after seven days. Free, Pro and Enterprise have no such credits.
 
 ## What it costs
 
@@ -27,15 +36,26 @@ A chat keeps its model. Long chats cost more for each message, so start a new on
 
 - "Make a new mod called FastComet and give the Comet S2 20 percent more top speed."
 - "Take the front bumper off this car and install it."
-- "Put the picture logo.png from my mods folder on both doors."
+- "Put this picture on both doors." (with a picture added)
 - "Why does my mod not show up in the game?"
+- "My converted car doesn't show in the game. What's wrong?"
 - "Pack my three car mods into one .zip."
+
+### Pictures
+
+Show Neon a screenshot of a problem, or give it a picture to put on a car. Press the paper clip, paste with **Ctrl + V**, or drop pictures on the chat, up to 10 in a message. The **×** on a picture takes it out again.
+
+Neon gets a smaller copy. The picture itself is copied into **Neon pictures**, beside your **Mod projects folder**, so Neon can use it in a livery. It stays there when you delete the chat.
 
 **Enter** sends, **Shift + Enter** starts a new line, and **Stop** ends what it is doing. You can use the app yourself meanwhile, but better leave the tab it works in alone.
 
 Each chat is saved by itself. The clock button lists them; **+** starts a new one.
 
 Neon reads the [guides](https://vicecitymodz.com/guides) to learn how a tab works. It can't see the game, so look at the result there yourself.
+
+## When something is wrong
+
+Tell Neon what you see, such as "the game crashes since I installed this car" or "only the wheels changed". A screenshot helps. It checks your whole setup at once: the folders, the mod loader, what is saved and installed, mods that clash, and the game's last run and crash. Then it goes through the [known problems](20-fixing-problems.md), tells you the cause, and fixes it if you want.
 
 ## What it asks you first
 
@@ -61,15 +81,15 @@ Files it removed or wrote over are kept in `%LOCALAPPDATA%\Vice City Studio\neon
 
 ## Report a problem
 
-Say "Open a report about this". Neon looks at the logs and writes down what happened. The app makes a .zip of that text, the app's log, the mod loader's log and the chat.
+Say "Open a report about this". Neon looks at the logs and writes down what happened. The app makes a .zip of that text, the app's log, a check-up of your setup, the mod loader's log and the chat, with the pictures you added to it.
 
 1. Press **Show the .zip** and look inside.
 2. Press **Open the support channel** and drop the .zip into it on [Discord](https://discord.com/channels/1582252925399343116/1582268260613623828).
 
-Your key, your Windows user name, your PC's name, mail addresses and the folders of your user account are taken out first. Names you wrote yourself in the chat, and the names of your mods, stay in.
+Your key, your Windows user name, your PC's name, mail addresses and the folders of your user account are taken out first. Names you wrote yourself in the chat, and the names of your mods, stay in. Pictures aren't changed, so look at them before you post the .zip.
 
 ## What is sent to Anthropic
 
-What you write, and what Neon looks at for it: the texts and controls of the open tab, pictures of it, and the files, folder names and logs it reads, which can hold your Windows user name. Nothing is sent while you don't ask it anything. The makers of Vice City Studio get none of it. For Opus 5.6, Anthropic keeps requests for 30 days. The chats themselves are saved on your PC only.
+What you write, the pictures you add, and what Neon looks at for it: the texts and controls of the open tab, pictures of it, and the files, folder names and logs it reads, which can hold your Windows user name. Nothing is sent while you don't ask it anything. The makers of Vice City Studio get none of it. For Opus 5.6, Anthropic keeps requests for 30 days. The chats themselves are saved on your PC only.
 
 Searching the web is done by Anthropic, and costs about a cent for each search.

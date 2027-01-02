@@ -34,7 +34,8 @@ MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
 The log also records every read of a rebuilt archive made through `ReadFile` (its offset and length, each
 place once, the first 100,000): `vicerpf mod reads <game folder>` turns them into the entries the game read, and names the
-ones mods changed. It does not see DirectStorage reads: VIctory serves those with `NtReadFile` on handles
+ones mods changed. With small installs, reads through Windows' I/O rings are served too (up to 0.7.5 no program in the game's process got a ring, and one that
+needs it, such as CNF, quit). It does not see DirectStorage reads: VIctory serves those with `NtReadFile` on handles
 it reopens, and resources are read that way. To log them, run the game with
 `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`: it records every request (file, offset, source size,
 destination size, options, result). A zlib request must end inside its source bytes and fit the

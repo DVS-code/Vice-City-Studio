@@ -19,13 +19,14 @@ public sealed class NeonFiles(NeonAsk ask)
     private static string Mods => App.Settings.ProjectsFolder;
     private static string Home => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Mods))) ?? Mods;
     public static string Downloads => Path.Combine(Home, "Neon downloads");
+    public static string Pictures => Path.Combine(Home, "Neon pictures");
     public static string Reports => Path.Combine(Home, "Neon reports");
     public static string Kept => Path.Combine(AppSettings.DataFolder, "neon", "kept");
 
     /// <summary>Folders outside that the user let it read in this chat.</summary>
     private readonly HashSet<string> _allowed = new(StringComparer.OrdinalIgnoreCase);
 
-    private static IEnumerable<string> Free() => new[] { Mods, Downloads, Reports, App.Settings.WorkFolder, App.Settings.GameFolder, App.Settings.ModsFolderError == null ? App.Settings.ModsFolder : "",
+    private static IEnumerable<string> Free() => new[] { Mods, Downloads, Pictures, Reports, App.Settings.WorkFolder, App.Settings.GameFolder, App.Settings.ModsFolderError == null ? App.Settings.ModsFolder : "",
         Path.Combine(AppContext.BaseDirectory, "docs"), Path.Combine(AppContext.BaseDirectory, "data") }.Where(f => !string.IsNullOrWhiteSpace(f));
 
     private static bool Within(string path, string folder)
@@ -139,9 +140,8 @@ public sealed class NeonFiles(NeonAsk ask)
     {
         var real = await ReadableAsync(path);
         if (!File.Exists(real)) throw new NeonToolException("There is no such file.");
-        var type = Path.GetExtension(real).ToLowerInvariant() switch { ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp", ".gif" => "image/gif", _ => "" };
-        if (type.Length > 0)
-            return new FileInfo(real).Length < 3_500_000 ? (null, await File.ReadAllBytesAsync(real), type) : throw new NeonToolException($"The picture is too large to look at ({Size(new FileInfo(real).Length)}).");
+        // always made anew: a picture the API refuses would spoil the rest of the chat
+        if (NeonPictures.IsOne(real)) return (null, (await NeonPictures.FromFileAsync(real)).Jpeg, "image/jpeg");
         const int part = 40_000;
         using var file = new FileStream(real, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var head = new byte[Math.Min(file.Length, 4096)];
@@ -370,6 +370,8 @@ public sealed class NeonFiles(NeonAsk ask)
         name = name[(name.LastIndexOf('/') + 1)..];
         if (!Regex.IsMatch(name, "^[a-z0-9-]*$")) throw new NeonToolException("There is no such guide.");
         if (Guides.TryGetValue(name, out var had)) return had;
+        // it goes with this version, so the app's own copy counts
+        if (name == "fixing-problems" && Path.Combine(AppContext.BaseDirectory, "docs", "20-fixing-problems.md") is var here && File.Exists(here)) return Guides[name] = await File.ReadAllTextAsync(here, stop);
         string? text = null;
         try
         {

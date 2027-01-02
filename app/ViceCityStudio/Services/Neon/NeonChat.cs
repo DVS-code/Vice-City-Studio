@@ -6,7 +6,8 @@ using GTA6TechStudio.Views;
 namespace GTA6TechStudio.Services.Neon;
 
 /// <param name="Who">you, neon, note (what it says while it works), did, asked, problem or report (its text is the .zip)</param>
-public sealed record NeonLine(string Who, string Text);
+/// <param name="Pictures">the files the user added</param>
+public sealed record NeonLine(string Who, string Text, IReadOnlyList<string>? Pictures = null);
 
 /// <summary>A chat with Neon, kept as a file of its own. What was sent stays as it was: the API refuses a history that was changed.</summary>
 public sealed class NeonChat
@@ -21,6 +22,9 @@ public sealed class NeonChat
     public double Cost { get; private set; }
     public List<NeonLine> Lines { get; } = new();
     public bool Running { get; private set; }
+
+    /// <summary>How hard it thinks. A chat keeps it: changed on the way, all that was said would be paid for again.</summary>
+    internal string Effort { get; set; } = "medium";
 
     private string _system = "";
     private JsonArray _tools = new();
@@ -88,9 +92,9 @@ public sealed class NeonChat
         var chat = new NeonChat(ask)
         {
             Id = id, Title = (string)head["title"]!, Changed = (DateTime)head["changed"]!, Cost = (double)head["cost"]!,
-            Model = NeonModel.Of((string?)body["model"]), _system = (string)body["system"]!, _tools = (JsonArray)body["tools"]!.DeepClone()
+            Model = NeonModel.Of((string?)body["model"]), _system = (string)body["system"]!, _tools = (JsonArray)body["tools"]!.DeepClone(), Effort = (string?)body["effort"] ?? "medium"
         };
-        foreach (var l in (JsonArray)body["lines"]!) chat.Lines.Add(new((string)l!["who"]!, (string)l["text"]!));
+        foreach (var l in (JsonArray)body["lines"]!) chat.Lines.Add(new((string)l!["who"]!, (string)l["text"]!, (l["pictures"] as JsonArray)?.Select(p => (string)p!).ToList()));
         foreach (var m in (JsonArray)body["messages"]!) chat._messages.Add(m!.DeepClone());
         chat.AnswerOpenCalls("The app was closed before this was done.");
         return chat;
@@ -104,8 +108,13 @@ public sealed class NeonChat
         var head = new JsonObject { ["title"] = Title, ["changed"] = Changed, ["cost"] = Cost }.ToJsonString();
         var body = new JsonObject
         {
-            ["model"] = Model.Id, ["system"] = _system, ["tools"] = _tools.DeepClone(),
-            ["lines"] = new JsonArray(Lines.Select(l => (JsonNode?)new JsonObject { ["who"] = l.Who, ["text"] = l.Text }).ToArray()),
+            ["model"] = Model.Id, ["effort"] = Effort, ["system"] = _system, ["tools"] = _tools.DeepClone(),
+            ["lines"] = new JsonArray(Lines.Select(l =>
+            {
+                var o = new JsonObject { ["who"] = l.Who, ["text"] = l.Text };
+                if (l.Pictures != null) o["pictures"] = new JsonArray(l.Pictures.Select(p => (JsonNode?)p).ToArray());
+                return (JsonNode?)o;
+            }).ToArray()),
             ["messages"] = _messages.DeepClone()
         }.ToJsonString();
         try
@@ -117,15 +126,19 @@ public sealed class NeonChat
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"neon: chat not saved: {ex.Message}"); }
     }
 
-    private void Say(string who, string text)
+    private void Say(string who, string text, IReadOnlyList<string>? pictures = null)
     {
-        var line = new NeonLine(who, text);
+        var line = new NeonLine(who, text, pictures);
         Lines.Add(line);
         Added?.Invoke(line);
     }
 
     /// <summary>The chat as text, for a report.</summary>
-    public string Text() => string.Join("\n\n", Lines.Select(l => $"{l.Who switch { "you" => "USER", "neon" => "NEON", "note" => "neon, working", "did" => "  did", "asked" => "  approval", "problem" => "  problem", _ => "  " + l.Who }}: {l.Text}"));
+    public string Text() => string.Join("\n\n", Lines.Select(l => $"{l.Who switch { "you" => "USER", "neon" => "NEON", "note" => "neon, working", "did" => "  did", "asked" => "  approval", "problem" => "  problem", _ => "  " + l.Who }}: {l.Text}{(l.Pictures is { } p ? $" (added: {string.Join(", ", p.Select(Path.GetFileName))})" : "")}"));
+
+    /// <summary>The pictures the user added, as they were sent, for a report.</summary>
+    private List<byte[]> UserPictures() => _messages.Where(m => (string?)m!["role"] == "user" && m["content"] is JsonArray).SelectMany(m => (JsonArray)m!["content"]!)
+        .Where(b => (string?)b!["type"] == "image").Select(b => Convert.FromBase64String((string)b!["source"]!["data"]!)).ToList();
 
     // ---------- talking ----------
 
@@ -140,7 +153,7 @@ public sealed class NeonChat
         ["tools"] = _tools.DeepClone(),
         ["messages"] = _messages.DeepClone(),
         ["cache_control"] = new JsonObject { ["type"] = "ephemeral" },
-        ["output_config"] = new JsonObject { ["effort"] = "medium" },
+        ["output_config"] = new JsonObject { ["effort"] = Effort },
         ["context_management"] = new JsonObject { ["edits"] = new JsonArray(new JsonObject
         {
             ["type"] = "compact_20260112",
@@ -177,19 +190,25 @@ public sealed class NeonChat
     }
 
     /// <summary>Sends what the user says, and lets Neon work until it has finished.</summary>
-    public async Task SendAsync(string text, string key)
+    public async Task SendAsync(string text, string key, IReadOnlyList<NeonPicture>? pictures = null)
     {
         if (Running) return;
         Running = true;
         _stop = new();
         _snaps = null;
         FileWindows.Working = true;
-        if (Lines.Count == 0) Title = text.ReplaceLineEndings(" ") is var t && t.Length > 60 ? t[..60].TrimEnd() + "…" : t;
-        Say("you", text);
+        var files = new List<string>();
+        foreach (var p in pictures ?? Array.Empty<NeonPicture>())
+            try { files.Add(await NeonPictures.KeepAsync(p)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log($"neon: picture not kept: {ex.Message}"); }
+        if (Lines.Count == 0) Title = (text.Length > 0 ? text : "Picture").ReplaceLineEndings(" ") is var t && t.Length > 60 ? t[..60].TrimEnd() + "…" : t;
+        Say("you", text, files.Count > 0 ? files : null);
         Doing?.Invoke("Thinking…");
-        _messages.Add(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(
-            new JsonObject { ["type"] = "text", ["text"] = text },
-            new JsonObject { ["type"] = "text", ["text"] = $"(From the app, not the user: the open tab is {ShellPage.Current.TabName}, the open mod is \"{EditMod.Name}\", the mods folder is {App.Settings.ProjectsFolder}.)" }) });
+        var said = new JsonArray();
+        foreach (var p in pictures ?? Array.Empty<NeonPicture>()) said.Add(Image(p.Jpeg, "image/jpeg"));
+        if (text.Length > 0) said.Add(Words(text));
+        said.Add(Words($"(From the app, not the user: the open tab is {ShellPage.Current.TabName}, the open mod is \"{EditMod.Name}\", the mods folder is {App.Settings.ProjectsFolder}.{(files.Count > 0 ? $" The user's pictures, in this order, are saved as: {string.Join("; ", files)}." : "")})"));
+        _messages.Add(new JsonObject { ["role"] = "user", ["content"] = said });
         Save();
         try { await WorkAsync(key, _stop.Token); }
         catch (OperationCanceledException) { AnswerOpenCalls("The user pressed Stop."); Say("problem", "Stopped."); }
@@ -414,6 +433,9 @@ public sealed class NeonChat
             case "unzip": Doing?.Invoke("Unpacking…"); return After("Unpacked " + await _files.UnzipAsync(Need("path"), Need("to")));
             case "download":
                 return After(await _files.DownloadAsync(Need("url"), Maybe("name"), Known(Need("url")), t => Doing?.Invoke(t), stop));
+            case "check_up":
+                Did(Maybe("mod") is { } which ? $"Checked {Short(which)} and the setup" : "Checked the setup and the mods");
+                return await NeonCheck.RunAsync(Maybe("mod"));
             case "read_log":
             {
                 bool loader = Need("which") == "loader";
@@ -424,7 +446,7 @@ public sealed class NeonChat
             case "make_report":
             {
                 Doing?.Invoke("Making the report…");
-                var file = await NeonReport.MakeAsync(Need("title"), Need("body"), Text(), key);
+                var file = await NeonReport.MakeAsync(Need("title"), Need("body"), Text(), UserPictures(), key);
                 Say("report", file);
                 return $"Made: {file}. The user sees it with a button to the support channel. They look at it and post it themselves.";
             }

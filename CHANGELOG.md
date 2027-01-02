@@ -4,9 +4,13 @@
 
 - A chat beside the tabs that does the work in the app while you watch: it opens tabs, presses buttons, fills in values, looks at the 3D view and reads the [guides](https://vicecitymodz.com/guides). See [Neon](docs/19-neon.md)
 - It needs a Claude API key of your own, which is stored only on your PC and sent only to Anthropic. The chat shows about what it has cost
+- It finds out what is wrong: it checks your folders, the mod loader, what is saved and installed, mods that clash, and the game's last run and crash, and knows the problems we have run into. They are in a new guide, [Fixing problems](docs/20-fixing-problems.md)
+- Claude **Max, Ultra and Team** plans include monthly API credits that your key can use. See [Neon](docs/19-neon.md#if-you-have-a-claude-plan)
 - It asks before it installs, deletes, overwrites or downloads anything, or leaves your mod folders. It never runs programs or writes into the game's folder
+- **Shift + Enter** starts a new line
+- Add pictures to a message with the paper clip, **Ctrl + V** or by dropping them: to show a problem, or to put them on a car
 - It handles files and .zips, keeps each chat by itself, and **Undo** puts the mods it changed back
-- **Open a report about this** packs the logs and the chat into a .zip for the Discord support channel, without your key, Windows user name and folders
+- **Open a report about this** packs the logs and the chat, with its pictures, into a .zip for the Discord support channel, without your key, Windows user name and folders
 
 **Cars and mods**
 
@@ -34,6 +38,7 @@
 
 To get these for a car you converted before, **open it in the Part Editor, save it and install it again**.
 
+- Fixed: with CNF, the game could quit at once, with exit code 3, when mods were installed small: the mod loader blocked a fast way of reading files that CNF needs. **Press Install mod loader in Game Setup** to get the new one. Not tried in CNF itself yet
 - Fixed: tail lights, brake lights and indicators could float beside the car after a bump, where the new car is shorter or narrower than the game's. The light itself may now come from a little further in
 - Fixed: a car could sit a few centimetres to one side, with the wheels deeper in the arches on one side than on the other. Many of Forza's cars have wheels that are a little out of place, such as the 2003 Fairlady Z and the RS7. **Convert the car again** for this one
 - Fixed: lamps on the sides of a car got their reflector in the wrong place, and a reversing or tail light could be taken for the rear window. **Convert the car again** for this one

@@ -10,6 +10,8 @@
 // Nothing here waits for another thread: a handle's record stays in its list for good, and is used again for another.
 #include "small.h"
 #include <winternl.h>
+#include <ioringapi.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -27,7 +29,8 @@ struct Rebuilt {
     unsigned long long len = 0, gameLen = 0, gameTime = 0;
     std::vector<Range> ranges;
     std::wstring game;                     // the game's own file
-    HANDLE own = nullptr, gameH = nullptr;  // for the reads put together here
+    HANDLE own = nullptr, gameH = nullptr;  // for the reads put together here, and those of I/O rings
+    HANDLE gameDirect = nullptr;            // the same, unbuffered
 };
 
 namespace {
@@ -76,7 +79,7 @@ bool g_served = false;  // every hook small files need is in
 struct Shared {
     HANDLE twin = nullptr, port = nullptr;
     void* key = nullptr;
-    bool async = false, quiet = false;  // quiet: no completion is posted for a read done at once
+    bool async = false, direct = false, quiet = false;  // direct: unbuffered; quiet: no completion is posted for a read done at once
     int handles = 0;                    // with g_openLock
     Shared* next = nullptr;             // in g_spare, once no handle is left
 };
@@ -149,12 +152,13 @@ void note(HANDLE h, Rebuilt* f, Shared* of) {
 void attach(HANDLE h, Rebuilt* f, const Open* like = nullptr) {
     if (!h || h == INVALID_HANDLE_VALUE || find(h)) return;
     HANDLE twin = nullptr;
-    bool async = false;
+    bool async = false, direct = false;
     if (!like) {
         ULONG mode = 0;
         Iosb io{};
         if (g_query(h, &io, &mode, sizeof mode, 16) < 0) return;  // FileModeInformation
         async = !(mode & 0x30);
+        direct = mode & 0x8;
         if (f->small && async) {
             twin = openPast(f->game, mode & 0x8);  // unbuffered as `h` is
             if (!twin && !g_said.exchange(true)) vcsLog(L"%s did not open beside %s: its reads are done one at a time", f->game.c_str(), f->file.c_str());
@@ -170,6 +174,7 @@ void attach(HANDLE h, Rebuilt* f, const Open* like = nullptr) {
         of->port = nullptr;
         of->key = nullptr;
         of->async = async;
+        of->direct = direct;
         of->quiet = false;
         of->handles = 0;
     }
@@ -437,10 +442,153 @@ Status NTAPI hkSectionEx(PHANDLE out, ACCESS_MASK access, POBJECT_ATTRIBUTES oa,
     return refused(file) ? kNotSupported : g_sectionEx(out, access, oa, size, prot, attrs, file, more, count);
 }
 
-// I/O rings read past NtReadFile. Without them DirectStorage reads as it does on Windows 10.
-Status NTAPI hkRing(PVOID, PVOID, PVOID, PVOID, PVOID) {
-    vcsLog(L"an I/O ring was refused: small files are read without");
-    return kNotSupported;
+// I/O rings read past NtReadFile, so their reads are changed when they are put into the ring (BuildIoRing... of kernelbase). One within
+// a stretch goes to the game's file, with a handle that stays open for good. One across two is put together here, into a file of our own which the ring then reads, so that it is still one operation
+// with one completion.
+using BuildReadFn = HRESULT(STDAPICALLTYPE*)(HIORING, IORING_HANDLE_REF, IORING_BUFFER_REF, UINT32, UINT64, UINT_PTR, IORING_SQE_FLAGS);
+using BuildScatterFn = HRESULT(STDAPICALLTYPE*)(HIORING, IORING_HANDLE_REF, UINT32, FILE_SEGMENT_ELEMENT*, UINT32, UINT64, UINT_PTR, IORING_SQE_FLAGS);
+using BuildFilesFn = HRESULT(STDAPICALLTYPE*)(HIORING, UINT32, HANDLE const*, UINT_PTR);
+using CloseRingFn = HRESULT(STDAPICALLTYPE*)(HIORING);
+BuildReadFn g_buildRead = nullptr;
+BuildScatterFn g_buildScatter = nullptr;
+BuildFilesFn g_buildFiles = nullptr;
+CloseRingFn g_closeRing = nullptr;
+bool g_rings = false;  // the hooks for them are in
+
+struct RingFile { Rebuilt* f = nullptr; bool direct = false; };
+std::mutex g_ringLock;
+std::vector<std::pair<HIORING, std::vector<RingFile>>> g_ringFiles;  // the files a ring knows by number
+
+// Where reads across stretches are put together, one after the other and from the start again after 1 GB.
+const unsigned long long kPutSize = 1ull << 30;
+std::mutex g_putLock;
+HANDLE g_put = nullptr, g_putDirect = nullptr;
+unsigned long long g_putAt = 0;
+
+bool putReady() {
+    if (g_put) return true;
+    wchar_t dir[MAX_PATH + 1], file[MAX_PATH + 1];
+    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"vcs", 0, file)) return false;
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE h = CreateFileW(file, GENERIC_READ | GENERIC_WRITE | DELETE, share, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    HANDLE d = CreateFileW(file, GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, nullptr);
+    g_putDirect = d == INVALID_HANDLE_VALUE ? nullptr : d;
+    g_put = h;
+    return true;
+}
+
+// Puts `n` bytes at `off` of a small file, `want` of them there, into that file; where.
+HRESULT putTogether(const Rebuilt* f, unsigned long long off, ULONG n, ULONG want, unsigned long long& at) {
+    unsigned long long room = (static_cast<unsigned long long>(n) + 0xFFF) & ~0xFFFull;
+    auto buf = room <= kPutSize / 4 ? static_cast<char*>(VirtualAlloc(nullptr, static_cast<size_t>(room), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) : nullptr;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HRESULT hr = buf && ev ? S_OK : E_OUTOFMEMORY;
+    if (hr == S_OK) {
+        HANDLE one = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        Status s = one ? gather(f, one, off, buf, want) : static_cast<Status>(0xC000009A);
+        if (one) CloseHandle(one);
+        if (s < 0) failed(f, off, n, s), hr = HRESULT_FROM_NT(s);
+    }
+    if (hr == S_OK) {
+        bool ready;
+        {
+            std::lock_guard<std::mutex> lock(g_putLock);
+            ready = putReady();
+            if (g_putAt + room > kPutSize) g_putAt = 0;
+            at = g_putAt;
+            if (ready) g_putAt += room;
+        }
+        OVERLAPPED ov{};
+        ov.Offset = static_cast<DWORD>(at);
+        ov.hEvent = ev;
+        DWORD done = 0;
+        if (!ready || (!WriteFile(g_put, buf, static_cast<DWORD>(room), nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) || !GetOverlappedResult(g_put, &ov, &done, TRUE) || done != room) {
+            hr = HRESULT_FROM_WIN32(GetLastError());
+            if (SUCCEEDED(hr)) hr = E_FAIL;
+            vcsLog(L"a read across stretches of %s FAILED: nowhere to put it (0x%08lX)", f->file.c_str(), hr);
+        }
+    }
+    if (ev) CloseHandle(ev);
+    if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+    return hr;
+}
+
+RingFile ringFile(HIORING ring, const IORING_HANDLE_REF& ref) {
+    if (ref.Kind == IORING_REF_RAW) {
+        Open* o = find(ref.Handle.Handle);
+        return o ? RingFile{o->f, o->of->direct} : RingFile{};
+    }
+    std::lock_guard<std::mutex> lock(g_ringLock);
+    for (auto& r : g_ringFiles)
+        if (r.first == ring) return ref.Handle.Index < r.second.size() ? r.second[ref.Handle.Index] : RingFile{};
+    return {};
+}
+
+// Where a ring is to read `n` bytes at `off` of what `ref` stands for; all three are changed when that is another place.
+HRESULT ringPlace(HIORING ring, IORING_HANDLE_REF& ref, UINT32& n, UINT64& off, bool scatter) {
+    RingFile of = ringFile(ring, ref);
+    Rebuilt* f = of.f;
+    if (!f) return S_OK;
+    vcsLogRead(f->id, f->file.c_str(), off, n);
+    if (!f->small || off >= f->len || !n) return S_OK;
+    ULONG want = static_cast<ULONG>((std::min)(static_cast<unsigned long long>(n), f->len - off));
+    const Range* r = rangeAt(f, off);
+    if (!r || r->at >= off + want) return S_OK;
+    HANDLE game = of.direct || scatter ? f->gameDirect : f->gameH;
+    if (r->at <= off && off + n <= r->at + r->len && game) {
+        ref = IORING_HANDLE_REF(game);
+        off = r->from + (off - r->at);
+        return S_OK;
+    }
+    unsigned long long at = 0;
+    HRESULT hr = putTogether(f, off, n, want, at);
+    if (FAILED(hr)) return hr;
+    if (scatter && !g_putDirect) return E_FAIL;
+    ref = IORING_HANDLE_REF(scatter ? g_putDirect : g_put);
+    off = at;
+    if (!scatter) n = want;  // whole pages only, with zeros after the end, when it goes to several places
+    return S_OK;
+}
+
+HRESULT STDAPICALLTYPE hkBuildRead(HIORING ring, IORING_HANDLE_REF ref, IORING_BUFFER_REF to, UINT32 n, UINT64 off, UINT_PTR data, IORING_SQE_FLAGS flags) {
+    HRESULT hr = ringPlace(ring, ref, n, off, false);
+    return FAILED(hr) ? hr : g_buildRead(ring, ref, to, n, off, data, flags);
+}
+HRESULT STDAPICALLTYPE hkBuildScatter(HIORING ring, IORING_HANDLE_REF ref, UINT32 count, FILE_SEGMENT_ELEMENT* to, UINT32 n, UINT64 off, UINT_PTR data, IORING_SQE_FLAGS flags) {
+    HRESULT hr = ringPlace(ring, ref, n, off, true);
+    return FAILED(hr) ? hr : g_buildScatter(ring, ref, count, to, n, off, data, flags);
+}
+// A ring's files can be given to it once and then go by number.
+HRESULT STDAPICALLTYPE hkBuildFiles(HIORING ring, UINT32 count, HANDLE const* handles, UINT_PTR data) {
+    std::vector<RingFile> files(handles ? count : 0);
+    for (size_t i = 0; i < files.size(); i++)
+        if (Open* o = find(handles[i])) files[i] = {o->f, o->of->direct};
+    HRESULT hr = g_buildFiles(ring, count, handles, data);
+    if (FAILED(hr)) return hr;
+    std::lock_guard<std::mutex> lock(g_ringLock);
+    for (auto& r : g_ringFiles)
+        if (r.first == ring) return r.second = std::move(files), hr;
+    g_ringFiles.emplace_back(ring, std::move(files));
+    return hr;
+}
+HRESULT STDAPICALLTYPE hkCloseRing(HIORING ring) {
+    {
+        std::lock_guard<std::mutex> lock(g_ringLock);
+        g_ringFiles.erase(std::remove_if(g_ringFiles.begin(), g_ringFiles.end(), [&](auto& r) { return r.first == ring; }), g_ringFiles.end());
+    }
+    return g_closeRing(ring);
+}
+
+// A ring made past kernelbase is filled by the program itself, where nothing can be changed: refused. Whoever does that has to have
+// another way to read, as Windows 10 knows no rings.
+Status NTAPI hkRing(PVOID a, PVOID b, PVOID c, PVOID d, PVOID e) {
+    HMODULE from = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(_ReturnAddress()), &from);
+    bool ok = g_rings && from && from == GetModuleHandleW(L"kernelbase.dll");
+    static std::atomic<int> said{0};
+    if (said.fetch_add(1) < 4) vcsLog(ok ? L"an I/O ring: its reads of small files are served" : L"an I/O ring was refused: small files are read without");
+    return ok ? g_ring(a, b, c, d, e) : kNotSupported;
 }
 
 Status NTAPI hkCancelEx(HANDLE h, Iosb* which, Iosb* io) {
@@ -462,6 +610,11 @@ Status NTAPI hkCancel(HANDLE h, Iosb* io) {
 template <typename F>
 bool hookNt(const char* name, F detour, F* orig, const wchar_t* what) {
     auto at = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name));
+    return at && vcsHookLater(at, reinterpret_cast<void*>(detour), reinterpret_cast<void**>(orig), what);
+}
+template <typename F>
+bool hookRing(const char* name, F detour, F* orig, const wchar_t* what) {
+    auto at = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), name));
     return at && vcsHookLater(at, reinterpret_cast<void*>(detour), reinterpret_cast<void**>(orig), what);
 }
 template <typename F>
@@ -547,6 +700,7 @@ bool rebuiltReady(Rebuilt* f, const std::wstring& root) {
     }
     f->own = openPast(f->file, 0);
     f->gameH = openPast(f->game, 0);
+    f->gameDirect = openPast(f->game, 0x8);
     if (!f->own || !f->gameH) {
         vcsLog(L"%s or %s did not open: not used", f->file.c_str(), f->game.c_str());
         return false;
@@ -572,6 +726,13 @@ bool hookReads() {
         ok &= hookNt("NtReadFileScatter", &hkScatter, &g_scatter, L"NtReadFileScatter");
         ok &= hookNt("NtCreateSection", &hkSection, &g_section, L"NtCreateSection");
         hookNt("NtCreateSectionEx", &hkSectionEx, &g_sectionEx, L"NtCreateSectionEx");
+        // not on Windows 10; the scatter read came later than the others
+        if (GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CreateIoRing")) {
+            g_rings = hookRing("BuildIoRingReadFile", &hkBuildRead, &g_buildRead, L"BuildIoRingReadFile");
+            g_rings &= hookRing("BuildIoRingRegisterFileHandles", &hkBuildFiles, &g_buildFiles, L"BuildIoRingRegisterFileHandles");
+            g_rings &= hookRing("CloseIoRing", &hkCloseRing, &g_closeRing, L"CloseIoRing");
+            if (GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "BuildIoRingReadFileScatter")) g_rings &= hookRing("BuildIoRingReadFileScatter", &hkBuildScatter, &g_buildScatter, L"BuildIoRingReadFileScatter");
+        }
         hookNt("NtCreateIoRing", &hkRing, &g_ring, L"NtCreateIoRing");
         hookNt("NtCancelIoFileEx", &hkCancelEx, &g_cancelEx, L"NtCancelIoFileEx");
         hookNt("NtCancelIoFile", &hkCancel, &g_cancel, L"NtCancelIoFile");

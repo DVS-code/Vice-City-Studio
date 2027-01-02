@@ -4,6 +4,8 @@
 #include <winioctl.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdio>
+#include <ioringapi.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -85,6 +87,73 @@ inline void place(OVERLAPPED& ov, unsigned long long at) {
     ov.OffsetHigh = static_cast<DWORD>(at >> 32);
 }
 
+// Reads `path` through I/O rings; what went wrong. Nothing when Windows has none.
+inline std::string checkRing(const std::wstring& path, const Small& s, const std::vector<std::pair<unsigned long long, DWORD>>& spots) {
+    HMODULE k = GetModuleHandleW(L"kernelbase.dll");
+#define RING(name) auto name##_ = reinterpret_cast<decltype(&name)>(GetProcAddress(k, #name))
+    RING(CreateIoRing); RING(SubmitIoRing); RING(PopIoRingCompletion); RING(CloseIoRing); RING(BuildIoRingReadFile); RING(BuildIoRingRegisterFileHandles); RING(BuildIoRingRegisterBuffers); RING(BuildIoRingReadFileScatter);
+#undef RING
+    if (!CreateIoRing_) return printf("I/O rings: none in this Windows\n"), "";
+    const std::string& w = s.whole;
+    std::string wrong;
+    auto expect = [&](const std::string& what, bool ok) { if (!ok) wrong += ", ring: " + what; };
+    int reads = 0;
+    // way: 0 by handle, 1 by number, 2 by number into a registered buffer
+    for (int way = 0; way < 3; way++) for (DWORD flags : {0ul, (DWORD)FILE_FLAG_OVERLAPPED, (DWORD)(FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING)}) {
+        std::string what = "way " + std::to_string(way) + " flags " + std::to_string(flags);
+        HIORING ring = nullptr;
+        HRESULT hr = CreateIoRing_(IORING_VERSION_1, {}, 64, 128, &ring);
+        if (FAILED(hr)) { char b[32]; snprintf(b, sizeof b, " 0x%08lX", hr); expect("none made" + std::string(b), false); return wrong; }
+        HANDLE plain = CreateFileW((path + L".plain").c_str(), GENERIC_READ | GENERIC_WRITE, 7, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, flags, nullptr);
+        const size_t each = 0x101000;
+        auto buf = static_cast<char*>(VirtualAlloc(nullptr, each * spots.size(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        IORING_CQE c{};
+        UINT32 in = 0;
+        if (way) {
+            HANDLE both[2] = {plain, h};
+            expect(what + " files", SUCCEEDED(BuildIoRingRegisterFileHandles_(ring, 2, both, 900)));
+            IORING_BUFFER_INFO info{buf, static_cast<UINT32>(each * spots.size())};
+            if (way == 2) expect(what + " buffers", SUCCEEDED(BuildIoRingRegisterBuffers_(ring, 1, &info, 901)));
+            expect(what + " registered", SUCCEEDED(SubmitIoRing_(ring, way, 5000, &in)));
+            for (int i = 0; i < way; i++) expect(what + " registered, done", PopIoRingCompletion_(ring, &c) == S_OK && SUCCEEDED(c.ResultCode));
+        }
+        // all in the ring at once
+        for (size_t i = 0; i < spots.size(); i++) {
+            IORING_BUFFER_REF to = way == 2 ? IORING_BUFFER_REF(0u, static_cast<UINT32>(each * i)) : IORING_BUFFER_REF(static_cast<void*>(buf + each * i));
+            expect(what + " build", SUCCEEDED(BuildIoRingReadFile_(ring, way ? IORING_HANDLE_REF(1u) : IORING_HANDLE_REF(h), to, (spots[i].second + 0xFFF) & ~0xFFFu, spots[i].first, 100 + i, IOSQE_FLAGS_NONE)));
+        }
+        expect(what + " submit", SUCCEEDED(SubmitIoRing_(ring, static_cast<UINT32>(spots.size()), 5000, &in)) && in == spots.size());
+        size_t seen = 0;
+        for (; PopIoRingCompletion_(ring, &c) == S_OK; seen++) {
+            size_t i = c.UserData - 100;
+            bool ok = i < spots.size() && SUCCEEDED(c.ResultCode) && c.Information >= spots[i].second && spots[i].first + c.Information <= w.size() && memcmp(buf + each * i, &w[static_cast<size_t>(spots[i].first)], c.Information) == 0;
+            expect(what + " read " + std::to_string(i), ok);
+            reads += ok;
+        }
+        expect(what + " one completion for each", seen == spots.size());
+        if (!way && flags & FILE_FLAG_NO_BUFFERING && BuildIoRingReadFileScatter_) {
+            HIORING r3 = nullptr;
+            if (SUCCEEDED(CreateIoRing_(IORING_VERSION_4, {}, 8, 16, &r3))) {
+                for (unsigned long long at : {0x4000ull, 0x42000ull}) {
+                    FILE_SEGMENT_ELEMENT seg[3]{};
+                    seg[0].Buffer = buf + 0x3000, seg[1].Buffer = buf;
+                    bool ok = SUCCEEDED(BuildIoRingReadFileScatter_(r3, IORING_HANDLE_REF(h), 2, seg, 0x2000, at, 7, IOSQE_FLAGS_NONE)) && SUCCEEDED(SubmitIoRing_(r3, 1, 5000, &in)) && PopIoRingCompletion_(r3, &c) == S_OK && SUCCEEDED(c.ResultCode);
+                    expect("scatter", ok && !memcmp(buf + 0x3000, &w[static_cast<size_t>(at)], 0x1000) && !memcmp(buf, &w[static_cast<size_t>(at) + 0x1000], 0x1000));
+                    reads += ok;
+                }
+                CloseIoRing_(r3);
+            } else printf("I/O rings: no scatter reads in this Windows\n");
+        }
+        CloseIoRing_(ring);
+        CloseHandle(h);
+        CloseHandle(plain);
+        VirtualFree(buf, 0, MEM_RELEASE);
+    }
+    printf("I/O rings: %d reads right\n", reads);
+    return wrong;
+}
+
 // Reads `path` (whose bytes are to be `s.whole`) in every way; returns what went wrong.
 inline std::string check(const std::wstring& path, const Small& s) {
     std::string wrong;
@@ -116,6 +185,7 @@ inline std::string check(const std::wstring& path, const Small& s) {
     OVERLAPPED past{};
     place(past, w.size());
     expect("the end of the file", !ReadFile(h, buf, 16, &n, &past) && GetLastError() == ERROR_HANDLE_EOF);
+    wrong += checkRing(path, s, spots);
     HANDLE map = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
     expect("a mapping is refused", !map);
     if (map) CloseHandle(map);
