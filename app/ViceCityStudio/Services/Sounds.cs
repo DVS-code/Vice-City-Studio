@@ -84,7 +84,7 @@ public sealed record SoundPlace(string Car, double X, double Y, double Z);
 /// <summary>What is set of a car's sound besides its recordings (gta6ts-core, sounds.rs <c>Tune</c>). <c>Turbo</c>: its turbo, in decibels over
 /// the game's at its best upgrade; null: as it is. <c>Clear</c>: brought forward, to be heard over the engine. <c>Spare</c>: the unused turbo of the game that it got for its own. <c>Whistle</c>: Forza's
 /// whistle it has (<see cref="BlowOff"/>); null: the game's. <c>Valve</c>: only in mods of 0.6.5's first version, where nobody heard it. <c>Cams</c>: only while it is edited, as the valve; it is in the engine sound.
-/// <c>Flutter</c>: a sound file of the user's (its name in the work folder) that is heard when the car lifts off, in the engine's recordings off the throttle; <c>FlutterTitle</c>: what the file was
+/// <c>Flutter</c>: a sound file of the user's (its name in the work folder) that is heard when the car lifts off: the turbo plays it as its blow-off valve, and without a spare turbo it goes into the engine's recordings off the throttle; <c>FlutterTitle</c>: what the file was
 /// called; <c>FlutterGain</c>: decibels over how loud Forza plays a blow-off valve. <c>WhistleTitle</c>: what the whistle's file was called when it is the user's (<see cref="BlowOff.Own"/>).</summary>
 public sealed record CarTune(string Car, double? Turbo = null, bool Clear = false, string? Spare = null, string? Valve = null, string? Whistle = null, double Cams = 0, string? Flutter = null, string? FlutterTitle = null, double FlutterGain = 0, string? WhistleTitle = null)
 {
@@ -165,7 +165,7 @@ public static class Sounds
             foreach (var p in parts)
             {
                 var (role, file) = (p!["role"]!.GetValue<string>(), p["file"]!.GetValue<string>());
-                // the user's flutter is mixed into these for the game; the rollers slow a car down so gently that it would come late, so here it is played by itself
+                // in mods of early 0.7.6, and without a spare turbo, the user's flutter is mixed into these. It is played by itself here, as the turbo does in the game
                 if (flutter != null && role.EndsWith("_decel"))
                 {
                     if (await WithoutFlutterAsync(folder!, p["bank"]!.GetValue<string>(), p["id"]!.GetValue<string>()) is { } plain) file = plain;
@@ -272,7 +272,7 @@ public static class Sounds
     /// <summary>A turbo's sound from a file of the work folder, as the dyno plays it before it is in a mod.</summary>
     public static async Task<string> TurboAsync(string source, bool flutter)
     {
-        var to = Path.Combine(Folder, "turbo", $"{Path.GetFileNameWithoutExtension(source)}-{(flutter ? "flutter" : "whistle")}.wav");
+        var to = Path.Combine(Folder, "turbo", $"{Path.GetFileNameWithoutExtension(source)}-{(flutter ? "valve" : "whistle")}.wav");
         if (!File.Exists(to)) await RunAsync("Reading the sound", null, "sound-turbo", "--file", source, "--as", flutter ? "flutter" : "whistle", "--out", to);
         return to;
     }
@@ -520,6 +520,7 @@ public sealed class SoundEdits
         foreach (var t in tunes.Where(t => t.Flutter != null))
         {
             if (!Sounds.HasSource(t.Flutter!)) throw new ToolException($"{t.FlutterTitle} isn't on this PC. Choose the flutter again.");
+            // for a car that no spare turbo is left for: with one, the backend leaves these as they are
             foreach (var r in (await Sounds.LiftOffAsync(t.Car, now.Swaps)).Recordings)
             {
                 if (files.Contains($"audio.rpf/sfx/{r.Bank.Replace("/", ".rpf/")}")) throw new ToolException("This car's engine sound was made on another PC. Choose it again to put a flutter on it.");

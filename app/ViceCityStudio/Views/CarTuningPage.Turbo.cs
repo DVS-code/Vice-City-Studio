@@ -24,7 +24,7 @@ public sealed partial class CarTuningPage
 
     /// <summary>A whistle or a blow-off valve in the list: one of Forza's by its name, the game's (no name), or a flutter of the user's own (<c>File</c>, see <see cref="CarTune.Flutter"/>).</summary>
     public sealed record Valve(string? Name, string Title, string? File = null);
-    /// <summary>Whether the car has recordings a flutter can go on, and how many others are heard with them.</summary>
+    /// <summary>Whether the car can have a flutter, and how many others are heard with it.</summary>
     private (bool Can, int Others) _flutter;
 
     private bool TunesChanged => _tunes.Count > 0;
@@ -62,7 +62,9 @@ public sealed partial class CarTuningPage
             CamsSlider.IsEnabled = forza;
             _tuneFilling = false;
             (_tuneSaved, _setUp) = (kept with { Valve = kept.Flutter == null ? valve : null, Cams = engine?.Cams ?? 0 }, of);
-            _flutter = (off.Count > 0, others);
+            // a turbo of its own plays the flutter; else it is in the engine's recordings, which other cars can share
+            bool spare = of.Turbo != null && SoundEdits.HasSpare(car, of);
+            _flutter = (spare || off.Count > 0, spare ? 0 : others);
         }
         catch (Exception ex)
         {

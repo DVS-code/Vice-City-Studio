@@ -71,13 +71,13 @@ The **Turbo** card sets how the car's turbo sounds in the game. It is saved into
 - **Blow-off valve**: the whoosh when you lift off at high revs, for a car with an engine sound from Forza. With a sound mod in Forza you can pick its
   valves or the vanilla ones. On the dyno it plays as in Forza, small to large by the boost. In the game it is part of
   the engine's own sound and less clean.
-- **Use own flutter…**: a sound file of yours ([which kinds](07-sounds.md#sound-files)), heard when you lift off at high revs. It works on the game's cars and on converted ones.
-  - The first second counts, without the silence before it. It plays as the revs fall, and is gone at about half of them.
+- **Use own flutter…**: a sound file of yours ([which kinds](07-sounds.md#sound-files)), heard when you lift off after boost. It works on the game's cars and on converted ones.
+  - The turbo plays it as its blow-off valve, once each time you lift off. The first three seconds count, without the silence before them.
   - **Flutter volume** makes it louder or quieter.
-  - It is part of the engine's own sound, so cars that share that sound have it too. The card says how many.
   - You hear it in the next pull on the dyno, before you save too. **None** under **Blow-off valve** takes it off.
-  - The game has a blow-off sound of its own for every car with a turbo. It is switched off for this car, so that only yours is heard. That takes one of the game's spare turbos (see below); when none is left, the game's plays along.
-  - Did you put a flutter on with an early 0.7.6 and still hear the game's? Move **Flutter volume** a step, save, and install the mod again.
+  - It takes one of the game's spare turbos (see below). When none is left, or the game has no turbo for the car, it goes into the engine's own sound: quieter, and cars that share that sound have it too. The card says how many.
+  - Did you put a flutter on with an early 0.7.6 and hardly hear it? Move **Flutter volume** a step, save, and install the mod again.
+  - Pops and bangs when you lift off are the [backfire's](#backfire), not the flutter. Turn **Pops volume** down if they drown it out.
 - **Reset** gives the car the game's own turbo back.
 
 On the dyno you hear Forza's whistles as loud as they are in the game, and the volume follows the slider at once. The game's own turbos aren't played there. A turbo sounds the same at every upgrade that has one. The game has only a few turbos that no
